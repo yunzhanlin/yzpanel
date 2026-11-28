@@ -1,0 +1,33 @@
+[Unit]
+Description=Independent panel control gateway
+After=network.target panel.service
+Wants=panel.service
+[Service]
+Type=forking
+PIDFile=/run/panel-gateway/nginx.pid
+RuntimeDirectory=panel-gateway
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+LogsDirectory=panel-gateway
+LogsDirectoryMode=0750
+CacheDirectory=panel-gateway
+CacheDirectoryMode=0755
+ExecStartPre=/opt/panel/bin/panel-executor --gateway-operation test
+ExecStart=/opt/panel/bin/panel-executor --gateway-operation start
+ExecReload=/opt/panel/bin/panel-executor --gateway-operation test
+ExecReload=/bin/kill -HUP $MAINPID
+KillSignal=SIGQUIT
+KillMode=mixed
+TimeoutStartSec=30s
+TimeoutStopSec=5s
+Restart=on-failure
+RestartSec=2
+UMask=0027
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/run/panel-gateway /var/log/panel-gateway /var/cache/panel-gateway
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+[Install]
+WantedBy=multi-user.target

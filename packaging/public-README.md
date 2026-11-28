@@ -1,0 +1,54 @@
+# 云栈面板 · yzpanel
+
+自托管服务器管理面板，Go 后端、Vue 3 界面，支持网站、文件、数据库、软件运行环境、监控、计划任务和安全管理。
+
+**当前是开发预览版。Debian 12 x86_64 已部署验证；完整生产验收仍在进行。** Debian 13/14 的专项验收尚未完成，部分网站管理及软件商店整合功能仍在开发。公开代码和安装包不代表全部 P0 已通过。
+
+## 获取
+
+安装包、校验文件和签名统一发布在 [GitHub Releases](https://github.com/yunzhanlin/yzpanel/releases)。目前提供 Linux amd64 包。首次安装请使用干净的 Debian 12 主机；安装器遇到已有网站/数据库/面板配置会拒绝，不会替你清空。
+
+当前包：`panel-0.1.0-dev.717-m750-linux-amd64.tar.gz`。
+
+下载同一版本的压缩包、`.manifest`、`.sig`、`release-signing.pub` 和 `signed-release.py`，在空目录执行：
+
+```bash
+printf '%s  %s\n' '020caff21d9d7af7d4f14539b0a858fced9ce57087aa3dfc73ac49e882dda78f' release-signing.pub | sha256sum -c -
+python3 signed-release.py verify panel-0.1.0-dev.717-m750-linux-amd64.tar.gz --public-key release-signing.pub
+sudo install -d -o root -g root -m 0755 /usr/local/share/yzpanel
+sudo install -o root -g root -m 0644 release-signing.pub /usr/local/share/yzpanel/release-signing.pub
+sudo python3 signed-release.py install panel-0.1.0-dev.717-m750-linux-amd64.tar.gz --public-key /usr/local/share/yzpanel/release-signing.pub
+```
+
+安装完成后在服务器的 root 私有文件 `/etc/panel/first-login.json` 查看随机入口及首次账号。不要将该文件上传到仓库。
+
+## 在线更新
+
+```bash
+sudo yzpanel-update check
+sudo yzpanel-update update
+sudo yzpanel-update status
+```
+
+更新命令固定从 `yunzhanlin/yzpanel` Releases 获取公开包，检查 Ed25519 签名和 SHA-256 后才安装。目前预览发布也会参与版本检查，只有更高版本会执行更新；不会自动无人值守升级。
+
+`update` 提交独立 systemd 任务后返回，面板服务重启不会中断更新进程。重复执行会查询仍在运行的原任务，不会重复提交；完成状态用 `status` 查看。失败时保留原回执和 root 私有日志。
+
+**更新范围仅为面板程序、界面、面板自身配置及元数据结构迁移。** 网站文件、业务 MySQL/MariaDB 数据、账号授权、已安装 PHP/Nginx/MySQL 等运行环境、站点配置和原登录信息保留。在线更新不执行业务库导入、恢复、初始化或删除，也不执行系统包升级；缺少依赖时会停止并报告。面板自身 SQLite 元数据可能兼容迁移，并由原安装事务保留恢复资料，它不属于业务数据库。
+
+## 构建
+
+需要 Go 1.27、Node.js 26 和 Python 3；签名验证使用 OpenSSL 3。
+
+```bash
+cd web && npm ci && cd ..
+bash packaging/build-release.sh 0.1.0-dev.717-m750 amd64
+```
+
+正式发布私钥不在仓库，也不打进安装包。维护者应使用自己的离线私钥签名；本仓库公钥只信任本项目的官方发布。第三方 fork 应生成并固定自己的密钥。
+
+## 数据和许可
+
+本仓库只包含程序源码、测试、构建配置及公开文档，不包含服务器密码、用户数据、网站文件、数据库、备份、私钥或本地验收证据。
+
+项目自有代码采用 Apache-2.0；第三方依赖保留各自许可，见 `THIRD_PARTY_NOTICES.txt`。界面和功能参考常见服务器面板，未包含第三方商业面板的专有源码。

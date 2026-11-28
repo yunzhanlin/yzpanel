@@ -1,0 +1,132 @@
+#!/usr/bin/env node
+import { chromium } from "../web/node_modules/playwright-core/index.mjs";
+import fs from "node:fs";
+
+const base = process.env.PANEL_BASE || "http://127.0.0.1:19129";
+const origin = process.env.PANEL_ORIGIN || "http://127.0.0.1:19100";
+const access = JSON.parse(fs.readFileSync(process.env.PANEL_ACCESS_FILE || "/Volumes/MacSSD/MacData/PanelDev/private/x86-access.json", "utf8"));
+const browser = await chromium.launch({ channel: "chrome", headless: true });
+const name = `schedule-ui-${Date.now().toString(16)}`;
+let context, page, fixture, csrf = "", stage = "login";
+async function api(endpoint, body, method = body === undefined ? "GET" : "POST") {
+  const response = await context.request.fetch(base + "/api" + endpoint, { method, headers: { Origin: origin, "X-CSRF-Token": csrf }, data: body });
+  if (!response.ok()) throw new Error(`${method} ${endpoint}: ${response.status()}`);
+  return response.json();
+}
+try {
+  context = await browser.newContext({ viewport: { width: 1680, height: 945 } });
+  const login = await context.request.post(base + "/api/login", { headers: { Origin: origin }, data: { username: access.username, password: access.password } });
+  if (!login.ok()) throw new Error(`login ${login.status()}`);
+  csrf = (await login.json()).csrf;
+  stage = "create test schedule";
+  fixture = await api("/schedules", { name, kind: "admin_script", target_id: "0".repeat(32), schedule_type: "daily", timezone: "UTC", minute: 27, hour: (new Date().getUTCHours() + 2) % 24, weekday: 1, retention_count: 1, enabled: false, script: "#!/bin/bash\necho ui-check\n", timeout_seconds: 30 });
+  page = await context.newPage();
+  const errors = [];
+  page.on("pageerror", error => errors.push(error.message));
+  await page.route("**/api/**", async route => route.fulfill({ response: await route.fetch({ headers: { ...route.request().headers(), origin } }) }));
+  await page.goto(base);
+  await page.locator("nav").getByRole("button", { name: "计划任务", exact: true }).click();
+  await page.locator(".schedule-list .el-table__row").filter({ hasText: name }).waitFor();
+  stage = "filter schedule";
+  const kind = page.locator(".schedule-filters .el-select__wrapper").nth(0);
+  await kind.click();
+  await page.getByRole("option", { name: "网站备份" }).click();
+  if (await page.locator(".schedule-list .el-table__row").filter({ hasText: name }).count()) throw new Error("type filter did not exclude fixture");
+  await kind.click();
+  await page.getByRole("option", { name: "系统维护" }).click();
+  const search = page.getByRole("textbox", { name: "搜索任务" });
+  await search.fill("no-match-729");
+  if (await page.locator(".schedule-list .el-table__row").filter({ hasText: name }).count()) throw new Error("search did not exclude fixture");
+  await search.fill(name);
+  await page.locator(".schedule-list .el-table__row").filter({ hasText: name }).waitFor();
+  const status = page.locator(".schedule-filters .el-select__wrapper").nth(1);
+  await status.click();
+  await page.getByRole("option", { name: "启用中" }).click();
+  if (await page.locator(".schedule-list .el-table__row").filter({ hasText: name }).count()) throw new Error("status filter did not exclude disabled fixture");
+  await status.click();
+  await page.getByRole("option", { name: "已停用" }).click();
+  await page.locator(".schedule-list .el-table__row").filter({ hasText: name }).waitFor();
+  stage = "header controls";
+  stage = "run picker";
+  await page.getByRole("button", { name: "立即执行", exact: true }).first().click();
+  await page.getByRole("dialog", { name: "立即执行计划任务" }).waitFor();
+  if (await page.getByRole("dialog", { name: "立即执行计划任务" }).getByText(name).count()) throw new Error("disabled task offered for immediate run");
+  await page.keyboard.press("Escape");
+  stage = "batch enable and disable";
+  const row = () => page.locator(".schedule-list .el-table__row").filter({ hasText: name });
+  await row().locator(".el-checkbox").click();
+  await page.locator(".schedule-batch-toolbar").getByRole("button", { name: "批量操作" }).click();
+  await page.getByRole("menuitem", { name: "启用选中任务" }).click();
+  await page.getByRole("dialog", { name: "批量启用任务" }).getByRole("button", { name: "确认执行" }).click();
+  await page.waitForFunction(() => document.querySelector(".schedule-batch-toolbar")?.textContent?.includes("已选 0 项"));
+  if (!(await api("/schedules")).schedules.find(item => item.id === fixture.id)?.enabled) throw new Error("batch enable did not persist");
+  await status.click();
+  await page.getByRole("option", { name: "启用中" }).click();
+  await row().waitFor();
+  await row().locator(".el-checkbox").click();
+  await page.locator(".schedule-batch-toolbar").getByRole("button", { name: "批量操作" }).click();
+  await page.getByRole("menuitem", { name: "停用选中任务" }).click();
+  await page.getByRole("dialog", { name: "批量停用任务" }).getByRole("button", { name: "确认执行" }).click();
+  if ((await api("/schedules")).schedules.find(item => item.id === fixture.id)?.enabled) throw new Error("batch disable did not persist");
+  await status.click();
+  await page.getByRole("option", { name: "已停用" }).click();
+  await row().waitFor();
+  stage = "per-task logs";
+  await row().getByRole("button", { name: "日志" }).click();
+  const logs = page.getByRole("dialog", { name: `${name} · 执行日志` });
+  await logs.getByText("该任务暂无执行记录").waitFor();
+  await logs.getByRole("button", { name: "关闭", exact: true }).last().click();
+  await logs.waitFor({ state: "hidden" });
+  await page.locator(".el-message").first().waitFor({ state: "hidden" });
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await page.screenshot({ path: "docs/screenshots/reference-pages/schedule-list-with-fixture.png", animations: "disabled" });
+  stage = "task settings";
+  await page.getByRole("button", { name: "任务设置", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "新建任务默认设置" });
+  await settings.waitFor();
+  await settings.getByRole("spinbutton", { name: "默认执行小时" }).fill("4");
+  await settings.getByRole("button", { name: "保存设置" }).click();
+  stage = "create defaults";
+  await settings.waitFor({ state: "hidden" });
+  await page.getByRole("button", { name: "添加任务" }).click();
+  const create = page.getByRole("dialog", { name: "创建计划任务" });
+  await create.waitFor();
+  const hour = await create.getByRole("spinbutton").first().inputValue();
+  if (hour !== "4") throw new Error(`default hour not applied: ${hour}`);
+  await page.keyboard.press("Escape");
+  await create.waitFor({ state: "hidden" });
+  stage = "statistics range";
+  await page.locator(".run-statistics .el-segmented__item").filter({ hasText: "近30天" }).click();
+  const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  if (overflow > 1 || errors.length) throw new Error(`desktop overflow ${overflow}, errors ${errors.length}`);
+  stage = "mobile schedule";
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.locator(".schedule-card").filter({ hasText: name }).locator(".el-checkbox").click();
+  if (!await page.locator(".schedule-batch-toolbar").innerText().then(text => text.includes("已选 1 项"))) throw new Error("mobile task selection unavailable");
+  await page.locator(".schedule-card").filter({ hasText: name }).locator(".el-checkbox").click();
+  const mobileOverflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  if (mobileOverflow > 1) throw new Error(`mobile overflow ${mobileOverflow}`);
+  stage = "row more and delete";
+  await page.setViewportSize({ width: 1680, height: 945 });
+  await row().getByRole("button", { name: "更多操作", exact: true }).click();
+  await page.getByRole("menuitem", { name: "删除任务" }).click();
+  const deletion = page.getByRole("dialog", { name: "删除计划任务" });
+  await deletion.locator("input").fill(name);
+  await deletion.getByRole("button", { name: "删除", exact: true }).click();
+  await row().waitFor({ state: "detached" });
+  if ((await api("/schedules")).schedules.some(item => item.id === fixture.id)) throw new Error("deleted fixture still present");
+  fixture = null;
+  console.log(JSON.stringify({ ok: true, filteredRealSchedule: true, disabledRunProtected: true, batchEnabledAndDisabled: true, perTaskLogs: true, rowDelete: true, defaultSettings: true, desktopOverflow: overflow, mobileOverflow }));
+} catch (error) {
+  console.error(`schedule reference check failed at ${stage}: ${String(error).split("\n")[0]}`);
+  process.exitCode = 1;
+} finally {
+  try {
+    if (fixture && context) {
+      const item = (await api("/schedules")).schedules.find(value => value.id === fixture.id);
+      if (item) await api(`/schedules/${item.id}`, { revision: item.revision, confirm_name: item.name }, "DELETE");
+    }
+  } catch (error) { console.error(`schedule fixture cleanup failed: ${String(error).split("\n")[0]}`); process.exitCode = 1; }
+  await page?.unrouteAll({ behavior: "ignoreErrors" });
+  await browser.close();
+}

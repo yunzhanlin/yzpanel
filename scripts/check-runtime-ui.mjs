@@ -1,0 +1,14 @@
+import {chromium} from '../web/node_modules/playwright-core/index.mjs';
+import fs from 'node:fs';
+const a=JSON.parse(fs.readFileSync('/Volumes/MacSSD/MacData/PanelDev/private/access.json','utf8'));
+const browser=await chromium.launch({channel:'chrome',headless:true});
+const page=await browser.newPage({viewport:{width:1440,height:1080}});
+const errors=[];page.on('pageerror',e=>errors.push(e.message));
+await page.goto(a.url);await page.getByLabel('用户名',{exact:true}).fill(a.username);await page.getByLabel('密码',{exact:true}).fill(a.password);await page.getByRole('button',{name:'进入工作台'}).click();
+await page.getByRole('heading',{name:'服务器总览'}).waitFor();await page.locator('nav').getByRole('button',{name:'运行环境',exact:true}).click();await page.getByRole('heading',{name:'软件版本目录'}).waitFor();
+await page.locator('.installed-runtime').filter({hasText:'PHP 8.4.25'}).waitFor();
+await page.screenshot({path:'docs/screenshots/php-runtime-desktop.png',fullPage:true,animations:'disabled'});
+await page.setViewportSize({width:390,height:844});await page.waitForFunction(()=>document.querySelector('.sidebar').getBoundingClientRect().right<=0);
+await page.screenshot({path:'docs/screenshots/php-runtime-mobile.png',fullPage:true,animations:'disabled'});
+const width=await page.evaluate(()=>({scroll:document.documentElement.scrollWidth,viewport:innerWidth}));if(width.scroll>width.viewport)throw new Error('Mobile page overflow: '+JSON.stringify(width));if(errors.length)throw new Error(errors.join(';'));
+console.log('Runtime inventory, installation options, desktop/mobile layout and JS errors: PASS');await browser.close();

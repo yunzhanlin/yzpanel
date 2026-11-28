@@ -1,0 +1,6 @@
+[Unit]
+Description=Independent deadline for panel control entry migration
+[Timer]
+OnActiveSec=120s
+AccuracySec=1s
+Unit=panel-gateway-recovery.service

@@ -1,0 +1,26 @@
+{
+  "purpose": "reference-matched schedule calendar body and clock stroke/diameter",
+  "upstream_tag": "RemixIcon v4.6.0",
+  "assets": [
+    {
+      "file": "web/src/assets/remix/calendar-event-fill.svg",
+      "url": "https://raw.githubusercontent.com/Remix-Design/RemixIcon/v4.6.0/icons/Business/calendar-event-fill.svg",
+      "SHA256": "027a78836bd7755ef803f158dfd3252c997e262169c1b0ae30b6ff63cec8e868",
+      "bytes": 268,
+      "license": "Apache-2.0",
+      "notice": "web/public/licenses/remixicon-Apache-2.0.txt",
+      "unmodified_upstream_bytes": true,
+      "notice_SHA256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+    },
+    {
+      "file": "web/src/assets/remix/time-line.svg",
+      "url": "https://raw.githubusercontent.com/Remix-Design/RemixIcon/v4.6.0/icons/System/time-line.svg",
+      "bytes": 348,
+      "SHA256": "68ef3f8af9696a63ae2bd0e798d195f06f21f9b5191a834101b6442b5bb9c26b",
+      "license": "Apache-2.0",
+      "notice": "web/public/licenses/remixicon-Apache-2.0.txt",
+      "unmodified_upstream_bytes": true,
+      "notice_SHA256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+    }
+  ]
+}

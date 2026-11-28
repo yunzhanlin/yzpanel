@@ -1,0 +1,25 @@
+{
+  "upstream": "twbs/icons",
+  "tag": "v1.13.1",
+  "license_file": "web/public/licenses/bootstrap-icons-MIT.txt",
+  "assets": [
+    {
+      "file": "cpu-fill.svg",
+      "url": "https://raw.githubusercontent.com/twbs/icons/v1.13.1/icons/cpu-fill.svg",
+      "sha256": "a3451cc97a8bd4a0892780693d0537706b344baa574bf00884d540de1a8907af",
+      "license": "MIT"
+    },
+    {
+      "file": "activity.svg",
+      "url": "https://raw.githubusercontent.com/twbs/icons/v1.13.1/icons/activity.svg",
+      "sha256": "366dcf550885bc3635af7cfbfa450212565734d5ab4ccfa2f29725da10114423",
+      "license": "MIT"
+    },
+    {
+      "file": "share-fill.svg",
+      "url": "https://raw.githubusercontent.com/twbs/icons/v1.13.1/icons/share-fill.svg",
+      "sha256": "c71b58446277787f82a30ae44058ef91aec8982d14f956b3390364a614625a62",
+      "license": "MIT"
+    }
+  ]
+}

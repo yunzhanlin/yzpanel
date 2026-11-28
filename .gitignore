@@ -1,0 +1,15 @@
+.build/
+.local/
+web/node_modules/
+web/dist/
+*.db
+*.db-wal
+*.db-shm
+*.log
+.DS_Store
+.env
+.env.*
+!.env.example
+
+__pycache__/
+*.pyc

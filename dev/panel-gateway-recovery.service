@@ -1,0 +1,13 @@
+[Unit]
+Description=Recover unfinished panel control entry migration
+After=panel.service
+Wants=panel.service
+[Service]
+Type=oneshot
+ExecStart=/opt/panel/bin/panel-executor --recover-panel-gateway
+TimeoutStartSec=90s
+UMask=0077
+NoNewPrivileges=true
+ProtectHome=true
+[Install]
+WantedBy=multi-user.target

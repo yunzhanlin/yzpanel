@@ -1,0 +1,47 @@
+{
+  "format": 1,
+  "origin": "UI reference supplied by the user for this implementation",
+  "scope": "two decorative summary icon tiles only, without text or controls",
+  "raster_density": "native 60x60 source pixels; render at most 60x60 CSS pixels, smaller on mobile; not a vector or high resolution source",
+  "separate_upstream_icon_author_or_license": "not specified by supplied reference; do not attribute to an icon library or claim an upstream license",
+  "assets": [
+    {
+      "file": "load.png",
+      "source_reference": "docs/reference/baota-style/monitor.png",
+      "reference_sha256": "f603983a0c585251879ca26d04dfc4338c848f31dc5bf0ce69abc83759af1117",
+      "native_source_crop": [
+        1086,
+        164,
+        1146,
+        224
+      ],
+      "dimensions": [
+        60,
+        60
+      ],
+      "sha256": "aab51f3c260bef758e56aec718f676dcb24cfc519e729e264d0318cbacbdb857",
+      "bytes": 4708,
+      "raster_bytes_unchanged_from_existing_reference_asset": true,
+      "generated": false
+    },
+    {
+      "file": "connections.png",
+      "source_reference": "docs/reference/baota-style/monitor.png",
+      "reference_sha256": "f603983a0c585251879ca26d04dfc4338c848f31dc5bf0ce69abc83759af1117",
+      "native_source_crop": [
+        1384,
+        164,
+        1444,
+        224
+      ],
+      "dimensions": [
+        60,
+        60
+      ],
+      "sha256": "724ee4415c79f5dcbe1890911fc2f5e2f0ed4d5b3b873969a7a245b8bfa57952",
+      "bytes": 5035,
+      "raster_bytes_unchanged_from_existing_reference_asset": true,
+      "generated": false
+    }
+  ]
+}

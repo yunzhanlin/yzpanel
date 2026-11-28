@@ -1,0 +1,25 @@
+{
+  "purpose": "reference shape for monitor chart and rolled audit document",
+  "assets": [
+    {
+      "path": "web/src/assets/tabler/graph.svg",
+      "source": "https://raw.githubusercontent.com/tabler/tabler-icons/v3.35.0/icons/outline/graph.svg",
+      "SHA256": "569652404fe392e539979145e23c72c5d4fa97fdd4e8e2aa68b42d09ed4bb433",
+      "bytes": 429,
+      "unmodified_upstream_bytes": true,
+      "license": "web/public/licenses/tabler-MIT.txt",
+      "license_SHA256": "5a3b65e1ad6a081759fde376fe14e2cd88552a9ebea89a8168f34eab1e96109f",
+      "purpose": "reference navigation icon shape; no claim exact source identity"
+    },
+    {
+      "path": "web/src/assets/remix/file-list-3-line.svg",
+      "source": "https://raw.githubusercontent.com/Remix-Design/RemixIcon/v4.6.0/icons/Document/file-list-3-line.svg",
+      "SHA256": "f90b0760329c60892afb682c566c515543ddc6525a0504a64a548d77b4a847e7",
+      "bytes": 388,
+      "unmodified_upstream_bytes": true,
+      "license": "web/public/licenses/remixicon-Apache-2.0.txt",
+      "license_SHA256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+      "purpose": "reference navigation icon shape; no claim exact source identity"
+    }
+  ]
+}

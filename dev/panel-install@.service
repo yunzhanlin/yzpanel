@@ -1,0 +1,28 @@
+[Unit]
+Description=Panel verified runtime installer %i
+After=network-online.target
+Wants=network-online.target
+[Service]
+Type=oneshot
+ExecStart=/opt/panel/bin/panel-executor --install-job %i
+ExecStopPost=/opt/panel/bin/panel-executor --seal-install-attempt %i
+TimeoutStartSec=250min
+KillMode=control-group
+OOMPolicy=stop
+MemoryAccounting=true
+MemoryHigh=60%
+MemoryMax=65%
+MemorySwapMax=0
+CPUWeight=10
+IOWeight=10
+Nice=10
+UMask=0022
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+NoNewPrivileges=true
+CapabilityBoundingSet=CAP_CHOWN CAP_DAC_READ_SEARCH CAP_KILL CAP_SETGID CAP_SETUID
+ProtectControlGroups=true
+RestrictNamespaces=true
+ReadWritePaths=/var/lib/panel-executor /var/cache/panel-build /opt/panel/runtimes /opt/panel/php-extensions
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6

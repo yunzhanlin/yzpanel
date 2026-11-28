@@ -1,0 +1,12 @@
+[Unit]
+Description=Migrate panel control entry with independent recovery
+After=panel.service
+Wants=panel.service
+[Service]
+Type=oneshot
+ExecStart=/opt/panel/bin/panel-executor --migrate-panel-gateway
+TimeoutStartSec=90s
+KillMode=control-group
+UMask=0077
+NoNewPrivileges=true
+ProtectHome=true
