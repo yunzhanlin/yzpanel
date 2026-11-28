@@ -40,6 +40,8 @@ sudo yzpanel-update status
 
 需要 Go 1.27、Node.js 26 和 Python 3；签名验证使用 OpenSSL 3。
 
+本次公开包由 macOS 交叉构建并在 Debian 12 完成在线更新验收。常规 Linux CI 运行 Core 等非特权测试、全包 vet 和 Executor 测试程序编译；完整 Linux Executor 运行测试仍有权限前提及旧 WAF 测试路径待修正，因此尚不视为 Linux 全量构建验收通过。具体失败与范围见本版 Release 的已知限制。
+
 ```bash
 cd web && npm ci && cd ..
 bash packaging/build-release.sh 0.1.0-dev.717-m750 amd64
