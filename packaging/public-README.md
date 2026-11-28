@@ -16,16 +16,16 @@ if command -v curl >/dev/null; then curl -fsSL https://raw.githubusercontent.com
 
 安装包、校验文件和签名统一发布在 [GitHub Releases](https://github.com/yunzhanlin/yzpanel/releases)。目前提供 Linux amd64 包。首次安装请使用干净的 Debian 12 主机；安装器遇到已有网站/数据库/面板配置会拒绝，不会替你清空。
 
-当前包：`panel-0.1.0-dev.718-m751-linux-amd64.tar.gz`。
+当前包：`panel-0.1.0-dev.719-m751-linux-amd64.tar.gz`。
 
 下载同一版本的压缩包、`.manifest`、`.sig`、`release-signing.pub` 和 `signed-release.py`，在空目录执行：
 
 ```bash
 printf '%s  %s\n' '020caff21d9d7af7d4f14539b0a858fced9ce57087aa3dfc73ac49e882dda78f' release-signing.pub | sha256sum -c -
-python3 signed-release.py verify panel-0.1.0-dev.718-m751-linux-amd64.tar.gz --public-key release-signing.pub
+python3 signed-release.py verify panel-0.1.0-dev.719-m751-linux-amd64.tar.gz --public-key release-signing.pub
 sudo install -d -o root -g root -m 0755 /usr/local/share/yzpanel
 sudo install -o root -g root -m 0644 release-signing.pub /usr/local/share/yzpanel/release-signing.pub
-sudo python3 signed-release.py install panel-0.1.0-dev.718-m751-linux-amd64.tar.gz --public-key /usr/local/share/yzpanel/release-signing.pub
+sudo python3 signed-release.py install panel-0.1.0-dev.719-m751-linux-amd64.tar.gz --public-key /usr/local/share/yzpanel/release-signing.pub
 ```
 
 安装完成后在服务器的 root 私有文件 `/etc/panel/first-login.json` 查看随机入口及首次账号。不要将该文件上传到仓库。
@@ -46,7 +46,7 @@ sudo python3 signed-release.py install panel-0.1.0-dev.718-m751-linux-amd64.tar.
 
 ```bash
 cd web && npm ci && cd ..
-bash packaging/build-release.sh 0.1.0-dev.718-m751 amd64
+bash packaging/build-release.sh 0.1.0-dev.719-m751 amd64
 ```
 
 正式发布私钥不在仓库，也不打进安装包。维护者应使用自己的离线私钥签名；本仓库公钥只信任本项目的官方发布。第三方 fork 应生成并固定自己的密钥。

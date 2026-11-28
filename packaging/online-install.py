@@ -109,11 +109,13 @@ def main():
     print('Installing panel',flush=True)
     with(work/'install.log').open('xb')as log:subprocess.run(args+['install',str(work/name)]+key,check=True,stdout=log,stderr=subprocess.STDOUT)
     address,credentials=public_entry(ip,port)
-    print('Installation complete. Panel: '+address,flush=True)
     if sys.stdout.isatty():
+        print('Installation complete. Panel: '+address,flush=True)
         print('Username: '+credentials['username']);print('Password: '+credentials['password'])
     else:print('Credentials: /etc/panel/first-login.json (root only)')
     print('Allow TCP port '+str(port)+' in your cloud security group.')
+    for n in [*assets,'release-signing.pub']:
+        (work/n).unlink()
 
 if __name__=='__main__':
     try:main()
