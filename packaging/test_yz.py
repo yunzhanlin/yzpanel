@@ -39,6 +39,9 @@ class ToolboxTests(unittest.TestCase):
   with patch.object(yz,'api') as manager,patch.object(yz,'confirm',return_value=True):
    manager.return_value.__enter__.return_value=client;yz.change_access('entry',False)
   candidate=client.call.call_args.args[1];self.assertRegex(candidate['http_entry'],r'^[A-Za-z0-9]{10}$');self.assertNotEqual(candidate['http_entry'],original['http_entry'])
+ def test_update_release_lock_during_revoke_does_not_mask_original_result(self):
+  with patch.object(yz,'local',side_effect=[{'token':'a'*64,'csrf':'b'*64},__import__('subprocess').CalledProcessError(1,['local'])]) as local:
+   client=yz.LocalAPI('admin');client.close();self.assertEqual(local.call_count,2)
  def test_existing_foreign_yz_command_not_overwritten(self):
   spec=importlib.util.spec_from_file_location('install',pathlib.Path(__file__).with_name('install-updater.py'));helper=importlib.util.module_from_spec(spec);spec.loader.exec_module(helper)
   with tempfile.TemporaryDirectory() as d:
