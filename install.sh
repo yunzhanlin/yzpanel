@@ -16,7 +16,7 @@ done
 [[ $(id -u) == 0 && $(uname -s) == Linux ]] || { echo 'Run this installer as root on Debian 12.' >&2;exit 1; }
 source /etc/os-release
 [[ "$ID-${VERSION_ID:-}" == debian-12 ]] || { echo 'This preview installer is verified for Debian 12 only.' >&2;exit 1; }
-for path in /etc/panel-release /opt/panel/current /var/lib/panel/panel.db /etc/panel /etc/nginx/nginx.conf /var/lib/mysql /www/server/panel;do
+for path in /etc/panel-release /opt/panel/current /var/lib/panel/panel.db /etc/panel /etc/nginx/nginx.conf /etc/apache2/apache2.conf /etc/httpd/conf/httpd.conf /etc/mysql/my.cnf /var/lib/mysql /var/www /www/wwwroot /www/server/panel /srv/panel/sites /srv/panel/mysql /srv/panel/mariadb;do
  if [[ -e "$path" || -L "$path" ]];then echo 'Existing panel or web/database environment detected. Use Settings > Check updates in the existing panel; no files changed.' >&2;exit 1;fi
 done
 if ((YES==0));then
@@ -147,11 +147,13 @@ def main():
     print('Installing panel',flush=True)
     with(work/'install.log').open('xb')as log:subprocess.run(args+['install',str(work/name)]+key,check=True,stdout=log,stderr=subprocess.STDOUT)
     address,credentials=public_entry(ip,port)
-    print('Installation complete. Panel: '+address,flush=True)
     if sys.stdout.isatty():
+        print('Installation complete. Panel: '+address,flush=True)
         print('Username: '+credentials['username']);print('Password: '+credentials['password'])
     else:print('Credentials: /etc/panel/first-login.json (root only)')
     print('Allow TCP port '+str(port)+' in your cloud security group.')
+    for n in [*assets,'release-signing.pub']:
+        (work/n).unlink()
 
 if __name__=='__main__':
     try:main()
