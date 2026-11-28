@@ -98,6 +98,7 @@ func NewServer(s *Store, c Config) (*Server, error) {
 	a.recoveryImportRoutes(m)
 	a.remoteBackupRoutes(m)
 	a.panelAccessRoutes(m)
+	a.panelUpdateRoutes(m)
 	a.securityRoutes(m)
 	a.loginEventRoutes(m)
 	a.siteSecurityScanRoutes(m)

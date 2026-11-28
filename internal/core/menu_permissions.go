@@ -192,7 +192,7 @@ func requestMenus(r *http.Request) ([]string, bool) {
 		return []string{"schedules"}, false
 	case "terminal":
 		return []string{"terminal"}, false
-	case "panel-access", "notification-settings", "notification-channels", "notification-mail", "session-policy":
+	case "panel-update", "panel-access", "notification-settings", "notification-channels", "notification-mail", "session-policy":
 		return []string{"panel-access"}, false
 	case "audit", "jobs", "notifications":
 		return []string{"audit"}, false

@@ -208,15 +208,51 @@ def status():
     return {"current": installed_version(), "job": read_current_job()}
 
 
-def start():
+def request_status(request_id):
+    if not JOB_ID.fullmatch(request_id):
+        raise ValueError("invalid original request")
+    safe_store()
+    pointer = STORE / ("request-" + request_id + ".json")
+    if not pointer.exists() and not pointer.is_symlink():
+        return {"current": installed_version(), "job": None}
+    value = read_json(pointer)
+    job = value.get("id", "")
+    if not JOB_ID.fullmatch(job):
+        raise ValueError("invalid original request record")
+    record = read_json(STORE / job / "state.json")
+    if record.get("id") != job or record.get("repository") != REPOSITORY:
+        raise ValueError("original request identity changed")
+    return {"current": installed_version(), "job": record}
+
+
+def start(request_id=None, expected_version=None, expected_current=None):
     safe_store()
     with lock(STORE / "lock"):
+        if request_id:
+            if not JOB_ID.fullmatch(request_id) or not expected_version or not expected_current:
+                raise ValueError("a web update requires its original request and checked versions")
+            original = request_status(request_id)
+            if original["job"]:
+                r = original["job"]["release"]
+                if r["version"] != expected_version or r["current"] != expected_current:
+                    raise ValueError("original request payload changed")
+                return {"job": original["job"], "reused_original": True}
+        elif expected_version or expected_current:
+            raise ValueError("checked versions require an original request")
         old = read_current_job()
         # An absent unit / lost reply never grants permission to redispatch.
         if old and old["phase"] in ACTIVE:
+            if request_id:
+                if old["release"]["version"] != expected_version or old["release"]["current"] != expected_current:
+                    raise ValueError("another panel update is already pending")
+                write_json(STORE / ("request-" + request_id + ".json"), {"id": old["id"]})
             return {"job": old, "reused_original": True}
         selected = check()
+        if request_id and (selected["version"] != expected_version or selected["current"] != expected_current):
+            raise ValueError("checked release changed; check for updates again")
         if not selected["update_available"]:
+            if request_id:
+                raise ValueError("no newer panel release is available")
             return selected
         safe_regular(TRUST_KEY, 4096)
         if sha(TRUST_KEY) != PUBLIC_KEY_SHA256:
@@ -234,6 +270,8 @@ def start():
             (directory / name).chmod(0o600)
         state = {"id": job, "repository": REPOSITORY, "phase": "accepted", "release": selected, "created_at": now(), "updated_at": now(), "runner_sha256": sha(directory / "runner.py"), "verifier_sha256": sha(directory / "signed-release.py"), "key_sha256": sha(directory / "release-signing.pub"), "unit": "yzpanel-update-" + job + ".service", "business_data_operations": False}
         write_json(directory / "state.json", state)
+        if request_id:
+            write_json(STORE / ("request-" + request_id + ".json"), {"id": job})
         write_json(STORE / "current.json", {"id": job})
         command = ["systemd-run", "--no-block", "--unit=" + state["unit"], "--property=Type=oneshot", "--property=TimeoutStartSec=1800", "--property=CPUQuota=100%", "--property=MemoryHigh=256M", "--property=MemoryMax=512M", "--property=MemorySwapMax=0", "--property=TasksMax=128", "/usr/bin/python3", str(directory / "runner.py"), "run", job]
         result = subprocess.run(command, capture_output=True, text=True)
@@ -324,21 +362,28 @@ def run(job):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["check", "update", "status", "run"])
+    parser.add_argument("action", choices=["check", "update", "status", "request", "run"])
     parser.add_argument("job", nargs="?")
+    parser.add_argument("--request-id")
+    parser.add_argument("--expected-version")
+    parser.add_argument("--expected-current")
     args = parser.parse_args()
     if os.geteuid() != 0:
         parser.exit(1, "root is required\n")
     os.umask(0o077)
     try:
-        if args.action == "run":
+        if args.action != "update" and (args.request_id or args.expected_version or args.expected_current):
+            raise ValueError("unexpected update flags")
+        if args.action == "request":
+            value = request_status(args.job or "")
+        elif args.action == "run":
             if not args.job:
                 raise ValueError("original job required")
             value = run(args.job)
         else:
             if args.job:
                 raise ValueError("unexpected argument")
-            value = {"check": check, "update": start, "status": status}[args.action]()
+            value = start(args.request_id, args.expected_version, args.expected_current) if args.action == "update" else {"check": check, "status": status}[args.action]()
         print(json.dumps(value, ensure_ascii=False, indent=2))
         return 0
     except Exception as error:

@@ -27,6 +27,7 @@ import SiteCreateRequests from "./SiteCreateRequests.vue";
 import DatabaseJobRecovery from "./DatabaseJobRecovery.vue";
 import BuildLogViewer from "./BuildLogViewer.vue";
 import ReleaseUpdateNotice from "./ReleaseUpdateNotice.vue";
+import PanelUpdateManager from "./PanelUpdateManager.vue";
 import LocalRecoveryProgress from "./LocalRecoveryProgress.vue";
 import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
@@ -3028,7 +3029,7 @@ onUnmounted(() => {
                   </div>
                   <dl>
                     <dt>面板版本</dt>
-                    <dd>v{{ panelVersion }}</dd>
+                    <dd><PanelUpdateManager :api="api" :version="panelVersion" /></dd>
                     <dt>操作系统</dt>
                     <dd>{{ overview?.os || "—" }}</dd>
                     <dt>内核版本</dt>
