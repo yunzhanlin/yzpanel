@@ -53,7 +53,7 @@ class WAFBuildSupervisor(unittest.TestCase):
         self.assertNotIn('cfg.value =', refresh)
         self.assertIn('value.record?.history', refresh)
         self.assertNotIn('value.record?.checked_at', refresh)
-        self.assertIn('node --test scripts/test-waf-rotation-refresh.mjs', (root / 'packaging/build-release.sh').read_text())
+        self.assertIn('"$NODE_BIN" --test scripts/test-waf-rotation-refresh.mjs', (root / 'packaging/build-release.sh').read_text())
 
 if __name__ == '__main__':
     unittest.main()
