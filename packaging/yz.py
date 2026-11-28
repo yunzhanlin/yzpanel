@@ -91,7 +91,13 @@ class LocalAPI:
     def close(self):
         # Revoke directly even if Core has restarted/stopped; never leave tokens
         # in argv, files, history or the user's terminal.
-        local('revoke-session', value=self.proof['token'])
+        try:
+            local('revoke-session', value=self.proof['token'])
+        except (ValueError, OSError, subprocess.SubprocessError):
+            # An admitted update may already hold the release handoff lock.
+            # Do not turn that into a failed update or edit the moving DB.
+            # The original session always has a hard 90-second expiry.
+            pass
 
 
 @contextlib.contextmanager
