@@ -14,11 +14,11 @@ import (
 	"syscall"
 )
 
-func recoverLocalAccount(data, name string) error {
+func dropRecoveryIdentity(data string) error {
 	if os.Geteuid() != 0 {
 		return errors.New("本机账户恢复只能由 root 执行")
 	}
-	if filepath.Clean(data) != "/var/lib/panel" {
+	if data != "/var/lib/panel" || filepath.Clean(data) != data {
 		return errors.New("开发版救援仅支持受管目录 /var/lib/panel")
 	}
 	account, e := user.Lookup("panel")
@@ -54,6 +54,13 @@ func recoverLocalAccount(data, name string) error {
 		return e
 	}
 	if e = syscall.Setuid(uid); e != nil {
+		return e
+	}
+	return nil
+}
+
+func recoverLocalAccount(data, name string) error {
+	if e := dropRecoveryIdentity(data); e != nil {
 		return e
 	}
 	b, e := io.ReadAll(io.LimitReader(os.Stdin, 75))

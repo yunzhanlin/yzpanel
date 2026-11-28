@@ -157,6 +157,7 @@ class Fresh:
                  '/etc/panel/panel-access.conf','/etc/panel/firewall.nft','/etc/fail2ban/jail.d/panel-sshd.local'}
         if (source/'install-updater.py').is_file():
             names |= {'/etc/panel/release-signing.pub','/usr/local/sbin/yzpanel-update'}
+            if (source/'updater/yz.py').is_file(): names.add('/usr/local/sbin/yz')
         for f in (source / 'systemd').iterdir():
             if not re.fullmatch(r'panel(?:-[a-z0-9@-]+)?\.(service|timer)', f.name):
                 raise ValueError('invalid first install managed unit')
@@ -379,6 +380,7 @@ class Fresh:
             if hashlib.sha256(key).hexdigest()!=updater.PUBLIC_KEY_SHA256:raise ValueError('first install release public key mismatch')
             files['/etc/panel/release-signing.pub']=(key,0o644,0)
             files['/usr/local/sbin/yzpanel-update']=(updater.COMMAND_BYTES,0o755,0)
+            if (source/'updater/yz.py').is_file(): files['/usr/local/sbin/yz']=(updater.TOOLBOX_COMMAND_BYTES,0o755,0)
         namespace=self.g.mysql_recovery_policy_source(source)
         if namespace is not None:
             self.g.mysql_recovery_policy_host()
