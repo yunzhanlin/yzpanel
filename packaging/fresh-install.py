@@ -40,7 +40,7 @@ PHASES = ('packages', 'writing', 'validating', 'published', 'complete')
 USERS = {'panel': '/var/lib/panel', 'panel-build': '/var/cache/panel-build',
          'panel-import': '/nonexistent', 'panel-task': '/var/lib/panel-tasks',
          'panel-redis': '/srv/panel/redis', 'panel-mariadb': '/srv/panel/mariadb'}
-ROOT_DIRS = '''/opt/panel/runtimes /opt/panel/php-extensions /etc/panel/sites-enabled
+ROOT_DIRS = '''/var/lib/panel-updater /opt/panel/runtimes /opt/panel/php-extensions /etc/panel/sites-enabled
 /etc/panel/mysql /etc/panel/redis /etc/panel/mariadb /etc/panel/node /etc/panel/compose
 /var/lib/panel-executor /var/lib/panel-executor/admin-scripts /var/lib/panel-executor/sftp-jobs
 /var/lib/panel-executor/sftp-users /var/lib/panel-executor/docker-jobs /var/lib/panel-tasks
@@ -331,7 +331,7 @@ class Fresh:
                 raise ValueError('first install account changed: ' + name)
         for name in ['/etc/panel','/srv/panel',*ROOT_DIRS]:
             p = self.g.path(name); self.g.mkdir(p); p.chmod(0o755)
-        for name in ('/var/lib/panel-executor/admin-scripts','/var/lib/panel-executor/sftp-jobs','/var/lib/panel-executor/sftp-users','/var/lib/panel-executor/docker-jobs','/etc/panel/compose','/etc/panel/sites-archive','/srv/panel/sites/.archives','/var/backups/panel/system'):
+        for name in ('/var/lib/panel-updater','/var/lib/panel-executor/admin-scripts','/var/lib/panel-executor/sftp-jobs','/var/lib/panel-executor/sftp-users','/var/lib/panel-executor/docker-jobs','/etc/panel/compose','/etc/panel/sites-archive','/srv/panel/sites/.archives','/var/backups/panel/system'):
             self.g.path(name).chmod(0o700)
         self.g.private_backup_roots()
         for name, owner, group, mode in [('/var/lib/panel','panel','panel',0o750),('/var/cache/panel-build','root','root',0o755),('/var/lib/panel-tasks/work','panel-task','panel-task',0o750)]:

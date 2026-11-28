@@ -7,7 +7,7 @@ import pathlib
 import shutil
 
 DIRECTORIES=("cmd","internal","dev","packaging","scripts","web/src","web/public","web/tests")
-TOP_FILES=("go.mod","go.sum","dev.sh",".gitignore")
+TOP_FILES=("go.mod","go.sum","dev.sh","install.sh",".gitignore")
 SKIP={".DS_Store","__pycache__","node_modules","dist",".vite",".vite-temp"}
 
 

@@ -82,6 +82,26 @@ class GitHubUpdateTests(unittest.TestCase):
                 self.assertTrue((work/'state.json').exists());self.assertTrue((work/'installer.log').exists());self.assertTrue(all(not(work/n).exists()for n in selected['assets']))
 
 
+    def test_web_request_reopens_original_after_success_without_network_or_dispatch(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store=pathlib.Path(directory);job='d'*32;request='e'*32;work=store/job;work.mkdir(mode=0o700)
+            selected=update.select_release([release()],'amd64','0.1.0-dev.716-m749')
+            record={'id':job,'repository':update.REPOSITORY,'phase':'succeeded','release':selected}
+            update.write_json(work/'state.json',record);update.write_json(store/('request-'+request+'.json'),{'id':job})
+            raw=(work/'state.json').read_bytes()
+            with patch.object(update,'STORE',store),patch.object(update,'safe_store'),patch.object(update,'installed_version',return_value=selected['version']),patch.object(update,'check',side_effect=AssertionError('network repeated')),patch.object(update.subprocess,'run',side_effect=AssertionError('dispatch repeated')):
+                result=update.start(request,selected['version'],selected['current']);self.assertTrue(result['reused_original']);self.assertEqual(result['job']['id'],job)
+                with self.assertRaisesRegex(ValueError,'payload changed'):update.start(request,'0.1.0-dev.718-m751',selected['current'])
+            self.assertEqual(raw,(work/'state.json').read_bytes())
+
+    def test_web_stale_checked_release_refuses_before_writing_any_job(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store=pathlib.Path(directory);selected=update.select_release([release()],'amd64','0.1.0-dev.716-m749')
+            with patch.object(update,'STORE',store),patch.object(update,'safe_store'),patch.object(update,'installed_version',return_value=selected['current']),patch.object(update,'check',return_value=selected):
+                with self.assertRaisesRegex(ValueError,'checked release changed'):update.start('f'*32,'0.1.0-dev.718-m751',selected['current'])
+            self.assertEqual(sorted(p.name for p in store.iterdir()),['lock'])
+
+
 class InstallUpdaterTests(unittest.TestCase):
     def test_owned_command_idempotency_and_foreign_key_rejection(self):
         spec=importlib.util.spec_from_file_location('install_updater',HERE/'install-updater.py');helper=importlib.util.module_from_spec(spec);spec.loader.exec_module(helper)

@@ -99,7 +99,7 @@ def credentials_for(entry):
     if OUTPUT.exists() or OUTPUT.is_symlink():
         return read_credentials(entry)
     alphabet = string.ascii_letters + string.digits
-    credentials = {"username": "admin", "password": "".join(secrets.choice(alphabet) for _ in range(28)), "entry": entry}
+    credentials = {"username": "yz_" + "".join(secrets.choice(string.ascii_lowercase + string.digits) for _ in range(8)), "password": "".join(secrets.choice(alphabet) for _ in range(28)), "entry": entry}
     # Never expose a partially written final record. The root-only lock serializes
     # helpers, and the complete, fsynced temporary file precedes atomic publication.
     temporary = OUTPUT.parent / (".first-login-" + uuid.uuid4().hex + ".tmp")

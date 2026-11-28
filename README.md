@@ -6,45 +6,47 @@
 
 ## 获取
 
+在干净的 Debian 12 服务器执行：
+
+```bash
+if command -v curl >/dev/null; then curl -fsSL https://raw.githubusercontent.com/yunzhanlin/yzpanel/main/install.sh -o yzpanel-install.sh; else wget -O yzpanel-install.sh https://raw.githubusercontent.com/yunzhanlin/yzpanel/main/install.sh; fi && sudo bash yzpanel-install.sh
+```
+
+确认安装目录及服务器 IP 后自动下载并验签安装包、选择空闲端口，完成后显示 `http://IP:端口/随机入口/`。账号、密码和入口在首次安装时生成；交互终端显示初始账号和密码，非交互执行只提示服务器 root 私有凭据文件。已有面板或网站数据库环境会拒绝首装，请从原面板设置更新。云安全组需要放行实际面板端口。
+
 安装包、校验文件和签名统一发布在 [GitHub Releases](https://github.com/yunzhanlin/yzpanel/releases)。目前提供 Linux amd64 包。首次安装请使用干净的 Debian 12 主机；安装器遇到已有网站/数据库/面板配置会拒绝，不会替你清空。
 
-当前包：`panel-0.1.0-dev.717-m750-linux-amd64.tar.gz`。
+当前包：`panel-0.1.0-dev.718-m751-linux-amd64.tar.gz`。
 
 下载同一版本的压缩包、`.manifest`、`.sig`、`release-signing.pub` 和 `signed-release.py`，在空目录执行：
 
 ```bash
 printf '%s  %s\n' '020caff21d9d7af7d4f14539b0a858fced9ce57087aa3dfc73ac49e882dda78f' release-signing.pub | sha256sum -c -
-python3 signed-release.py verify panel-0.1.0-dev.717-m750-linux-amd64.tar.gz --public-key release-signing.pub
+python3 signed-release.py verify panel-0.1.0-dev.718-m751-linux-amd64.tar.gz --public-key release-signing.pub
 sudo install -d -o root -g root -m 0755 /usr/local/share/yzpanel
 sudo install -o root -g root -m 0644 release-signing.pub /usr/local/share/yzpanel/release-signing.pub
-sudo python3 signed-release.py install panel-0.1.0-dev.717-m750-linux-amd64.tar.gz --public-key /usr/local/share/yzpanel/release-signing.pub
+sudo python3 signed-release.py install panel-0.1.0-dev.718-m751-linux-amd64.tar.gz --public-key /usr/local/share/yzpanel/release-signing.pub
 ```
 
 安装完成后在服务器的 root 私有文件 `/etc/panel/first-login.json` 查看随机入口及首次账号。不要将该文件上传到仓库。
 
 ## 在线更新
 
-```bash
-sudo yzpanel-update check
-sudo yzpanel-update update
-sudo yzpanel-update status
-```
+在 **面板设置 → 基本设置 → 系统信息 → 面板版本** 点击 **检查更新**，有新版本时点击 **一键在线更新** 并确认。页面显示下载、验签、预检和更新状态；服务短暂断开或刷新页面后继续读取原请求，成功后自动刷新为新版本。
 
-更新命令固定从 `yunzhanlin/yzpanel` Releases 获取公开包，检查 Ed25519 签名和 SHA-256 后才安装。目前预览发布也会参与版本检查，只有更高版本会执行更新；不会自动无人值守升级。
+仅有面板设置权限的管理员可更新，接口保留登录、角色、CSRF 和审计校验。固定从 `yunzhanlin/yzpanel` Releases 获取公开包，检查 Ed25519 签名和 SHA-256 后才安装。目前预览发布也会参与版本检查，只有更高版本会执行更新；不会自动无人值守升级。
 
-`update` 提交独立 systemd 任务后返回，面板服务重启不会中断更新进程。重复执行会查询仍在运行的原任务，不会重复提交；完成状态用 `status` 查看。失败时保留原回执和 root 私有日志。
+更新提交独立 systemd 任务，面板服务重启不会中断它。请求绑定已检查的版本与原请求ID；重复提交、丢回复和刷新不会产生第二次更新。失败保留原回执与root私有日志。管理员仍可用 `yzpanel-update check|update|status` 作为可选命令行工具。
 
 **更新范围仅为面板程序、界面、面板自身配置及元数据结构迁移。** 网站文件、业务 MySQL/MariaDB 数据、账号授权、已安装 PHP/Nginx/MySQL 等运行环境、站点配置和原登录信息保留。在线更新不执行业务库导入、恢复、初始化或删除，也不执行系统包升级；缺少依赖时会停止并报告。面板自身 SQLite 元数据可能兼容迁移，并由原安装事务保留恢复资料，它不属于业务数据库。
 
 ## 构建
 
-需要 Go 1.27、Node.js 26 和 Python 3；签名验证使用 OpenSSL 3。
-
-本次公开包由 macOS 交叉构建并在 Debian 12 完成在线更新验收。常规 Linux CI 运行 Core 等非特权测试、全包 vet 和 Executor 测试程序编译；完整 Linux Executor 运行测试仍有权限前提及旧 WAF 测试路径待修正，因此尚不视为 Linux 全量构建验收通过。具体失败与范围见本版 Release 的已知限制。
+需要 Go 1.27、Node.js 26 和 Python 3；签名验证使用 OpenSSL 3。当前公开包由 macOS 交叉构建并在 Debian12 验收；常规 Linux CI 的 Executor 仅编译，完整特权运行测试仍有前提与旧 WAF 测试路径待修正，详见 Release 已知限制。
 
 ```bash
 cd web && npm ci && cd ..
-bash packaging/build-release.sh 0.1.0-dev.717-m750 amd64
+bash packaging/build-release.sh 0.1.0-dev.718-m751 amd64
 ```
 
 正式发布私钥不在仓库，也不打进安装包。维护者应使用自己的离线私钥签名；本仓库公钥只信任本项目的官方发布。第三方 fork 应生成并固定自己的密钥。

@@ -16,6 +16,8 @@ GENERATED_DIRECTORIES = {"__pycache__", ".vite", ".vite-temp", ".cache"}
 
 def input_paths(root):
     paths = [root / "go.mod", root / "go.sum"]
+    if (root / "install.sh").is_file():
+        paths.append(root / "install.sh")
     paths.extend(p for p in (root / "web").iterdir() if p.is_file() and not p.name.startswith("."))
     for name in DIRECTORIES:
         base = root / name

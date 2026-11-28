@@ -78,6 +78,7 @@ printf 'Linux executor tests compiled from frozen inputs; execute separately on 
 (cd "$BUILD_ROOT" && PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s packaging -p test_installer_guard.py -v) 2>&1 | tee -a "$STAGE/$NAME/BUILD_CHECKS.txt"
 (cd "$BUILD_ROOT" && PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s packaging -p test_verify_release.py -v) 2>&1 | tee -a "$STAGE/$NAME/BUILD_CHECKS.txt"
 (cd "$BUILD_ROOT" && PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s packaging -p test_signed_release.py -v) 2>&1 | tee -a "$STAGE/$NAME/BUILD_CHECKS.txt"
+(cd "$BUILD_ROOT" && PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s packaging -p test_online_install.py -v) 2>&1 | tee -a "$STAGE/$NAME/BUILD_CHECKS.txt"
 (cd "$BUILD_ROOT" && PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s packaging -p test_github_update.py -v) 2>&1 | tee -a "$STAGE/$NAME/BUILD_CHECKS.txt"
 (cd "$BUILD_ROOT" && PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s packaging -p test_installer_update.py -v) 2>&1 | tee -a "$STAGE/$NAME/BUILD_CHECKS.txt"
 (cd "$BUILD_ROOT" && PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s packaging -p test_first_install.py -v) 2>&1 | tee -a "$STAGE/$NAME/BUILD_CHECKS.txt"

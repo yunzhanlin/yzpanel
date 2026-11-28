@@ -670,6 +670,7 @@ func (s *Service) Handler() http.Handler {
 	m.HandleFunc("GET /v1/health", func(w http.ResponseWriter, r *http.Request) { respond(w, 200, map[string]string{"status": "ok"}) })
 	runtimeRoutes(m)
 	phpExtensionRoutes(m)
+	s.panelUpdateRoutes(m)
 	s.certificateRoutes(m)
 	mysqlRoutes(m)
 	s.nginxRoutes(m)
