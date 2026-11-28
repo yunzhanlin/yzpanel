@@ -21,7 +21,14 @@ func main() {
 	socket := flag.String("executor", "/run/panel-executor/control.sock", "executor socket")
 	origin := flag.String("origin", "http://127.0.0.1:19100", "allowed browser origin")
 	recoverAccount := flag.String("recover-account", "", "root-only local account recovery; read new password from stdin")
+	toolbox := flag.String("toolbox", "", "root-only local yz maintenance; JSON input on stdin")
 	flag.Parse()
+	if *toolbox != "" {
+		if err := localToolbox(*data, *toolbox); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	if *recoverAccount != "" {
 		if e := recoverLocalAccount(*data, *recoverAccount); e != nil {
 			log.Fatal(e)
