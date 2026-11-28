@@ -23,12 +23,17 @@ func TestPanelUpdateHTTPAuthCSRFMenuAndFixedExecutor(t *testing.T) {
 		t.Fatal(err)
 	}
 	calls := 0
+	posts := 0
+	var original *PanelUpdateJob
 	root := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls++
+		if r.Method == "POST" {
+			posts++
+		}
 		if !strings.HasPrefix(r.URL.Path, "/v1/panel-update") {
 			t.Fatal(r.URL.Path)
 		}
-		send(w, 200, PanelUpdateStatus{Current: "0.1.0-dev.717-m750"})
+		send(w, 200, PanelUpdateStatus{Current: "0.1.0-dev.717-m750", Job: original})
 	}))
 	defer root.Close()
 	a.Executor.Client = root.Client()
@@ -69,6 +74,28 @@ func TestPanelUpdateHTTPAuthCSRFMenuAndFixedExecutor(t *testing.T) {
 	if w := req("POST", "/api/panel-update", body, session["csrf"], cookie); w.Code != 202 {
 		t.Fatal(w.Code, w.Body.String())
 	}
+
+	if _, err := store.DB.Exec(`INSERT INTO runtime_jobs(id,target_id,kind,state,idempotency_key,created_at,updated_at)VALUES(?,'php-fixture','install_runtime','running',?,?,?)`, ID(), ID(), Now(), Now()); err != nil {
+		t.Fatal(err)
+	}
+	beforePosts := posts
+	if w := req("POST", "/api/panel-update", body, session["csrf"], cookie); w.Code != 423 {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	if posts != beforePosts {
+		t.Fatal("active runtime reached update dispatch")
+	}
+	if w := req("GET", "/api/panel-update/check", "", "", cookie); !strings.Contains(w.Body.String(), "blocked_reason") {
+		t.Fatal(w.Body.String())
+	}
+	original = &PanelUpdateJob{ID: ID(), Phase: "succeeded", Release: PanelUpdateRelease{Version: "0.1.0-dev.718-m751", Current: "0.1.0-dev.717-m750"}}
+	if w := req("POST", "/api/panel-update", body, session["csrf"], cookie); w.Code != 202 || !strings.Contains(w.Body.String(), "reused_original") {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	if posts != beforePosts {
+		t.Fatal("completed original was dispatched again")
+	}
+	original = nil
 	before := calls
 	if _, err := store.DB.Exec(`INSERT INTO app_user_roles(user_id,role,site_ids)VALUES(?,'viewer','[]')`, id); err != nil {
 		t.Fatal(err)

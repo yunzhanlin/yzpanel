@@ -1,10 +1,12 @@
 package executor
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"local/panel/internal/core"
 	"net/http"
+	"time"
 )
 
 // The HTTP surface selects only fixed updater verbs. No command, URL, path,
@@ -12,7 +14,13 @@ import (
 func (s *Service) panelUpdateRoutes(m *http.ServeMux) {
 	const program = "/opt/panel/current/updater/github-update.py"
 	run := func(r *http.Request, args []string, out any) error {
-		body, err := s.Config.Run(r.Context(), "/usr/bin/python3", append([]string{program}, args...)...)
+		var body string
+		var err error
+		if args[0] == "update" {
+			body, err = s.Config.RunWait(r.Context(), 45*time.Second, "/usr/bin/python3", append([]string{program}, args...)...)
+		} else {
+			body, err = s.Config.Run(r.Context(), "/usr/bin/python3", append([]string{program}, args...)...)
+		}
 		if err != nil {
 			return err
 		}
@@ -59,7 +67,9 @@ func (s *Service) panelUpdateRoutes(m *http.ServeMux) {
 			return
 		}
 		var out core.PanelUpdateStatus
-		if err := run(r, []string{"update", "--request-id", in.RequestID, "--expected-version", in.Version, "--expected-current", in.Current}, &out); err != nil {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 45*time.Second)
+		defer cancel()
+		if err := run(r.WithContext(ctx), []string{"update", "--request-id", in.RequestID, "--expected-version", in.Version, "--expected-current", in.Current}, &out); err != nil {
 			respond(w, 409, map[string]string{"error": "original update unconfirmed; inspect without redispatch"})
 			return
 		}

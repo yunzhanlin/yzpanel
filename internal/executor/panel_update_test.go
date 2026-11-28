@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestPanelUpdateFixedCommandAndPrivateReceiptProjection(t *testing.T) {
@@ -46,5 +47,31 @@ func TestPanelUpdateDispatchBindsOriginalRequestAndVersions(t *testing.T) {
 	s.Handler().ServeHTTP(w, httptest.NewRequest("POST", "/v1/panel-update", strings.NewReader(`{"request_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","version":"0.1.0-dev.718-m751","current":"0.1.0-dev.717-m750"}`)))
 	if w.Code != 202 {
 		t.Fatal(w.Code, w.Body.String())
+	}
+}
+
+func TestPanelUpdateDispatchSurvivesPeerCancellationWithinFixedBound(t *testing.T) {
+	called := false
+	s := New(Config{Run: func(context.Context, string, ...string) (string, error) {
+		t.Fatal("update used ordinary command window")
+		return "", nil
+	}, RunWait: func(ctx context.Context, wait time.Duration, name string, args ...string) (string, error) {
+		called = true
+		if ctx.Err() != nil || wait != 45*time.Second {
+			t.Fatal(ctx.Err(), wait)
+		}
+		deadline, ok := ctx.Deadline()
+		if !ok || time.Until(deadline) > 45*time.Second {
+			t.Fatal("unbounded dispatch")
+		}
+		return `{"job":{"id":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","phase":"accepted"}}`, nil
+	}})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	r := httptest.NewRequest("POST", "/v1/panel-update", strings.NewReader(`{"request_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","version":"0.1.0-dev.720-m751","current":"0.1.0-dev.718-m751"}`)).WithContext(ctx)
+	w := httptest.NewRecorder()
+	s.Handler().ServeHTTP(w, r)
+	if !called || w.Code != 202 {
+		t.Fatal(called, w.Code)
 	}
 }
