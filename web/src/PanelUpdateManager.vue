@@ -3,7 +3,8 @@ import { computed, onMounted, onBeforeUnmount, ref } from 'vue';
 import { ElMessageBox } from 'element-plus';
 import { randomId } from './randomId';
 import { panelBase } from './panelBase';
-type Release={version:string;current:string;repository:string;preview:boolean;update_available:boolean};
+import { PanelResponseError } from './readJSONResponse';
+type Release={version:string;current:string;repository:string;preview:boolean;update_available:boolean;blocked_reason?:string};
 type Job={id:string;phase:string;release:Release;error?:string};
 type Status={current:string;job:Job|null};
 type Intent={request_id:string;version:string;current:string};
@@ -28,9 +29,9 @@ async function readStatus(){
  finally{reading=false;schedule()}
 }
 async function check(){if(checking.value||active.value)return;checking.value=true;error.value='';try{release.value=await props.api<Release>('/panel-update/check');current.value=release.value.current;}catch(e){error.value=e instanceof Error?e.message:'检查更新失败';}finally{checking.value=false;}}
-async function dispatch(){if(busy.value||!pending.value)return;busy.value=true;error.value='';try{const result=await props.api<Status>('/panel-update','POST',pending.value);job.value=result.job;uncertain.value=false;}catch{uncertain.value=true;error.value='请求回复中断，正在读取原更新任务';}finally{busy.value=false;if(timer)clearTimeout(timer);void readStatus();}}
+async function dispatch(){if(busy.value||!pending.value)return;busy.value=true;error.value='';let refused=false;try{const result=await props.api<Status>('/panel-update','POST',pending.value);job.value=result.job;uncertain.value=false;}catch(e){if(e instanceof PanelResponseError&&[400,401,403,423].includes(e.status)){refused=true;remember(null);uncertain.value=false;error.value=e.message;if(release.value&&e.status===423)release.value.blocked_reason=e.message;}else{uncertain.value=true;error.value='请求回复中断，正在读取原更新任务';}}finally{busy.value=false;if(timer)clearTimeout(timer);if(!refused)void readStatus();}}
 async function update(){
- if(busy.value||active.value||!release.value?.update_available)return;
+ if(busy.value||active.value||!release.value?.update_available||release.value?.blocked_reason)return;
  try{await ElMessageBox.confirm(`将面板从 ${current.value} 更新至 ${release.value.version}，网站和业务数据库保持不变。`,'更新面板',{confirmButtonText:'立即更新',cancelButtonText:'取消',type:'warning'});}catch{return;}
  job.value=null;remember({request_id:randomId().replaceAll('-',''),version:release.value.version,current:release.value.current});await dispatch();
 }
@@ -40,7 +41,8 @@ onBeforeUnmount(()=>{stopped=true;if(timer)clearTimeout(timer)});
 <template>
  <div class="panel-update-manager" data-testid="panel-update-manager">
   <div class="panel-update-version"><span>{{ current }}</span><el-button link type="primary" :loading="checking" :disabled="active||busy" @click="check">检查更新</el-button></div>
-  <div v-if="release" class="panel-update-result"><span>{{ release.update_available?`新版本 ${release.version}`:'已是最新版本' }}</span><el-button v-if="release.update_available" type="primary" size="small" :disabled="active||busy" @click="update">一键在线更新</el-button></div>
+  <div v-if="release" class="panel-update-result"><span>{{ release.update_available?`新版本 ${release.version}`:'已是最新版本' }}</span><el-button v-if="release.update_available" type="primary" size="small" :disabled="active||busy||!!release.blocked_reason" @click="update">一键在线更新</el-button></div>
+  <div v-if="release?.blocked_reason" class="panel-update-error" role="status">{{ release.blocked_reason }}</div>
   <div v-if="phase" class="panel-update-phase" role="status"><span :class="{'update-dot':active}"></span>{{ phase }}<span v-if="job"> · {{ job.release.version }}</span></div>
   <div v-if="error" class="panel-update-error" role="alert">{{ error }}<el-button v-if="pending&&uncertain&&!job" link type="primary" @click="remember(null);check()">重新检查</el-button><el-button v-if="pending&&uncertain" link type="primary" :loading="busy" @click="dispatch">重试原请求</el-button><el-button v-else link type="primary" @click="readStatus">刷新状态</el-button></div>
  </div>
