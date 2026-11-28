@@ -1,0 +1,14 @@
+import { panelBase } from './panelBase.ts';
+
+export const releaseVersion = /^\d+\.\d+\.\d+(?:-dev\.\d+-m\d+)?$/;
+export type UpdateRelease = {version:string;current:string;repository:string;preview:boolean;update_available:boolean;blocked_reason?:string};
+export function validUpdateRelease(value:unknown):value is UpdateRelease {
+ const v=value as UpdateRelease;
+ return !!v&&typeof v.version==='string'&&v.version.length<64&&releaseVersion.test(v.version)&&typeof v.current==='string'&&v.current.length<64&&releaseVersion.test(v.current)&&v.repository==='yunzhanlin/yzpanel'&&typeof v.preview==='boolean'&&typeof v.update_available==='boolean'&&(!v.update_available||v.version!==v.current)&&(v.blocked_reason===undefined||typeof v.blocked_reason==='string');
+}
+export function reminderKey(actor:string,host=location.host,base=panelBase()){return `yzpanel-update-reminder:${host}${base}:${encodeURIComponent(actor)}`;}
+export function readReminder(storage:Pick<Storage,'getItem'>,key:string){try{const v=storage.getItem(key);return v&&v.length<64&&releaseVersion.test(v)?v:'';}catch{return '';}}
+export function saveReminder(storage:Pick<Storage,'setItem'>,key:string,version:string){if(!releaseVersion.test(version))return;try{storage.setItem(key,version);}catch{}}
+// A real login begins a new reminder session. Restoring an existing login on
+// refresh deliberately does not clear the user's "later" choice.
+export function resetLoginUpdateReminder(actor:string){try{sessionStorage.removeItem(reminderKey(actor)+':later');}catch{}}

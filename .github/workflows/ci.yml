@@ -22,6 +22,7 @@ jobs:
         run: go list ./... | grep -v '^local/panel/internal/executor$' | xargs go test
       - name: Compile all Linux executor tests and vet all packages
         run: go test -c -o /tmp/yzpanel-executor.test ./internal/executor && go vet ./...
+      - run: node --test scripts/test-panel-update-reminder.mjs
       - run: npm ci && npm run build
         working-directory: web
       - run: go test ./internal/executor -run "^TestPanelUpdate" -count=1

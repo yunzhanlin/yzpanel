@@ -61,6 +61,7 @@ mkdir -p "$STAGE/$NAME/bin" "$STAGE/$NAME/web" "$STAGE/$NAME/systemd" "$STAGE/$N
 (cd "$BUILD_ROOT" && "$NODE_BIN" --test scripts/test-website-save.mjs scripts/test-website-acme.mjs scripts/test-website-controls.mjs) 2>&1 | tee -a "$STAGE/$NAME/BUILD_CHECKS.txt"
 (cd "$BUILD_ROOT" && "$NODE_BIN" --test scripts/test-app-refresh.mjs) 2>&1 | tee -a "$STAGE/$NAME/BUILD_CHECKS.txt"
 (cd "$BUILD_ROOT" && "$NODE_BIN" --test scripts/test-build-log-reader.mjs) 2>&1 | tee -a "$STAGE/$NAME/BUILD_CHECKS.txt"
+(cd "$BUILD_ROOT" && "$NODE_BIN" --test scripts/test-panel-update-reminder.mjs) 2>&1 | tee -a "$STAGE/$NAME/BUILD_CHECKS.txt"
 (cd "$BUILD_ROOT" && "$NODE_BIN" --test scripts/test-host-reboot.mjs) 2>&1 | tee -a "$STAGE/$NAME/BUILD_CHECKS.txt"
 (cd "$BUILD_ROOT" && "$NODE_BIN" --test scripts/test-terminal-geometry.mjs) 2>&1 | tee -a "$STAGE/$NAME/BUILD_CHECKS.txt"
 (cd "$BUILD_ROOT" && "$NODE_BIN" --test scripts/test-notification-settings.mjs) 2>&1 | tee -a "$STAGE/$NAME/BUILD_CHECKS.txt"

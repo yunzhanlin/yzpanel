@@ -28,6 +28,7 @@ import DatabaseJobRecovery from "./DatabaseJobRecovery.vue";
 import BuildLogViewer from "./BuildLogViewer.vue";
 import ReleaseUpdateNotice from "./ReleaseUpdateNotice.vue";
 import PanelUpdateManager from "./PanelUpdateManager.vue";
+import { resetLoginUpdateReminder } from "./panelUpdateReminder";
 import LocalRecoveryProgress from "./LocalRecoveryProgress.vue";
 import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
@@ -1576,6 +1577,7 @@ async function login() {
       password: password.value,
       code: otpCode.value,
     });
+    resetLoginUpdateReminder(me.username);
     user.value = me.username;
     resetSiteTraffic();
     csrf.value = me.csrf;
@@ -3029,7 +3031,7 @@ onUnmounted(() => {
                   </div>
                   <dl>
                     <dt>面板版本</dt>
-                    <dd><PanelUpdateManager :api="api" :version="panelVersion" /></dd>
+                    <dd id="panel-update-settings-target"></dd>
                     <dt>操作系统</dt>
                     <dd>{{ overview?.os || "—" }}</dd>
                     <dt>内核版本</dt>
@@ -3236,6 +3238,10 @@ onUnmounted(() => {
         </section>
       </div>
     </main>
+    <PanelUpdateManager v-if="ready && user && csrf && accessPlan?.role === 'admin' && canOpenView(accessPlan, 'panel-access')"
+      :key="user + ':' + csrf" :api="api" :version="panelVersion" :actor="user" auto-check
+      :hide-controls="view !== 'panel-access' || settingsTab !== 'basic'"
+      :controls-target="view === 'panel-access' && settingsTab === 'basic' ? '#panel-update-settings-target' : undefined" />
     <el-dialog
       v-model="createOpen"
       title="添加站点"
