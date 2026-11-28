@@ -1,0 +1,6 @@
+[Unit]
+Description=Confirmation deadline for panel SSH change %i
+[Timer]
+OnActiveSec=300s
+AccuracySec=1s
+Unit=panel-ssh-rollback@%i.service

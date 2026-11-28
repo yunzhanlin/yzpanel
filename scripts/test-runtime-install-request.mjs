@@ -1,0 +1,22 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
+import {readRuntimeInstallRequest,readLegacyRuntimeBundle,dispatchRuntimeInstall,checkInstallReply} from '../web/src/runtimeInstallRequest.ts';
+const ids=['nginx-1.31.8','php-8.5.0'];
+function setup(kind='single'){
+ const r={format:1,key:randomUUID(),actor:'admin',name:'test',kind,releases:kind==='single'?ids.slice(0,1):[...ids],state:'prepared',closed:false,jobs:[],installed:[],error:''},saved=[],calls=[],jobs=new Map();let loss=true,active=true,fail=-1;
+ const io={save(v){if(saved.length===fail)throw Error('storage failure');saved.push(JSON.stringify(v));},active:()=>active,async post(path,body,key){calls.push({path,body:JSON.parse(JSON.stringify(body)),key});let result=jobs.get(key);if(!result){result=r.kind==='single'?{job_id:'a'.repeat(32)}:{job_ids:['a'.repeat(32),'b'.repeat(32)],installed:[]};jobs.set(key,result);}if(loss){loss=false;throw TypeError('accepted, response lost');}return result;}};
+ return {r,saved,calls,jobs,io,stop(){active=false},noLoss(){loss=false},failSave(n){fail=n}};
+}
+for(const kind of ['single','bundle'])test(`${kind}: lost reply/reload is read-only; explicit same-key continuation returns original registration`,async()=>{
+ const h=setup(kind);await dispatchRuntimeInstall(h.r,h.io);assert.equal(h.r.state,'unknown');assert.equal(h.calls.length,1);const raw=h.saved.at(-1),read=readRuntimeInstallRequest(raw,'admin');assert.equal(h.calls.length,1);assert.equal(JSON.stringify(read),raw);
+ await dispatchRuntimeInstall(read,h.io);assert.equal(read.state,'registered');assert.equal(h.calls.length,2);assert.deepEqual(h.calls[0],h.calls[1]);assert.equal(h.jobs.size,1);await dispatchRuntimeInstall(read,h.io);assert.equal(h.calls.length,2);
+});
+test('initial journal failure means no POST',async()=>{const h=setup();h.failSave(0);await assert.rejects(dispatchRuntimeInstall(h.r,h.io),/storage/);assert.equal(h.calls.length,0)});
+test('failed ACK persistence keeps original prepared key for explicit resolution',async()=>{const h=setup();h.noLoss();h.failSave(1);await assert.rejects(dispatchRuntimeInstall(h.r,h.io),/storage/);const r=readRuntimeInstallRequest(h.saved[0],'admin');assert.equal(r.state,'prepared');h.failSave(-1);await dispatchRuntimeInstall(r,h.io);assert.equal(r.state,'registered');assert.equal(h.calls[0].key,h.calls[1].key);assert.equal(h.jobs.size,1)});
+test('session/disposal fence after response never saves acknowledgement under another session',async()=>{const h=setup();h.io.post=async()=>{h.stop();return {job_id:'a'.repeat(32)}};await dispatchRuntimeInstall(h.r,h.io);assert.equal(h.saved.length,1);assert.equal(JSON.parse(h.saved[0]).state,'prepared')});
+test('identity mutation during await does not overwrite original prepared journal',async()=>{const h=setup();h.io.post=async()=>{h.r.releases[0]=ids[1];return {job_id:'a'.repeat(32)}};await assert.rejects(dispatchRuntimeInstall(h.r,h.io),/身份变化/);assert.deepEqual(JSON.parse(h.saved[0]).releases,[ids[0]]);assert.equal(h.saved.length,1)});
+test('generic server error retains the request; no automatic replay',async()=>{const h=setup();h.io.post=async()=>{throw Error('409 rejected')};await dispatchRuntimeInstall(h.r,h.io);assert.equal(h.r.state,'unknown');assert.equal(h.r.key,JSON.parse(h.saved[0]).key)});
+test('closed request never dispatches or changes original record',async()=>{const h=setup();h.r.closed=true;await assert.rejects(dispatchRuntimeInstall(h.r,h.io),/结束/);assert.equal(h.saved.length+h.calls.length,0)});
+test('legacy original order and key retained, malformed values rejected',()=>{const key=randomUUID(),raw=JSON.stringify({signature:ids.join('|'),key});assert.deepEqual(readLegacyRuntimeBundle(raw),{key,releases:ids});assert.throws(()=>readLegacyRuntimeBundle(JSON.stringify({signature:ids[0]+'|'+ids[0],key})));assert.throws(()=>readLegacyRuntimeBundle('{'))});
+test('cross-account, malformed jobs and changed records rejected',()=>{const h=setup('bundle');assert.throws(()=>readRuntimeInstallRequest(JSON.stringify(h.r),'other'));for(const v of [{job_ids:['a'.repeat(32),'a'.repeat(32)],installed:[]},{job_ids:['invalid'],installed:[ids[1]]},{job_ids:[],installed:['foreign',ids[1]]},{job_ids:['a'.repeat(32)],installed:[]}])assert.throws(()=>checkInstallReply(h.r,v));assert.deepEqual(checkInstallReply(h.r,{job_ids:['a'.repeat(32)],installed:[ids[1]]}),{jobs:['a'.repeat(32)],installed:[ids[1]]})});

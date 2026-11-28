@@ -1,0 +1,6 @@
+import {chromium} from '../web/node_modules/playwright-core/index.mjs';import fs from 'node:fs';
+const a=JSON.parse(fs.readFileSync('/Volumes/MacSSD/MacData/PanelDev/private/access.json','utf8'));
+const browser=await chromium.launch({channel:'chrome',headless:true});const page=await browser.newPage({viewport:{width:1440,height:1080}});await page.goto(a.url);await page.getByLabel('用户名',{exact:true}).fill(a.username);await page.getByLabel('密码',{exact:true}).fill(a.password);await page.getByRole('button',{name:'进入工作台'}).click();await page.getByRole('heading',{name:'服务器总览'}).waitFor();await page.locator('.server-status').filter({hasText:'服务器在线'}).waitFor();
+console.log(JSON.stringify(await page.locator('.el-tag').evaluateAll(es=>es.slice(0,8).map(e=>{const c=getComputedStyle(e);return {text:e.textContent,html:e.outerHTML,width:e.getBoundingClientRect().width,color:c.color,opacity:c.opacity,transform:c.transform,fontSize:c.fontSize,display:c.display}})),null,2));
+await page.setViewportSize({width:390,height:844});await page.waitForFunction(()=>document.querySelector('.sidebar').getBoundingClientRect().right<=0);await page.screenshot({path:'docs/screenshots/overview-mobile.png',fullPage:true,animations:'disabled'});
+console.log('MOBILE',await page.locator('.sidebar').boundingBox());await browser.close();

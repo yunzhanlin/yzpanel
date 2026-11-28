@@ -1,0 +1,9 @@
+[Unit]
+Description=Retry orphaned panel SSH recovery independently of Core
+[Timer]
+OnBootSec=30s
+OnUnitActiveSec=15s
+AccuracySec=1s
+Unit=panel-ssh-runtime-recovery.service
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,75 @@
+{
+  "legacy": {
+    "format": 1,
+    "pid": "2451",
+    "process_start": "676284",
+    "version": "1.0.2",
+    "actions": [
+      "iptables-multiport"
+    ],
+    "recipe": {
+      "format": 1,
+      "action": "iptables-multiport",
+      "properties": [
+        "ESCAPE_CRE",
+        "ESCAPE_VN_CRE",
+        "actionban",
+        "actioncheck",
+        "actionflush",
+        "actionreban",
+        "actionreload",
+        "actionrepair",
+        "actionstart",
+        "actionstop",
+        "actionunban",
+        "actname",
+        "banEpoch",
+        "blocktype",
+        "blocktype?family=inet6",
+        "chain",
+        "iptables",
+        "iptables?family=inet6",
+        "lockingopt",
+        "name",
+        "port",
+        "protocol",
+        "returntype",
+        "timeout"
+      ],
+      "values": {
+        "actionban": "<iptables> -I f2b-sshd 1 -s <ip> -j <blocktype>",
+        "actioncheck": "for proto in $(echo 'tcp' | sed 's/,/ /g'); do\n<iptables> -C INPUT -p $proto -m multiport --dports 22 -j f2b-sshd\ndone",
+        "actionflush": "<iptables> -F f2b-sshd",
+        "actionreban": "",
+        "actionreload": "",
+        "actionrepair": "",
+        "actionstart": "{ <iptables> -C f2b-sshd -j RETURN >/dev/null 2>&1; } || { <iptables> -N f2b-sshd || true; <iptables> -A f2b-sshd -j RETURN; }\nfor proto in $(echo 'tcp' | sed 's/,/ /g'); do\n{ <iptables> -C INPUT -p $proto -m multiport --dports 22 -j f2b-sshd >/dev/null 2>&1; } || { <iptables> -I INPUT -p $proto -m multiport --dports 22 -j f2b-sshd; }\ndone",
+        "actionstop": "for proto in $(echo 'tcp' | sed 's/,/ /g'); do\n<iptables> -D INPUT -p $proto -m multiport --dports 22 -j f2b-sshd\ndone\n<iptables> -F f2b-sshd\n<iptables> -X f2b-sshd",
+        "actionunban": "<iptables> -D f2b-sshd -s <ip> -j <blocktype>",
+        "actname": "iptables-multiport",
+        "banEpoch": "0",
+        "blocktype": "REJECT --reject-with icmp-port-unreachable",
+        "blocktype?family=inet6": "REJECT --reject-with icmp6-port-unreachable",
+        "chain": "<known/chain>",
+        "iptables": "iptables <lockingopt>",
+        "iptables?family=inet6": "ip6tables <lockingopt>",
+        "lockingopt": "-w",
+        "name": "sshd",
+        "port": "22",
+        "protocol": "tcp",
+        "returntype": "RETURN",
+        "timeout": "60"
+      }
+    }
+  },
+  "timing": {
+    "format": 1,
+    "pid": "2451",
+    "process_start": "676284",
+    "version": "1.0.2",
+    "bans": []
+  },
+  "ssh_ports": [
+    22
+  ]
+}

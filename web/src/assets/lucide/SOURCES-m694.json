@@ -1,0 +1,9 @@
+{
+  "asset": "web/src/assets/lucide/list.svg",
+  "source": "https://raw.githubusercontent.com/lucide-icons/lucide/0.468.0/icons/list.svg",
+  "SHA256": "e7b0d1d0515c85a22e9996c2a2dee1a89f4729fda46570bb52eafd6e61b31833",
+  "bytes": 353,
+  "unmodified_upstream_bytes": true,
+  "license": "web/public/licenses/lucide-LICENSE.txt",
+  "purpose": "reference topbar menu list icon"
+}

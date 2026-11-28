@@ -1,0 +1,37 @@
+{
+  "upstream": "twbs/icons",
+  "tag": "v1.13.1",
+  "license_file": "web/public/licenses/bootstrap-icons-MIT.txt",
+  "assets": [
+    {
+      "file": "play-circle-fill.svg",
+      "url": "https://raw.githubusercontent.com/twbs/icons/v1.13.1/icons/play-circle-fill.svg",
+      "sha256": "428b2b1d3b1736a8048d76d1d1b2a8a6e7cbee25e6acf1e7bd17079fe32cc3e8",
+      "license": "MIT"
+    },
+    {
+      "file": "pause-circle-fill.svg",
+      "url": "https://raw.githubusercontent.com/twbs/icons/v1.13.1/icons/pause-circle-fill.svg",
+      "sha256": "86b6ebcb675cd6f1f40c2bb17e38a488f060625747d28a5c1408b349658a8496",
+      "license": "MIT"
+    },
+    {
+      "file": "clock-fill.svg",
+      "url": "https://raw.githubusercontent.com/twbs/icons/v1.13.1/icons/clock-fill.svg",
+      "sha256": "26b4dbc6a85c127b3c8ce669ad32058b8ae23886af99b824f4ab35adf020d94b",
+      "license": "MIT"
+    },
+    {
+      "file": "calendar-week-fill.svg",
+      "url": "https://raw.githubusercontent.com/twbs/icons/v1.13.1/icons/calendar-week-fill.svg",
+      "sha256": "e8127c9a5c77eea8a6d97155bf186991278c37710d119a83c8d7470abbac9b9a",
+      "license": "MIT"
+    },
+    {
+      "file": "exclamation-circle-fill.svg",
+      "url": "https://raw.githubusercontent.com/twbs/icons/v1.13.1/icons/exclamation-circle-fill.svg",
+      "sha256": "ed0566ee507b940e33cec78c34515dfb6a1f0e389c9445355dbaf22e54476f90",
+      "license": "MIT"
+    }
+  ]
+}

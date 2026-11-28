@@ -1,0 +1,17 @@
+[Unit]
+Description=Recover interrupted panel SSH changes while services are running
+After=local-fs.target
+[Service]
+Type=oneshot
+User=root
+Group=root
+ExecStart=/opt/panel/bin/panel-executor --recover-ssh-changes
+TimeoutStartSec=120s
+KillMode=control-group
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/etc/ssh /etc/panel /etc/fail2ban /var/lib/panel-executor /run
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK

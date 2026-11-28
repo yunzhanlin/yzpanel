@@ -1,0 +1,9 @@
+[Unit]
+Description=Restore uncommitted Nginx selection %i
+StartLimitIntervalSec=0
+[Service]
+Type=oneshot
+ExecStart=/opt/panel/bin/panel-executor --nginx-rollback %i
+TimeoutStartSec=300
+Restart=on-failure
+RestartSec=15
