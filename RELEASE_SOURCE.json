@@ -1,7 +1,6 @@
 {
   "format": 1,
   "version": "0.1.0-dev.728-m808",
-  "build_status": "pending; AOF transaction replay and guarded upgrade fixes under native acceptance",
   "inputs_sha256": "6b550c4039450528d6d47355da8ba769b7ff5c5fa952ab87a6ef72a75f5b62f2",
   "source_files": {
     "cmd/executor/cli_arguments.go": "cbf93bb9dca4ebe8386bd4cdad2dff3dfb62c71633f79e5cd11c997e63233238",
@@ -4394,7 +4393,28 @@
     "web/tsconfig.json": "3b76a2df259881e45a17d5695e8f89af920dba156854811fb6c94eb9223b2671",
     "web/vite.config.ts": "3e2cdd05d63ec9347bec4b04a44a65063c831f4a15df7202083604f292c37dbb"
   },
-  "programmes": {},
-  "native_apps_in_scope": false,
-  "supersedes_withdrawn_prerelease": "0.1.0-dev.725-m808"
+  "programmes": {
+    "arm64": {
+      "archive": "panel-0.1.0-dev.728-m808-linux-arm64.tar.gz",
+      "bytes": 31670413,
+      "sha256": "29215dd1b3ba5fded167516db70567b12e45a0828b8076598ef23e068b3b19ce",
+      "inputs_sha256": "6b550c4039450528d6d47355da8ba769b7ff5c5fa952ab87a6ef72a75f5b62f2",
+      "build_exit": 0
+    },
+    "amd64": {
+      "archive": "panel-0.1.0-dev.728-m808-linux-amd64.tar.gz",
+      "bytes": 33822649,
+      "sha256": "ec676980f1209060a71a6a6367b901638bc13ff65b3bc0437d8fc00ba5cb4135",
+      "inputs_sha256": "6b550c4039450528d6d47355da8ba769b7ff5c5fa952ab87a6ef72a75f5b62f2",
+      "build_exit": 0
+    }
+  },
+  "source_archive": {
+    "name": "panel-0.1.0-dev.728-m808-source.tar.gz",
+    "bytes": 14110622,
+    "sha256": "bf360d095482e6e3a084c5496ed3284283a27a4e9f6c3689cf6e21ea153dc74d",
+    "source_files": 4389,
+    "inputs_sha256": "6b550c4039450528d6d47355da8ba769b7ff5c5fa952ab87a6ef72a75f5b62f2"
+  },
+  "native_apps_in_scope": false
 }
