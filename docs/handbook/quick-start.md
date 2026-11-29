@@ -12,7 +12,7 @@
 
 ## 安装和登录
 
-通过 SSH 执行：
+用有 `sudo` 权限的账号通过 SSH 登录并复制整个代码块执行。命令自动选择 `curl` 或 `wget`。
 
 ```bash
 if command -v curl >/dev/null 2>&1; then

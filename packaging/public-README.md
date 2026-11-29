@@ -9,7 +9,11 @@
 在干净的 Debian 12 服务器执行：
 
 ```bash
-if command -v curl >/dev/null; then curl -fsSL https://raw.githubusercontent.com/yunzhanlin/yzpanel/main/install.sh -o yzpanel-install.sh; else wget -O yzpanel-install.sh https://raw.githubusercontent.com/yunzhanlin/yzpanel/main/install.sh; fi && sudo bash yzpanel-install.sh
+if command -v curl >/dev/null 2>&1; then
+  curl -fsSL https://raw.githubusercontent.com/yunzhanlin/yzpanel/main/install.sh -o yzpanel-install.sh
+else
+  wget -O yzpanel-install.sh https://raw.githubusercontent.com/yunzhanlin/yzpanel/main/install.sh
+fi && sudo bash yzpanel-install.sh
 ```
 
 确认安装目录及服务器 IP 后自动下载并验签安装包、选择空闲端口，完成后显示 `http://IP:端口/随机入口/`。账号、密码和入口在首次安装时生成；交互终端显示初始账号和密码，非交互执行只提示服务器 root 私有凭据文件。已有面板或网站数据库环境会拒绝首装，请从原面板设置更新。云安全组需要放行实际面板端口。
