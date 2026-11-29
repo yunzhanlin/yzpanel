@@ -183,6 +183,36 @@ class NativeBuildDirectoryTests(unittest.TestCase):
                 self.assertEqual(witnesses[name], (unchanged_metadata(path), unchanged_metadata(path / 'original-data')))
                 self.assertEqual((path / 'original-data').read_bytes(), b'preserve-original\n')
 
+    def test_existing_private_gateway_logs_retained_without_chmod_or_content_changes(self):
+        with tempfile.TemporaryDirectory(prefix='panel-private-gateway-') as directory:
+            root = pathlib.Path(directory)
+            logs = root / 'var/log/panel-gateway'
+            logs.mkdir(parents=True, mode=0o750)
+            logs.chmod(0o750)  # Root may invoke the suite with umask 077.
+            witness = logs / 'original.log'
+            witness.write_bytes(b'original gateway log\n')
+            before = (unchanged_metadata(logs), unchanged_metadata(witness))
+            module.prepare(root, False)
+            module.prepare(root, True)
+            self.assertEqual(before, (unchanged_metadata(logs), unchanged_metadata(witness)))
+            self.assertEqual(witness.read_bytes(), b'original gateway log\n')
+            self.assertEqual(stat.S_IMODE(logs.stat().st_mode), 0o750)
+
+    def test_gateway_log_exception_does_not_admit_special_writable_or_foreign_directories(self):
+        for mode, group in ((0o775, 0), (0o777, 0), (0o2750, 0), (0o1750, 0), (0o750, 65534)):
+            with self.subTest(mode=oct(mode), group=group), tempfile.TemporaryDirectory(prefix='panel-gateway-boundary-') as directory:
+                root = pathlib.Path(directory)
+                logs = root / 'var/log/panel-gateway'
+                logs.mkdir(parents=True)
+                logs.chmod(mode)
+                os.chown(logs, 0, group)
+                before = unchanged_metadata(logs)
+                for create in (False, True):
+                    with self.assertRaises(ValueError):
+                        module.prepare(root, create)
+                    self.assertEqual(before, unchanged_metadata(logs))
+                    self.assertFalse((root / 'var/lib/panel-updater').exists())
+
     def test_foreign_programme_mount_refuses_before_any_other_directory_creation(self):
         for name in ('var/lib/panel-updater', 'var/backups/panel/recovery-exports', 'var/log/panel-gateway', 'var/cache/panel-gateway'):
             for kind in ('link', 'writable', 'wrong-private-mode', 'foreign-group'):

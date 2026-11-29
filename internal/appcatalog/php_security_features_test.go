@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -24,10 +25,13 @@ func TestPHPSecurityPackageAdmissionBindsBranchRevisionAndBothCapabilities(t *te
 			if err := validatePanelRequirements(valid, func(string) bool { return true }); err != nil {
 				t.Fatal(branch, revision, err)
 			}
-			for _, available := range []func(string) bool{nil, func(string) bool { return false }, panelFeatureAvailable} {
+			for _, available := range []func(string) bool{nil, func(string) bool { return false }} {
 				if err := validatePanelRequirements(valid, available); err == nil || !strings.Contains(err.Error(), "请先升级面板") {
 					t.Fatal("unaccepted native recipe advertised as an installable package", branch, revision, err)
 				}
+			}
+			if err := validatePanelRequirements(valid, panelFeatureAvailable); (err == nil) != (runtime.GOOS == "linux") {
+				t.Fatal("compiled PHP handler availability differs from the programme platform", branch, revision, err)
 			}
 			for _, scenario := range []string{"missing", "duplicate", "extra", "foreign-id", "foreign-target-without-feature", "old-label", "future-patch", "future-revision", "provider", "route", "target", "other-branch", "bounded-only", "security-only"} {
 				if scenario == "security-only" && revision == "compat1" {
@@ -108,8 +112,12 @@ func TestPHPNewPackageFullBytesCannotBypassUnacceptedNativeCapability(t *testing
 			item := CatalogItem{ID: m.ID, Name: m.Name, Category: m.Category, Version: m.Version, Summary: m.Summary, Stage: m.Stage, Risk: m.Risk,
 				Provider: m.Delivery.Provider, Target: m.Delivery.Target, ManageRoute: m.Delivery.ManageRoute, Capabilities: m.Capabilities,
 				PackageURL: server.URL + "/dist/apps/" + m.ID + "/" + m.Version + "/manifest.json", SHA256: hex.EncodeToString(digest[:])}
-			if _, err = client.FetchManifest(context.Background(), item, filepath.Join(t.TempDir(), "packages")); err == nil {
-				t.Fatal("new package was admitted before native acceptance")
+			if _, err = client.FetchManifest(context.Background(), item, filepath.Join(t.TempDir(), "packages")); scenario == "correct-checksum-disabled-handler" && runtime.GOOS == "linux" {
+				if err != nil {
+					t.Fatal("exact fixed package rejected by the compiled Linux handlers", err)
+				}
+			} else if err == nil {
+				t.Fatal("invalid package or unsupported programme platform was admitted")
 			} else if scenario == "changed-requirements-wrong-checksum" && !strings.Contains(err.Error(), "SHA-256") {
 				t.Fatal("checksum verification was bypassed", err)
 			} else if scenario == "correct-checksum-disabled-handler" && !strings.Contains(err.Error(), PHPSecurity20261021Feature) {

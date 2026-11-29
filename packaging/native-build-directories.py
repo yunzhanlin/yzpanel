@@ -76,8 +76,14 @@ def prepare_target(root, parts, create, mode=0o755):
             info = current.lstat()
         if missing or not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
             raise ValueError("native build cache ancestor is foreign, linked or writable; not repaired")
-        if current == target and (stat.S_IMODE(info.st_mode) != mode or info.st_gid != 0):
-            raise ValueError("existing native build cache permissions/group differ; not repaired")
+        # An existing Root-owned gateway log directory can be more private:
+        # older supported programmes created it as 0750. Retain that exact
+        # mode and all contents; do not broaden access during an upgrade.
+        allowed_modes = {mode}
+        if parts == ("var", "log", "panel-gateway"):
+            allowed_modes.add(0o750)
+        if current == target and (stat.S_IMODE(info.st_mode) not in allowed_modes or info.st_gid != 0):
+            raise ValueError("existing native build cache permissions/group differ at " + str(target) + "; not repaired")
 
 
 def inherited_acl_mode(raw):

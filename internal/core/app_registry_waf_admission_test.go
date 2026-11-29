@@ -9,9 +9,11 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"local/panel/internal/appcatalog"
+	"local/panel/internal/runtimecatalog"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -160,6 +162,10 @@ func TestRegistryWAFUnhealthyUpdateHTTPRefusesBeforeManifestPullOrQueue(t *testi
 	var packageReads atomic.Int32
 	var item appcatalog.CatalogItem
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/signatures/platforms/"+runtimecatalog.HostPlatform()+"/"+runtime.GOARCH+"/catalog-v1.bundle.json" {
+			http.NotFound(w, r) // This fixture publishes only the signed global envelope.
+			return
+		}
 		if r.URL.Path != "/signatures/catalog-v1.bundle.json" {
 			packageReads.Add(1)
 			http.Error(w, "Manifest must not be fetched", 500)

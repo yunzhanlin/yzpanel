@@ -1,9 +1,13 @@
 package appcatalog
 
-import "testing"
+import (
+	"runtime"
+	"testing"
+)
 
-func TestIntrusionSourceIntegrationDoesNotAdvertiseUnqualifiedNativeFeature(t *testing.T) {
-	if panelFeatureAvailable("intrusion-preserving-journal-v2") {
-		t.Fatal("source integration prematurely advertised native qualification")
+func TestIntrusionCompiledFeatureMatchesSupportedProgrammePlatform(t *testing.T) {
+	// Compiled handler availability is separate from actual host acceptance.
+	if panelFeatureAvailable("intrusion-preserving-journal-v2") != (runtime.GOOS == "linux") {
+		t.Fatal("compiled intrusion handler advertised on the wrong programme platform")
 	}
 }

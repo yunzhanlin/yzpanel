@@ -31,3 +31,5 @@ jobs:
       - run: python3 -m unittest discover -s packaging -p test_github_update.py -v
       - run: python3 -m unittest discover -s packaging -p test_signed_release.py -v
       - run: python3 -m unittest discover -s packaging -p test_update_dependencies.py -v
+      - name: Root directory preservation and refusal boundaries
+        run: sudo python3 -I -B -m unittest discover -s packaging -p test_native_build_directories.py -v

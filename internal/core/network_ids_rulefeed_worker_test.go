@@ -112,6 +112,12 @@ func networkRuleFeedRepositoryFixtureMode(t *testing.T, channel bool) (*appcatal
 	requests := &atomic.Int64{}
 	var server *httptest.Server
 	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// The fixture publishes a global catalogue. An exact host-envelope
+		// probe returning 404 is metadata discovery, not a rule asset pull.
+		if r.URL.Path == "/signatures/platforms/"+runtimecatalog.HostPlatform()+"/"+runtime.GOARCH+"/catalog-v1.bundle.json" {
+			http.NotFound(w, r)
+			return
+		}
 		requests.Add(1)
 		manifestPath := "/dist/apps/" + manifest.ID + "/" + manifest.Version + "/manifest.json"
 		switch r.URL.Path {

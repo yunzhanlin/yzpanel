@@ -172,8 +172,10 @@ func (s *Store) bindRegistryInstall(item appcatalog.CatalogItem, scope, key, act
 		if err != nil {
 			return err
 		}
-		_, err = tx.Exec(`INSERT INTO app_registry_pending(job_id,app_id,scope,version,sha256,target,provider,created_at) VALUES(?,?,?,?,?,?,?,?)`, job, item.ID, scope, item.Version, item.SHA256, item.Target, item.Provider, Now())
-		return err
+		// The signed security queue can already have recorded this exact
+		// package in the same transaction. Verify every bound field rather
+		// than inserting twice or accepting a conflicting pending identity.
+		return trackRegistryJobAt(tx, item, scope, job)
 	}
 }
 

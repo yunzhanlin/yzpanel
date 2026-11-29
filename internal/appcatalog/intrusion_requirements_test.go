@@ -5,6 +5,7 @@ import (
 	_ "embed"
 	"encoding/hex"
 	"encoding/json"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -27,8 +28,13 @@ func TestIntrusionOriginalPublishedManifestBindsPublicIDToInternalTarget(t *test
 	if err := validatePanelRequirements(manifest, func(feature string) bool { return feature == IntrusionJournalFeature }); err != nil {
 		t.Fatal("published public ID rejected despite declared handler", err)
 	}
-	if err := CheckPanelRequirements(manifest); err == nil || !strings.Contains(err.Error(), "面板处理器不支持 "+IntrusionJournalFeature) {
-		t.Fatal("unqualified compiled feature was opened or wrong identity masked it", err)
+	err := CheckPanelRequirements(manifest)
+	if runtime.GOOS == "linux" {
+		if err != nil {
+			t.Fatal("compiled Linux handler rejected its exact published identity", err)
+		}
+	} else if err == nil || !strings.Contains(err.Error(), "面板处理器不支持 "+IntrusionJournalFeature) {
+		t.Fatal("unsupported programme platform admitted the native package", err)
 	}
 }
 

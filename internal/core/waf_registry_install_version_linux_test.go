@@ -73,7 +73,7 @@ func TestWAFRegistrySignedInstallBindsExactImplementationAndOriginalReplay(t *te
 				t.Fatal(err)
 			}
 			if version != WAFVersion {
-				if result.Code != 409 || count != 0 || !strings.Contains(result.Body.String(), "未排队") {
+				if result.Code != 409 || count != 0 || !strings.Contains(result.Body.String(), "固定完整版本") {
 					t.Fatal("stale signed catalog silently enabled a newer implementation", result.Code, count, result.Body.String())
 				}
 				return

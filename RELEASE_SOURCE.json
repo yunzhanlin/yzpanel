@@ -1,7 +1,8 @@
 {
   "format": 1,
-  "version": "0.1.0-dev.725-m808",
-  "inputs_sha256": "335d20f10272a87319abdac872529ca1bf304e8af52c5e25036f97adc9942582",
+  "version": "0.1.0-dev.726-m808",
+  "build_status": "pending after guarded preflight found compatibility defects",
+  "inputs_sha256": "a883c2ea3b651e0187aeb41a9eb6d65a9902d4dc550a0507765d709ae61a44b6",
   "source_files": {
     "cmd/executor/cli_arguments.go": "cbf93bb9dca4ebe8386bd4cdad2dff3dfb62c71633f79e5cd11c997e63233238",
     "cmd/executor/cli_arguments_linux_test.go": "82c717ae697a5b1d7eed5ec0d7836e259a076c687da1ee441966345bce0d6631",
@@ -156,9 +157,9 @@
     "internal/appcatalog/inspection_test.go": "6075e8a3917da6b7adc701531fd5bdcfa6c5b4a3e50798f4b35ffb284c07edbd",
     "internal/appcatalog/integrity_kernel_features.go": "b921291e99bb9982d60cb97e59f22e85cc19c074ce4f09c546ba3c8db49d032f",
     "internal/appcatalog/integrity_kernel_features_test.go": "7ae45d1a67a48e289d78585ae133312217ba7cf3ea51dff0f2d682c88e5a44a9",
-    "internal/appcatalog/intrusion_feature_pending_test.go": "e2d88efa743575e3c39b8eac2b9f9144d18d3fc64b2621b9ee0cc7075395888c",
+    "internal/appcatalog/intrusion_feature_pending_test.go": "d8bba40ea10e0aeedf1b4e65bfb34f32ae5a411c4c0e0a2810353e05d5c40d1e",
     "internal/appcatalog/intrusion_journal_features_test.go": "34e259a6e8740d19b652358fca99e2f448f05ec3337e19d9496c304bd41b9011",
-    "internal/appcatalog/intrusion_requirements_test.go": "7616242b9d891296b13d8d9713823b18cc325824a0b13609c69a951a8b86522c",
+    "internal/appcatalog/intrusion_requirements_test.go": "ed48be985a7584fe213b33fa90a8d1030a63a9d5c386f41637ebbf0411f44c2e",
     "internal/appcatalog/intrusion_ubuntu22_features.go": "5783f5b4c22ed792596192c97f7906c1ba7595b1cd3c9be80f3a8c2feb596119",
     "internal/appcatalog/intrusion_ubuntu22_features_test.go": "2f8ef989545a2d6c0c4b9c7b71edbc001e3d02b210f515126427aa78c4a02973",
     "internal/appcatalog/load_balance_stream_release.go": "93141e5dda36983f623ba62aeef1b045f03f84925043f8f14b89797a004c4265",
@@ -194,7 +195,7 @@
     "internal/appcatalog/panel_features_test.go": "6d21f0958f85776c27cc20af6418a9ca501013085644eb5763623e8164e86a08",
     "internal/appcatalog/php_bounded_features_test.go": "3cb604e4b29ba418d02c80e8f16b0bd06af662681ccd00136086ca655fd287bb",
     "internal/appcatalog/php_security_features.go": "183fca1b5b11305f985f6aaa1f98f4bb38651691e2dc397ae8141c91394461d5",
-    "internal/appcatalog/php_security_features_test.go": "270c51106b87c755de12fb88b36e35f0422a2186414eab029b0bf4c787ce439b",
+    "internal/appcatalog/php_security_features_test.go": "85b9010770d03e54364f19910fba7aa12b185a093b48ba9c6ed3501c5c08be35",
     "internal/appcatalog/platform_catalog_test.go": "4ad6dd2407708cba3ccfb34f882b684b196666810fe3fb5207ab2e3d74c586ab",
     "internal/appcatalog/platform_maintenance_features_test.go": "2e50ab0904010118755190c44616f31166a798f0b132e090cf6f49b170245030",
     "internal/appcatalog/pm2_configuration_archive_features.go": "04411fc0a76cd6b345d82e78b9bd7fed7d7ef1e6cdbf98a605b671fa6634d8b5",
@@ -338,11 +339,12 @@
     "internal/core/app_registry_compose_identity_test.go": "d8443506566cb9436fc257801c3f2da52187c33b2deb7c2cb94214aab052f4fa",
     "internal/core/app_registry_compose_plan.go": "2ed61b2269f0e9f38fc86aff4a3eac9a4fc6ceff96f86526d92800db1b4db99e",
     "internal/core/app_registry_compose_plan_test.go": "3e1896871604c86d627806b6b7e9d9ecb67ee366a6e12b49f06c403dd3297175",
-    "internal/core/app_registry_install_replay.go": "7fea48911e07a274e53355e78fceff2efec61e6b22ef7152b27a7607f7089bfc",
+    "internal/core/app_registry_install_replay.go": "792fbd4652204daf90d7fffcbe69715b17b8caaad2c17c6499f8a50694a7a681",
     "internal/core/app_registry_install_replay_test.go": "8c73f360a8ac725f331638ccbc3280bfe4b56b971126d8d8795ca8080cced8bd",
     "internal/core/app_registry_memcached_revision_test.go": "682b67028167f75108456749f49d66da9a57f884ac6d3e2f6b8fee8824af0018",
     "internal/core/app_registry_packages.go": "d9f25ec4b7b116c1f80b365758337baed345bde92e53aa83db220bcdee5de598",
     "internal/core/app_registry_packages_test.go": "ae2be519cc2ac8e83f336dcecbe40634d74d8d93b469bf7b2709736effcce9da",
+    "internal/core/app_registry_pending_binding_test.go": "49ff4af9ad1f01b0bc00629e0d35c9a030eba951e5ca0e4c346e50a51a6fc0d0",
     "internal/core/app_registry_receipts.go": "e04917d24218650c2427377f1539bb3b2ca4807e97557410c9b7db30a2cc816b",
     "internal/core/app_registry_replay.go": "67930d54f2c05df379564fadca4c17cbedaf91da4f59cb199e33e201673a18ad",
     "internal/core/app_registry_replay_test.go": "2c2297a6e7012bc6b229e59168116bcbe92582298acd16d763916e57f8d61714",
@@ -358,7 +360,7 @@
     "internal/core/app_registry_unreviewed_notice_test.go": "9571c5f9eb2c43eee5750bb183269133a827ec71f91fc613e60f6269b05c3b85",
     "internal/core/app_registry_update_test.go": "0e949c6e22ae23312fec554dd6ff3937134926c509797b4d8958160901e36968",
     "internal/core/app_registry_waf_admission.go": "39434bfaa99b3e45a3849d07d5e46721d309c3086b485f932bb3f2cd43218795",
-    "internal/core/app_registry_waf_admission_test.go": "68597ea946478742b213b8d61103a4a109b58bfe8086e89b4df8b26673f24073",
+    "internal/core/app_registry_waf_admission_test.go": "de0c962febd2a286391befd6c02ad28ed2db09ac87d442f7d2bc42af0b9f9434",
     "internal/core/app_sites.go": "a392025782fca449897ca5895df3aec33178cd24b0091a7dcd8360ef1e781b3f",
     "internal/core/app_sites_test.go": "121a828ee954762efdecdcce6e4aae6c4709277fa43dc228c1c138b8529f293d",
     "internal/core/app_statistics_guidance_test.go": "1cda98c6debd87ce8a1475d2dc42f2f8d75c99fb0afe04c7277917362829295f",
@@ -653,7 +655,7 @@
     "internal/core/network_ids_rulefeed_read_test.go": "950d0059d9eba192aa9ce8aaf5663a0ba73ef90980b595358dc7c06727929e42",
     "internal/core/network_ids_rulefeed_test.go": "cba46fda2d01123db437a0e410684f59d540a47b9a1a8fed72032b058d9ce813",
     "internal/core/network_ids_rulefeed_worker.go": "f75cb9de67952edcde804c6b387a3f3e9adfb9c98e87c6171f35a823df91cbb6",
-    "internal/core/network_ids_rulefeed_worker_test.go": "6ec6675d554c2a5e10ed33e211548b3792cb90f9d6eaca4be56a388f190bc97d",
+    "internal/core/network_ids_rulefeed_worker_test.go": "0675011125c0a2dd4b31ff38f226f1fe21a2d73a5565ca38a029af9dfa8b661d",
     "internal/core/network_ids_ruleprofile.go": "e12d9508771dc61434b5484a8ef07d92b41ff066d172366b771bf138390bcac4",
     "internal/core/network_ids_ruleprofile_test.go": "13f19d76eeee530c6945d36694e74fd2a1edd429c7aebfa586b8e90b87dc18b9",
     "internal/core/nginx_control_timeout_test.go": "5dfa6f0515d8d702213eaf50c48b3fdcbb57f712c6a3599aa4582fc88b1cd508",
@@ -990,7 +992,7 @@
     "internal/core/waf_engine_worker.go": "54b0755b430cde6e8ca01b54172f30e5520af7a78d5d599364af388f4f446e4b",
     "internal/core/waf_policy.go": "c19f51bc69cc44fc2e991f221745e9b54bebc408cb2fd60957002c0c407f9a66",
     "internal/core/waf_policy_test.go": "bc5ff020e3124e22403c84c32be5fd436b6bc90d76643320a1ff9d32aabb4c9d",
-    "internal/core/waf_registry_install_version_linux_test.go": "0872e189770f4d612da8799a7e8602ed77865ad12ac04629b940cabc54ff3b17",
+    "internal/core/waf_registry_install_version_linux_test.go": "ae8f70f487b3841df7f4603059337d4f319f654dc84a58688f61d615b45e7880",
     "internal/core/waf_registry_review_test.go": "a6997c30387a92e42faa2ceebd150df17f4adfb00d663debad6ffc51c3dd7bc6",
     "internal/core/waf_retention_json.go": "4007bdbe8098d903fa5426723a89de83279ad99e630bb43c2d16dd02fb4dc37f",
     "internal/core/waf_sites.go": "837ac776daa2de9ac7af11b604bc39c00b5fb042ab24fc960b430691a40d2228",
@@ -3446,7 +3448,7 @@
     "packaging/install.sh": "83aa711cee3c74e6bfceaf13ed6246f6a35cf0e170ad4c22733269a8fd8947f9",
     "packaging/installer-guard.py": "fb301bfc065ffb491068154cebc6673a31f513203519cebc23517ba9b19cd483",
     "packaging/managed-units.py": "ebd30583baa585d4aebb2566bdb0534345012ec29526cac4d400a566464540cf",
-    "packaging/native-build-directories.py": "01c2f77f15278833c0d344eba9613af12effafa82a2c307dcc67b7c9edfec0c2",
+    "packaging/native-build-directories.py": "288047fd4492fe78332e5a34f7601273b278a4390dd5c78edd842f5b976797ee",
     "packaging/native_test_oracle.py": "61ea8243e27d706593943f5903fcff9d1643681ea43d3ba769cf11c97419763f",
     "packaging/online-install.py": "ab940a729d797104950d637a0fd590d0b187407bdabc6cc5c018151c94e0f967",
     "packaging/prune-releases.py": "0fd7436b139ad823167590bef4ae52a778061c9139a969933e974496ddc6c563",
@@ -3478,7 +3480,7 @@
     "packaging/test_installer_guard.py": "0af40e04ead0ac96dea674e40db6807036cc242adf8ace38b15017f34c8cfc6d",
     "packaging/test_installer_update.py": "f8bbf6e01902a6eba0af84ffbf413bfd8ef95046cf981845bd19f5827d4ba498",
     "packaging/test_managed_units.py": "8ae5b5b368e2a19f9a3bee79de61db0c276814c79808fffbf07c54ca0b6dde9c",
-    "packaging/test_native_build_directories.py": "0a8dae37784a8d862dcd4f3c1da72a8415b82f1c2c9c77064a3af33b56b103c5",
+    "packaging/test_native_build_directories.py": "2f47156d41b80fe95f71aa9fe182954ff2d0d0e820ec9e26927587d78ddf8b9c",
     "packaging/test_native_compiler_slices.py": "85601b65164b40152259db3a684a66e24a36a75765d23ad7e36f3e63b6b30dcb",
     "packaging/test_native_test_oracle.py": "913e2e59c7421f4e82a58acba15b141fdf004f3dd8742345feb2219c3ea5820e",
     "packaging/test_network_rulefeed_budget.py": "5584c3f0654b5661523307b61f66753db8bf74fb78ecdf2d8097e135440c8fb6",
@@ -4387,27 +4389,7 @@
     "web/tsconfig.json": "3b76a2df259881e45a17d5695e8f89af920dba156854811fb6c94eb9223b2671",
     "web/vite.config.ts": "3e2cdd05d63ec9347bec4b04a44a65063c831f4a15df7202083604f292c37dbb"
   },
-  "programmes": {
-    "arm64": {
-      "archive": "panel-0.1.0-dev.725-m808-linux-arm64.tar.gz",
-      "bytes": 31647602,
-      "sha256": "0f5e20d7d1e224a14dab89f2aad34ca73c7539ba7fb8150c730de0ab833e2007",
-      "inputs_sha256": "335d20f10272a87319abdac872529ca1bf304e8af52c5e25036f97adc9942582",
-      "build_exit": 0
-    },
-    "amd64": {
-      "archive": "panel-0.1.0-dev.725-m808-linux-amd64.tar.gz",
-      "bytes": 33800145,
-      "sha256": "77f687a7d584841eabd07800077f31aa2d6188615b70bf5c2f18f7fd1cd8f874",
-      "inputs_sha256": "335d20f10272a87319abdac872529ca1bf304e8af52c5e25036f97adc9942582",
-      "build_exit": 0
-    }
-  },
-  "source_archive": {
-    "name": "panel-0.1.0-dev.725-m808-source.tar.gz",
-    "sha256": "fb06b52da8eed0a372e91519dd9d7816074591a56106d0ea1e7743b029047dfb",
-    "source_files": 4383,
-    "inputs_sha256": "335d20f10272a87319abdac872529ca1bf304e8af52c5e25036f97adc9942582"
-  },
-  "native_apps_in_scope": false
+  "programmes": {},
+  "native_apps_in_scope": false,
+  "supersedes_withdrawn_prerelease": "0.1.0-dev.725-m808"
 }
