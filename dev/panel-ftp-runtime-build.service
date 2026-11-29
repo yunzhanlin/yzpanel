@@ -1,0 +1,28 @@
+[Unit]
+Description=Panel fixed private Pure-FTPd runtime compiler
+After=network-online.target
+Wants=network-online.target
+[Service]
+Slice=system.slice
+Type=oneshot
+User=root
+ExecStart=/opt/panel/bin/panel-executor --build-ftp-runtime
+TimeoutStartSec=10min
+KillMode=control-group
+UMask=0077
+NoNewPrivileges=true
+CapabilityBoundingSet=CAP_CHOWN CAP_DAC_READ_SEARCH CAP_KILL CAP_SETGID CAP_SETUID
+AmbientCapabilities=
+RestrictNamespaces=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectHome=true
+ProtectSystem=strict
+ProtectControlGroups=true
+ReadWritePaths=/var/cache/panel-runtime-build /opt/panel/app-modules
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+MemoryHigh=576M
+MemoryMax=640M
+MemorySwapMax=0
+TasksMax=128
+CPUQuota=100%

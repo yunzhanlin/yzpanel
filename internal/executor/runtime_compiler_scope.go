@@ -65,6 +65,11 @@ func decodeRuntimeCompilerCgroup(text string) (string, error) {
 		return "", errors.New("运行时编译不属于固定独立 systemd 服务")
 	}
 	unit := path
+	// The one fixed FTP source compiler is distinct from the broad APT
+	// dependency template. It is never accepted in an install-template slice.
+	if unit == "panel-ftp-runtime-build.service" {
+		return "/system.slice/" + path, nil
+	}
 	if parent, leaf, nested := strings.Cut(path, "/"); nested {
 		if parent != `system-panel\x2dinstall.slice` || strings.Contains(leaf, "/") {
 			return "", errors.New("编译服务父级不是固定运行时安装切片")
@@ -85,6 +90,7 @@ func decodeRuntimeCompilerCgroup(text string) (string, error) {
 var ownApacheBodyCompilerUnit = regexp.MustCompile(`^panel-own-apache-body-worker[a-z0-9_-]{1,95}\.service$`)
 var ownNginxWAFCompilerUnit = regexp.MustCompile(`^panel-own-waf-engine-build[a-z0-9_-]{1,95}\.service$`)
 var ownAnalyticsHTMLCompilerUnit = regexp.MustCompile(`^panel-own-analytics-html-(build|worker)[a-z0-9_-]{1,85}\.service$`)
+
 func decodeApacheBodyCompilerCgroup(text string) (string, error) {
 	path, err := nativeCompilerCgroupUnit(text)
 	if err != nil {

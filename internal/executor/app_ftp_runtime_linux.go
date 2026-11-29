@@ -16,8 +16,10 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"local/panel/internal/core"
+	"local/panel/internal/upgradeguard"
 )
 
 const ftpRuntimeVersion = "1.0.54-yz3"
@@ -198,9 +200,45 @@ func (s *Service) ftpBinary(name string) (string, error) {
 	return s.ftpRuntimeBinary(v.Version, name), nil
 }
 
-// Executed only by the fixed root dependency unit. Configure and compile run
-// as panel-build; only the selected regular binaries and full license promote.
+// APT remains in the original dependency unit. Source compilation requires its
+// own exact, minimally privileged compiler service; never relax that boundary
+// for the broad package-manager process or run source compilation there.
 func installPrivateFTPRuntime(ctx context.Context) error {
+	s := New(Config{})
+	if s.validateFTPRuntime() == nil {
+		return ensureFTPRuntimeNotices(filepath.Join(appNativeRoot, "pure-ftpd", ftpRuntimeVersion))
+	}
+	if _, err := RunCommand(ctx, "/usr/bin/systemctl", "start", "panel-ftp-runtime-build.service"); err != nil {
+		return fmt.Errorf("固定 FTP 构建服务未完成，保留原错误及构建证据: %w", err)
+	}
+	return s.validateFTPRuntime()
+}
+
+// BuildPrivateFTPRuntime has no caller-selected source, target or identity.
+// Validate the real kernel boundary before creating even the first build path.
+func BuildPrivateFTPRuntime() error {
+	if upgradeguard.Blocked() {
+		return errors.New("面板程序正在升级，未开始 FTP 构建")
+	}
+	scope, err := beginRuntimeCompilerScope()
+	if err != nil {
+		return err
+	}
+	path := scope.Path
+	if err := scope.Close(); err != nil {
+		return err
+	}
+	if path != "/system.slice/panel-ftp-runtime-build.service" {
+		return errors.New("FTP 构建只允许固定独立服务，未创建构建路径")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
+	defer cancel()
+	return buildPrivateFTPRuntime(ctx)
+}
+
+// Configure and compile still run as panel-build with all capabilities cleared;
+// only the original verified regular binaries and complete notices promote.
+func buildPrivateFTPRuntime(ctx context.Context) error {
 	lock, err := acquireRuntimeNativeBuildSerialization(ctx)
 	if err != nil {
 		return err

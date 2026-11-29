@@ -148,6 +148,7 @@ func checkLegacyProgramUpgradeQueuesWithRemoteReader(remoteReader func(*Service)
 }
 
 var programQueueUnitPrefixes = []string{"panel-install@", "panel-docker-install@", "panel-pm2-deploy@", "panel-app-dependencies@", "panel-network-rulefeed-install@", "panel-statistics-geodata@", "panel-waf-country@", "panel-waf-country-account@", "panel-waf-engine-build@", "panel-apache-body-build@", "panel-analytics-html-build@", "panel-docker-job@", "panel-compose-job@", "panel-rabbitmq-migration@", "panel-rabbitmq-reconcile@", "panel-sftp-job@", "panel-mysql-job@", "panel-mariadb-init@", "panel-site-user@", "panel-mysql-user@", "panel-nginx-rollback@", "panel-firewall-rollback@", "panel-own-runtime", "panel-own-apache-runtime", "panel-own-apache-body-worker", "panel-own-waf-engine-build", "panel-own-analytics-html-build", "panel-own-analytics-html-worker"}
+var programQueueCompilerUnits = []string{"panel-ftp-runtime-build.service"}
 var programQueueRecoveryUnits = []string{"panel-compose-recovery.service", "panel-mysql-overwrite-recovery.service", "panel-firewall-recovery.service", "panel-nginx-recovery.service", "panel-nfs-server-recover.service", "panel-pure-ftpd-recover.service"}
 var programQueueUnitName = regexp.MustCompile(`^panel-[a-z0-9@_-]+\.service$`)
 
@@ -172,7 +173,7 @@ func programQueueCriticalUnit(name string) bool {
 			return true
 		}
 	}
-	for _, unit := range programQueueRecoveryUnits {
+	for _, unit := range append(append([]string{}, programQueueRecoveryUnits...), programQueueCompilerUnits...) {
 		if name == unit {
 			return true
 		}
@@ -202,6 +203,7 @@ func checkProgramUpgradeNativeUnits(ctx context.Context, run Command) error {
 		args = append(args, prefix+"*.service")
 	}
 	args = append(args, programQueueRecoveryUnits...)
+	args = append(args, programQueueCompilerUnits...)
 	units, err := run(ctx, "/usr/bin/systemctl", args...)
 	if err != nil {
 		return errors.New("native program unit inventory cannot be verified")

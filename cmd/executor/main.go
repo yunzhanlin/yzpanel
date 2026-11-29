@@ -140,6 +140,7 @@ func main() {
 	mariadbInit := flag.String("init-mariadb", "", "initialize one managed MariaDB data directory")
 	nodeServe := flag.String("serve-node", "", "serve one managed Node.js application")
 	appDependencies := flag.String("install-app-dependencies", "", "install fixed module dependencies")
+	ftpRuntimeBuild := flag.Bool("build-ftp-runtime", false, "build only the fixed private FTP runtime in its dedicated compiler service")
 	lbStreamInstallJob := flag.String("load-balance-stream-install-job", "", "run the original fixed signed TCP UDP installation parent")
 	lbStreamAccountJob := flag.String("load-balance-stream-account-job", "", "run the original fixed TCP UDP account dependency unit")
 	idsRuleFeed := flag.String("install-network-ids-rulefeed", "", "install signed passive rule data for a fixed verified job, without activation")
@@ -183,6 +184,24 @@ func main() {
 	factoryCheckRequested := false
 	if err := validateExecutorCLIArguments(flag.CommandLine, os.Args[1:]); err != nil {
 		log.Fatal(err)
+	}
+	ftpBuildEntry := *ftpRuntimeBuild
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name == "build-ftp-runtime" {
+			ftpBuildEntry = true
+		}
+	})
+	if ftpBuildEntry {
+		if err := validateFTPRuntimeBuildArguments(os.Args[1:]); err != nil {
+			log.Fatal(err)
+		}
+		if err := upgradeguard.CheckStartup(); err != nil {
+			log.Fatal(err)
+		}
+		if err := executor.BuildPrivateFTPRuntime(); err != nil {
+			log.Fatal(err)
+		}
+		return
 	}
 	if *terminalServer != "" {
 		if err := upgradeguard.CheckStartup(); err != nil {
