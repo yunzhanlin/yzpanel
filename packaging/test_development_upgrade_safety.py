@@ -71,6 +71,149 @@ class DevelopmentRunner(support.Runner):
 
 @unittest.skipUnless(sys.platform.startswith('linux') and os.geteuid() == 0, 'actual root Linux ordinary ownership fixture required')
 class DevelopmentUpgradeTransactionTests(unittest.TestCase):
+    def test_missing_service_namespaces_are_created_from_retained_helpers_before_writer_stop(self):
+        with self.fixture() as (transaction, runner, root):
+            targets = (root/'var/backups/panel/recovery-exports', root/'var/lib/panel-updater',
+                       root/'var/log/panel-gateway', root/'var/cache/panel-gateway')
+            self.assertTrue(all(not p.exists() for p in targets))
+            before = {str(p): (p.lstat().st_ino, p.lstat().st_mode, p.lstat().st_mtime_ns,
+                              p.lstat().st_ctime_ns) for p in (root, *root.rglob('*'))}
+            transaction.preflight()
+            self.assertEqual(before, {str(p): (p.lstat().st_ino, p.lstat().st_mode,
+                                  p.lstat().st_mtime_ns, p.lstat().st_ctime_ns)
+                                  for p in (root, *root.rglob('*'))})
+            original = transaction.native_prerequisites
+            observed = []
+            def inspect(*, create=False):
+                if create:
+                    self.assertEqual(transaction.layout, 'development')
+                    self.assertEqual(len(transaction.locks), 2)
+                    self.assertEqual(transaction.last_phase, 'prepared')
+                    # One explicit read-only preflight preceded run's two checks.
+                    self.assertEqual(runner.native_queue_calls, 4)
+                    self.assertEqual(runner.states[development.TIMER]['ActiveState'], 'inactive')
+                    self.assertFalse(transaction.stopping or transaction.changed or transaction.pending_created)
+                    self.assertFalse((root/'opt/panel/bin.new').exists())
+                    observed.append(True)
+                return original(create=create)
+            transaction.native_prerequisites = inspect
+            transaction.run()
+            self.assertEqual(observed, [True])
+            for target, mode in zip(targets, (0o700, 0o700, 0o755, 0o755)):
+                self.assertEqual(target.stat().st_mode & 0o777, mode)
+                self.assertEqual((target.stat().st_uid, target.stat().st_gid), (0, 0))
+            intent = transaction.backup/'native-prerequisites.json'
+            self.assertEqual(json.loads(intent.read_bytes()), transaction.native_prerequisite_record(transaction.private_candidate))
+            self.assertEqual(intent.stat().st_mode & 0o777, 0o600)
+            creates = [call for call in runner.calls if call[0]=='/usr/bin/python3' and call[2]=='create']
+            self.assertEqual(len(creates), 2)
+            self.assertTrue(all(pathlib.Path(call[1]).parent==transaction.private_candidate for call in creates))
+
+    def test_foreign_namespace_refuses_without_repair_or_program_mutation(self):
+        for kind in ('symlink', 'owner', 'mode', 'hardlinked-lock'):
+            with self.subTest(kind=kind), self.fixture() as (transaction, runner, root):
+                target = root/'var/backups/panel/recovery-exports'
+                target.mkdir(mode=0o700)
+                if kind=='symlink':
+                    retained=target.with_name('retained-exports')
+                    target.rename(retained)
+                    target.symlink_to(retained)
+                elif kind=='owner': os.chown(target, 65534, 0)
+                elif kind=='mode': target.chmod(0o777)
+                else:
+                    target=root/'var/lib/panel-executor/build.lock'
+                    target.write_bytes(b'original lock'); target.chmod(0o600)
+                    os.link(target, target.with_name('retained-lock'))
+                before=target.lstat()
+                original=self.snapshot(transaction, runner, root)
+                with self.assertRaises(RuntimeError): transaction.run()
+                after=target.lstat()
+                self.assertEqual((before.st_ino,before.st_mode,before.st_uid,before.st_gid,before.st_nlink),
+                                 (after.st_ino,after.st_mode,after.st_uid,after.st_gid,after.st_nlink))
+                self.assertEqual(self.snapshot(transaction, runner, root), original)
+                self.assertFalse(transaction.stopping or transaction.changed)
+                self.assertEqual(list((root/'var/backups/panel/system').iterdir()), [])
+                self.assertFalse(any(c[0]=='/usr/bin/python3' and c[2]=='create' for c in runner.calls))
+
+    def test_namespace_intent_and_original_data_survive_program_rollback(self):
+        with self.fixture() as (transaction, runner, root):
+            before=self.snapshot(transaction, runner, root)
+            runner.fail_start_once=True
+            with self.assertRaises(RuntimeError): transaction.run()
+            intent=(transaction.backup/'native-prerequisites.json').read_bytes()
+            directory=root/'var/backups/panel/recovery-exports'
+            marker=directory/'retained-data'
+            marker.write_bytes(b'valid data created after namespace preparation'); marker.chmod(0o600)
+            identity=(directory.stat().st_ino, marker.stat().st_ino, marker.read_bytes())
+            transaction.rollback()
+            self.assert_restored(transaction, runner, root, before)
+            self.assertEqual((directory.stat().st_ino, marker.stat().st_ino, marker.read_bytes()), identity)
+            self.assertEqual((transaction.backup/'native-prerequisites.json').read_bytes(), intent)
+
+    def test_native_creation_requires_exact_layout_two_locks_and_prepared_unchanged_transaction(self):
+        with self.fixture() as (transaction, runner, root):
+            for layout, locks, phase, stopping, changed in (
+                ('production', 2, 'prepared', False, False),
+                ('development', 1, 'prepared', False, False),
+                ('development', 2, 'writers-stopped', False, False),
+                ('development', 2, 'prepared', True, False),
+                ('development', 2, 'prepared', False, True),
+            ):
+                transaction.layout=layout; transaction.locks=[None]*locks
+                transaction.last_phase=phase; transaction.stopping=stopping; transaction.changed=changed
+                transaction.backup=root/'not-created'
+                with self.assertRaisesRegex(ValueError, 'prepared development transaction'):
+                    transaction.native_prerequisites(create=True)
+            transaction.locks=[]; transaction.backup=None; transaction.stopping=False; transaction.changed=False
+            self.assertEqual(runner.calls, [])
+
+    def test_development_crash_recovery_preserves_partial_namespace_without_replaying_creation(self):
+        with self.fixture() as (transaction, runner, root):
+            database=root/'var/lib/panel/panel.db'
+            before=(database.stat().st_ino, database.read_bytes())
+            def hook(current, suspend):
+                original=current.run_command
+                def interrupted(*args, **kwargs):
+                    result=original(*args, **kwargs)
+                    if args[0]=='/usr/bin/python3' and pathlib.Path(args[1]).name=='waf-state-directory.py' and args[2]=='create':
+                        marker=root/'var/lib/panel-waf/retained-after-crash'
+                        marker.write_bytes(b'original valid state'); marker.chmod(0o600)
+                        suspend()
+                    return result
+                current.run_command=interrupted
+            backup=support.UpgradeTransactionTests().kill_transaction_at(transaction, runner, root, None, hook=hook)
+            marker=root/'var/lib/panel-waf/retained-after-crash'
+            identity=(marker.stat().st_ino, marker.read_bytes())
+            runner.calls.clear()
+            recovered=development.DevelopmentUpgrade(backup, root, runner)
+            recovered.wait_startup_socket=runner.wait_startup_socket
+            try:
+                self.assertEqual(recovered.recover(backup)['phase'], 'prepared')
+                self.assertEqual((marker.stat().st_ino, marker.read_bytes()), identity)
+                self.assertEqual((database.stat().st_ino, database.read_bytes()), before)
+                self.assertFalse((root/'var/backups/panel/recovery-exports').exists())
+                self.assertFalse(any(c[0]=='/usr/bin/python3' for c in runner.calls))
+            finally: recovered.close()
+
+    def test_development_recovery_rejects_modified_namespace_intent_before_service_changes(self):
+        for kind in ('format-bool', 'unknown', 'helper-digest', 'policy'):
+            with self.subTest(kind=kind), self.fixture() as (transaction, runner, root):
+                backup=support.UpgradeTransactionTests().kill_transaction_at(transaction, runner, root, 'writers-stopped')
+                receipt=backup/'native-prerequisites.json'
+                value=json.loads(receipt.read_bytes())
+                if kind=='format-bool': value['format']=True
+                elif kind=='unknown': value['delete_paths']=['/var/lib/panel-waf']
+                elif kind=='helper-digest': value['helpers']['native-build-directories.py']='0'*64
+                else: value['policy']='delete-on-rollback'
+                receipt.write_text(json.dumps(value))
+                runner.calls.clear()
+                recovered=development.DevelopmentUpgrade(backup, root, runner)
+                recovered.wait_startup_socket=runner.wait_startup_socket
+                try:
+                    with self.assertRaisesRegex(ValueError, 'prerequisite intent'): recovered.recover(backup)
+                    self.assertFalse(any(c[0]=='/usr/bin/python3' or len(c)>1 and c[1] in ('stop','start','daemon-reload') for c in runner.calls))
+                finally: recovered.close()
+
     def test_failed_unchanged_unit_upgrade_rolls_back_without_manager_reload(self):
         with self.fixture() as (transaction, runner, root):
             for source in (transaction.release/'systemd').glob('*.service'):
@@ -280,8 +423,6 @@ class DevelopmentUpgradeTransactionTests(unittest.TestCase):
             (root/'opt/panel/bin/retained-helper').write_bytes(b'original unrelated helper')
             if marker:
                 (root/'opt/panel/DEVELOPMENT_RELEASE').write_text('original development release\n')
-            for helper in ('waf-state-directory.py', 'native-build-directories.py'):
-                (root/'candidate'/helper).write_text('# owned read-only command fixture\n')
             lock = root/'opt/panel/.development-update.lock'
             lock.write_bytes(b'retained development lock content')
             lock.chmod(0o644)

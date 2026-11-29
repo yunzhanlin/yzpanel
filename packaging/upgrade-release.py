@@ -1102,15 +1102,18 @@ class Upgrade:
                 'helpers':{name:hashlib.sha256(self.file(source/name,mode=0o644,limit=128*1024)[0]).hexdigest()
                            for name in NATIVE_PREREQUISITES}}
 
+    def native_prerequisite_layout(self):
+        return 'production'
+
     def native_prerequisites(self, *, create=False):
-        # Only the production transaction provisions these fixed namespaces.
+        # Only a prepared transaction provisions these fixed namespaces.
         # No application, account, rule feed, config or service is installed.
         # Recovery never removes them: another valid job may have used them.
         source = self.release
         if create:
-            if (self.layout!='production' or len(self.locks)!=2 or self.backup is None
+            if (self.layout!=self.native_prerequisite_layout() or len(self.locks)!=2 or self.backup is None
                     or getattr(self,'last_phase',None)!='prepared' or self.stopping or self.changed):
-                raise ValueError('native prerequisites require the prepared production transaction')
+                raise ValueError('native prerequisites require the prepared '+self.native_prerequisite_layout()+' transaction')
             source = self.private_candidate
         record = self.native_prerequisite_record(source)
         # Check every helper before creating anything. Each create also checks
@@ -2038,7 +2041,7 @@ class Upgrade:
             # This is an immutable intent, not a completion claim or deletion
             # authority. A crash at any helper step leaves the dirs untouched.
             record = self.read_record(prerequisites,limit=4096)
-            if (self.layout!='production' or type(record.get('format'))is not int
+            if (self.layout!=self.native_prerequisite_layout() or type(record.get('format'))is not int
                     or record!=self.native_prerequisite_record(self.release)):
                 raise ValueError('native prerequisite intent differs from retained candidate')
         self.recover_layout_plan(plan,arch)
