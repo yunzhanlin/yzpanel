@@ -1,7 +1,8 @@
 {
   "format": 1,
-  "version": "0.1.0-dev.727-m808",
-  "inputs_sha256": "5e57509e9ee0ac45fd37512620a572492f044d250ec3118cc09564442616bd68",
+  "version": "0.1.0-dev.728-m808",
+  "build_status": "pending; AOF transaction replay and guarded upgrade fixes under native acceptance",
+  "inputs_sha256": "6b550c4039450528d6d47355da8ba769b7ff5c5fa952ab87a6ef72a75f5b62f2",
   "source_files": {
     "cmd/executor/cli_arguments.go": "cbf93bb9dca4ebe8386bd4cdad2dff3dfb62c71633f79e5cd11c997e63233238",
     "cmd/executor/cli_arguments_linux_test.go": "82c717ae697a5b1d7eed5ec0d7836e259a076c687da1ee441966345bce0d6631",
@@ -557,8 +558,8 @@
     "internal/core/load_balance_stream_install_requests.go": "5cab73fc9bea97927afafd07d2d80843bc1ff8b789806d5e974e036271afcc6a",
     "internal/core/load_balance_stream_install_result.go": "91ac64ca85102fec3d520bb803a73f6988b3dfaea2774c57ea3111081785680b",
     "internal/core/load_balance_stream_install_submission.go": "d9eb3bfd2e7b820102731c459da3fcba9c39a051c37895ba14ec66b7de624bc6",
-    "internal/core/load_balance_stream_install_upgrade.go": "0f8dda7921e6817310afe1ae3cc19f048581e89804b0a6d69a32a35915d05876",
-    "internal/core/load_balance_stream_install_upgrade_test.go": "3a863a7a758ea7b5174ed6b5dbcd500e943e61dc1e54421b4eb7425aedc66448",
+    "internal/core/load_balance_stream_install_upgrade.go": "bcf85e8d9ad5e1d7fd7276b7dced9a76d4447c153f9554760094f923b5461ce9",
+    "internal/core/load_balance_stream_install_upgrade_test.go": "40a7f5fc2c4588eb17bfde59ddf64651fa6210557461a168160c3de8f8ac234a",
     "internal/core/load_balance_stream_install_worker.go": "78e60c8940cd5b5e26758ff9c87a751a3f5faccff58165079a71bce880ec5c31",
     "internal/core/load_balance_stream_install_worker_test.go": "8a17ae6cb8493152aa0c915ebe6bcbbe474943f70d06063a4a672748c469e619",
     "internal/core/load_balance_stream_native_result.go": "5b1dcff03ff8ee51f88e1b8bbf8ce5f0a318ba28a0da1e28ae436c9bacdb1efa",
@@ -4393,28 +4394,7 @@
     "web/tsconfig.json": "3b76a2df259881e45a17d5695e8f89af920dba156854811fb6c94eb9223b2671",
     "web/vite.config.ts": "3e2cdd05d63ec9347bec4b04a44a65063c831f4a15df7202083604f292c37dbb"
   },
-  "programmes": {
-    "arm64": {
-      "archive": "panel-0.1.0-dev.727-m808-linux-arm64.tar.gz",
-      "bytes": 31662918,
-      "sha256": "98062135a674ab6b197ad8410f6b10ad3436aa4ebf23cabd71fb2c02e17bd6a0",
-      "inputs_sha256": "5e57509e9ee0ac45fd37512620a572492f044d250ec3118cc09564442616bd68",
-      "build_exit": 0
-    },
-    "amd64": {
-      "archive": "panel-0.1.0-dev.727-m808-linux-amd64.tar.gz",
-      "bytes": 33815021,
-      "sha256": "76ef47f552e7c5bf1d5bdd288910fa2e8ba18035b762b2c567fea6cad71b6e3f",
-      "inputs_sha256": "5e57509e9ee0ac45fd37512620a572492f044d250ec3118cc09564442616bd68",
-      "build_exit": 0
-    }
-  },
-  "source_archive": {
-    "name": "panel-0.1.0-dev.727-m808-source.tar.gz",
-    "bytes": 14109852,
-    "sha256": "492286c9af6525b5b1756e47112253ad7b48a79d00278bd096fa9cf62429994d",
-    "source_files": 4389,
-    "inputs_sha256": "5e57509e9ee0ac45fd37512620a572492f044d250ec3118cc09564442616bd68"
-  },
-  "native_apps_in_scope": false
+  "programmes": {},
+  "native_apps_in_scope": false,
+  "supersedes_withdrawn_prerelease": "0.1.0-dev.725-m808"
 }

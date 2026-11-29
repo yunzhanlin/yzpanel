@@ -36,6 +36,20 @@ func (s *Store) LoadBalanceStreamInstallUpgradeJobs(ctx context.Context, origina
 		return nil, bad
 	}
 	defer tx.Rollback()
+	// Pre-request-ledger programmes have neither registry request table. Admit
+	// only their completely unactivated stream namespace, with every existing
+	// receipt, queue and audit still read in this same SELECT-only transaction.
+	// Partial or later schemas must take the full original-history path below.
+	legacy, err := streamInstallUnactivatedLegacyRegistry(ctx, tx, original)
+	if err != nil {
+		return nil, bad
+	}
+	if legacy {
+		if tx.Commit() != nil {
+			return nil, bad
+		}
+		return []LoadBalanceStreamUpgradeJob{}, nil
+	}
 	var tables, activated, nativeJobs int
 	if tx.QueryRowContext(ctx, "SELECT count(*)FROM sqlite_master WHERE tbl_name='load_balance_stream_install_requests'").Scan(&tables) != nil ||
 		tx.QueryRowContext(ctx, `SELECT(SELECT count(*)FROM app_registry_install_requests WHERE app_id='load-balance'AND version=?)+(SELECT count(*)FROM app_registry_update_requests WHERE app_id='load-balance'AND version=?)+(SELECT count(*)FROM app_registry_receipts WHERE app_id='load-balance'AND version=?)+(SELECT count(*)FROM app_registry_pending WHERE app_id='load-balance'AND version=?)+(SELECT count(*)FROM audit_logs WHERE action='app.load-balance.stream.install-request')`, loadbalancestream.AppVersion, loadbalancestream.AppVersion, loadbalancestream.AppVersion, loadbalancestream.AppVersion).Scan(&activated) != nil ||
@@ -215,4 +229,25 @@ func streamInstallOriginalRegistryHistory(ctx context.Context, q softwareInstall
 		return errLoadBalanceStreamInstallAuthority
 	}
 	return nil
+}
+
+// No missing table becomes an empty history after activation. This compatibility
+// reader recognizes only the four wholly absent new tables AND no load-balance
+// records of any version in all older independent ledgers. It cannot authorize
+// an installation, recover a job, create schema or exempt a Root native queue.
+func streamInstallUnactivatedLegacyRegistry(ctx context.Context, tx *sql.Tx, original *LoadBalanceStreamInstallAuthority) (bool, error) {
+	bad := errLoadBalanceStreamInstallAuthority
+	var requests int
+	if tx.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE tbl_name IN ('app_registry_install_requests','app_registry_update_requests') OR name IN ('app_registry_install_requests','app_registry_update_requests')`).Scan(&requests) != nil {
+		return false, bad
+	}
+	if requests > 0 {
+		return false, nil // Full original path refuses a missing/partial sibling.
+	}
+	var objects, history int
+	if original != nil || tx.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE tbl_name IN ('load_balance_stream_controls','load_balance_stream_install_requests') OR name IN ('load_balance_stream_controls','load_balance_stream_install_requests')`).Scan(&objects) != nil || objects != 0 ||
+		tx.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM app_registry_receipts WHERE app_id='load-balance') + (SELECT count(*) FROM app_registry_pending WHERE app_id='load-balance') + (SELECT count(*) FROM runtime_jobs WHERE target_id='load-balance') + (SELECT count(*) FROM audit_logs WHERE action LIKE 'app.load-balance.%' OR target='load-balance')`).Scan(&history) != nil || history != 0 || ctx.Err() != nil {
+		return false, bad
+	}
+	return true, nil
 }

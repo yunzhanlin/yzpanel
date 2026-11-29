@@ -303,3 +303,49 @@ func TestLoadBalanceStreamLegacyPreflightAllowsOnlyDistinctNewSignedRequest(t *t
 		})
 	}
 }
+
+func TestLoadBalanceStreamInstallUpgradePreRequestLedgerIsReadOnlyAndNeverHidesHistory(t *testing.T) {
+	for name, mutation := range map[string]string{
+		"genuine empty old layout": "",
+		"partial request ledger":   "CREATE TABLE app_registry_install_requests(job_id TEXT)",
+		"partial control ledger":   "CREATE TABLE load_balance_stream_controls(request_id TEXT)",
+		"partial grant ledger":     "CREATE TABLE load_balance_stream_install_requests(job_id TEXT)",
+		"foreign request view":     "CREATE VIEW app_registry_update_requests AS SELECT 'untrusted' AS job_id",
+		"old receipt":              "INSERT INTO app_registry_receipts VALUES('load-balance','load-balance','1.8.5','old','load-balance','2026-01-01')",
+		"old pending":              "INSERT INTO app_registry_pending VALUES('pending','load-balance','load-balance','1.8.5','old','load-balance','panel-module','2026-01-01')",
+		"old queued job":           "INSERT INTO runtime_jobs(id,target_id,kind,state,payload,idempotency_key,created_at,updated_at) VALUES('old','load-balance','software_install','queued','{}','old','2026-01-01','2026-01-01')",
+		"old terminal job":         "INSERT INTO runtime_jobs(id,target_id,kind,state,payload,idempotency_key,created_at,updated_at) VALUES('old','load-balance','software_update','failed','{}','old','2026-01-01','2026-01-01')",
+		"stream audit":             "INSERT INTO audit_logs(actor,action,target,result,created_at) VALUES('old','app.load-balance.stream.install-request','original','old','2026-01-01')",
+		"old HTTP audit":           "INSERT INTO audit_logs(actor,action,target,result,created_at) VALUES('old','app.load-balance.update','original','old','2026-01-01')",
+		"generic audit":            "INSERT INTO audit_logs(actor,action,target,result,created_at) VALUES('old','app.registry.install','load-balance','old','2026-01-01')",
+		"missing original ledger":  "DROP TABLE app_registry_pending",
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := testStore(t)
+			for _, table := range []string{"load_balance_stream_controls", "load_balance_stream_install_requests", "app_registry_install_requests", "app_registry_update_requests"} {
+				if _, err := s.DB.Exec("DROP TABLE " + table); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if mutation != "" {
+				if _, err := s.DB.Exec(mutation); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var before, after int
+			if err := s.DB.QueryRow("SELECT total_changes()").Scan(&before); err != nil {
+				t.Fatal(err)
+			}
+			jobs, err := s.LoadBalanceStreamInstallUpgradeJobs(context.Background(), nil)
+			if (err == nil) != (mutation == "") || err == nil && len(jobs) != 0 {
+				t.Fatalf("unexpected legacy admission: jobs=%v error=%v", jobs, err)
+			}
+			if err := s.DB.QueryRow("SELECT total_changes()").Scan(&after); err != nil || after != before {
+				t.Fatal("read-only compatibility mutated history", err)
+			}
+			if _, err := s.LoadBalanceStreamInstallUpgradeJobs(context.Background(), &LoadBalanceStreamInstallAuthority{}); err == nil {
+				t.Fatal("legacy observation became live original authority")
+			}
+		})
+	}
+}
