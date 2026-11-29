@@ -1,83 +1,132 @@
 # 云栈面板 · yzpanel
 
-自托管服务器管理面板，Go 后端、Vue 3 界面，支持网站、文件、数据库、软件运行环境、监控、计划任务和安全管理。
+云栈面板是一款开源、自托管的 Linux 服务器管理面板。通过浏览器管理网站、数据库、文件和运行环境，并集中查看资源用量、日志和备份任务。
 
-**当前是开发预览版。Debian 12 x86_64 已部署验证；完整生产验收仍在进行。** Debian 13/14 的专项验收尚未完成，部分网站管理及软件商店整合功能仍在开发。公开代码和安装包不代表全部 P0 已通过。
+**开发预览版 · Debian 12。** 提供 AMD64（x86_64）和 ARM64（aarch64）安装包。Debian 13/14 兼容性和完整生产验收仍在进行。
 
-## 获取
+[快速安装](#快速安装) · [功能一览](#功能一览) · [在线更新](#在线更新) · [命令行工具箱](#命令行工具箱) · [版本下载](https://github.com/yunzhanlin/yzpanel/releases)
 
-在干净的 Debian 12 服务器执行：
+## 快速安装
 
-```bash
-if command -v curl >/dev/null; then curl -fsSL https://raw.githubusercontent.com/yunzhanlin/yzpanel/main/install.sh -o yzpanel-install.sh; else wget -O yzpanel-install.sh https://raw.githubusercontent.com/yunzhanlin/yzpanel/main/install.sh; fi && sudo bash yzpanel-install.sh
-```
-
-确认安装目录及服务器 IP 后自动下载并验签安装包、选择空闲端口，完成后显示 `http://IP:端口/随机入口/`。账号、密码和入口在首次安装时生成；交互终端显示初始账号和密码，非交互执行只提示服务器 root 私有凭据文件。已有面板或网站数据库环境会拒绝首装，请从原面板设置更新。云安全组需要放行实际面板端口。
-
-安装包、校验文件和签名统一发布在 [GitHub Releases](https://github.com/yunzhanlin/yzpanel/releases)。目前提供 Linux amd64 包。首次安装请使用干净的 Debian 12 主机；安装器遇到已有网站/数据库/面板配置会拒绝，不会替你清空。
-
-当前包：`panel-0.1.0-dev.720-m751-linux-amd64.tar.gz`。
-
-下载同一版本的压缩包、`.manifest`、`.sig`、`release-signing.pub` 和 `signed-release.py`，在空目录执行：
+准备一台干净的 Debian 12（AMD64 或 ARM64）服务器，使用有 `sudo` 权限的账号执行：
 
 ```bash
-printf '%s  %s\n' '020caff21d9d7af7d4f14539b0a858fced9ce57087aa3dfc73ac49e882dda78f' release-signing.pub | sha256sum -c -
-python3 signed-release.py verify panel-0.1.0-dev.720-m751-linux-amd64.tar.gz --public-key release-signing.pub
-sudo install -d -o root -g root -m 0755 /usr/local/share/yzpanel
-sudo install -o root -g root -m 0644 release-signing.pub /usr/local/share/yzpanel/release-signing.pub
-sudo python3 signed-release.py install panel-0.1.0-dev.720-m751-linux-amd64.tar.gz --public-key /usr/local/share/yzpanel/release-signing.pub
+curl -fsSL https://raw.githubusercontent.com/yunzhanlin/yzpanel/main/install.sh -o yzpanel-install.sh && sudo bash yzpanel-install.sh
 ```
 
-安装完成后在服务器的 root 私有文件 `/etc/panel/first-login.json` 查看随机入口及首次账号。不要将该文件上传到仓库。
+只有 `wget` 的服务器可以使用：
+
+```bash
+wget -O yzpanel-install.sh https://raw.githubusercontent.com/yunzhanlin/yzpanel/main/install.sh && sudo bash yzpanel-install.sh
+```
+
+1. 确认安装并填写服务器 IPv4。安装器从 GitHub 下载并验证签名，再选择面板端口。
+2. 在服务器防火墙或云安全组放行安装输出中的面板端口。
+3. 打开安装输出中的完整地址 `http://服务器IP:端口/随机入口/`，使用生成的管理员账号和密码登录。服务器上的初始凭据文件是 `/etc/panel/first-login.json`，仅 root 可读。
+
+已安装云栈面板的服务器请使用[在线更新](#在线更新)。首次安装脚本检测到已有面板或网站、数据库环境时会停止。
+
+<details>
+<summary>手动下载、验签与安装</summary>
+
+从 [GitHub 版本发布页](https://github.com/yunzhanlin/yzpanel/releases)下载对应架构的压缩包和同一版本的 `.manifest`、`.sig` 及 `signed-release.py`。将这些文件与仓库的[发布公钥](packaging/release-signing.pub)放在同一目录。按需修改下方的 `VERSION` 和 `ARCH`，版本号去掉标签开头的 `v`。
+
+```bash
+VERSION=0.1.0-dev.731-m808
+ARCH=amd64 # ARM64 使用 arm64
+PACKAGE="panel-${VERSION}-linux-${ARCH}.tar.gz"
+
+printf '%s  %s\n' '020caff21d9d7af7d4f14539b0a858fced9ce57087aa3dfc73ac49e882dda78f' release-signing.pub | sha256sum -c - &&
+  python3 signed-release.py verify "$PACKAGE" --public-key release-signing.pub &&
+  sudo install -d -o root -g root -m 0755 /usr/local/share/yzpanel &&
+  sudo install -o root -g root -m 0644 release-signing.pub /usr/local/share/yzpanel/release-signing.pub &&
+  sudo python3 signed-release.py install "$PACKAGE" --public-key /usr/local/share/yzpanel/release-signing.pub
+```
+
+</details>
+
+## 功能一览
+
+| 模块 | 主要功能 |
+| --- | --- |
+| 网站管理 | 创建静态或 PHP 站点，配置域名、运行目录、PHP 版本、伪静态、重定向、反向代理，查看站点日志。 |
+| SSL 证书 | 在线申请、部署及续期。支持 Let's Encrypt 和 ZeroSSL，ZeroSSL 需要配置 EAB，在线申请使用 HTTP-01 验证。 |
+| 数据库管理 | 管理 MySQL / MariaDB 数据库和访问权限，导出备份并从归档恢复。 |
+| 文件管理 | 浏览站点目录、拖拽上传、下载、在线编辑、搜索、压缩与解压、修改权限和回收站恢复。 |
+| 软件商店 | 安装和管理 Nginx、PHP、MySQL、Redis 等环境，按需选择软件版本。 |
+| 资源监控 | 查看 CPU、内存、磁盘、网络的实时和历史数据。 |
+| 安全与日志 | 管理面板访问设置，查看防火墙、登录与审计记录。站点 WAF 可用性以已安装的运行环境为准。 |
+| 计划任务 | 设置网站和数据库定时备份，查看运行结果和日志。 |
 
 ## 在线更新
 
-管理员登录后会自动检查新版本，弹窗提供“立即更新”“忽略此版本”“稍后更新”。忽略选择按当前浏览器、面板入口和管理员保留，只屏蔽该版本；稍后选择保留到本标签页下次重新登录。设置页仍可随时手动检查并更新。普通用户不请求管理员更新接口。
+管理员登录后，面板会检查[版本发布页](https://github.com/yunzhanlin/yzpanel/releases)。发现新版本时可选择 **立即更新**、**忽略此版本** 或 **稍后更新**。忽略只屏蔽所选版本，稍后更新会在下次登录时再次提示。
 
-在 **面板设置 → 基本设置 → 系统信息 → 面板版本** 点击 **检查更新**，有新版本时点击 **一键在线更新** 并确认。
+也可以打开 **面板设置 → 基本设置 → 系统信息 → 面板版本**，点击 **检查更新 → 一键在线更新**。面板在安装前验证签名和 SHA-256，页面会显示更新进度。
 
-更新提交独立 systemd 任务，面板服务重启不会中断它。请求绑定已检查的版本与原请求ID；重复提交、丢回复和刷新不会产生第二次更新。失败保留原回执与root私有日志。管理员仍可用 `yzpanel-update check|update|status` 作为可选命令行工具。
-
-## 构建
-
-需要 Go 1.27、Node.js 26 和 Python 3；签名验证使用 OpenSSL 3。当前公开包由 macOS 交叉构建并在 Debian12 验收；常规 Linux CI 的 Executor 仅编译，完整特权运行测试仍有前提与旧 WAF 测试路径待修正，详见 Release 已知限制。
-
-```bash
-cd web && npm ci && cd ..
-bash packaging/build-release.sh 0.1.0-dev.720-m751 amd64
-```
-
-正式发布私钥不在仓库，也不打进安装包。维护者应使用自己的离线私钥签名；本仓库公钥只信任本项目的官方发布。第三方 fork 应生成并固定自己的密钥。
-
-## 数据和许可
-
-本仓库只包含程序源码、测试、构建配置及公开文档，不包含服务器密码、用户数据、网站文件、数据库、备份、私钥或本地验收证据。
-
-项目自有代码采用 Apache-2.0；第三方依赖保留各自许可，见 `THIRD_PARTY_NOTICES.txt`。界面和功能参考常见服务器面板，未包含第三方商业面板的专有源码。
+在线更新只更新面板，保留网站文件、业务数据库、站点配置、运行环境和原登录信息。
 
 ## 命令行工具箱
 
-安装或更新后，在服务器输入 `sudo yz` 打开菜单，也可直接输入编号：
+在服务器运行 `sudo yz` 打开菜单，也可直接使用功能编号。常用命令如下。
 
 | 命令 | 功能 |
 | --- | --- |
-| `yz 1` / `yz restart` | 重启面板 |
-| `yz 2` / `yz stop` | 停止面板 |
-| `yz 3` / `yz start` | 启动面板 |
-| `yz 4` / `yz reload` | 重启面板 API 以重载配置 |
-| `yz 5` | 修改管理员密码 |
-| `yz 6` | 修改管理员用户名 |
-| `yz 8` | 修改面板 HTTP 或 HTTPS 端口 |
-| `yz 10` | 清除面板登录频率限制 |
-| `yz 12` | 取消域名绑定，保留 HTTP 安全入口 |
-| `yz 13` | 取消面板 IP 白名单 |
-| `yz 14` / `yz info` | 查看面板地址和管理员 |
-| `yz 22` | 查看最近面板错误日志 |
-| `yz 24` | 关闭管理员动态口令认证 |
-| `yz 26` / `yz check` | 检查 GitHub 更新 |
-| `yz 27` / `yz update` | 仅更新面板 |
-| `yz 28` / `yz status` | 查看面板服务状态 |
-| `yz 29` | 生成新的十位随机安全入口 |
-| `yz 30` | 查看原更新任务状态 |
+| `sudo yz 1` / `sudo yz restart` | 重启面板 |
+| `sudo yz 2` / `sudo yz stop` | 停止面板 |
+| `sudo yz 3` / `sudo yz start` | 启动面板 |
+| `sudo yz 4` / `sudo yz reload` | 重启面板 API 以重载配置 |
+| `sudo yz 5` | 修改管理员密码 |
+| `sudo yz 6` | 修改管理员用户名 |
+| `sudo yz 8` | 修改面板 HTTP 或 HTTPS 端口 |
+| `sudo yz 10` | 清除面板登录频率限制 |
+| `sudo yz 12` | 取消域名绑定 |
+| `sudo yz 13` | 取消面板 IP 白名单 |
+| `sudo yz 14` / `sudo yz info` | 查看面板地址和管理员 |
+| `sudo yz 22` | 查看最近的面板错误日志 |
+| `sudo yz 24` | 关闭管理员动态口令认证 |
+| `sudo yz 26` / `sudo yz check` | 检查更新 |
+| `sudo yz 27` / `sudo yz update` | 更新面板 |
+| `sudo yz 28` / `sudo yz status` | 查看面板服务状态 |
+| `sudo yz 29` | 更换面板随机入口 |
+| `sudo yz 30` | 查看更新任务状态 |
 
-密码在终端隐藏输入，不通过命令行参数传递；修改账户后撤销该账户现有会话。入口变更使用设置页相同的预检、修订检查和受控回退，不改网站和数据库服务。
+## 更新记录
+
+- 管理员登录后自动检查新版，并提供立即更新、忽略此版本和稍后更新。
+- 新增 `yz` 命令行工具箱，用于管理面板服务、账号、访问入口和更新。
+- 在面板设置中加入在线更新，并提供带签名验证的首装脚本。
+
+<details>
+<summary>早期提交的中文说明</summary>
+
+| 提交 | 中文说明 |
+| --- | --- |
+| [4b4d6f3](https://github.com/yunzhanlin/yzpanel/commit/4b4d6f3b8afaecf15adaefdfda383d0630bca4b0) | 更新项目说明 |
+| [9abfbb4](https://github.com/yunzhanlin/yzpanel/commit/9abfbb4903ac5727cddf9d95ca23f00c588a0cbb) | 管理员登录后提示面板新版本 |
+| [c24cad4](https://github.com/yunzhanlin/yzpanel/commit/c24cad43d15d0da7d5c43f1840048f206f80c3fb) | 会话撤销遇到更新锁时保留已受理的更新结果 |
+| [cc0b01f](https://github.com/yunzhanlin/yzpanel/commit/cc0b01f40e46bb682518f72b4c7d74a2510b0b78) | 新增 `yz` 交互式面板管理工具箱 |
+| [8a8c07a](https://github.com/yunzhanlin/yzpanel/commit/8a8c07a70592bbf7fbd72b585b295e59368589a0) | 运行任务期间暂停网页更新，连接中断后保留已受理的提交 |
+| [ca92a5b](https://github.com/yunzhanlin/yzpanel/commit/ca92a5bd449fdc671913e166c8578657631772f2) | 保护现有网站环境，隐藏非交互安装的初始凭据 |
+| [8570edb](https://github.com/yunzhanlin/yzpanel/commit/8570edb52dbb8fd30eb536f8c0d2dd7501f6743c) | 新增管理员网页更新和带验签的一键安装 |
+| [92ed99c](https://github.com/yunzhanlin/yzpanel/commit/92ed99cf07b81072ca7ef7ca06a1387c02226a5b) | 记录交叉构建和特权环境测试的验收范围 |
+| [abe7794](https://github.com/yunzhanlin/yzpanel/commit/abe7794390f70c3f83b049b01af015a0c31db75e) | 分开执行常规 CI 检查和特权执行器验收 |
+| [62e3076](https://github.com/yunzhanlin/yzpanel/commit/62e307612a39b8505f0862da4b2ed92e7edc4028) | 统一构建检查中的 Node.js 调用方式 |
+| [dbb3b0c](https://github.com/yunzhanlin/yzpanel/commit/dbb3b0c3a4c1839001ff1167e0fe360ee888bc2c) | 发布云栈面板预览版与带签名的 GitHub 面板更新功能 |
+
+</details>
+
+## 源码构建与反馈
+
+后端使用 Go，前端使用 Vue 3。构建需要 Go 1.27、Node.js 26 和 Python 3，签名验证使用 OpenSSL 3。
+
+```bash
+(cd web && npm ci)
+bash packaging/build-release.sh 0.1.0-dev.731-m808 amd64
+```
+
+各版本的验收范围和已知限制见[发布说明](https://github.com/yunzhanlin/yzpanel/releases)。自行发布派生版本时，请使用自己的签名密钥。
+
+欢迎提交[问题反馈](https://github.com/yunzhanlin/yzpanel/issues)。请附上面板版本、系统版本和复现步骤，并遮盖账号、凭据和面板入口。
+
+项目采用 [Apache-2.0](LICENSE)。第三方依赖许可见[第三方声明](THIRD_PARTY_NOTICES.txt)。
