@@ -19,7 +19,7 @@ import (
 	"testing"
 )
 
-func runtimeSourceTestDigest(data string) string {
+func runtimeSourceCacheTestDigest(data string) string {
 	sum := sha256.Sum256([]byte(data))
 	return hex.EncodeToString(sum[:])
 }
@@ -51,7 +51,7 @@ func TestRuntimeSourceInterruptedTLSDownloadThenVerifiedOfflineReuse(t *testing.
 	t.Cleanup(func() { http.DefaultTransport = original; transport.CloseIdleConnections() })
 	dir := t.TempDir()
 	destination := filepath.Join(dir, "source.tar.gz")
-	want := runtimeSourceTestDigest(data)
+	want := runtimeSourceCacheTestDigest(data)
 	if err := downloadVerified(context.Background(), server.URL, want, destination); !errors.Is(err, io.ErrUnexpectedEOF) {
 		t.Fatal("incomplete body was not rejected", err)
 	}
@@ -83,7 +83,7 @@ func TestRuntimeSourceRetainsOldCorruptCacheAndRefusesLinks(t *testing.T) {
 		t.Fatal(err)
 	}
 	before, _ := os.Stat(destination)
-	want := runtimeSourceTestDigest("reviewed complete archive")
+	want := runtimeSourceCacheTestDigest("reviewed complete archive")
 	if cached, err := verifiedRuntimeSourceCache(context.Background(), destination, want); err != nil || cached {
 		t.Fatal("corrupt source was reused", cached, err)
 	}
@@ -143,7 +143,7 @@ func (runtimeSourceInfiniteReader) Read(p []byte) (int, error) {
 
 func TestRuntimeSourcePublicationRejectsMismatchOverflowAndChangedDestination(t *testing.T) {
 	const data = "reviewed runtime archive"
-	want := runtimeSourceTestDigest(data)
+	want := runtimeSourceCacheTestDigest(data)
 	for _, kind := range []string{"bad-digest", "mismatch", "overflow", "destination-exists"} {
 		t.Run(kind, func(t *testing.T) {
 			dir := t.TempDir()
@@ -178,5 +178,40 @@ func TestRuntimeSourcePublicationRejectsMismatchOverflowAndChangedDestination(t 
 	cancel()
 	if _, err := verifiedRuntimeSourceCache(ctx, filepath.Join(t.TempDir(), "source"), want); !errors.Is(err, context.Canceled) {
 		t.Fatal("cancel ignored", err)
+	}
+}
+
+// Cancellation after a complete read is still not permission to publish.
+type cancelSourceAtEOF struct {
+	io.Reader
+	cancel context.CancelFunc
+}
+
+func (r cancelSourceAtEOF) Read(p []byte) (int, error) {
+	n, err := r.Reader.Read(p)
+	if errors.Is(err, io.EOF) {
+		r.cancel()
+	}
+	return n, err
+}
+func TestRuntimeSourceCancellationAtEOFNeverPublishes(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	const data = "complete but cancelled source"
+	destination := filepath.Join(t.TempDir(), "source.tar.gz")
+	err := streamVerifiedRuntimeSourceWithContext(ctx, cancelSourceAtEOF{strings.NewReader(data), cancel}, runtimeSourceCacheTestDigest(data), destination)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatal("cancelled complete read was accepted", err)
+	}
+	if _, err := os.Lstat(destination); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("cancelled source published", err)
+	}
+	pending, err := filepath.Glob(destination + ".pending-*")
+	if err != nil || len(pending) != 1 {
+		t.Fatal("original private staged evidence not retained", err, pending)
+	}
+	info, err := os.Lstat(pending[0])
+	if err != nil || info.Mode().Perm() != 0600 {
+		t.Fatal("retained stage not private", err)
 	}
 }

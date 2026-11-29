@@ -16,10 +16,10 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
-	"time"
 )
 
-const runtimeAttemptCache = "/var/cache/panel-build"
+const runtimeAttemptCache = runtimeBuildCache
+const legacyRuntimeAttemptCache = "/var/cache/panel-build"
 const runtimeAttemptContract = "independent_native_attempt_v1"
 
 type runtimeBuildAttempt struct {
@@ -49,9 +49,48 @@ func runtimeAttemptPaths(st InstallStatus) (runtimeBuildAttempt, error) {
 		}
 		sum = ext.SHA256
 	}
-	root := filepath.Join(runtimeAttemptCache, st.JobID, "attempts", st.AttemptID)
+	cache, err := selectRuntimeAttemptCache(runtimeAttemptCache, legacyRuntimeAttemptCache, st.JobID, st.AttemptID)
+	if err != nil {
+		return runtimeBuildAttempt{}, err
+	}
+	root := filepath.Join(cache, st.JobID, "attempts", st.AttemptID)
 	return runtimeBuildAttempt{Contract: runtimeAttemptContract, JobID: st.JobID, ID: st.AttemptID, ReleaseID: st.ReleaseID, ExtensionID: st.ExtensionID, SourceSHA: sum, PreviousID: st.PreviousAttemptID,
 		Root: root, Work: filepath.Join(root, "work"), Archive: filepath.Join(root, "source.archive"), Log: filepath.Join(root, "build.log")}, nil
+}
+
+// selectRuntimeAttemptCache is read-only. Only new original attempts use the
+// new Root-managed cache; an existing old attempt keeps its recorded identity.
+func selectRuntimeAttemptCache(current, legacy, job, attempt string) (string, error) {
+	if !core.ValidID(job) || !core.ValidID(attempt) {
+		return "", errors.New("invalid native attempt identity")
+	}
+	found := ""
+	for _, cache := range []string{current, legacy} {
+		missing := false
+		for _, path := range []string{cache, filepath.Join(cache, job), filepath.Join(cache, job, "attempts"), filepath.Join(cache, job, "attempts", attempt)} {
+			info, err := os.Lstat(path)
+			if errors.Is(err, os.ErrNotExist) {
+				missing = true
+				break
+			}
+			if err != nil {
+				return "", err
+			}
+			if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+				return "", errors.New("native attempt namespace is linked or not a directory; original retained")
+			}
+		}
+		if !missing {
+			if found != "" {
+				return "", errors.New("native attempt exists in both cache namespaces; no adoption or replay")
+			}
+			found = cache
+		}
+	}
+	if found != "" {
+		return found, nil
+	}
+	return current, nil
 }
 
 func runtimeAttemptDirectory(path string) error {
@@ -70,15 +109,18 @@ func prepareRuntimeBuildAttempt(st InstallStatus) (runtimeBuildAttempt, error) {
 	if err != nil {
 		return a, err
 	}
-	base, err := prepareRuntimeBuildBase(st.JobID)
+	if !strings.HasPrefix(a.Root, runtimeAttemptCache+string(os.PathSeparator)) {
+		return a, errors.New("historical native attempt retained; it cannot be executed again")
+	}
+	base, err := prepareRuntimeBuildDirectory(st.JobID)
 	if err != nil {
 		return a, err
 	}
 	if err = runtimeAttemptDirectory(base); err != nil {
 		return a, err
 	}
-	// This is the original cache namespace. Never rename, delete or chown
-	// legacy work/build.log or a previous attempt's compiler-owned contents.
+	// Never rename, delete or chown legacy work/build.log or a previous
+	// attempt's compiler-owned contents. New identities use the Root cache.
 	if err = os.Mkdir(filepath.Join(base, "attempts"), 0755); err == nil {
 		err = os.Chmod(filepath.Join(base, "attempts"), 0755)
 	} else if errors.Is(err, os.ErrExist) {
@@ -152,7 +194,7 @@ func verifyRuntimeBuildAttempt(a runtimeBuildAttempt) error {
 	if err != nil || a.Root != expected.Root || a.Work != expected.Work || a.Archive != expected.Archive || a.Log != expected.Log || a.SourceSHA != expected.SourceSHA || a.Contract != runtimeAttemptContract {
 		return errors.New("构建尝试路径或源码摘要不属于固定身份")
 	}
-	for _, path := range []string{runtimeAttemptCache, filepath.Dir(filepath.Dir(a.Root)), filepath.Dir(a.Root)} {
+	for _, path := range []string{filepath.Dir(filepath.Dir(filepath.Dir(a.Root))), filepath.Dir(filepath.Dir(a.Root)), filepath.Dir(a.Root)} {
 		if err := runtimeAttemptDirectory(path); err != nil {
 			return err
 		}
@@ -192,29 +234,6 @@ func nativeRuntimeAttempt(ctx context.Context, id string) (runtimeBuildAttempt, 
 		return a, errors.New("缺少当前独立构建尝试，未执行旧工作树")
 	}
 	return a, verifyRuntimeBuildAttempt(a)
-}
-
-func acquireRuntimeNativeBuildSerialization(ctx context.Context) (*os.File, error) {
-	const parent = "/var/lib/panel-executor"
-	if err := ownedRuntimePath(parent, true); err != nil {
-		return nil, err
-	}
-	f, err := os.OpenFile(parent+"/build.lock", os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0600)
-	if err != nil {
-		return nil, err
-	}
-	info, err := f.Stat()
-	if err != nil || !runtimeInstallPrivateFile(info) || info.Size() > 1024 {
-		f.Close()
-		return nil, errors.New("构建锁身份或大小异常，未修复或截断原件")
-	}
-	wait, cancel := context.WithTimeout(ctx, 30*time.Minute)
-	defer cancel()
-	if err = acquireRuntimeBuildLock(wait, f); err != nil {
-		f.Close()
-		return nil, fmt.Errorf("等待构建锁失败，未重新执行历史尝试: %w", err)
-	}
-	return f, nil
 }
 
 // Only verified archive bytes can be shared. Extracted trees and compiler
@@ -301,13 +320,13 @@ func prepareRuntimeAttemptSource(ctx context.Context, r runtimecatalog.Release, 
 	if extension != "" {
 		cacheName = "extension.tgz"
 	}
-	legacy := filepath.Join(runtimeAttemptCache, id, "source-cache", cacheName)
+	legacy := filepath.Join(legacyRuntimeAttemptCache, id, "source-cache", cacheName)
 	if prior, err := priorRuntimeAttemptArchive(ctx, a, runtimeSourceMaxBytes); err != nil {
 		return a, err
 	} else if prior != "" {
 		return a, copyRuntimeAttemptArchive(ctx, prior, a, runtimeSourceMaxBytes)
 	}
-	if cached, err := verifiedRuntimeSourceCache(ctx, legacy, a.SourceSHA); err != nil {
+	if cached, err := verifiedOptionalLegacyRuntimeSourceCache(ctx, legacyRuntimeAttemptCache, id, cacheName, a.SourceSHA); err != nil {
 		return a, err
 	} else if cached {
 		return a, copyRuntimeAttemptArchive(ctx, legacy, a, runtimeSourceMaxBytes)
@@ -332,7 +351,11 @@ func priorRuntimeAttemptArchive(ctx context.Context, a runtimeBuildAttempt, maxi
 			return "", errors.New("历史构建尝试链异常或超过限额")
 		}
 		seen[previous] = true
-		path := filepath.Join(runtimeAttemptCache, a.JobID, "attempts", previous, "attempt.json")
+		cache, cacheErr := selectRuntimeAttemptCache(runtimeAttemptCache, legacyRuntimeAttemptCache, a.JobID, previous)
+		if cacheErr != nil {
+			return "", cacheErr
+		}
+		path := filepath.Join(cache, a.JobID, "attempts", previous, "attempt.json")
 		f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 		if errors.Is(err, os.ErrNotExist) {
 			return "", nil
@@ -429,7 +452,7 @@ func prepareRuntimeSQLArchive(ctx context.Context, r runtimecatalog.Release, id 
 	if r.Family == "mariadb" {
 		maximum = 1024 << 20
 	}
-	legacy := filepath.Join(runtimeAttemptCache, id, r.Family+map[string]string{"mysql": ".tar.xz", "mariadb": ".tar.gz"}[r.Family])
+	legacy := filepath.Join(legacyRuntimeAttemptCache, id, r.Family+map[string]string{"mysql": ".tar.xz", "mariadb": ".tar.gz"}[r.Family])
 	candidates := []string{legacy}
 	if r.Family == "mysql" {
 		candidates = append([]string{filepath.Join("/var/cache/panel-source-verification/mysql", filepath.Base(r.URL))}, candidates...)

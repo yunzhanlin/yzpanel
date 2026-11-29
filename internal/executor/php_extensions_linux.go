@@ -333,6 +333,11 @@ func phpExtensionArgs(ctx context.Context, r runtimecatalog.Release, settings *c
 	if e := core.ValidatePHPSettings(settings); e != nil {
 		return nil, e
 	}
+	if phpSessionProgressGuarded(r) {
+		// Apply before FPM parses requests, including existing pools whose
+		// saved PHP settings are unset. Preserve pool and instance identities.
+		out = append(out, "-d", "session.upload_progress.enabled=0")
+	}
 	if settings == nil {
 		return out, nil
 	}

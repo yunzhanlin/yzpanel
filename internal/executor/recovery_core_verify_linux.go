@@ -32,6 +32,7 @@ var recoveryCoreStableTables = []string{
 	"sites", "mysql_servers", "mysql_databases", "mysql_accounts", "mysql_database_lifecycle",
 	"certificates", "panel_access", "schedules", "schedule_remotes", "schedule_scripts", "schedule_php_scripts", "schedule_mariadb_targets", "backup_remotes",
 	"smtp_settings", "notification_settings", "notification_channels", "monitor_settings", "analytics_config",
+	"mysql_restore_cleanup", "mysql_restore_no_work", "mysql_restore_recovery_requests", "schedule_run_contexts", "acme_external_bindings",
 }
 
 var recoverySQLIdentifier = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
@@ -150,18 +151,24 @@ func verifyRecoveryCoreDatabase(ctx context.Context, source, live []byte) error 
 	return nil
 }
 
-// Project only the known 55 -> 63 migrations on private in-memory copies.
+// Project only the known 55 -> 68 migrations on private in-memory copies.
+// Restored task authorities and schedule contexts remain exact stable rows; no
+// newly inferred recovery permission or operational rewrite is projected.
 // Version62 rebuilds schedules while retaining all original fields and references.
 // All original migrations and stable configuration still require exact equality.
 func projectRecoveryMonitorMigration(ctx context.Context, want, got *sql.DB) error {
+	// Mainline application request ledgers use independent102/103/104
+	// receipts. They do not replace the linear core schema sequence. All rows
+	// (including those receipts) are still compared exactly below; unknown,
+	// missing or rewritten independent receipts cannot be projected away.
 	var sourceSchema, liveSchema int
-	if err := want.QueryRowContext(ctx, `SELECT max(version) FROM schema_migrations`).Scan(&sourceSchema); err != nil {
+	if err := want.QueryRowContext(ctx, `SELECT max(version) FROM schema_migrations WHERE version<100`).Scan(&sourceSchema); err != nil {
 		return err
 	}
-	if err := got.QueryRowContext(ctx, `SELECT max(version) FROM schema_migrations`).Scan(&liveSchema); err != nil {
+	if err := got.QueryRowContext(ctx, `SELECT max(version) FROM schema_migrations WHERE version<100`).Scan(&liveSchema); err != nil {
 		return err
 	}
-	if sourceSchema < 55 || sourceSchema > 63 || liveSchema < sourceSchema || liveSchema > 63 {
+	if sourceSchema < 55 || sourceSchema > 68 || liveSchema < sourceSchema || liveSchema > 68 {
 		return nil
 	}
 	if _, err := want.ExecContext(ctx, `PRAGMA query_only=OFF`); err != nil {
@@ -202,6 +209,16 @@ func projectRecoveryMonitorMigration(ctx context.Context, want, got *sql.DB) err
 			err = core.MigrateMonthlySchedules(want, appliedAt)
 		case 63:
 			err = core.MigrateDatabaseBackupProvenance(want, appliedAt)
+		case 64:
+			err = core.MigrateDatabaseRestoreCleanup(want, appliedAt)
+		case 65:
+			err = core.MigrateDatabaseRestoreNoWork(want, appliedAt)
+		case 66:
+			err = core.MigrateDatabaseRestoreRecovery(want, appliedAt)
+		case 67:
+			err = core.MigrateScheduleRunContexts(want, appliedAt)
+		case 68:
+			err = core.MigrateACMEExternalBindings(want, appliedAt)
 		default:
 			return errors.New("unsupported monitoring migration")
 		}
@@ -226,6 +243,21 @@ func projectRecoveryMonitorMigration(ctx context.Context, want, got *sql.DB) err
 	if liveSchema >= 63 {
 		tables = append(tables, "mysql_backups")
 	}
+	if liveSchema >= 64 {
+		tables = append(tables, "mysql_jobs", "mysql_restore_cleanup")
+	}
+	if liveSchema >= 65 {
+		tables = append(tables, "mysql_restore_no_work")
+	}
+	if liveSchema >= 66 {
+		tables = append(tables, "mysql_restore_recovery_requests")
+	}
+	if liveSchema >= 67 {
+		tables = append(tables, "schedule_run_contexts")
+	}
+	if liveSchema >= 68 {
+		tables = append(tables, "acme_external_bindings")
+	}
 	for _, table := range tables {
 		var expectedDDL, actualDDL string
 		if err = want.QueryRowContext(ctx, `SELECT sql FROM sqlite_master WHERE type='table' AND name=?`, table).Scan(&expectedDDL); err != nil {
@@ -237,7 +269,7 @@ func projectRecoveryMonitorMigration(ctx context.Context, want, got *sql.DB) err
 		if expectedDDL != actualDDL {
 			return errors.New("recovered monitoring schema differs from known migration")
 		}
-		if table == "schedules" || table == "schedule_runs" {
+		if table == "schedules" || table == "schedule_runs" || table == "mysql_jobs" || table == "mysql_restore_cleanup" || table == "mysql_restore_no_work" || table == "mysql_restore_recovery_requests" || table == "schedule_run_contexts" || table == "acme_external_bindings" {
 			expected, err := recoveryScheduleSchemaObjects(ctx, want, table)
 			if err != nil {
 				return err

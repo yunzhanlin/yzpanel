@@ -9,10 +9,12 @@ function responseError(status: number): string {
 
 export class PanelResponseError extends Error {
   readonly status: number;
+  readonly requestNotAccepted: boolean;
 
-  constructor(status: number, message: string) {
+  constructor(status: number, message: string, requestNotAccepted = false) {
     super(message);
     this.status = status;
+    this.requestNotAccepted = requestNotAccepted;
   }
 }
 
@@ -29,8 +31,10 @@ export async function readJSONResponse<T>(response: Response): Promise<T> {
   if (!response.ok) {
     const message = data !== null && typeof data === "object" && !Array.isArray(data)
       ? (data as { error?: unknown }).error : undefined;
+    const rejected = data !== null && typeof data === "object" && !Array.isArray(data)
+      && (data as {request_not_accepted?: unknown}).request_not_accepted === true;
     throw new PanelResponseError(response.status, typeof message === "string" && message.trim()
-      ? message : responseError(response.status));
+      ? message : responseError(response.status), rejected);
   }
   if (data === null || typeof data !== "object")
     throw new Error("服务器响应格式异常，请刷新页面或稍后重试。");

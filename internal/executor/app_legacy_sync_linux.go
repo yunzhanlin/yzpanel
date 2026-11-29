@@ -106,7 +106,7 @@ func (s *Service) moduleSyncLegacy(ctx context.Context, in core.AppModuleInput, 
 		return nil, e
 	}
 	defer source.Close()
-	a, partial, e := scanModuleFiles(ctx, source.public, in.Excludes, nil)
+	a, partial, e := scanModuleFiles(ctx, source, in.Excludes, nil)
 	if e != nil || partial {
 		return nil, errors.New("来源扫描不完整")
 	}
@@ -144,7 +144,7 @@ func (s *Service) moduleSyncLegacy(ctx context.Context, in core.AppModuleInput, 
 	sort.Strings(conflicts)
 	if !preview {
 		for _, p := range copies {
-			data, err := readModuleFile(source.public, p)
+			data, err := readModuleFile(source, p)
 			if err != nil {
 				return nil, err
 			}
@@ -167,4 +167,19 @@ func (s *Service) moduleSyncLegacy(ctx context.Context, in core.AppModuleInput, 
 	result := syncReport(preview, copies, conflicts, filepath.Base(checkpoint))
 	result["target_project_id"] = in.TargetProjectID
 	return result, nil
+}
+
+func legacySyncWriteReceipt(raw []byte, expected string) error {
+	if len(raw) == 0 || len(raw) > 256 || len(expected) != 64 || !dockerObjectPattern.MatchString(expected) {
+		return errLegacySyncAuthority
+	}
+	f, err := dockerPullJSONObject(raw)
+	if err != nil || len(f) != 1 || memcachedDaemonJSON(raw) != nil {
+		return errLegacySyncAuthority
+	}
+	var digest string
+	if json.Unmarshal(f["sha256"], &digest) != nil || digest != expected {
+		return errLegacySyncAuthority
+	}
+	return nil
 }

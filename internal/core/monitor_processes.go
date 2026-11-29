@@ -17,6 +17,10 @@ type MonitorProcess struct {
 	NetworkRXRate *float64 `json:"network_rx_rate"`
 	NetworkTXRate *float64 `json:"network_tx_rate"`
 	NetworkState  string   `json:"network_state"`
+
+	CPUAvailable bool   `json:"cpu_available"`
+	IOAvailable  bool   `json:"io_available"`
+	StartTime    uint64 `json:"start_time"`
 }
 
 // CPU facts accompany the live process observation, independently of the
@@ -38,10 +42,16 @@ func (a *Server) monitorProcessRoutes(m *http.ServeMux) {
 		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 		defer cancel()
 		var out struct {
-			Processes      []MonitorProcess `json:"processes"`
-			NetworkScope   string           `json:"network_scope"`
-			TCPConnections *int             `json:"tcp_connections"`
-			CPU            *MonitorCPU      `json:"cpu"`
+			Processes          []MonitorProcess `json:"processes"`
+			NetworkScope       string           `json:"network_scope"`
+			TCPConnections     *int             `json:"tcp_connections"`
+			CPU                *MonitorCPU      `json:"cpu"`
+			Partial            bool             `json:"partial"`
+			DisplayLimited     bool             `json:"display_limited"`
+			SampleLimit        int              `json:"sample_limit"`
+			DisplayLimit       int              `json:"display_limit"`
+			SampledProcesses   int              `json:"sampled_processes"`
+			DisplayedProcesses int              `json:"displayed_processes"`
 		}
 		if err := a.Executor.Call(ctx, http.MethodGet, "/v1/monitor/processes?sort="+sortBy, nil, &out); err != nil {
 			fail(w, 503, "进程排行暂不可读取")

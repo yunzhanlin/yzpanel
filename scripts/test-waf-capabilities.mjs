@@ -21,6 +21,7 @@ test('future versions, aliases, uninstalled apps and Apache cannot invent Nginx 
 test('the workspace uses installed-version capabilities for all three controls', () => {
   const source = readFileSync(new URL('../web/src/WafWorkspace.vue',import.meta.url),'utf8');
   assert.match(source,/wafCapabilities\(status\.value\?\.version, !!status\.value\?\.installed, apache\)/);
-  for (const feature of ['ccObservation','bodyRotation','bodyRetention']) assert.match(source,new RegExp('computed\\(\\(\\) => installedCapabilities\\.value\\.'+feature+'\\)'));
+  assert.match(source,/computed\(\(\) => apacheCCSupported\.value \|\| installedCapabilities\.value\.ccObservation\)/);
+  for (const feature of ['bodyRotation','bodyRetention']) assert.match(source,new RegExp('computed\\(\\(\\) => installedCapabilities\\.value\\.'+feature+'\\)'));
   assert.doesNotMatch(source,/\["2\.3\.0","2\.4\.0","2\.5\.0","2\.5\.1"\]/);
 });

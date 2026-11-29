@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -107,7 +108,7 @@ func TestPHPNewPackageFullBytesCannotBypassUnacceptedNativeCapability(t *testing
 			item := CatalogItem{ID: m.ID, Name: m.Name, Category: m.Category, Version: m.Version, Summary: m.Summary, Stage: m.Stage, Risk: m.Risk,
 				Provider: m.Delivery.Provider, Target: m.Delivery.Target, ManageRoute: m.Delivery.ManageRoute, Capabilities: m.Capabilities,
 				PackageURL: server.URL + "/dist/apps/" + m.ID + "/" + m.Version + "/manifest.json", SHA256: hex.EncodeToString(digest[:])}
-			if _, err = client.FetchManifest(context.Background(), item, t.TempDir()); err == nil {
+			if _, err = client.FetchManifest(context.Background(), item, filepath.Join(t.TempDir(), "packages")); err == nil {
 				t.Fatal("new package was admitted before native acceptance")
 			} else if scenario == "changed-requirements-wrong-checksum" && !strings.Contains(err.Error(), "SHA-256") {
 				t.Fatal("checksum verification was bypassed", err)

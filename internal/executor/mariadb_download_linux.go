@@ -3,6 +3,9 @@
 package executor
 
 import (
+"errors"
+"os"
+"syscall"
 	"io"
 	"local/panel/internal/core"
 	"mime"
@@ -35,4 +38,16 @@ func mariaDBBackupDownloadRoutes(m *http.ServeMux) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = io.CopyN(w, file, actual.Bytes)
 	})
+}
+
+func privateMariaDBBackupFile(path string) (*os.File, error) {
+	info, e := os.Lstat(path)
+	if e != nil {
+		return nil, e
+	}
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 || info.Mode().Perm()&0077 != 0 || stat.Uid != 0 || stat.Nlink != 1 {
+		return nil, errors.New("MariaDB 备份类型、归属或私有权限异常")
+	}
+	return os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
 }

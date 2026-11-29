@@ -6,6 +6,10 @@ if [[ "$(id -u)" != 0 || ! -f /workspace/.build/panel || ! -d /workspace/web/dis
 fi
 python3 /workspace/packaging/waf-state-directory.py check
 python3 /workspace/packaging/waf-build-directories.py check
+PANEL_NATIVE_BUILD_PREPARER="$(cd "$(dirname "${BASH_SOURCE[0]}")/../packaging" && pwd)/native-build-directories.py"
+python3 "$PANEL_NATIVE_BUILD_PREPARER" check
+PANEL_BACKUP_DIRECTORY_PREPARER="$(cd "$(dirname "${BASH_SOURCE[0]}")/../packaging" && pwd)/backup-directories.py"
+python3 "$PANEL_BACKUP_DIRECTORY_PREPARER" check
 if [[ ! -f /etc/panel-development-vm ]]; then
   if [[ "$(hostname)" != lima-panel-dev ]]; then echo 'Unexpected VM hostname; refusing to manage services.' >&2; exit 1; fi
   touch /etc/panel-development-vm
@@ -24,17 +28,16 @@ install -d -m 0755 /srv/panel/mysql /etc/panel/mysql
 install -d -m 0755 /etc/fail2ban /etc/apache2 /srv/panel/mariadb /var/log/apache2 /var/log/panel-gateway /var/cache/panel-gateway
 install -d -m 0755 /srv/panel/redis /etc/panel/redis
 install -d -m 0755 /etc/panel/node
-install -d -m 0700 /var/backups/panel/mysql
-install -d -m 0700 /var/backups/panel/mariadb
-install -d -m 0700 /var/backups/panel/sites
-install -d -m 0700 /var/backups/panel/system
+python3 "$PANEL_BACKUP_DIRECTORY_PREPARER" create
 install -d -m 0750 -o root -g panel-task /var/lib/panel-tasks /var/lib/panel-tasks/jobs
 install -d -m 0750 -o panel-task -g panel-task /var/lib/panel-tasks/work
-for unit in panel-install@ panel-docker-install@ panel-docker-job@ panel-compose-job@ panel-site-user@ panel-php@ panel-mysql@ panel-mysql-user@ panel-mysql-job@ panel-sftp-job@ panel-redis@ panel-node@ panel-app-dependencies@ panel-waf-engine-build@; do
+for unit in panel-install@ panel-docker-install@ panel-docker-job@ panel-compose-job@ panel-site-user@ panel-php@ panel-mysql@ panel-mysql-user@ panel-mysql-job@ panel-sftp-job@ panel-redis@ panel-node@ panel-pm2@ panel-pm2-deploy@ panel-app-dependencies@ panel-waf-engine-build@ panel-apache-body-build@ panel-analytics-html-build@ panel-network-rulefeed-install@ panel-pure-ftpd panel-pure-ftpd-recover panel-nfs@ panel-nfs-server panel-nfs-server-recover; do
  install -m 0644 /workspace/dev/$unit.service /etc/systemd/system/$unit.service
 done
 python3 /workspace/packaging/waf-state-directory.py create
 python3 /workspace/packaging/waf-build-directories.py create
+python3 "$PANEL_NATIVE_BUILD_PREPARER" create
+install -m 0644 '/workspace/dev/var-cache-panel\x2dapache\x2dbody.mount' '/etc/systemd/system/var-cache-panel\x2dapache\x2dbody.mount'
 systemctl stop panel.service panel-executor.service 2>/dev/null || true
 install -d -m 0755 /opt/panel/bin /opt/panel/web /etc/panel/sites-enabled /srv/panel/sites
 install -d -m 0700 /etc/panel/sites-archive /srv/panel/sites/.archives

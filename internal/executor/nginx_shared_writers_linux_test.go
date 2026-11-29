@@ -34,6 +34,10 @@ func sharedNginxWriterFixture(t *testing.T, fail bool) (*Service, *int) {
 	})
 	s = testService(t, func(_ context.Context, binary string, args ...string) (string, error) {
 		if binary == "/usr/bin/systemctl" {
+			if strings.Join(args, " ") == "is-active nginx" {
+				return "active", nil
+			}
+
 			if strings.Join(args, " ") == "show nginx --property=ActiveState,MainPID" {
 				return "ActiveState=active\nMainPID=1234\n", nil
 			}
@@ -110,6 +114,15 @@ func sharedNginxWriterFixture(t *testing.T, fail bool) (*Service, *int) {
 	}
 	t.Cleanup(func() { os.RemoveAll(root) })
 	s.Config.SystemRoot = root
+	s.Config.NginxConf = s.systemPath("/etc/nginx/nginx.conf")
+	s.Config.SecurityDir = s.systemPath("/etc/panel/security-apps")
+	s.Config.ConfDir = s.systemPath("/etc/nginx/sites-enabled")
+	s.Config.StateDir = s.systemPath("/var/lib/panel-executor/sites")
+	for _, dir := range []string{filepath.Dir(s.Config.NginxConf), s.Config.SecurityDir, s.Config.ConfDir, s.Config.StateDir} {
+		if err := os.MkdirAll(dir, 0750); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err := os.MkdirAll(s.systemPath("/proc/1234"), 0755); err != nil {
 		t.Fatal(err)
 	}
@@ -233,6 +246,7 @@ func TestSharedWebConfigurationUsesConfiguredNginxAndMainFile(t *testing.T) {
 		if _, err := s.moduleLoadBalance(ctx, "save", in); err != nil {
 			t.Fatal(err)
 		}
+		in.ExpectedRevision = 1
 		if _, err := s.moduleLoadBalance(ctx, "remove", in); err != nil {
 			t.Fatal(err)
 		}

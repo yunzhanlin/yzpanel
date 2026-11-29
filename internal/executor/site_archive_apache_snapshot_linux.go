@@ -201,6 +201,14 @@ func (t *siteArchiveTransition) prepareApacheSnapshotIntent(ctx context.Context,
 	}
 	defer func() {
 		if retErr != nil {
+			// A failed lookup (including ENOTDIR) is not proof of absence.
+			// Retain the exclusive stage if a journal exists or is uncertain;
+			// never discard material an original durable intent may reference.
+			journal := filepath.Join(t.s.siteArchiveTransactionDir(), t.record.Request.AttemptID+".json")
+			if _, err := os.Lstat(journal); !errors.Is(err, os.ErrNotExist) {
+				retErr = errors.Join(retErr, errors.New("原 Apache 归档事务未证明缺失；保留准备副本供核对"))
+				return
+			}
 			var cleanupErr error
 			if t.record.Apache != nil {
 				cleanupErr = t.discardPreparedApacheStage()

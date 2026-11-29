@@ -27,7 +27,7 @@ func wholeClosedCompletionFixture(t *testing.T, phase string) (mysqlMaintenanceA
 	if e != nil {
 		t.Fatal(e)
 	}
-	base := t.TempDir()
+	base := privateFixtureDir(t)
 	req := wholeWorkRequest(j, "")
 	if _, e = startMySQLWholeRecoveryWorkerAt(t.Context(), base, j, req, func(context.Context) error { return nil }, wholeWorkStopped, func(context.Context, mysqlWholeRecoveryController, mysqlWholeRecoveryAttempt) error { return nil }); e != nil {
 		t.Fatal(e)
@@ -144,7 +144,7 @@ func TestMySQLWholeRecoveryClosedMetadataRejectsActiveAndDifferentRequest(t *tes
 			case "changed-after":
 				got.AfterWorker = core.ID()
 			case "missing-controller":
-				workerBase = t.TempDir()
+				workerBase = privateFixtureDir(t)
 			case "producer-active":
 				fence = func(context.Context) error { return errors.New("original producer is still active") }
 			}

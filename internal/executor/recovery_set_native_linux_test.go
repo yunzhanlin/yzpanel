@@ -20,7 +20,7 @@ func recoveryNativeFixture(t *testing.T) (string, string, string, RecoveryNative
 		t.Skip("root native recovery set")
 	}
 	original := siteBackups
-	siteBackups = filepath.Join(t.TempDir(), "source")
+	siteBackups = filepath.Join(privateFixtureDir(t), "source")
 	t.Cleanup(func() { siteBackups = original })
 	input, pass, output, _, control := recoverySetTestFiles(t)
 	base, err := verifySystemBundle(control, restoreTestPass)
@@ -85,7 +85,7 @@ func TestRecoveryNativeSetPortableOpaqueComponents(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	stage := filepath.Join(t.TempDir(), "stage")
+	stage := filepath.Join(privateFixtureDir(t), "stage")
 	s, err := StageRecoverySet(context.Background(), output, pass, stage)
 	if err != nil || !s.StagingPublished || s.StagedFiles != s.Members+4 || s.NativeWAFComponents != 2 || s.WholeMachineRestored {
 		t.Fatal(s, err)

@@ -14,11 +14,10 @@ func TestWAFIsolatedDirectoryTraversalStopsAtOperatingSystemRoot(t *testing.T) {
 	}
 	root := t.TempDir()
 	s := New(Config{SystemRoot: filepath.Join(root, "isolated-system"), ConfDir: filepath.Join(root, "sites"), StateDir: filepath.Join(root, "state")})
-	// A plan can include a path outside its virtual system root, such as a
-	// separately reserved configuration directory. The recursion must still
-	// terminate at / and validate ancestors instead of overflowing the stack.
-	if err := s.wafOwnedDirectory("/", false); err != nil {
-		t.Fatal(err)
+	// The OS root is outside an isolated declared trust root. Traversal must
+	// terminate by refusing it, never recurse forever or adopt ancestors.
+	if err := s.wafOwnedDirectory("/", false); err == nil {
+		t.Fatal("operating system root adopted as isolated configuration authority")
 	}
 	bad := filepath.Join(root, "writable")
 	if err := os.Mkdir(bad, 0755); err != nil {

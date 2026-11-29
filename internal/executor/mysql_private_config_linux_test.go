@@ -16,7 +16,7 @@ func mysqlPrivateFixture(t *testing.T) (*os.File, string, string, core.Database)
 	if os.Geteuid() != 0 {
 		t.Skip("requires isolated Linux root")
 	}
-	base := t.TempDir()
+	base := privateFixtureDir(t)
 	id, server := core.ID(), core.ID()
 	d := core.Database{ID: id, ServerID: server, Name: "m210_probe", Username: "db_" + id[:20], Status: "ready", CreatedAt: core.Now()}
 	cfg := filepath.Join(base, server)

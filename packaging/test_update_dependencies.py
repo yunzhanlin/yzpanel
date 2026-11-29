@@ -66,7 +66,7 @@ class UpdateDependenciesTests(unittest.TestCase):
         self.assertIn('THIRD_PARTY_NOTICES.txt update-dependencies.py; do', installer)
         packager = (root / "build-release.sh").read_text()
         self.assertIn('"$BUILD_ROOT/packaging/update-dependencies.py"', packager)
-        self.assertIn("waf-build-directories.py update-dependencies.py;", packager)
+        self.assertIn("waf-build-directories.py update-dependencies.py ", packager)
         self.assertIn("-p test_update_dependencies.py", packager)
 
     def test_panel_only_missing_dependency_refuses_without_apt_or_simulation(self):

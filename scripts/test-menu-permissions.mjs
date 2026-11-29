@@ -24,3 +24,19 @@ test('restricted navigation and refresh query gating retain the role ceiling', (
   const storeOnly={role:'admin',menu_ids:['runtimes']};
   assert(canReadPath(storeOnly,'/app-registry?refresh=1')); assert(!canOpenView(storeOnly,'security'));
 });
+const {websiteCapabilities} = await import('data:text/javascript;base64,' + Buffer.from(js).toString('base64'));
+test('website controls honor role plus the exact menu needed by each global resource', () => {
+  const none = Object.fromEntries(Object.keys(websiteCapabilities(null)).map(k => [k,false]));
+  for(const plan of [null, {role:'admin',menu_ids:['sites','unknown']}, {role:'viewer',menu_ids:['sites','security']}]) assert.deepEqual(websiteCapabilities(plan),none);
+  const reader=websiteCapabilities({role:'viewer',menu_ids:['sites','files']});
+  assert.deepEqual(Object.keys(reader).filter(k=>reader[k]),['files']);
+  const operator=websiteCapabilities({role:'operator',menu_ids:['sites','files']});
+  assert.deepEqual(Object.keys(operator).filter(k=>operator[k]),['toggle','files']);
+  const siteAdmin=websiteCapabilities({role:'admin',menu_ids:['sites']});
+  for(const k of ['create','archive','settings','certificates','overview','toggle']) assert.equal(siteAdmin[k],true,k);
+  for(const k of ['php','backups','jobs','runtimes','security','waf','node','files']) assert.equal(siteAdmin[k],false,k);
+  const toolsAdmin=websiteCapabilities({role:'admin',menu_ids:['system-tools','audit','runtimes','security']});
+  for(const k of ['backups','jobs','runtimes','security','node']) assert.equal(toolsAdmin[k],true,k);
+  for(const k of ['create','archive','settings','certificates','overview','toggle','php','waf']) assert.equal(toolsAdmin[k],false,k);
+  for(const value of Object.values(websiteCapabilities({role:'admin',menu_ids:[...menuPermissionIDs]}))) assert.equal(value,true);
+});

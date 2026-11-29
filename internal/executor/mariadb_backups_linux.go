@@ -322,3 +322,37 @@ func restoreMariaDBBackup(ctx context.Context, databaseID, backupID, confirm str
 	defer source.Close()
 	return replaceMariaDBDurably(ctx, manifest, instance, dir, source, backup)
 }
+
+func dumpMariaDB(ctx context.Context, instance core.MariaDBInstance, database, path string) (int64, string, error) {
+	release, ok := runtimecatalog.Find(instance.ReleaseID)
+	if !ok || release.Family != "mariadb" {
+		return 0, "", errors.New("MariaDB 运行环境不存在")
+	}
+	f, e := os.OpenFile(path+".part", os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if e != nil {
+		return 0, "", e
+	}
+	defer os.Remove(path + ".part")
+	h := sha256.New()
+	writer := &limitBackupWriter{w: io.MultiWriter(f, h), remaining: 4 * 1024 * 1024 * 1024}
+	cmd := exec.CommandContext(ctx, release.Prefix()+"/bin/mariadb-dump", "--no-defaults", "--socket=/run/panel-mariadb-"+instance.ID+"/mariadb.sock", "--user=root", "--single-transaction", "--routines", "--triggers", "--events", "--hex-blob", database)
+	cmd.Env = mariadbEnv(release)
+	cmd.Stdout = writer
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	e = cmd.Run()
+	if e == nil {
+		e = f.Sync()
+	}
+	closeErr := f.Close()
+	if e != nil {
+		return 0, "", fmt.Errorf("MariaDB 备份失败: %w: %s", e, strings.TrimSpace(stderr.String()))
+	}
+	if closeErr != nil {
+		return 0, "", closeErr
+	}
+	if e = os.Rename(path+".part", path); e != nil {
+		return 0, "", e
+	}
+	return 4*1024*1024*1024 - writer.remaining, hex.EncodeToString(h.Sum(nil)), nil
+}

@@ -7,6 +7,11 @@ fi
 export PANEL_DEV_HOME
 if [[ -x /opt/homebrew/bin/node ]];then export PATH="/opt/homebrew/bin:$PATH";fi
 export PATH="$PANEL_DEV_HOME/tools/go/bin:$PANEL_DEV_HOME/tools/lima/bin:$PATH"
+# Prefer the exact locally installed toolchain required by the frozen module.
+PANEL_REQUIRED_GO="$(awk '$1 == "go" {print $2; exit}' "$PANEL_ROOT/go.mod")"
+if [[ "$PANEL_REQUIRED_GO" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && -x "$PANEL_DEV_HOME/tools/go$PANEL_REQUIRED_GO/bin/go" ]];then
+  export PATH="$PANEL_DEV_HOME/tools/go$PANEL_REQUIRED_GO/bin:$PATH"
+fi
 export LIMA_HOME="$PANEL_DEV_HOME/lima"
 export GOCACHE="$PANEL_DEV_HOME/cache/go-build"
 export GOMODCACHE="$PANEL_DEV_HOME/cache/go-mod"

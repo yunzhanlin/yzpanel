@@ -14,7 +14,7 @@ import (
 func TestMySQLWholeRecoveryNormalNoWorkAuthorityProjection(t *testing.T) {
 	fs, op := wholeNoWorkFixtureWithRuntime(t, wholeRecoveryRuntimeFixture())
 	path := filepath.Join(fs.Data.Authority.Jobs, op.JobID+".json")
-	workers := t.TempDir()
+	workers := privateFixtureDir(t)
 	observer := func(context.Context, mysqlWholeRecoveryController, mysqlWholeRecoveryAttempt) (mysqlWholeRecoveryWorkerView, error) {
 		t.Fatal("normal closure invented a worker")
 		return mysqlWholeRecoveryWorkerView{}, nil
@@ -75,7 +75,7 @@ func TestMySQLWholeRecoveryNormalProjectionRefusesDamagedController(t *testing.T
 	if e := mysqlMaintenancePrivateJSON(fs.Data.Authority.Jobs, op.JobID+".json", 2<<20, &job); e != nil {
 		t.Fatal(e)
 	}
-	base := t.TempDir()
+	base := privateFixtureDir(t)
 	path := filepath.Join(base, op.JobID+".controller.json")
 	if e := os.WriteFile(path, []byte(`{"unknown":true}`), 0600); e != nil {
 		t.Fatal(e)
@@ -105,7 +105,7 @@ func TestMySQLWholeRecoveryNormalCleanupAuthorityProjection(t *testing.T) {
 			if e = json.Unmarshal(before, &job); e != nil {
 				t.Fatal(e)
 			}
-			view, e := inspectMySQLWholeRecoveryWithOriginalResultAt(t.Context(), t.TempDir(), fs, job, func(context.Context, mysqlWholeRecoveryController, mysqlWholeRecoveryAttempt) (mysqlWholeRecoveryWorkerView, error) {
+			view, e := inspectMySQLWholeRecoveryWithOriginalResultAt(t.Context(), privateFixtureDir(t), fs, job, func(context.Context, mysqlWholeRecoveryController, mysqlWholeRecoveryAttempt) (mysqlWholeRecoveryWorkerView, error) {
 				t.Fatal("normal cleanup fabricated recovery worker")
 				return mysqlWholeRecoveryWorkerView{}, nil
 			})

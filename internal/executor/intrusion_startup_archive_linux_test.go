@@ -23,7 +23,7 @@ func TestIntrusionStartupArchiveCapturesOnlyOriginalControl(t *testing.T) {
 	for _, scenario := range []string{"complete", "other-attempt", "other-control", "symlink", "fifo", "hard-link", "empty"} {
 		t.Run(scenario, func(t *testing.T) {
 			g := intrusionBackendGuard{ID: core.ID(), Attempt: core.ID(), Protection: &intrusionStartupProtectionContract{Control: core.ID()}}
-			base := t.TempDir()
+			base := privateFixtureDir(t)
 			op := intrusionBackendOperationName(g)
 			source := filepath.Join(intrusionStartupGateDirectory, op, g.Protection.Control, "snapshot.json")
 			for _, tree := range intrusionStartupArchiveRoots {
@@ -86,7 +86,7 @@ func TestIntrusionStartupArchiveDoesNotReplacePublishedEvidence(t *testing.T) {
 		t.Skip("private production journal permissions require root")
 	}
 	ctx := context.Background()
-	root, err := os.OpenRoot(t.TempDir())
+	root, err := os.OpenRoot(privateFixtureDir(t))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -488,3 +488,26 @@ func deleteVerifiedBackup(ctx context.Context, base string, expected core.Databa
 	receipt.State = "deleted"
 	return writeBackupDeletionReceiptAt(dir, receipt)
 }
+
+func removeBackupPair(serverDir, id string) error {
+	root, e := os.OpenRoot(serverDir)
+	if e != nil {
+		return e
+	}
+	defer root.Close()
+	if e = root.Remove(id + ".sql"); e != nil && !errors.Is(e, os.ErrNotExist) {
+		return e
+	}
+	if e = root.Remove(id + ".json"); e != nil && !errors.Is(e, os.ErrNotExist) {
+		return e
+	}
+	dir, e := os.Open(serverDir)
+	if e == nil {
+		e = dir.Sync()
+		dir.Close()
+	}
+	if e != nil {
+		return e
+	}
+	return nil
+}

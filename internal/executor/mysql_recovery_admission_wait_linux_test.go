@@ -59,7 +59,7 @@ func runRecoveryAdmissionWriter(t *testing.T, in recoveryAdmissionWriterInput) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(t.TempDir(), "writer.json")
+	path := filepath.Join(privateFixtureDir(t), "writer.json")
 	if err = os.WriteFile(path, raw, 0600); err != nil {
 		t.Fatal(err)
 	}

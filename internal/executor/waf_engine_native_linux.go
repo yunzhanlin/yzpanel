@@ -55,6 +55,8 @@ type wafEngineBuildRecord struct {
 	Steps          []core.Step       `json:"steps"`
 	ABIValidated   bool              `json:"module_abi_validated"`
 	ProductionUsed bool              `json:"production_loaded"`
+
+CompilerCollection string            `json:"compiler_collection_contract,omitempty"`
 }
 
 var wafNginxVersionPattern = regexp.MustCompile(`^nginx version: nginx/([0-9]+\.[0-9]+\.[0-9]+)(?:\s|$)`)
@@ -648,4 +650,36 @@ func createWAFBuildRecord(path string, record wafEngineBuildRecord) error {
 		return err
 	}
 	return f.Sync()
+}
+
+func privateBuildDiskBudget(cache, label string) error {
+	var stat syscall.Statfs_t
+	if err := syscall.Statfs(cache, &stat); err != nil {
+		return err
+	}
+	if stat.Bsize < 1 || stat.Bavail*uint64(stat.Bsize) < 1<<30 {
+		return fmt.Errorf("%s 源码构建需至少 1 GiB 可用空间，未开始修改", label)
+	}
+	var bytes int64
+	var count int
+	return filepath.WalkDir(cache, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		count++
+		if count > 300000 {
+			return fmt.Errorf("%s 私有构建缓存条目达到上限，需安全归档", label)
+		}
+		st, err := os.Lstat(p)
+		if err != nil {
+			return err
+		}
+		if st.Mode().IsRegular() {
+			bytes += st.Size()
+			if bytes > 6<<30 {
+				return fmt.Errorf("%s 私有构建缓存超过 6 GiB，保留现有证据并停止新构建", label)
+			}
+		}
+		return nil
+	})
 }

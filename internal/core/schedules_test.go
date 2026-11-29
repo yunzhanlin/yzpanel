@@ -208,7 +208,7 @@ func TestDueScheduleAdvancesAndSkipsOverlap(t *testing.T) {
 	}
 }
 
-func TestScheduleRetentionRetriesVerifiedDeletion(t *testing.T) {
+func TestScheduleRetentionPreservesUnconfirmedDeletionWithoutAutomaticReplay(t *testing.T) {
 	s := testStore(t)
 	server, db := scheduleDatabaseFixture(t, s)
 	base := time.Date(2026, 9, 19, 12, 0, 0, 0, time.UTC)
@@ -258,8 +258,8 @@ func TestScheduleRetentionRetriesVerifiedDeletion(t *testing.T) {
 	var state string
 	s.DB.QueryRow(`SELECT count(*) FROM mysql_backups`).Scan(&backups)
 	s.DB.QueryRow(`SELECT state FROM schedule_cleanup_jobs WHERE artifact_id=?`, ids[0]).Scan(&state)
-	if calls != 2 || backups != 2 || state != "completed" {
-		t.Fatal("retention did not complete idempotently", calls, backups, state)
+	if calls != 1 || backups != 3 || state != "pending" {
+		t.Fatal("unconfirmed retention was replayed or its original records changed", calls, backups, state)
 	}
 }
 
@@ -420,7 +420,9 @@ func TestLogCleanupScheduleUsesFixedSiteAndRetentionDays(t *testing.T) {
 		if r.Method != http.MethodPost || json.NewDecoder(r.Body).Decode(&in) != nil || in.SiteID != siteID || in.RetentionDays != 14 {
 			t.Fatalf("unexpected log cleanup request: %s", r.URL.String())
 		}
-		return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"rotated":2,"deleted":3,"deleted_bytes":512,"files":[]}`)), Request: r}, nil
+		files := []string{"panel-" + siteID + ".access.log.20260901-120000.gz", "panel-" + siteID + ".error.log.20260901-120000.gz", "panel-" + siteID + ".access.log.20260902-120000.gz"}
+		raw, err := json.Marshal(LogCleanupResult{Rotated: 2, Deleted: 3, DeletedBytes: 512, Files: files})
+		return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(string(raw))), Request: r}, err
 	})}}
 	if e = s.executeLogCleanupScheduleRun(t.Context(), ex, base.Add(time.Second)); e != nil {
 		t.Fatal(e)

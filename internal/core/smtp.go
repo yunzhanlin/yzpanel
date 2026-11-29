@@ -261,6 +261,10 @@ func (a *Server) smtpRoutes(m *http.ServeMux) {
 		send(w, 200, settings)
 	}))
 	m.HandleFunc("POST /api/sites/{id}/files/shares/send", a.authorize(func(w http.ResponseWriter, r *http.Request, u identity) {
+		if !a.fileSharedInfrastructureAllowed(r.Context(), u) {
+			fail(w, 403, "使用全局邮件凭据需要当前完整管理员授权")
+			return
+		}
 		var in struct {
 			URLPath   string `json:"url_path"`
 			Recipient string `json:"recipient"`

@@ -50,6 +50,10 @@ func (s *Service) validateWAFPassiveGuard(g nginxGuard) error {
 	if !ok || !manifest.OldExists || !manifest.NextExists || manifest.OldMode != 0600 || manifest.NextMode != 0600 || decodeNginxGuardObject(manifest.OldData, &before) != nil || decodeNginxGuardObject(manifest.NextData, &after) != nil || before.ID != "nginx-waf" || after.ID != before.ID || !wafSharedRulesVersion(after.Version) {
 		return errors.New("WAF 软件更新缺少精确清单图像")
 	}
+	instance, exists := files[s.wafCountryInstancePath()]
+	if after.Version == core.WAFCountryDataVersion && (!exists || validateWAFCountryGuardFile(before.Version, after.Version, instance) != nil) {
+		return errors.New("WAF 元数据任务遗漏或改变地域安装实例")
+	}
 	cfg, err := core.DecodeWAFConfig(before.Settings)
 	if err != nil || !wafHistoricalVersionValid(before.Version, cfg) {
 		return errors.New("WAF 软件更新原策略版本无效")
@@ -125,7 +129,7 @@ func (s *Service) validateWAFPassiveGuard(g nginxGuard) error {
 	}
 	changed := []wafConfigChange{}
 	for _, c := range w.Files.Changes {
-		if _, ok := expected[c.Path]; !ok && c.Path != manifest.Path && c.Path != main.Path && c.Path != selector.Path && c.Path != s.systemPath(wafNativeMetadataPath) && c.Path != s.systemPath(wafSharedBodyPath) {
+		if _, ok := expected[c.Path]; !ok && c.Path != manifest.Path && c.Path != main.Path && c.Path != selector.Path && c.Path != s.systemPath(wafNativeMetadataPath) && c.Path != s.systemPath(wafSharedBodyPath) && c.Path != s.wafCountryInstancePath() {
 			id := strings.TrimSuffix(filepath.Base(c.Path), ".conf")
 			if filepath.Dir(c.Path) != s.Config.ConfDir || !core.ValidID(id) || !c.OldExists || !strings.HasPrefix(string(c.OldData), "# managed by panel; site="+id) {
 				return errors.New("WAF 软件更新包含无关路径")

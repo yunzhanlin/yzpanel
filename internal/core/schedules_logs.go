@@ -9,11 +9,16 @@ import (
 	"time"
 )
 
+func snapshotLogCleanupRun(tx *sql.Tx, run, schedule string) error {
+	_, e := tx.Exec(`INSERT INTO schedule_log_operations(run_id,site_id,retention_days,created_at) SELECT ?,target_id,retention_count,? FROM schedules WHERE id=? AND kind='log_cleanup' ON CONFLICT(run_id) DO NOTHING`, run, Now(), schedule)
+	return e
+}
+
 func (s *Store) executeLogCleanupScheduleRun(ctx context.Context, ex *ExecutorClient, now time.Time) error {
 	if ex == nil {
 		return nil
 	}
-	run, v, attempts, e := s.nextDirectScheduleRun("log_cleanup", now)
+	run, original, attempts, e := s.nextDirectScheduleRun("log_cleanup", now)
 	if errors.Is(e, sql.ErrNoRows) {
 		return nil
 	}
@@ -21,10 +26,25 @@ func (s *Store) executeLogCleanupScheduleRun(ctx context.Context, ex *ExecutorCl
 		return e
 	}
 	runID, scheduleID := run.ID, run.ScheduleID
-	targetID, retention := v.TargetID, v.RetentionCount
+	var targetID string
+	var retention int
+	if e = s.DB.QueryRow(`SELECT site_id,retention_days FROM schedule_log_operations WHERE run_id=?`, runID).Scan(&targetID, &retention); e != nil || targetID != original.TargetID || retention != original.RetentionCount || !ValidID(targetID) || retention < 1 || retention > 100 {
+		return errors.New("日志任务原始参数快照不完整或不一致；保留原任务，未派发清理")
+	}
 	var result LogCleanupResult
-	e = ex.Call(ctx, http.MethodPost, "/v1/sites/"+targetID+"/logs/cleanup", LogCleanupRequest{SiteID: targetID, RetentionDays: retention}, &result)
+	e = ex.Call(ctx, http.MethodPost, "/v1/sites/"+targetID+"/logs/cleanup", LogCleanupRequest{RequestID: runID, Attempt: attempts, SiteID: targetID, RetentionDays: retention}, &result)
+	if e == nil {
+		for _, name := range result.Files {
+			if !ValidSiteLogArchiveName(targetID, name) {
+				e = errors.New("执行器日志结果包含其它网站文件；未验收为成功")
+				break
+			}
+		}
+	}
 	if e != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		message := e.Error()
 		if len(message) > 500 {
 			message = message[:500]
@@ -45,7 +65,10 @@ func (s *Store) executeLogCleanupScheduleRun(ctx context.Context, ex *ExecutorCl
 			}
 			return e
 		}
-		_, _ = s.DB.Exec(`UPDATE schedule_direct_jobs SET attempts=?,last_error=?,next_attempt_at=? WHERE run_id=? AND state='pending'`, attempts, message, now.Add(time.Duration(attempts)*2*time.Second).Unix(), runID)
+		_, persistErr := s.DB.Exec(`UPDATE schedule_direct_jobs SET attempts=?,last_error=?,next_attempt_at=? WHERE run_id=? AND state='pending'`, attempts, message, now.Add(time.Duration(attempts)*2*time.Second).Unix(), runID)
+		if persistErr != nil {
+			return persistErr
+		}
 		return e
 	}
 	tx, e := s.DB.Begin()

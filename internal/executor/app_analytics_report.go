@@ -21,6 +21,8 @@ type analyticsAccess struct {
 	Status                                     int
 	Bytes                                      int64
 	Seconds                                    float64
+
+RequestID                                  string `json:"request_id,omitempty"`
 }
 
 type analyticsVisitor struct {
@@ -100,7 +102,25 @@ func analyticsReferer(value string) string {
 
 // Bounds apply to both log bytes and cardinality: report generation remains
 // usable on small servers, and returns explicit partial-result indicators.
-func buildAnalyticsReport(ctx context.Context, reader io.Reader, id string, in core.AppModuleInput, partial bool, now time.Time) (map[string]any, error) {
+func buildAnalyticsReport(ctx context.Context, reader io.Reader, id string, in core.AppModuleInput, partial bool, now time.Time, geo ...analyticsGeoLookup) (map[string]any, error) {
+	scanner := bufio.NewScanner(io.LimitReader(reader, 16<<20))
+	scanner.Buffer(make([]byte, 4096), 65536)
+	return buildAnalyticsRows(ctx, func() (analyticsAccess, error) {
+		if !scanner.Scan() {
+			if err := scanner.Err(); err != nil {
+				return analyticsAccess{}, err
+			}
+			return analyticsAccess{}, io.EOF
+		}
+		var row analyticsAccess
+		if json.Unmarshal(scanner.Bytes(), &row) != nil {
+			return analyticsAccess{}, nil
+		}
+		return row, nil
+	}, id, in, partial, now, geo...)
+}
+
+func buildAnalyticsRows(ctx context.Context, next func() (analyticsAccess, error), id string, in core.AppModuleInput, partial bool, now time.Time, geo ...analyticsGeoLookup) (map[string]any, error) {
 	from, to, err := analyticsWindow(in)
 	if err != nil {
 		return nil, err
@@ -128,6 +148,11 @@ func buildAnalyticsReport(ctx context.Context, reader io.Reader, id string, in c
 	requests, errorsCount, bots, invalid, recent, slowCount := 0, 0, 0, 0, 0, 0
 	var transferred int64
 	var seconds, maxSeconds float64
+	latency := analyticsLatencyAccumulator{}
+	var geography *analyticsGeoAccumulator
+	if len(geo) > 0 {
+		geography = newAnalyticsGeo(geo[0], now)
+	}
 	errorRows, slowRows := []map[string]any{}, []map[string]any{}
 	appendSample := func(rows []map[string]any, row map[string]any) []map[string]any {
 		if len(rows) == 100 {
@@ -137,14 +162,18 @@ func buildAnalyticsReport(ctx context.Context, reader io.Reader, id string, in c
 		}
 		return append(rows, row)
 	}
-	scanner := bufio.NewScanner(io.LimitReader(reader, 16<<20))
-	scanner.Buffer(make([]byte, 4096), 65536)
-	for scanner.Scan() {
+	for {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		var row analyticsAccess
-		if json.Unmarshal(scanner.Bytes(), &row) != nil || row.Status < 100 || row.Status > 599 || row.Bytes < 0 || row.Bytes > 1<<40 || row.Seconds < 0 || row.Seconds > 86400 || len(row.Path) > 8192 || len(row.Method) > 32 || row.Remote != "" && net.ParseIP(row.Remote) == nil {
+		row, readErr := next()
+		if errors.Is(readErr, io.EOF) {
+			break
+		}
+		if readErr != nil {
+			return nil, readErr
+		}
+		if row.Status < 100 || row.Status > 599 || row.Bytes < 0 || row.Bytes > 1<<40 || math.IsNaN(row.Seconds) || math.IsInf(row.Seconds, 0) || row.Seconds < 0 || row.Seconds > 86400 || len(row.Path) > 8192 || len(row.Method) > 32 || row.Remote != "" && net.ParseIP(row.Remote) == nil {
 			invalid++
 			continue
 		}
@@ -163,6 +192,10 @@ func buildAnalyticsReport(ctx context.Context, reader io.Reader, id string, in c
 			continue
 		}
 		requests++
+		if geography != nil {
+			geography.add(row.Remote)
+		}
+		latency.add(row.Seconds)
 		transferred += row.Bytes
 		seconds += row.Seconds
 		maxSeconds = max(maxSeconds, row.Seconds)
@@ -221,9 +254,6 @@ func buildAnalyticsReport(ctx context.Context, reader io.Reader, id string, in c
 			slowRows = appendSample(slowRows, sample)
 		}
 	}
-	if err := scanner.Err(); err != nil {
-		return nil, err
-	}
 	visitorRows := make([]analyticsVisitor, 0, len(visitors))
 	for _, v := range visitors {
 		visitorRows = append(visitorRows, *v)
@@ -242,5 +272,13 @@ func buildAnalyticsReport(ctx context.Context, reader io.Reader, id string, in c
 		average = seconds / float64(requests)
 	}
 	filters := map[string]any{"from_time": in.FromTime, "to_time": in.ToTime, "search": in.Search, "status_code": in.StatusCode, "min_seconds": in.MinSeconds, "only_bots": in.OnlyBots}
-	return map[string]any{"site_id": id, "requests": requests, "bytes": transferred, "unique_ips": len(ips), "errors": errorsCount, "bots": bots, "paths": paths, "status_codes": codes, "hours": hours, "referers": referers, "total_seconds": seconds, "average_seconds": average, "max_seconds": maxSeconds, "qps_last_minute": float64(recent) / 60, "browsers": browsers, "devices": devices, "methods": methods, "spiders": spiders, "visitors": visitorRows, "error_requests": errorRows, "slow_requests": slowRows, "slow_count": slowCount, "slow_threshold_seconds": slowThreshold, "invalid_lines": invalid, "cardinality_limited": cardinalityLimited, "partial": partial || cardinalityLimited, "updated_at": now.UTC().Format(time.RFC3339), "filters": filters, "scope": "最后 16 MiB 网站访问日志；时间为 UTC；独立 IP 不等于 UV；错误和慢请求各保留最近 100 条"}, nil
+	latencyReport, err := latency.report(ctx, partial || cardinalityLimited)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]any{"site_id": id, "requests": requests, "bytes": transferred, "unique_ips": len(ips), "errors": errorsCount, "bots": bots, "paths": paths, "status_codes": codes, "hours": hours, "referers": referers, "total_seconds": seconds, "average_seconds": average, "max_seconds": maxSeconds, "latency": latencyReport, "qps_last_minute": float64(recent) / 60, "browsers": browsers, "devices": devices, "methods": methods, "spiders": spiders, "visitors": visitorRows, "error_requests": errorRows, "slow_requests": slowRows, "slow_count": slowCount, "slow_threshold_seconds": slowThreshold, "invalid_lines": invalid, "cardinality_limited": cardinalityLimited, "partial": partial || cardinalityLimited, "updated_at": now.UTC().Format(time.RFC3339), "filters": filters, "scope": "最后 16 MiB 网站访问日志；时间为 UTC；独立 IP 不等于 UV；错误和慢请求各保留最近 100 条"}
+	if geography != nil {
+		out["geography"] = geography.result(partial || cardinalityLimited)
+	}
+	return out, nil
 }

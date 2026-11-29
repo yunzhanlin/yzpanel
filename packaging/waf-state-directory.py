@@ -39,11 +39,23 @@ def prepare_path(root, create, components):
                 os.close(descriptor)
         if missing or not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
             raise ValueError("WAF path is foreign, linked or writable; not repaired")
-        if current == target and (stat.S_IMODE(info.st_mode) != 0o750 or info.st_gid != grp.getgrnam("www-data").gr_gid):
-            raise ValueError("existing WAF state permissions/group differ; not repaired")
+        if current == target:
+            managed = stat.S_IMODE(info.st_mode) == 0o750 and info.st_gid == grp.getgrnam("www-data").gr_gid
+            # Earlier verified installers/provision-app created this cache
+            # namespace as Root:Root 0755. Actual request data lives only in
+            # separate worker-owned 0700 site directories. Preserve this exact
+            # existing parent unchanged; this is neither adoption of arbitrary
+            # modes/groups nor permission repair during a programme upgrade.
+            legacy_body = (components == ("var", "cache", "panel-waf-body")
+                           and stat.S_IMODE(info.st_mode) == 0o755 and info.st_gid == 0)
+            if not managed and not legacy_body:
+                raise ValueError("existing WAF state permissions/group differ; not repaired")
 
 
 def prepare(root, create):
+    if create:
+        # Validate every original namespace before creating even the first.
+        prepare(root, False)
     for components in (("var", "lib", "panel-waf"), ("var", "cache", "panel-waf-body")):
         prepare_path(root, create, components)
 

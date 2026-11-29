@@ -28,7 +28,7 @@ func (s *Service) recoverHardeningOperation(ctx context.Context, settings map[st
 		return err
 	}
 	defer compatibilityUnlock()
-	lock, err := s.hardeningMutationLock()
+	lock, err := s.hardeningMutationLock(ctx)
 	if err != nil {
 		return err
 	}

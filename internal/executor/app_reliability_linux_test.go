@@ -335,6 +335,10 @@ func TestAppReliabilityPermissionOnlySyncAndHistoryFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	fixtureWrite(t, svc, source, "new.txt", "actual-write")
+	originalPlan, err := os.ReadFile(svc.syncPlanPath(input.ResourceID))
+	if err != nil {
+		t.Fatal(err)
+	}
 	if _, err = svc.moduleSyncPlans(context.Background(), "run-plan", input); err == nil {
 		t.Fatal("history failure reported success")
 	}
@@ -342,8 +346,11 @@ func TestAppReliabilityPermissionOnlySyncAndHistoryFailure(t *testing.T) {
 	if err = moduleRead(svc.syncPlanPath(input.ResourceID), &plan); err != nil {
 		t.Fatal(err)
 	}
-	if plan.Enabled || plan.LastState != "paused-error" || fixtureRead(t, svc, target, "new.txt") != "actual-write" {
-		t.Fatal("history failure not paused or partial execution hidden", plan)
+	currentPlan, readErr := os.ReadFile(svc.syncPlanPath(input.ResourceID))
+	_, targetErr := os.Lstat(filepath.Join(svc.Config.SitesDir, target, "public", "new.txt"))
+	currentHistory, historyErr := os.ReadFile(history)
+	if !svc.moduleAutoBlocked["files-sync/"+plan.ID] || readErr != nil || string(currentPlan) != string(originalPlan) || !os.IsNotExist(targetErr) || historyErr != nil || string(currentHistory) != "corrupt" {
+		t.Fatal("untrusted history must stop before business and preserve original plan/evidence", plan, targetErr)
 	}
 	plan.Enabled = true
 	plan.NextRunAt = time.Now().UTC().Format(time.RFC3339)

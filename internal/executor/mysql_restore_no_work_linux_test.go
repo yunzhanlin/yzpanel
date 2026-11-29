@@ -38,7 +38,7 @@ func wholeNoWorkFixtureWithRuntime(t *testing.T, rt *core.DatabaseRestoreRuntime
 	if e := writeJSON(filepath.Join(a.Jobs, op.JobID+".json"), job); e != nil {
 		t.Fatal(e)
 	}
-	return mysqlWholeRestoreLifecycleFS{Data: mysqlWholeRestoreDataFS{Authority: a, Plans: t.TempDir(), Environments: t.TempDir()}, Registry: t.TempDir()}, op
+	return mysqlWholeRestoreLifecycleFS{Data: mysqlWholeRestoreDataFS{Authority: a, Plans: privateFixtureDir(t), Environments: privateFixtureDir(t)}, Registry: privateFixtureDir(t)}, op
 }
 func noWorkProofPath(fs mysqlWholeRestoreLifecycleFS, op core.DatabaseOperation) string {
 	return filepath.Join(fs.Data.Authority.Guards, op.JobID+".no-work.json")
@@ -92,7 +92,7 @@ func TestMySQLWholeNoWorkRejectsAnyPartialOrUnsafeState(t *testing.T) {
 			case "before-metadata":
 				path = filepath.Join(a.Backups, op.Server.ID, op.JobID+".json")
 			case "dangling-admin":
-				_ = os.Symlink(filepath.Join(t.TempDir(), "absent"), filepath.Join(a.Guards, op.JobID+".administrator.json"))
+				_ = os.Symlink(filepath.Join(privateFixtureDir(t), "absent"), filepath.Join(a.Guards, op.JobID+".administrator.json"))
 			case "unsafe-parent":
 				_ = os.Chmod(fs.Data.Plans, 0777)
 			case "own-private-record":
@@ -104,7 +104,7 @@ func TestMySQLWholeNoWorkRejectsAnyPartialOrUnsafeState(t *testing.T) {
 			case "unknown-private-directory":
 				_ = os.Mkdir(filepath.Join(fs.Registry, core.ID()), 0700)
 			case "admission-link":
-				_ = os.Symlink(filepath.Join(t.TempDir(), "absent"), filepath.Join(fs.Registry, "admission.lock"))
+				_ = os.Symlink(filepath.Join(privateFixtureDir(t), "absent"), filepath.Join(fs.Registry, "admission.lock"))
 			case "changed-revision":
 				d := *op.PreviousDatabase
 				d.Revision++
@@ -264,7 +264,7 @@ func TestMySQLWholePreparationExistingGuardUsesOriginalAccessClosure(t *testing.
 	for _, kind := range []string{"guarded-preserved", "live-producer", "closed-later-revision"} {
 		t.Run(kind, func(t *testing.T) {
 			a, op, _, _, bootstrap, own := wholeRestoreFinishFixture(t, "preserved", "quiescent")
-			fs := mysqlWholeRestoreLifecycleFS{Data: mysqlWholeRestoreDataFS{Authority: a, Plans: t.TempDir(), Environments: t.TempDir()}, Registry: t.TempDir()}
+			fs := mysqlWholeRestoreLifecycleFS{Data: mysqlWholeRestoreDataFS{Authority: a, Plans: privateFixtureDir(t), Environments: privateFixtureDir(t)}, Registry: privateFixtureDir(t)}
 			calls := 0
 			fence := func(context.Context) error {
 				calls++
@@ -324,7 +324,7 @@ func TestMySQLWholePreparationCreatesOnlyMissingPrivateInstanceLock(t *testing.T
 			var target string
 			if kind == "linked" {
 				_ = os.Remove(name)
-				target = filepath.Join(t.TempDir(), "foreign")
+				target = filepath.Join(privateFixtureDir(t), "foreign")
 				_ = os.WriteFile(target, []byte("keep foreign bytes"), 0600)
 				_ = os.Symlink(target, name)
 			}

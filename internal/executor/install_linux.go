@@ -6,6 +6,7 @@ import (
 	"archive/tar"
 	"compress/gzip"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,11 +14,13 @@ import (
 	"io/fs"
 	"local/panel/internal/core"
 	"local/panel/internal/runtimecatalog"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"syscall"
@@ -46,6 +49,9 @@ type RuntimeManifest struct {
 	Configure          []string                `json:"configure"`
 	BuildTransforms    []RuntimeBuildTransform `json:"build_transforms,omitempty"`
 	CompilerCollection string                  `json:"compiler_collection,omitempty"`
+
+	CompilerPolicy *RuntimeCompilerPolicy `json:"compiler_policy,omitempty"`
+	Publication    *RuntimePHPPublication `json:"publication,omitempty"`
 }
 
 func installPath(id string) string { return filepath.Join(installState, id+".json") }
@@ -97,14 +103,23 @@ func LoadRuntime(id string) (RuntimeManifest, error) {
 	if e = json.Unmarshal(b, &m); e != nil {
 		return m, e
 	}
-	if m.Release != r || m.Architecture != runtime.GOARCH {
+	legacy := reviewedLegacyPHPRelease(m.Release, r) && m.CompilerCollection == ""
+	if (m.Release != r && !legacy) || m.Architecture != runtime.GOARCH {
 		return m, errors.New("运行时清单与版本或架构不匹配")
 	}
-	if e = validateRuntimePHPBuildTransforms(r, m.BuildTransforms); e != nil {
-		return m, e
-	}
-	if e = validateRuntimeCompilerCollection(r, m.CompilerCollection); e != nil {
-		return m, e
+	if legacy {
+		// Read the original Root publication, without upgrading its historical
+		// compiler contract, rewriting metadata, or granting a new build receipt.
+		if e = verifyLegacyPHPRuntime(r, m, b); e != nil {
+			return m, e
+		}
+	} else {
+		if e = validateRuntimePHPBuildTransforms(r, m.BuildTransforms); e != nil {
+			return m, e
+		}
+		if e = validateRuntimeCompilerCollection(r, m.CompilerCollection); e != nil {
+			return m, e
+		}
 	}
 	binaries := []string{r.CLI()}
 	if r.Family == "php" {
@@ -332,6 +347,20 @@ func InstallJob(id string) (ret error) {
 		}
 		return add("该精确版本已安装，核对清单与程序文件通过")
 	}
+	if e = runtimecatalog.RuntimeInstallAdmission(r); e != nil {
+		return e
+	}
+	if e = admitRuntimePHPWorkerMemory(r); e != nil {
+		return e
+	}
+	ctx, e = withRuntimePHPCompilerGC(ctx, r)
+	if e != nil {
+		return e
+	}
+	compilerPolicy, e := runtimePHPCompilerGCPolicy(ctx)
+	if e != nil {
+		return e
+	}
 	if r.Family == "mysql" {
 		return installMySQL(ctx, r, id, add)
 	}
@@ -343,6 +372,9 @@ func InstallJob(id string) (ret error) {
 	}
 	if r.Family == "node" {
 		return installNode(ctx, r, id, add)
+	}
+	if r.Family == "apache" && !nativeWAFService().wafBuildPackagesReady([]string{"libapr1-dev", "libaprutil1-dev", "libnghttp2-dev"}) {
+		return errors.New("Apache 编译依赖缺失，未下载或编译源码")
 	}
 	attempt, e = prepareRuntimeAttemptSource(ctx, r, id, "")
 	if e != nil {
@@ -380,7 +412,7 @@ func InstallJob(id string) (ret error) {
 	}
 
 	if r.Family == "apache" {
-		flags = []string{"--prefix=" + r.Prefix(), "--enable-so", "--enable-ssl=shared", "--with-ssl", "--enable-http2=shared", "--enable-rewrite=shared", "--enable-proxy=shared", "--enable-proxy-http=shared", "--enable-proxy-fcgi=shared", "--enable-headers=shared", "--enable-expires=shared", "--enable-deflate=shared", "--enable-status=shared", "--enable-mime=shared", "--enable-dir=shared", "--enable-log-config=shared", "--enable-unixd=shared", "--enable-mpms-shared=all", "--with-mpm=event"}
+		flags = []string{"--prefix=" + r.Prefix(), "--enable-so", "--enable-ssl=shared", "--with-ssl", "--enable-http2=shared", "--enable-rewrite=shared", "--enable-remoteip=shared", "--enable-proxy=shared", "--enable-proxy-http=shared", "--enable-proxy-fcgi=shared", "--enable-headers=shared", "--enable-expires=shared", "--enable-deflate=shared", "--enable-status=shared", "--enable-mime=shared", "--enable-dir=shared", "--enable-log-config=shared", "--enable-unixd=shared", "--enable-mpms-shared=all", "--with-mpm=event"}
 	}
 	logPath := attempt.Log
 	if e = add("以独立构建用户配置精确版本及固定模块"); e != nil {
@@ -428,7 +460,7 @@ func InstallJob(id string) (ret error) {
 		}
 	}
 	candidate := filepath.Join(temp, strings.TrimPrefix(r.CLI(), r.Prefix()+"/"))
-	manifest := RuntimeManifest{Release: r, Architecture: runtime.GOARCH, InstalledAt: core.Now(), Extensions: []string{}, Configure: flags, BuildTransforms: transforms, CompilerCollection: nativeCompilerCollectionContract}
+	manifest := RuntimeManifest{Release: r, Architecture: runtime.GOARCH, InstalledAt: core.Now(), Extensions: []string{}, Configure: flags, BuildTransforms: transforms, CompilerCollection: nativeCompilerCollectionContract, CompilerPolicy: compilerPolicy}
 	if r.Family == "nginx" {
 		version, er := RunCommand(ctx, candidate, "-V")
 		if er != nil || !nginxVersionAndFlagsMatch(version, r.Version, flags) {
@@ -447,7 +479,7 @@ func InstallJob(id string) (ret error) {
 		if er != nil || !strings.Contains(version, "Apache/"+r.Version) {
 			return fmt.Errorf("Apache 精确版本校验失败: %v", er)
 		}
-		for _, module := range []string{"mod_ssl.so", "mod_http2.so", "mod_rewrite.so", "mod_proxy.so", "mod_proxy_http.so", "mod_proxy_fcgi.so", "mod_headers.so", "mod_expires.so", "mod_deflate.so", "mod_status.so"} {
+		for _, module := range []string{"mod_ssl.so", "mod_http2.so", "mod_rewrite.so", "mod_remoteip.so", "mod_proxy.so", "mod_proxy_http.so", "mod_proxy_fcgi.so", "mod_headers.so", "mod_expires.so", "mod_deflate.so", "mod_status.so"} {
 			if e = ordinary(filepath.Join(temp, "modules", module), false); e != nil {
 				return fmt.Errorf("Apache 缺少构建模块 %s: %w", module, e)
 			}
@@ -477,12 +509,22 @@ func InstallJob(id string) (ret error) {
 				return fmt.Errorf("缺少必需扩展 %s", required)
 			}
 		}
+		manifest.Publication, e = sealRuntimePHPPublication(ctx, r, id, temp, RunCommand)
+		if e != nil {
+			return e
+		}
+		if e = add(core.RuntimePHPPublicationStep); e != nil {
+			return e
+		}
 	}
 	b, _ := json.MarshalIndent(manifest, "", "  ")
 	if e = atomicWrite(filepath.Join(temp, ".panel-runtime.json"), b, 0644); e != nil {
 		return e
 	}
 	if e = os.Rename(temp, r.Prefix()); e != nil {
+		return e
+	}
+	if e = syncRuntimeDirs(parent, filepath.Dir(parent)); e != nil {
 		return e
 	}
 	return add("独立目录安装完成；精确版本与固定构建模块核对通过")
@@ -493,39 +535,11 @@ type sourceHTTPError struct{ Status int }
 func (e sourceHTTPError) Error() string { return fmt.Sprintf("源码服务器 HTTP %d", e.Status) }
 
 func downloadRuntimeSource(ctx context.Context, r runtimecatalog.Release, dst string) error {
-	err := downloadVerified(ctx, r.URL, r.SHA256, dst)
-	var status sourceHTTPError
-	if errors.As(err, &status) && (status.Status == 404 || status.Status == 410) {
-		if archive := runtimecatalog.SourceArchiveURL(r); archive != "" {
-			return downloadVerified(ctx, archive, r.SHA256, dst)
-		}
-	}
-	return err
+	return downloadRuntimeSourceWith(ctx, r, dst, downloadVerifiedWithLimits)
 }
 
 func downloadVerified(ctx context.Context, url, digest, dst string) error {
-	if cached, err := verifiedRuntimeSourceCache(ctx, dst, digest); err != nil || cached {
-		return err
-	}
-	client := &http.Client{Timeout: 8 * time.Minute, CheckRedirect: func(req *http.Request, via []*http.Request) error {
-		if len(via) > 3 || req.URL.Scheme != "https" || (req.URL.Host != "www.php.net" && req.URL.Host != "nginx.org" && req.URL.Host != "downloads.apache.org" && req.URL.Host != "archive.apache.org" && req.URL.Host != "pecl.php.net" && req.URL.Host != "download.redis.io" && req.URL.Host != "nodejs.org") {
-			return errors.New("源码下载重定向超出允许来源")
-		}
-		return nil
-	}}
-	req, e := http.NewRequestWithContext(ctx, "GET", url, nil)
-	if e != nil {
-		return e
-	}
-	resp, e := client.Do(req)
-	if e != nil {
-		return e
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != 200 {
-		return sourceHTTPError{Status: resp.StatusCode}
-	}
-	return streamVerifiedRuntimeSource(resp.Body, digest, dst)
+	return downloadVerifiedWithLimits(ctx, url, digest, dst, sourceDownloadLimits{Total: 8 * time.Minute, BodyIdle: 45 * time.Second})
 }
 func extractSource(archive, dest string) error {
 	f, e := os.Open(archive)
@@ -610,6 +624,20 @@ func extractSource(archive, dest string) error {
 	}
 }
 func buildCommand(ctx context.Context, dir, logPath, name string, args ...string) (ret error) {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	compilerPolicy, err := runtimePHPCompilerGCPolicy(ctx)
+	if err != nil {
+		return err
+	}
+	if compilerPolicy != nil {
+		debug.FreeOSMemory()
+		release, _ := runtimecatalog.Find(compilerPolicy.ReleaseID)
+		if err := waitRuntimePHPWorkerMemory(ctx, release); err != nil {
+			return err
+		}
+	}
 	scope, e := beginRuntimeCompilerScope()
 	if e != nil {
 		return e
@@ -628,10 +656,13 @@ func buildCommand(ctx context.Context, dir, logPath, name string, args ...string
 	if !ok || !stat.Mode().IsRegular() || stat.Mode().Perm() != 0600 || identity.Uid != 0 || identity.Nlink != 1 || stat.Size() >= 64<<20 {
 		return errors.New("私有编译日志类型、权限、所有者或容量不可核实，未执行命令")
 	}
-	argv := append([]string{"-u", "panel-build", "--", name}, args...)
+	argv := runtimeBuildIdentityArgs(name, args...)
 	cmd := exec.CommandContext(ctx, "/usr/sbin/runuser", argv...)
 	cmd.Dir = dir
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C", "LC_ALL=C", "CFLAGS=-O2", "HOME=" + filepath.Dir(dir), "MAKEFLAGS="}
+	if compilerPolicy != nil {
+		cmd.Env[3] = "CFLAGS=" + compilerPolicy.CFLAGS
+	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	// Never signal a reused numeric PID or a process group. Only stable
 	// references freshly authorized in this exact dedicated service may signal.
@@ -688,10 +719,211 @@ func copyRuntimeBuildTree(r runtimecatalog.Release, src, dest string) error {
 }
 
 func copyBuildTreeBounded(src, dest string, maximum int64) error {
+	return copyBuildTreeBoundedWithSync(src, dest, maximum, (*os.File).Sync)
+}
+
+type cappedLog struct {
+	File      *os.File
+	Remaining int64
+}
+
+func (w *cappedLog) Write(p []byte) (int, error) {
+	n := len(p)
+	if w.Remaining <= 0 {
+		return n, nil
+	}
+	part := p
+	if int64(len(part)) > w.Remaining {
+		part = part[:w.Remaining]
+	}
+	written, e := w.File.Write(part)
+	w.Remaining -= int64(written)
+	if e != nil {
+		return written, e
+	}
+	return n, nil
+}
+
+func runtimeInstallTimeout(release runtimecatalog.Release) time.Duration {
+	if release.Family == "php" {
+		return 4 * time.Hour
+	}
+	return 110 * time.Minute
+}
+func acquireRuntimeBuildLock(ctx context.Context, file *os.File) error {
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			return nil
+		}
+		if !errors.Is(err, syscall.EWOULDBLOCK) && !errors.Is(err, syscall.EAGAIN) {
+			return err
+		}
+		timer := time.NewTimer(100 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
+	}
+}
+
+type sourceResponseTimeout struct{ cause error }
+
+func (e sourceResponseTimeout) Error() string { return e.cause.Error() }
+func (e sourceResponseTimeout) Unwrap() error { return e.cause }
+
+type sourceDownloadLimits struct {
+	Total, BodyIdle time.Duration
+}
+
+const apacheSourceArchiveBudget = 25 * time.Minute
+
+func runtimeSourceTotalCeiling(url, digest string) time.Duration {
+	// This historical release remains pinned in installed manifests. Allow
+	// its official archive to finish on a slow link without extending the
+	// budget for primary URLs, different source bytes, or any other runtime.
+	apache, ok := runtimecatalog.Find("apache-2.4.68")
+	if ok && url == runtimecatalog.SourceArchiveURL(apache) && digest == apache.SHA256 {
+		return apacheSourceArchiveBudget
+	}
+	return 20 * time.Minute
+}
+
+var errRuntimeSourceBodyIdle = errors.New("源码正文传输在有界空闲预算内无进展，未发布不完整运行时")
+
+func downloadRuntimeSourceWith(ctx context.Context, r runtimecatalog.Release, dst string, download func(context.Context, string, string, string, sourceDownloadLimits) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	known, ok := runtimecatalog.Find(r.ID)
+	if !ok || known != r {
+		return errors.New("源码身份不在固定已审核目录中")
+	}
+	if err := runtimecatalog.RuntimeInstallAdmission(r); err != nil {
+		return err
+	}
+	limits := sourceDownloadLimits{Total: 8 * time.Minute, BodyIdle: 45 * time.Second}
+	if r.ID == runtimecatalog.ApacheCurrentID {
+		// The exact current 10.5 MiB Apache source can make continuous
+		// progress on a slow link beyond eight minutes. Admission above
+		// binds every field to the reviewed release. Keep the existing
+		// 45-second idle guard, digest, size bound and terminal failures.
+		limits.Total = 20 * time.Minute
+	}
+	err := download(ctx, r.URL, r.SHA256, dst, limits)
+	if cancelled := ctx.Err(); cancelled != nil {
+		return cancelled
+	}
+	var responseTimeout sourceResponseTimeout
+	if r.Family == "php" && strings.HasPrefix(r.URL, "https://www.php.net/distributions/") && errors.As(err, &responseTimeout) {
+		// A new GET to the same official URL is safe before any response or
+		// staged bytes. Never retry the install or use another source here.
+		err = download(ctx, r.URL, r.SHA256, dst, limits)
+		if cancelled := ctx.Err(); cancelled != nil {
+			return cancelled
+		}
+	}
+	var status sourceHTTPError
+	if ctx.Err() == nil && errors.As(err, &status) && (status.Status == 404 || status.Status == 410) {
+		if archive := runtimecatalog.SourceArchiveURL(r); archive != "" {
+			// Follow only the exact catalogued Apache archive after relocation.
+			// Do not resume partial content or relax its digest or idle budget.
+			limits.Total = runtimeSourceTotalCeiling(archive, r.SHA256)
+			return download(ctx, archive, r.SHA256, dst, limits)
+		}
+	}
+	return err
+}
+
+type sourceProgressReader struct {
+	Reader io.Reader
+	Timer  *time.Timer
+	Idle   time.Duration
+}
+
+func (r sourceProgressReader) Read(p []byte) (int, error) {
+	n, err := r.Reader.Read(p)
+	if n > 0 {
+		r.Timer.Reset(r.Idle)
+	}
+	return n, err
+}
+func downloadVerifiedWithLimits(ctx context.Context, url, digest, dst string, limits sourceDownloadLimits) error {
+	if limits.Total <= 0 || limits.Total > runtimeSourceTotalCeiling(url, digest) || limits.BodyIdle <= 0 || limits.BodyIdle > 45*time.Second {
+		return errors.New("源码下载预算不在固定有界范围内")
+	}
+	if cached, err := verifiedRuntimeSourceCache(ctx, dst, digest); err != nil || cached {
+		return err
+	}
+	transferContext, transferCancel := context.WithCancelCause(ctx)
+	defer transferCancel(nil)
+	client := &http.Client{Timeout: limits.Total, CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		if len(via) > 3 || req.URL.Scheme != "https" || (req.URL.Host != "www.php.net" && req.URL.Host != "nginx.org" && req.URL.Host != "downloads.apache.org" && req.URL.Host != "archive.apache.org" && req.URL.Host != "pecl.php.net" && req.URL.Host != "download.redis.io" && req.URL.Host != "nodejs.org" && req.URL.Host != "download.pureftpd.org") {
+			return errors.New("源码下载重定向超出允许来源")
+		}
+		return nil
+	}}
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.ResponseHeaderTimeout = 30 * time.Second
+	client.Transport = transport
+	defer transport.CloseIdleConnections()
+	if strings.HasPrefix(url, "https://download.pureftpd.org/") {
+		// The upstream mirror can reset HTTP/2 streams during source transfers.
+		// HTTPS/1.1 keeps normal certificate and complete digest verification.
+		transport.ForceAttemptHTTP2 = false
+		transport.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12, NextProtos: []string{"http/1.1"}}
+		transport.TLSNextProto = map[string]func(string, *tls.Conn) http.RoundTripper{}
+		transport.Protocols = new(http.Protocols)
+		transport.Protocols.SetHTTP1(true)
+	}
+	req, e := http.NewRequestWithContext(transferContext, "GET", url, nil)
+	if e != nil {
+		return e
+	}
+	resp, e := client.Do(req)
+	if e != nil {
+		var network net.Error
+		if resp == nil && ctx.Err() == nil && errors.As(e, &network) && network.Timeout() {
+			return sourceResponseTimeout{cause: e}
+		}
+		return e
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return sourceHTTPError{Status: resp.StatusCode}
+	}
+	idle := time.AfterFunc(limits.BodyIdle, func() { transferCancel(errRuntimeSourceBodyIdle) })
+	defer idle.Stop()
+	e = streamVerifiedRuntimeSourceWithContext(transferContext, sourceProgressReader{Reader: resp.Body, Timer: idle, Idle: limits.BodyIdle}, digest, dst)
+	idle.Stop()
+	if errors.Is(context.Cause(transferContext), errRuntimeSourceBodyIdle) {
+		return errRuntimeSourceBodyIdle
+	}
+	if e != nil {
+		return e
+	}
+	return context.Cause(transferContext)
+}
+func runtimeBuildIdentityArgs(name string, args ...string) []string {
+	return append([]string{"-u", "panel-build", "--", "/usr/bin/setpriv", "--inh-caps=-all", "--ambient-caps=-all", "--no-new-privs", "--", name}, args...)
+}
+func copyBuildTreeWithSync(src, dest string, syncFile func(*os.File) error) error {
+	return copyBuildTreeBoundedWithSync(src, dest, 256<<20, syncFile)
+}
+func copyBuildTreeBoundedWithSync(src, dest string, maximum int64, syncFile func(*os.File) error) error {
+	if syncFile == nil {
+		return errors.New("缺少构建文件落盘操作")
+	}
+	var directories []string
 	if maximum != 256<<20 && maximum != 1<<30 {
 		return errors.New("构建输出复制界限无效")
 	}
-	return filepath.WalkDir(src, func(path string, d fs.DirEntry, e error) error {
+	err := filepath.WalkDir(src, func(path string, d fs.DirEntry, e error) error {
 		if e != nil {
 			return e
 		}
@@ -701,7 +933,11 @@ func copyBuildTreeBounded(src, dest string, maximum int64) error {
 		}
 		target := filepath.Join(dest, rel)
 		if d.IsDir() {
-			return os.MkdirAll(target, 0755)
+			if err := os.MkdirAll(target, 0755); err != nil {
+				return err
+			}
+			directories = append(directories, target)
+			return nil
 		}
 		if d.Type()&os.ModeSymlink != 0 {
 			link, er := os.Readlink(path)
@@ -756,35 +992,38 @@ func copyBuildTreeBounded(src, dest string, maximum int64) error {
 		more, endErr := in.Read(extra[:])
 		after, statErr := in.Stat()
 		current, curErr := os.Lstat(path)
-		ce := out.Close()
-		if copyErr != nil || ce != nil {
-			return errors.Join(copyErr, ce)
+		defer out.Close()
+		if copyErr != nil {
+			return copyErr
 		}
 		if n != st.Size() || more != 0 || !errors.Is(endErr, io.EOF) || statErr != nil || curErr != nil || !sameRuntimeSourceFile(st, after) || !sameRuntimeSourceFile(after, current) {
 			return errors.New("构建输出在复制期间变化或长度不完整，未发布运行时")
 		}
+		if err := syncFile(out); err != nil {
+			return err
+		}
+		if err := out.Close(); err != nil {
+			return err
+		}
 		return nil
 	})
-}
-
-type cappedLog struct {
-	File      *os.File
-	Remaining int64
-}
-
-func (w *cappedLog) Write(p []byte) (int, error) {
-	n := len(p)
-	if w.Remaining <= 0 {
-		return n, nil
+	if err != nil {
+		return err
 	}
-	part := p
-	if int64(len(part)) > w.Remaining {
-		part = part[:w.Remaining]
+	for i := len(directories) - 1; i >= -1; i-- {
+		path := filepath.Dir(dest)
+		if i >= 0 {
+			path = directories[i]
+		}
+		f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_DIRECTORY, 0)
+		if err != nil {
+			return err
+		}
+		syncErr := syncFile(f)
+		closeErr := f.Close()
+		if syncErr != nil || closeErr != nil {
+			return errors.Join(syncErr, closeErr)
+		}
 	}
-	written, e := w.File.Write(part)
-	w.Remaining -= int64(written)
-	if e != nil {
-		return written, e
-	}
-	return n, nil
+	return nil
 }

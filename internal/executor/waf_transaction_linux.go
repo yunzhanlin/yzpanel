@@ -18,18 +18,26 @@ import (
 )
 
 type wafTransaction struct {
-	Format    int               `json:"format"`
-	ID        string            `json:"id"`
-	State     string            `json:"state"`
-	CreatedAt string            `json:"created_at"`
-	Changes   []wafConfigChange `json:"changes"`
-	Digests   map[string]string `json:"backup_sha256"`
+	Format        int                      `json:"format"`
+	ID            string                   `json:"id"`
+	State         string                   `json:"state"`
+	CreatedAt     string                   `json:"created_at"`
+	Changes       []wafConfigChange        `json:"changes"`
+	Digests       map[string]string        `json:"backup_sha256"`
+	IDS           *threatIDSRecoveryState  `json:"ids,omitempty"`
+	ApacheRuntime *apacheRuntimeTransition `json:"apache_runtime,omitempty"`
 }
 
 // Returned only before a configuration lock is acquired; no mutation occurred.
 var errWAFConfigurationBusy = errors.New("WAF 正在变更或恢复，请稍后重试")
 
 func (s *Service) wafPendingPath() string {
+	if s.fileTransactionApplication == "statistics-nginx" {
+		return filepath.Join(s.moduleDir("website-statistics-v2"), "config-transactions", "pending.json")
+	}
+	if s.fileTransactionApplication == "network-ids" {
+		return filepath.Join(s.moduleDir("network-threat-detection"), "config-transactions", "pending.json")
+	}
 	if s.fileTransactionApplication == "analytics-html" {
 		return s.systemPath("/etc/panel/analytics-html/config-transactions/pending.json")
 	}
@@ -42,6 +50,20 @@ func (s *Service) wafPendingPath() string {
 func (s *Service) wafChangePathAllowed(path string) bool {
 	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
 		return false
+	}
+	// Each independent application owns only its declared closed file set.
+	for application, paths := range map[string][]string{
+		"statistics-nginx": s.statisticsLogConfigurationPaths(),
+		"network-ids":      s.threatIDSConfigurationPaths(),
+	} {
+		if s.fileTransactionApplication == application {
+			for _, allowed := range paths {
+				if path == allowed {
+					return true
+				}
+			}
+			return false
+		}
 	}
 	// Used only for the embedded Nginx guard. Ordinary WAF transactions must
 	// never gain permission to change the selected web-server program.
@@ -65,7 +87,7 @@ func (s *Service) wafChangePathAllowed(path string) bool {
 		return false
 	}
 	h, v := wafFiles(s)
-	for _, allowed := range []string{s.Config.NginxConf, s.softwareManifestPath("nginx-waf"), h, v, s.systemPath(wafNativeMetadataPath), s.systemPath(wafSharedBodyPath)} {
+	for _, allowed := range []string{s.Config.NginxConf, s.softwareManifestPath("nginx-waf"), s.wafCountryInstancePath(), h, v, s.systemPath(wafNativeMetadataPath), s.systemPath(wafSharedBodyPath)} {
 		if path == allowed {
 			return true
 		}
@@ -87,9 +109,12 @@ func (s *Service) wafOwnedDirectory(path string, create bool) error {
 	}
 	stop := path == "/"
 	if s.Config.SystemRoot != "/" {
-		stop = stop || path == s.Config.SystemRoot || path == filepath.Dir(s.Config.ConfDir) || path == filepath.Dir(s.Config.StateDir)
+		stop = path == s.Config.SystemRoot || path == filepath.Dir(s.Config.ConfDir) || path == filepath.Dir(s.Config.StateDir)
 	}
 	if !stop {
+		if filepath.Dir(path) == path {
+			return errors.New("WAF 配置路径不属于已声明的信任根，未创建或接管")
+		}
 		if err := s.wafOwnedDirectory(filepath.Dir(path), create); err != nil {
 			return err
 		}
@@ -120,6 +145,9 @@ func (s *Service) lockWAFFile(operation int) (*os.File, error) {
 	if s.fileTransactionApplication == "apache-waf" {
 		base = s.moduleDir("apache-waf")
 	}
+	if s.fileTransactionApplication == "network-ids" {
+		base = s.moduleDir("network-threat-detection")
+	}
 	if err := s.wafOwnedDirectory(base, true); err != nil {
 		return nil, err
 	}
@@ -145,16 +173,69 @@ func (s *Service) lockWAFFile(operation int) (*os.File, error) {
 		}
 		return nil, fmt.Errorf("无法取得 WAF 配置锁: %w", err)
 	}
-	if operation == syscall.LOCK_EX && s.fileTransactionApplication != "analytics-html" && s.fileTransactionApplication != "apache-waf" {
+	if operation == syscall.LOCK_EX && s.fileTransactionApplication != "analytics-html" && s.fileTransactionApplication != "apache-waf" && s.fileTransactionApplication != "network-ids" {
 		if _, err := os.Lstat(s.analyticsHTMLTransactionService().wafPendingPath()); !errors.Is(err, os.ErrNotExist) {
 			f.Close()
 			return nil, errors.New("HTML 引擎有待恢复配置；禁止其他 Nginx 变更覆盖恢复集合")
+		}
+	}
+	if operation == syscall.LOCK_EX && s.fileTransactionApplication != "statistics-nginx" && s.fileTransactionApplication != "apache-waf" && s.fileTransactionApplication != "network-ids" {
+		if _, err := os.Lstat(s.statisticsLogTransactionService().wafPendingPath()); !errors.Is(err, os.ErrNotExist) {
+			f.Close()
+			return nil, errors.New("统计日志格式有待恢复事务；禁止其他 Nginx 变更覆盖恢复集合")
 		}
 	}
 	return f, nil
 }
 
 func (s *Service) wafTransactionContract(tx wafTransaction) error {
+	if s.fileTransactionApplication == "statistics-nginx" {
+		paths := s.statisticsLogConfigurationPaths()
+		if tx.Format != 2 || len(tx.Changes) != len(paths) {
+			return errors.New("统计日志格式恢复需要完整的两个固定文件及 UID/GID")
+		}
+		for i, path := range paths {
+			if tx.Changes[i].Path != path {
+				return errors.New("统计日志格式恢复路径或顺序错误")
+			}
+		}
+		if !tx.Changes[0].OldExists || !tx.Changes[0].NextExists || !tx.Changes[1].NextExists || tx.Changes[1].NextMode != 0600 {
+			return errors.New("统计日志格式事务缺少原配置或私有安装记录")
+		}
+		if _, err := validateStatisticsNextInstalled(tx.Changes[1].NextData); err != nil {
+			return err
+		}
+		if _, _, err := statisticsRequestIDNginxConfig(tx.Changes[0].OldData); err != nil {
+			return err
+		}
+		if next, changed, err := statisticsRequestIDNginxConfig(tx.Changes[0].NextData); err != nil || changed || !bytes.Equal(next, tx.Changes[0].NextData) {
+			return errors.New("统计日志格式候选不是已核对的请求标识格式")
+		}
+		nonce, err := statisticsHealthConfigNonce(tx.Changes[0].NextData, s.statisticsHealthSocket())
+		if err != nil || nonce == "" {
+			return errors.New("统计日志格式事务缺少固定本机生效探针")
+		}
+		expected, err := statisticsNginxHealthConfig(tx.Changes[0].OldData, s.statisticsHealthSocket(), nonce)
+		if err != nil || !bytes.Equal(expected, tx.Changes[0].NextData) {
+			return errors.New("统计事务包含日志格式和固定探针之外的配置变更")
+		}
+	}
+	if s.fileTransactionApplication == "network-ids" {
+		paths := s.threatIDSConfigurationPaths()
+		if tx.Format != 2 || len(tx.Changes) != len(paths) || tx.IDS == nil || tx.IDS.ApplyOwner == nil || tx.IDS.ApplyOwner.PID <= 1 || tx.IDS.ApplyOwner.StartTime == 0 || !threatPackageSHA.MatchString(tx.IDS.UnitSHA) || !threatPackageSHA.MatchString(tx.IDS.RuntimeRecordSHA) || tx.IDS.RecoveryOwner != nil && (tx.State == "applying" || tx.IDS.RecoveryOwner.PID <= 1 || tx.IDS.RecoveryOwner.StartTime == 0) {
+			return errors.New("IDS 恢复事务缺少完整配置、原状态、程序来源或执行身份")
+		}
+		for i, path := range paths {
+			if tx.Changes[i].Path != path {
+				return errors.New("IDS 恢复集合路径或顺序错误")
+			}
+		}
+		if err := validateThreatIDSJournal(tx); err != nil {
+			return err
+		}
+	} else if tx.IDS != nil {
+		return errors.New("非 IDS 事务不能包含 IDS 运行状态")
+	}
 	if s.fileTransactionApplication == "analytics-html" {
 		paths := s.analyticsHTMLConfigurationPaths()
 		if tx.Format != 2 || len(tx.Changes) != len(paths) {
@@ -168,6 +249,9 @@ func (s *Service) wafTransactionContract(tx wafTransaction) error {
 	}
 	if s.fileTransactionApplication == "apache-waf" && (tx.Format != 2 || len(tx.Changes) != 3) {
 		return errors.New("Apache 防护恢复事务需要三个完整的 UID/GID 文件记录")
+	}
+	if err := s.validateApacheRuntimeTransaction(tx); err != nil {
+		return err
 	}
 	if (tx.Format != 1 && tx.Format != 2) || !core.ValidID(tx.ID) || (tx.State != "applying" && tx.State != "committed" && tx.State != "recovered") || len(tx.Changes) < 1 || len(tx.Changes) > 4096 || len(tx.Digests) != len(tx.Changes)*2 {
 		return errors.New("WAF 恢复记录身份、状态或条目数量异常")
@@ -206,8 +290,14 @@ func wafWriteTransaction(path string, tx wafTransaction) error {
 }
 
 func (s *Service) readWAFTransaction() (wafTransaction, error) {
+	return s.readWAFTransactionFile(s.wafPendingPath())
+}
+
+func (s *Service) readWAFTransactionFile(path string) (wafTransaction, error) {
 	var tx wafTransaction
-	path := s.wafPendingPath()
+	if path != s.wafPendingPath() && (filepath.Dir(path) != filepath.Dir(s.wafPendingPath()) || !strings.HasSuffix(path, ".json") || !core.ValidID(strings.TrimSuffix(filepath.Base(path), ".json"))) {
+		return tx, errors.New("恢复记录读取只允许原命名空间内的固定任务文件")
+	}
 	if err := s.wafOwnedDirectory(filepath.Dir(path), false); err != nil {
 		return tx, err
 	}
@@ -267,6 +357,10 @@ func (s *Service) wafCurrentMatches(c wafConfigChange, next bool) (bool, error) 
 	var err error
 	if s.fileTransactionApplication == "analytics-html" {
 		b, err = s.analyticsHTMLStableBackup(c.Path)
+	} else if s.fileTransactionApplication == "statistics-nginx" {
+		b, err = s.statisticsLogStableBackup(c.Path)
+	} else if s.fileTransactionApplication == "network-ids" {
+		b, err = s.threatIDSStableBackup(c.Path)
 	} else if s.fileTransactionApplication == "nginx-switch" {
 		b, err = s.nginxWAFStableBackup(c.Path)
 	} else if s.fileTransactionApplication == "apache-waf" {
@@ -311,54 +405,7 @@ func wafApplyChange(c wafConfigChange, next bool) error {
 }
 
 func (s *Service) startWAFTransaction(changes []wafConfigChange) (wafTransaction, error) {
-	changes = append([]wafConfigChange{}, changes...)
-	for i := range changes {
-		c := &changes[i]
-		if c.OldExists && c.OldOwner == nil {
-			b, err := backupFile(c.Path)
-			if err != nil || !b.existed || b.owner == nil {
-				return wafTransaction{}, errors.New("WAF 原文件 UID/GID 不可捕获，未开始写入")
-			}
-			c.OldOwner = b.owner
-		}
-		if c.NextExists && c.NextOwner == nil {
-			c.NextOwner = c.OldOwner
-			if c.NextOwner == nil {
-				c.NextOwner = &fileOwner{UID: uint32(os.Geteuid()), GID: uint32(os.Getegid())}
-			}
-		}
-	}
-	tx := wafTransaction{Format: 2, ID: core.ID(), State: "applying", CreatedAt: core.Now(), Changes: changes, Digests: map[string]string{}}
-	for _, c := range changes {
-		tx.Digests[c.Path+":old"], tx.Digests[c.Path+":next"] = core.Hash(string(c.OldData)), core.Hash(string(c.NextData))
-	}
-	if err := s.wafTransactionContract(tx); err != nil {
-		return tx, err
-	}
-	dir := filepath.Dir(s.wafPendingPath())
-	if err := s.wafOwnedDirectory(dir, true); err != nil {
-		return tx, err
-	}
-	entries, err := os.ReadDir(dir)
-	if err != nil || len(entries) >= 100 {
-		return tx, errors.New("WAF 配置事务已达 100 份，请先归档，未修改配置")
-	}
-	if _, err := os.Lstat(s.wafPendingPath()); !errors.Is(err, os.ErrNotExist) {
-		return tx, errors.New("WAF 存在未完成恢复事务，拒绝开始下一次变更")
-	}
-	for _, c := range changes {
-		if err := s.wafOwnedDirectory(filepath.Dir(c.Path), true); err != nil {
-			return tx, err
-		}
-		match, err := s.wafCurrentMatches(c, false)
-		if err != nil || !match {
-			return tx, errors.New("WAF 配置在备份期间被外部修改，未开始写入")
-		}
-	}
-	if err := wafWriteTransaction(filepath.Join(dir, tx.ID+".json"), tx); err != nil {
-		return tx, err
-	}
-	return tx, wafWriteTransaction(s.wafPendingPath(), tx)
+	return s.startWAFTransactionState(changes, nil)
 }
 
 func (s *Service) finishWAFTransaction(tx wafTransaction) error {
@@ -394,7 +441,7 @@ func (s *Service) recoverWAFTransaction() (bool, error) {
 		return false, err
 	}
 	if tx.State != "applying" {
-		if s.fileTransactionApplication == "apache-waf" || s.fileTransactionApplication == "analytics-html" {
+		if s.fileTransactionApplication == "apache-waf" || s.fileTransactionApplication == "analytics-html" || s.fileTransactionApplication == "network-ids" || s.fileTransactionApplication == "statistics-nginx" {
 			for _, c := range tx.Changes {
 				match, e := s.wafCurrentMatches(c, tx.State == "committed")
 				if e != nil || !match {
@@ -426,7 +473,7 @@ func (s *Service) recoverWAFTransaction() (bool, error) {
 		}
 	}
 	tx.State = "recovered"
-	if s.fileTransactionApplication == "apache-waf" || s.fileTransactionApplication == "analytics-html" {
+	if s.fileTransactionApplication == "apache-waf" || s.fileTransactionApplication == "analytics-html" || s.fileTransactionApplication == "network-ids" || s.fileTransactionApplication == "statistics-nginx" {
 		return true, wafWriteTransaction(s.wafPendingPath(), tx)
 	}
 	return true, s.finishWAFTransaction(tx)
@@ -458,4 +505,60 @@ func RecoverWAFConfiguration() error {
 		return fmt.Errorf("WAF 启动恢复后 Nginx 校验失败: %w", err)
 	}
 	return nil
+}
+
+func (s *Service) startWAFTransactionState(changes []wafConfigChange, ids *threatIDSRecoveryState) (wafTransaction, error) {
+	changes = append([]wafConfigChange{}, changes...)
+	for i := range changes {
+		c := &changes[i]
+		if c.OldExists && c.OldOwner == nil {
+			b, err := backupFile(c.Path)
+			if err != nil || !b.existed || b.owner == nil {
+				return wafTransaction{}, errors.New("WAF 原文件 UID/GID 不可捕获，未开始写入")
+			}
+			c.OldOwner = b.owner
+		}
+		if c.NextExists && c.NextOwner == nil {
+			c.NextOwner = c.OldOwner
+			if c.NextOwner == nil {
+				c.NextOwner = &fileOwner{UID: uint32(os.Geteuid()), GID: uint32(os.Getegid())}
+			}
+		}
+	}
+	tx := wafTransaction{Format: 2, ID: core.ID(), State: "applying", CreatedAt: core.Now(), Changes: changes, Digests: map[string]string{}, IDS: ids}
+	for _, c := range changes {
+		tx.Digests[c.Path+":old"], tx.Digests[c.Path+":next"] = core.Hash(string(c.OldData)), core.Hash(string(c.NextData))
+	}
+	if err := s.wafTransactionContract(tx); err != nil {
+		return tx, err
+	}
+	dir := filepath.Dir(s.wafPendingPath())
+	if err := s.wafOwnedDirectory(dir, true); err != nil {
+		return tx, err
+	}
+	if s.fileTransactionApplication == "apache-waf" {
+		if err := s.apacheWAFReserveTransaction(context.Background(), tx); err != nil {
+			return tx, err
+		}
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) >= 100 {
+		return tx, errors.New("WAF 配置事务已达 100 份，请先归档，未修改配置")
+	}
+	if _, err := os.Lstat(s.wafPendingPath()); !errors.Is(err, os.ErrNotExist) {
+		return tx, errors.New("WAF 存在未完成恢复事务，拒绝开始下一次变更")
+	}
+	for _, c := range changes {
+		if err := s.wafOwnedDirectory(filepath.Dir(c.Path), true); err != nil {
+			return tx, err
+		}
+		match, err := s.wafCurrentMatches(c, false)
+		if err != nil || !match {
+			return tx, errors.New("WAF 配置在备份期间被外部修改，未开始写入")
+		}
+	}
+	if err := wafWriteTransaction(filepath.Join(dir, tx.ID+".json"), tx); err != nil {
+		return tx, err
+	}
+	return tx, wafWriteTransaction(s.wafPendingPath(), tx)
 }

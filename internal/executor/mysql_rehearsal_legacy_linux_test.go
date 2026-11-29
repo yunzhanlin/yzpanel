@@ -83,7 +83,7 @@ func TestMySQLRestoreRehearsalPlanRetainsOriginalAttempt(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Skip("root-owned Linux archive and plan required")
 	}
-	root := t.TempDir()
+	root := privateFixtureDir(t)
 	if e := os.Chmod(root, 0700); e != nil {
 		t.Fatal(e)
 	}

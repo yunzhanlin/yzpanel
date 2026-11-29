@@ -24,6 +24,8 @@ type RedisInstance struct {
 	Clients     int              `json:"clients,omitempty"`
 	UsedMemory  int64            `json:"used_memory,omitempty"`
 	LogicalDBs  []RedisLogicalDB `json:"logical_dbs,omitempty"`
+
+	AuthMode string `json:"auth_mode,omitempty"`
 }
 type RedisLogicalDB struct {
 	Index      int   `json:"index"`
@@ -33,6 +35,9 @@ type RedisLogicalDB struct {
 }
 
 func ValidateRedisInstance(v RedisInstance) error {
+	if v.AuthMode != "" && v.AuthMode != RedisACLAuthMode && v.AuthMode != RedisLegacyACLAuthMode {
+		return errors.New("Redis 认证身份无效")
+	}
 	if !ValidID(v.ID) || !redisInstanceName.MatchString(v.Name) || v.Port < 16379 || v.Port > 16999 || v.MaxMemoryMB < 32 || v.MaxMemoryMB > 16384 {
 		return errors.New("Redis 实例名称、端口或内存限制无效")
 	}
@@ -44,6 +49,8 @@ func ValidateRedisInstance(v RedisInstance) error {
 }
 
 func (a *Server) redisRoutes(m *http.ServeMux) {
+	a.redisAuthRoutes(m)
+	a.redisPersistenceRoutes(m)
 	m.HandleFunc("GET /api/redis/instances/{id}/keys/hash-field", a.authorize(func(w http.ResponseWriter, r *http.Request, u identity) {
 		id := r.PathValue("id")
 		db, err := strconv.Atoi(r.URL.Query().Get("db"))
@@ -289,6 +296,7 @@ func (a *Server) redisRoutes(m *http.ServeMux) {
 		in.ID = ID()
 		in.CreatedAt = Now()
 		in.LogicalDBs = nil
+		in.AuthMode = RedisACLAuthMode
 		if e := ValidateRedisInstance(in); e != nil {
 			fail(w, 400, e.Error())
 			return

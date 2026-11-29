@@ -52,6 +52,9 @@ func redisCLIJSON(ctx context.Context, instance core.RedisInstance, db int, out 
 	if inspectRedis(ctx, instance).Status != "running" {
 		return errors.New("Redis 实例未运行")
 	}
+	if instance.AuthMode == core.RedisACLAuthMode {
+		return redisSecureJSON(ctx, instance, db, out, command...)
+	}
 	release, ok := runtimecatalog.Find(instance.ReleaseID)
 	if !ok || release.Family != "redis" {
 		return errors.New("Redis 版本不在固定目录")
@@ -138,6 +141,11 @@ func redisCLIJSONInput(ctx context.Context, instance core.RedisInstance, db int,
 	}
 	if inspectRedis(ctx, instance).Status != "running" {
 		return errors.New("Redis 实例未运行")
+	}
+	if instance.AuthMode == core.RedisACLAuthMode {
+		// Match redis-cli -x semantics without putting values or secrets in argv.
+		args := append(append([]string{}, command...), string(input))
+		return redisSecureJSON(ctx, instance, db, out, args...)
 	}
 	release, ok := runtimecatalog.Find(instance.ReleaseID)
 	if !ok || release.Family != "redis" {

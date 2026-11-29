@@ -18,8 +18,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"golang.org/x/sys/unix"
 )
 
 const dockerProjects = "/etc/panel/compose"
@@ -27,27 +25,32 @@ const dockerProjects = "/etc/panel/compose"
 var composeForbiddenKey = regexp.MustCompile(`(?mi)^\s*(?:env_file|extends|include|build|dockerfile|file|configs|secrets)\s*:`)
 
 type composeProjectRequest struct {
-	JobID      string `json:"job_id"`
-	ProjectID  string `json:"project_id"`
-	Action     string `json:"action"`
-	Name       string `json:"name,omitempty"`
-	Compose    string `json:"compose,omitempty"`
-	TemplateID string `json:"template_id,omitempty"`
+	JobID         string `json:"job_id"`
+	ProjectID     string `json:"project_id"`
+	Action        string `json:"action"`
+	Name          string `json:"name,omitempty"`
+	Compose       string `json:"compose,omitempty"`
+	TemplateID    string `json:"template_id,omitempty"`
+	RequestSHA    string `json:"request_sha,omitempty"`
+	MySQLServerID string `json:"mysql_server_id,omitempty"`
 }
 
 type composeMetadata struct {
-	ID         string `json:"id"`
-	Name       string `json:"name"`
-	Engine     string `json:"engine_name"`
-	TemplateID string `json:"template_id,omitempty"`
-	HostPort   int    `json:"host_port,omitempty"`
-	Services   int    `json:"services"`
-	CreatedAt  string `json:"created_at"`
+	ID                 string `json:"id"`
+	Name               string `json:"name"`
+	Engine             string `json:"engine_name"`
+	TemplateID         string `json:"template_id,omitempty"`
+	HostPort           int    `json:"host_port,omitempty"`
+	InitialCredentials bool   `json:"initial_credentials,omitempty"`
+	MySQLServerID      string `json:"mysql_server_id,omitempty"`
+	Services           int    `json:"services"`
+	CreatedAt          string `json:"created_at"`
 }
 
 type composeConfig struct {
 	Services map[string]struct {
 		Image          string            `json:"image"`
+		Environment    map[string]string `json:"environment"`
 		Build          json.RawMessage   `json:"build"`
 		ContainerName  string            `json:"container_name"`
 		Privileged     bool              `json:"privileged"`
@@ -73,9 +76,10 @@ type composeConfig struct {
 			Mode      string `json:"mode"`
 		} `json:"ports"`
 		Volumes []struct {
-			Type   string `json:"type"`
-			Source string `json:"source"`
-			Target string `json:"target"`
+			Type     string `json:"type"`
+			Source   string `json:"source"`
+			Target   string `json:"target"`
+			ReadOnly bool   `json:"read_only"`
 		} `json:"volumes"`
 	} `json:"services"`
 	Volumes map[string]struct {
@@ -96,8 +100,17 @@ func validateComposeRequest(v composeProjectRequest) error {
 	if !core.ValidID(v.JobID) || !core.ValidID(v.ProjectID) {
 		return errors.New("Compose 作业标识无效")
 	}
+	if v.RequestSHA != "" && (v.Action != "create" || !composeRequestSHAPattern.MatchString(v.RequestSHA)) {
+		return errors.New("Compose 原请求摘要无效")
+	}
+	if v.MySQLServerID != "" && (v.Action != "create" || !core.IsPhpMyAdminTemplate(v.TemplateID) || !core.ValidID(v.MySQLServerID)) {
+		return errors.New("本机 MySQL 仅适用于新建 phpMyAdmin 实例")
+	}
 	switch v.Action {
 	case "create":
+		if core.RetiredLegacyPHPTemplate(v.TemplateID) {
+			return errors.New("PHP 8.0 以下版本已从商店移除，不再提供新部署；原项目和数据保留")
+		}
 		if !dockerResourceNamePattern.MatchString(v.Name) || len(v.Name) > 40 {
 			return errors.New("Compose 项目名称无效")
 		}
@@ -122,15 +135,19 @@ func validateComposeRequest(v composeProjectRequest) error {
 }
 
 func composeCommand(ctx context.Context, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, "/usr/bin/docker", append([]string{"compose"}, args...)...)
-	cmd.Env = []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LANG=C", "LC_ALL=C"}
-	out := &boundedBuffer{max: 1024 * 1024}
-	cmd.Stdout, cmd.Stderr = out, out
-	cmd.WaitDelay = 2 * time.Second
-	if e := cmd.Run(); e != nil {
-		return out.String(), fmt.Errorf("docker compose: %w: %s", e, strings.TrimSpace(out.String()))
+	// Only the exact existing read-only config/log shapes skip mutation
+	// serialization. No arbitrary caller-controlled Compose subcommand does.
+	read := len(args) == 7 && args[4] == "config" && args[5] == "--format" && args[6] == "json" || len(args) == 8 && args[4] == "logs" && args[5] == "--no-color" && args[6] == "--tail" && args[7] == "200"
+	if read {
+		return composeCommandUnlocked(ctx, args...)
 	}
-	return out.String(), nil
+	var output string
+	err := withDockerMutation(ctx, func(bound context.Context) error {
+		var err error
+		output, err = composeCommandUnlocked(bound, args...)
+		return err
+	})
+	return output, err
 }
 
 func composePull(ctx context.Context, args ...string) (string, error) {
@@ -206,6 +223,11 @@ func validateComposeFile(ctx context.Context, metadata composeMetadata, dir, sou
 			}
 		}
 		for _, volume := range service.Volumes {
+			if core.IsPhpMyAdminTemplate(metadata.TemplateID) && core.ValidID(metadata.MySQLServerID) && name == "phpmyadmin" &&
+				len(config.Services) == 1 && len(service.Volumes) == 1 && volume.Type == "bind" &&
+				volume.Source == core.PhpMyAdminSocketDirectory(metadata.ID, metadata.MySQLServerID) && volume.Target == core.PhpMyAdminSocketTarget && volume.ReadOnly {
+				continue
+			}
 			if volume.Type != "volume" || volume.Source == "" || !strings.HasPrefix(volume.Target, "/") {
 				return config, fmt.Errorf("服务 %s 只允许受管命名卷", name)
 			}
@@ -263,13 +285,14 @@ func dualTemplatePort(config composeConfig, id string) (int, error) {
 	if len(config.Services) != 1 {
 		return 0, errors.New("双端口模板服务数量不匹配")
 	}
-	service := config.Services[id]
+	serviceName := core.RabbitMQLegacyTemplate
+	main, other := 15672, 5672
+	if core.IsOpenLiteSpeedTemplate(id) {
+		serviceName, main, other = core.OpenLiteSpeedLegacyTemplate, 8088, 7080
+	}
+	service := config.Services[serviceName]
 	if len(service.Ports) != 2 {
 		return 0, errors.New("双端口模板端口数量不匹配")
-	}
-	main, other := 15672, 5672
-	if id == "openlitespeed" {
-		main, other = 8088, 7080
 	}
 	port, next := 0, 0
 	for _, p := range service.Ports {
@@ -292,16 +315,12 @@ func dualTemplatePort(config composeConfig, id string) (int, error) {
 	return port, nil
 }
 
-func composeLock() (func(), error) {
-	f, e := os.OpenFile(filepath.Join(dockerJobs, "compose.lock"), os.O_CREATE|os.O_RDWR, 0600)
-	if e != nil {
-		return nil, e
+func composeLock(ctx context.Context) (context.Context, func(), error) {
+	lease, err := productionDockerMutationStore().begin(ctx)
+	if err != nil {
+		return ctx, nil, err
 	}
-	if e = unix.Flock(int(f.Fd()), unix.LOCK_EX); e != nil {
-		f.Close()
-		return nil, e
-	}
-	return func() { _ = unix.Flock(int(f.Fd()), unix.LOCK_UN); _ = f.Close() }, nil
+	return context.WithValue(ctx, dockerMutationContextKey{}, lease), lease.Close, nil
 }
 
 func readComposeRequest(id string) (composeProjectRequest, error) {
@@ -338,6 +357,9 @@ func readComposeMetadata(id string) (composeMetadata, string, error) {
 	if e != nil || metadata.ID != id || !dockerResourceNamePattern.MatchString(metadata.Name) || metadata.Engine != "panel_"+id[:12] || metadata.TemplateID == "wordpress-blog" && (metadata.HostPort < 1024 || metadata.HostPort > 65535) {
 		return metadata, "", errors.New("Compose 项目元数据无效")
 	}
+	if metadata.MySQLServerID != "" && (!core.IsPhpMyAdminTemplate(metadata.TemplateID) || !core.ValidID(metadata.MySQLServerID)) {
+		return metadata, "", errors.New("Compose 项目本机数据库绑定无效")
+	}
 	if e = ordinary(filepath.Join(dir, "compose.yaml"), false); e != nil {
 		return metadata, "", e
 	}
@@ -345,6 +367,9 @@ func readComposeMetadata(id string) (composeMetadata, string, error) {
 }
 
 func RunComposeJob(id string) (ret error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Minute)
+	defer cancel()
+
 	op, e := readComposeRequest(id)
 	if e != nil {
 		return e
@@ -364,13 +389,11 @@ func RunComposeJob(id string) (ret error) {
 			ret = writeErr
 		}
 	}()
-	unlock, e := composeLock()
-	if e != nil {
-		return e
+	if op.Action == "create" && core.IsMongoDBTemplate(op.TemplateID) {
+		if err := core.MongoDBKernelCompatibility(op.TemplateID); err != nil {
+			return err
+		}
 	}
-	defer unlock()
-	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Minute)
-	defer cancel()
 	if e = dockerAvailable(ctx); e != nil {
 		return e
 	}
@@ -386,7 +409,12 @@ func RunComposeJob(id string) (ret error) {
 		if e = os.Mkdir(tmpDir, 0700); e != nil {
 			return e
 		}
-		defer os.RemoveAll(tmpDir)
+		retainPending := false
+		defer func() {
+			if !retainPending {
+				_ = os.RemoveAll(tmpDir)
+			}
+		}()
 		metadata := composeMetadata{ID: op.ProjectID, Name: op.Name, Engine: "panel_" + op.ProjectID[:12], TemplateID: op.TemplateID, CreatedAt: core.Now()}
 		if e = atomicWrite(filepath.Join(tmpDir, "compose.yaml"), []byte(op.Compose), 0600); e != nil {
 			return e
@@ -400,7 +428,7 @@ func RunComposeJob(id string) (ret error) {
 			if e != nil {
 				return e
 			}
-		} else if op.TemplateID == "rabbitmq" || op.TemplateID == "openlitespeed" {
+		} else if core.IsRabbitMQTemplate(op.TemplateID) || core.IsOpenLiteSpeedTemplate(op.TemplateID) {
 			metadata.HostPort, e = dualTemplatePort(config, op.TemplateID)
 			if e != nil {
 				return e
@@ -412,6 +440,54 @@ func RunComposeJob(id string) (ret error) {
 			}
 		}
 		metadata.Services = len(config.Services)
+		if op.TemplateID == core.RabbitMQ440Template {
+			password := config.Services[core.RabbitMQLegacyTemplate].Environment["RABBITMQ_DEFAULT_PASS"]
+			if !core.RabbitMQ440ComposeMatches(op.Compose, metadata.HostPort, password) {
+				return errors.New("RabbitMQ 4.4 安装要求使用固定镜像和模板")
+			}
+		}
+		if op.TemplateID == core.OpenLiteSpeed194Template {
+			password := config.Services[core.OpenLiteSpeedLegacyTemplate].Environment["CLOUDSTACK_ADMIN_PASSWORD"]
+			if !core.OpenLiteSpeed194ComposeMatches(op.Compose, metadata.HostPort, password) {
+				return errors.New("OpenLiteSpeed 1.9.4 安装要求使用固定镜像和模板")
+			}
+		}
+		if op.TemplateID == core.MongoDB8038Template {
+			password := config.Services[core.MongoDBLegacyTemplate].Environment["MONGO_INITDB_ROOT_PASSWORD"]
+			if !core.MongoDB8038ComposeMatches(op.Compose, metadata.HostPort, password) {
+				return errors.New("MongoDB 8.0.38 安装要求使用固定镜像和模板")
+			}
+		}
+		if op.TemplateID == core.ElasticsearchSnapshotTemplate {
+			password := config.Services[core.ElasticsearchLegacyTemplate].Environment["ELASTIC_PASSWORD"]
+			if !core.ElasticsearchSnapshotComposeMatches(op.Compose, metadata.HostPort, password) {
+				return errors.New("Elasticsearch 快照安装要求使用固定镜像、回环地址和独立命名卷")
+			}
+		}
+		if core.IsElasticsearchTemplate(op.TemplateID) {
+			service := config.Services[core.ElasticsearchLegacyTemplate]
+			metadata.InitialCredentials = service.Environment["xpack.security.enabled"] == "true" &&
+				service.Environment["ELASTIC_PASSWORD"] != ""
+		}
+		if core.IsPhpMyAdminTemplate(metadata.TemplateID) {
+			original, err := core.PhpMyAdminCompose(metadata.TemplateID, metadata.HostPort, "", "")
+			if err != nil || op.Compose != original {
+				return errors.New("phpMyAdmin 安装要求使用固定镜像和模板")
+			}
+		}
+		if op.MySQLServerID != "" {
+			local, err := core.PhpMyAdminCompose(metadata.TemplateID, metadata.HostPort, metadata.ID, op.MySQLServerID)
+			if err != nil {
+				return err
+			}
+			metadata.MySQLServerID = op.MySQLServerID
+			if err := atomicWrite(filepath.Join(tmpDir, "compose.yaml"), []byte(local), 0600); err != nil {
+				return err
+			}
+			if _, err := validateComposeFile(ctx, metadata, tmpDir, local); err != nil {
+				return err
+			}
+		}
 		b, _ := json.Marshal(metadata)
 		if e = atomicWrite(filepath.Join(tmpDir, "metadata.json"), b, 0600); e != nil {
 			return e
@@ -419,14 +495,43 @@ func RunComposeJob(id string) (ret error) {
 		if _, e = composePull(ctx, composeArgs(metadata, tmpDir, "pull")...); e != nil {
 			return e
 		}
+		committed := false
+		if metadata.MySQLServerID != "" {
+			defer func() {
+				if !committed && !retainPending {
+					cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 45*time.Second)
+					defer cancel()
+					if err := removePhpMyAdminRelay(cleanup, metadata); err != nil {
+						retainPending = true
+						ret = errors.Join(ret, err)
+					}
+				}
+			}()
+			if err := preparePhpMyAdminRelay(ctx, phpMyAdminRelay{ProjectID: metadata.ID, ServerID: metadata.MySQLServerID}); err != nil {
+				return err
+			}
+		}
 		if _, e = composeCommand(ctx, composeArgs(metadata, tmpDir, "up", "-d", "--remove-orphans")...); e != nil {
-			_, _ = composeCommand(context.Background(), composeArgs(metadata, tmpDir, "down", "--remove-orphans")...)
+			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
+			_, cleanupErr := composeCommand(cleanup, composeArgs(metadata, tmpDir, "down", "--remove-orphans")...)
+			cancel()
+			if cleanupErr != nil && metadata.MySQLServerID != "" {
+				retainPending = true
+				return errors.Join(e, cleanupErr)
+			}
 			return e
 		}
 		if e = os.Rename(tmpDir, finalDir); e != nil {
-			_, _ = composeCommand(context.Background(), composeArgs(metadata, tmpDir, "down", "--remove-orphans")...)
+			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
+			_, cleanupErr := composeCommand(cleanup, composeArgs(metadata, tmpDir, "down", "--remove-orphans")...)
+			cancel()
+			if cleanupErr != nil && metadata.MySQLServerID != "" {
+				retainPending = true
+				return errors.Join(e, cleanupErr)
+			}
 			return e
 		}
+		committed = true
 		return nil
 	}
 	metadata, dir, e := readComposeMetadata(op.ProjectID)
@@ -435,6 +540,25 @@ func RunComposeJob(id string) (ret error) {
 	}
 	if op.Action == "delete" && op.Name != metadata.Name {
 		return errors.New("Compose 项目名称确认不匹配")
+	}
+	if metadata.MySQLServerID != "" && (op.Action == "start" || op.Action == "restart" || op.Action == "update") {
+		relay, err := loadPhpMyAdminRelay(metadata.ID)
+		if err != nil || relay.ServerID != metadata.MySQLServerID {
+			return errors.New("无法核对 phpMyAdmin 本机数据库连接")
+		}
+		if _, err := RunCommand(ctx, "/usr/bin/systemctl", "start", phpMyAdminRelayUnit(metadata.ID, metadata.MySQLServerID)); err != nil {
+			return err
+		}
+	}
+	if metadata.TemplateID == core.OpenLiteSpeedLegacyTemplate && (op.Action == "start" || op.Action == "restart" || op.Action == "update") {
+		recreate, err := reconcileOpenLiteSpeedAdmin(ctx, metadata, dir)
+		if err != nil {
+			return err
+		}
+		if recreate && op.Action != "update" {
+			_, err = composeCommand(ctx, composeArgs(metadata, dir, "up", "-d", "--no-deps", "--pull", "never", "openlitespeed")...)
+			return err
+		}
 	}
 	var args []string
 	switch op.Action {
@@ -453,6 +577,11 @@ func RunComposeJob(id string) (ret error) {
 		if _, e = composeCommand(ctx, composeArgs(metadata, dir, "down", "--remove-orphans")...); e != nil {
 			return e
 		}
+		if metadata.MySQLServerID != "" {
+			if err := removePhpMyAdminRelay(ctx, metadata); err != nil {
+				return err
+			}
+		}
 		return os.RemoveAll(dir)
 	}
 	_, e = composeCommand(ctx, composeArgs(metadata, dir, args...)...)
@@ -463,13 +592,16 @@ func RunComposeJob(id string) (ret error) {
 // no longer have a running systemd worker. Committed projects and named volumes
 // are never removed by recovery.
 func RecoverComposeJobs() error {
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Minute)
+	defer cancel()
+
 	if e := os.MkdirAll(dockerJobs, 0700); e != nil {
 		return e
 	}
 	if e := os.MkdirAll(dockerProjects, 0700); e != nil {
 		return e
 	}
-	unlock, e := composeLock()
+	ctx, unlock, e := composeLock(ctx)
 	if e != nil {
 		return e
 	}
@@ -489,9 +621,18 @@ func RecoverComposeJobs() error {
 		dir := filepath.Join(dockerProjects, entry.Name())
 		var metadata composeMetadata
 		if b, readErr := os.ReadFile(filepath.Join(dir, "metadata.json")); readErr == nil && json.Unmarshal(b, &metadata) == nil && core.ValidID(metadata.ID) && metadata.Engine == "panel_"+metadata.ID[:12] {
-			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-			_, _ = composeCommand(ctx, composeArgs(metadata, dir, "down", "--remove-orphans")...)
-			cancel()
+			cleanup, done := context.WithTimeout(ctx, 2*time.Minute)
+			_, cleanupErr := composeCommand(cleanup, composeArgs(metadata, dir, "down", "--remove-orphans")...)
+			if metadata.MySQLServerID != "" {
+				if cleanupErr == nil {
+					cleanupErr = removePhpMyAdminRelay(cleanup, metadata)
+				}
+				if cleanupErr != nil {
+					done()
+					return cleanupErr
+				}
+			}
+			done()
 		}
 		if removeErr := os.RemoveAll(dir); removeErr != nil {
 			return removeErr
@@ -568,7 +709,7 @@ func listComposeProjects(ctx context.Context) ([]map[string]any, error) {
 		if running > 0 {
 			state = "running"
 		}
-		out = append(out, map[string]any{"id": metadata.ID, "name": metadata.Name, "engine_name": metadata.Engine, "template_id": metadata.TemplateID, "host_port": metadata.HostPort, "services": metadata.Services, "containers": len(containers), "running": running, "healthy": healthy, "state": state, "created_at": metadata.CreatedAt, "images": images})
+		out = append(out, map[string]any{"id": metadata.ID, "name": metadata.Name, "engine_name": metadata.Engine, "template_id": metadata.TemplateID, "host_port": metadata.HostPort, "services": metadata.Services, "containers": len(containers), "running": running, "healthy": healthy, "state": state, "created_at": metadata.CreatedAt, "images": images, "initial_credentials": metadata.InitialCredentials, "mysql_server_id": metadata.MySQLServerID})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i]["created_at"].(string) > out[j]["created_at"].(string) })
 	return out, nil
@@ -587,13 +728,39 @@ func composeLogs(ctx context.Context, id string) (string, error) {
 }
 
 func (s *Service) dockerComposeRoutes(m *http.ServeMux) {
+	s.dockerJobObservationRoutes(m)
+	dockerRabbitMQRoutes(m)
+	dockerElasticsearchRoutes(m)
+	m.HandleFunc("GET /v1/docker/project-requests/{id}", func(w http.ResponseWriter, r *http.Request) {
+		out, err := composeCreateStatus(dockerJobs, r.PathValue("id"), readDockerJobResult)
+		if err != nil {
+			respond(w, 409, map[string]string{"error": err.Error()})
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		respond(w, 200, out)
+	})
+	s.memcachedAppUpdatePlanRoutes(m)
+	s.memcachedAppUpdateStatusRoutes(m)
+	s.memcachedUnixInstallStatusRoutes(m)
 	m.HandleFunc("GET /v1/docker/projects/{id}/credentials", func(w http.ResponseWriter, r *http.Request) {
 		metadata, dir, e := readComposeMetadata(r.PathValue("id"))
 		if e != nil {
 			respond(w, 409, map[string]string{"error": e.Error()})
 			return
 		}
-		fields := map[string][]string{"mongodb": {"MONGO_INITDB_ROOT_USERNAME", "MONGO_INITDB_ROOT_PASSWORD"}, "rabbitmq": {"RABBITMQ_DEFAULT_USER", "RABBITMQ_DEFAULT_PASS"}, "openlitespeed": {"CLOUDSTACK_ADMIN_PASSWORD"}}[metadata.TemplateID]
+		template := metadata.TemplateID
+		if core.IsOpenLiteSpeedTemplate(template) {
+			template = core.OpenLiteSpeedLegacyTemplate
+		} else if core.IsRabbitMQTemplate(template) {
+			template = core.RabbitMQLegacyTemplate
+		} else if core.IsMongoDBTemplate(template) {
+			template = core.MongoDBLegacyTemplate
+		}
+		fields := map[string][]string{"mongodb": {"MONGO_INITDB_ROOT_USERNAME", "MONGO_INITDB_ROOT_PASSWORD"}, "rabbitmq": {"RABBITMQ_DEFAULT_USER", "RABBITMQ_DEFAULT_PASS"}, core.OpenLiteSpeedLegacyTemplate: {"CLOUDSTACK_ADMIN_PASSWORD"}}[template]
+		if core.IsElasticsearchTemplate(metadata.TemplateID) && metadata.InitialCredentials {
+			fields = []string{"ELASTIC_PASSWORD"}
+		}
 		if len(fields) == 0 {
 			respond(w, 409, map[string]string{"error": "该模板不提供生成的账号凭据"})
 			return
@@ -668,4 +835,20 @@ func (s *Service) dockerComposeRoutes(m *http.ServeMux) {
 		}
 		respond(w, 202, queued)
 	})
+}
+
+func composeCommandUnlocked(ctx context.Context, args ...string) (string, error) {
+	environment, err := composeCLIEnvironment()
+	if err != nil {
+		return "", err
+	}
+	cmd := exec.CommandContext(ctx, "/usr/bin/docker", append([]string{"compose"}, args...)...)
+	cmd.Env = environment
+	out := &boundedBuffer{max: 1024 * 1024}
+	cmd.Stdout, cmd.Stderr = out, out
+	cmd.WaitDelay = 2 * time.Second
+	if e := cmd.Run(); e != nil {
+		return out.String(), fmt.Errorf("docker compose: %w: %s", e, strings.TrimSpace(out.String()))
+	}
+	return out.String(), nil
 }

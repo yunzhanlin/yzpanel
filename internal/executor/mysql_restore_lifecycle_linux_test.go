@@ -16,7 +16,7 @@ import (
 func wholeCandidateFixture(t *testing.T) (mysqlWholeRestoreLifecycleFS, mysqlOverwriteJournal, mysqlRehearsalRecord) {
 	t.Helper()
 	data, j := wholeDataJournalFixture(t)
-	fs := mysqlWholeRestoreLifecycleFS{Data: data, Registry: t.TempDir()}
+	fs := mysqlWholeRestoreLifecycleFS{Data: data, Registry: privateFixtureDir(t)}
 	p := j.Restore.Plan
 	record := mysqlRehearsalRecord{Format: 2, RunIsolationFormat: 1, Request: p.Request, Binding: mysqlRehearsalBinding(p.Request), BinarySHA256: core.Hash("fixture binary"), CredentialSHA256: core.Hash("fixture credential"), Phase: "validated", AdministratorPhase: "ready", AdministratorIntentSHA256: core.Hash("fixture private administrator"), Validation: j.Restore.Validation, CreatedAt: core.Now(), UpdatedAt: core.Now()}
 	dir := filepath.Join(fs.Registry, p.Request.AttemptID)

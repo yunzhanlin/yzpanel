@@ -52,6 +52,10 @@ func (s *Service) validateWAFColdGuard(g nginxGuard) error {
 	if !ok || !manifest.OldExists || !manifest.NextExists || manifest.OldMode != 0600 || manifest.NextMode != 0600 || decodeNginxGuardObject(manifest.OldData, &before) != nil || decodeNginxGuardObject(manifest.NextData, &after) != nil || before.ID != "nginx-waf" || after.ID != before.ID || before.InstalledAt != after.InstalledAt || wafSharedRulesVersion(before.Version) || !wafSharedRulesVersion(after.Version) {
 		return errors.New("WAF 冷迁移清单不是已知旧格式到共享格式")
 	}
+	instance, exists := changes[s.wafCountryInstancePath()]
+	if after.Version == core.WAFCountryDataVersion && (!exists || validateWAFCountryGuardFile(before.Version, after.Version, instance) != nil) {
+		return errors.New("冷迁移遗漏或改变原地域实例事务")
+	}
 	oldCfg, err := core.DecodeWAFConfig(before.Settings)
 	if err != nil {
 		return err
@@ -72,7 +76,7 @@ func (s *Service) validateWAFColdGuard(g nginxGuard) error {
 		return errors.New("WAF 冷迁移主配置与原引擎不符")
 	}
 	h, v := wafFiles(s)
-	allowed := map[string]bool{s.systemPath(nginxActiveFile): true, s.Config.NginxConf: true, s.softwareManifestPath("nginx-waf"): true, h: true, v: true, s.systemPath(wafNativeMetadataPath): true, s.systemPath(wafSharedBodyPath): true}
+	allowed := map[string]bool{s.systemPath(nginxActiveFile): true, s.Config.NginxConf: true, s.softwareManifestPath("nginx-waf"): true, s.wafCountryInstancePath(): true, h: true, v: true, s.systemPath(wafNativeMetadataPath): true, s.systemPath(wafSharedBodyPath): true}
 	for _, site := range oldCfg.Body.Sites {
 		if _, on := core.WAFEffectiveBodyPolicy(oldCfg, site.SiteID); !on {
 			continue

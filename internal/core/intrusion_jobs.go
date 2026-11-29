@@ -72,6 +72,9 @@ func intrusionReceiptAbsent(r IntrusionJobReceipt, id string, err error) bool {
 // Store the send decision before doing I/O. A crash between this write and
 // the request remains uncertain. Absence of a Root receipt cannot resolve it.
 func (s *Store) markIntrusionDispatch(j *Job) error {
+	if bound, err := s.markBoundIntrusionDispatch(*j); bound {
+		return err
+	}
 	var payload map[string]json.RawMessage
 	if json.Unmarshal([]byte(j.Payload), &payload) != nil || string(payload["intrusion_dispatch"]) != `"prepared"` {
 		return errors.New("防入侵任务无首次派发授权")
@@ -103,6 +106,13 @@ func runIntrusionJournalJob(ctx context.Context, s *Store, e *ExecutorClient, j 
 	if err != nil {
 		finish(err.Error(), nil, false)
 		return
+	}
+	if state, bound, dispatchErr := s.intrusionBoundDispatchState(j); bound {
+		if dispatchErr != nil {
+			finish(dispatchErr.Error(), nil, true)
+			return
+		}
+		payload.IntrusionDispatch = state
 	}
 	path := "/v1/software/intrusion-prevention/jobs/" + j.ID
 	observe := func(callCtx context.Context) (IntrusionJobReceipt, error) {

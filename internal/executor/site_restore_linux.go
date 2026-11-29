@@ -352,3 +352,14 @@ func (s *Service) siteRestoreRoutes(m *http.ServeMux) {
 		respond(w, 200, result)
 	})
 }
+
+func rootedExists(root *os.Root, path string) (bool, error) {
+	_, e := root.Lstat(path)
+	if e == nil {
+		return true, nil
+	}
+	if errors.Is(e, os.ErrNotExist) {
+		return false, nil
+	}
+	return false, e
+}

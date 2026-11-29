@@ -237,7 +237,7 @@ func TestMySQLRestoreAuthorizationPlanFormatsAndNoDefiners(t *testing.T) {
 	}
 	// Even a well-formed replacement snapshot cannot replace a persisted guard.
 	j.Restore.Plan = p
-	base := t.TempDir()
+	base := privateFixtureDir(t)
 	if err := saveOverwriteJournal(base, j); err != nil {
 		t.Fatal(err)
 	}

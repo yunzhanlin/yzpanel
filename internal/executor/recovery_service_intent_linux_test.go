@@ -126,7 +126,7 @@ func serviceIntentFixture(t *testing.T) (verifiedSystemBundle, string, *serviceI
 		}
 		v.manifest.ServiceState.Services[i] = s
 	}
-	return v, t.TempDir(), m
+	return v, privateFixtureDir(t), m
 }
 
 func TestRecoveryServiceIntentResumeAndIndependentStartup(t *testing.T) {

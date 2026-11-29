@@ -28,7 +28,7 @@ func queryRuntimeReferences(db interface {
  UNION ALL SELECT 'site_archive',s.id,s.name,s.status FROM site_archives a JOIN sites s ON s.id=a.site_id WHERE a.php_version_id=?
  UNION ALL SELECT 'mysql_instance',id,name,status FROM mysql_servers WHERE release_id=?
  UNION ALL SELECT 'nginx_ingress',id,name,'selected' FROM runtime_instances WHERE id='nginx-ingress' AND installation_id=?
- UNION ALL SELECT 'apache_site',id,name,status FROM sites WHERE ?='apache-2.4.68' AND COALESCE(json_extract(settings_json,'$.web_server'),'nginx')='apache'
+ UNION ALL SELECT 'apache_site',id,name,status FROM sites WHERE ? IN ('apache-2.4.68','apache-2.4.71') AND COALESCE(json_extract(settings_json,'$.web_server'),'nginx')='apache'
  UNION ALL SELECT 'site_job',j.id,s.name,j.state FROM jobs j JOIN sites s ON s.id=j.site_id WHERE j.state IN ('queued','running','needs_attention') AND json_extract(j.payload,'$.release_id')=?
  UNION ALL SELECT 'runtime_job',id,kind,state FROM runtime_jobs WHERE target_id=? AND state IN ('queued','running','needs_attention')
  UNION ALL SELECT 'waf_engine_build',id,'Nginx WAF 目标程序构建',state FROM runtime_jobs WHERE target_id='nginx-waf' AND kind='waf_engine_build' AND state IN ('queued','running','needs_attention') AND json_extract(payload,'$.nginx_release_id')=?

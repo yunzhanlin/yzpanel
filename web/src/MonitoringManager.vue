@@ -88,6 +88,9 @@ interface MonitorProcess {
   read_rate: number;
   write_rate: number;
   state: string;
+  start_time?: number;
+  cpu_available?: boolean;
+  io_available?: boolean;
   network_rx_rate?: number | null;
   network_tx_rate?: number | null;
   network_state?: string;
@@ -366,6 +369,28 @@ const rankedProcesses = computed(() =>
             : b.cpu_percent - a.cpu_percent,
     ),
 );
+interface ProcessSnapshot {
+  processes: MonitorProcess[];
+  tcp_connections: number | null;
+  partial?: boolean;
+  display_limited?: boolean;
+  sample_limit?: number;
+  display_limit?: number;
+  sampled_processes?: number;
+  displayed_processes?: number;
+}
+const processSnapshot = ref<ProcessSnapshot>();
+const processSampleStale = ref(true);
+function processCPU(process:MonitorProcess) {return process.cpu_available===true && Number.isFinite(process.cpu_percent) && process.cpu_percent>=0?process.cpu_percent.toFixed(1)+'%':'未知';}
+function processIO(process:MonitorProcess,key:'read_rate'|'write_rate') {return process.io_available===true && Number.isFinite(process[key]) && process[key]>=0?bytes(process[key]):'未知';}
+function sameProcessIdentity(current:MonitorProcess, previous:MonitorProcess) {
+  return current.pid===previous.pid && current.name===previous.name && typeof current.start_time==='number' && current.start_time>0 && Number.isSafeInteger(current.start_time) && current.start_time===previous.start_time;
+}
+function processSnapshotLabel(snapshot?:ProcessSnapshot) {
+  if(!snapshot || !Array.isArray(snapshot.processes) || snapshot.sample_limit!==2000 || snapshot.display_limit!==500 || !Number.isSafeInteger(snapshot.sampled_processes) || !Number.isSafeInteger(snapshot.displayed_processes) || snapshot.sampled_processes!<snapshot.displayed_processes! || snapshot.sampled_processes!>2000 || snapshot.displayed_processes!<0 || snapshot.displayed_processes!>500 || snapshot.displayed_processes!==snapshot.processes.length || typeof snapshot.partial!=='boolean' || typeof snapshot.display_limited!=='boolean' || snapshot.display_limited!==(snapshot.displayed_processes!<snapshot.sampled_processes!) || (snapshot.display_limited || snapshot.sampled_processes===2000) && !snapshot.partial) return '采样范围暂不可核对，不能据此判断全部进程状态。';
+  return `本次采样 ${snapshot.sampled_processes} 条，返回 ${snapshot.displayed_processes} 条${snapshot.partial?'，属于部分结果':''}；采样上限 2000 条、返回上限 500 条，并非原子全量快照。`;
+}
+const processSamplingNote = computed(()=>`${processSampleStale.value?'当前采样未取得或已失效，现有记录不可当作实时状态。 ':''}${processSnapshotLabel(processSnapshot.value)}`);
 const sortedProcesses = computed(() => rankedProcesses.value.slice(0, 5));
 const memorySize = (value: number) =>
   value >= 1073741824
@@ -538,6 +563,7 @@ async function drainRefreshes() {
               tcp_connections: number | null;
               network_scope?: string;
               cpu?: MonitorCPU | null;
+              partial?: boolean; display_limited?: boolean; sample_limit?: number; display_limit?: number; sampled_processes?: number; displayed_processes?: number;
             }>(`/monitor/processes?sort=${requestedSort}`),
           ]);
         if (generation !== refreshGeneration) continue;
@@ -555,13 +581,13 @@ async function drainRefreshes() {
         events.value = alertData.events;
         services.value = serviceData.services;
         processes.value = processData.processes;
+        processSnapshot.value = processData;
+        processSampleStale.value = false;
         cpuFacts.value = processData.cpu ?? null;
         networkScope.value = processData.network_scope ?? "";
         if (processDetailOpen.value && processDetail.value) {
           const current = processData.processes.find(
-            (item) =>
-              item.pid === processDetail.value?.pid &&
-              item.name === processDetail.value?.name,
+            (item) => sameProcessIdentity(item,processDetail.value!),
           );
           processDetailStale.value = !current;
           if (current) {
@@ -573,7 +599,8 @@ async function drainRefreshes() {
         error.value = "";
       } catch (e) {
         if (generation !== refreshGeneration) continue;
-        processes.value = [];
+        processSampleStale.value = true;
+        if (processDetail.value) processDetailStale.value = true;
         cpuFacts.value = null;
         error.value = (e as Error).message;
       }
@@ -1049,9 +1076,9 @@ defineExpose({ refresh });
               <td>
                 <span class="monitor-cpu-bar"
                   ><i
-                    :style="{ width: `${Math.min(100, process.cpu_percent)}%` }"
+                    :style="{ width: `${process.cpu_available === true && Number.isFinite(process.cpu_percent) ? Math.max(0,Math.min(100, process.cpu_percent)) : 0}%` }"
                   ></i></span
-                >{{ process.cpu_percent.toFixed(1) }}%
+                >{{ processCPU(process) }}
               </td>
               <td>{{ memorySize(process.memory) }}</td>
               <td
@@ -1062,8 +1089,8 @@ defineExpose({ refresh });
                 {{ networkBytes(process, "network_rx_rate") }} /
                 {{ networkBytes(process, "network_tx_rate") }}
               </td>
-              <td v-else class="monitor-process-rate" :title="`${bytes(process.read_rate)} / ${bytes(process.write_rate)}`">
-                {{ bytes(process.read_rate) }} / {{ bytes(process.write_rate) }}
+              <td v-else class="monitor-process-rate" :title="`${processIO(process, 'read_rate')} / ${processIO(process, 'write_rate')}`">
+                {{ processIO(process, 'read_rate') }} / {{ processIO(process, 'write_rate') }}
               </td>
               <td><span
                 class="monitor-process-state"
@@ -1361,7 +1388,7 @@ defineExpose({ refresh });
     append-to-body
   >
     <p class="monitor-process-note">
-      按当前排序展示 Linux 实际进程采样，可点击“查看”读取单项详情。
+      按当前排序展示前 20 条 Linux 实际进程采样，可点击“查看”读取单项详情。 {{ processSamplingNote }}
     </p>
     <p v-if="processSort === 'network'" class="monitor-process-note">
       仅统计两次采样持续存在的 TCP 连接，不含
@@ -1424,7 +1451,7 @@ defineExpose({ refresh });
     <template v-if="processDetail">
       <el-alert
         v-if="processDetailStale"
-        title="当前采样中未找到该进程，以下为最后一次记录"
+        title="当前启动身份或进程状态无法核对，以下仅是最后一次记录"
         type="warning"
         :closable="false"
       />
@@ -1436,16 +1463,16 @@ defineExpose({ refresh });
         <dt>状态</dt>
         <dd>{{ processState(processDetail.state) }}</dd>
         <dt>CPU 使用率</dt>
-        <dd>{{ processDetail.cpu_percent.toFixed(1) }}%</dd>
+        <dd>{{ processCPU(processDetail) }}</dd>
         <dt>内存占用</dt>
         <dd>
           {{ memorySize(processDetail.memory) }} ·
           {{ processDetail.memory.toLocaleString("zh-CN") }} B
         </dd>
         <dt>磁盘读取</dt>
-        <dd>{{ bytes(processDetail.read_rate) }}</dd>
+        <dd>{{ processIO(processDetail, 'read_rate') }}</dd>
         <dt>磁盘写入</dt>
-        <dd>{{ bytes(processDetail.write_rate) }}</dd>
+        <dd>{{ processIO(processDetail, 'write_rate') }}</dd>
         <dt>TCP 下行</dt>
         <dd>{{ networkBytes(processDetail, "network_rx_rate") }}</dd>
         <dt>TCP 上行</dt>

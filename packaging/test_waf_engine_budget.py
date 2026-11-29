@@ -40,7 +40,7 @@ class WAFBuildSupervisor(unittest.TestCase):
         view = (root / 'web/src/WafWorkspace.vue').read_text()
         self.assertIn('固定单路编译，最多 1 CPU / 640 MiB 内存，576 MiB 回收水位', view)
         self.assertNotIn('编译使用 2 CPU / 1 GiB', view)
-        self.assertIn("!status ? (busy ? '正在读取真实状态' : '状态尚未核实')", view)
+        self.assertIn("installState === 'unknown' ? (busy ? '正在读取真实状态' : '安装状态待核对')", view)
         self.assertNotIn("!status?.installed ? '未安装'", view)
 
     def test_rotation_refresh_reconciles_inventory_without_replacing_drafts(self):

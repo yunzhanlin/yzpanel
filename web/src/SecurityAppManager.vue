@@ -1,4 +1,8 @@
 <script setup lang="ts">
+import { softwareInstallState } from "./softwareState";
+
+import IntrusionWorkspace from "./IntrusionWorkspace.vue";
+
 import { computed, ref } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { formatPanelDateTime } from "./panelTime";
@@ -39,9 +43,13 @@ export interface SecurityAppStatus {
 }
 interface WAFEvent { time: string; site: string; ip: string; status: number; method: string; bad_method: string; bad_args: string; bad_uri: string; bad_agent: string; rate: string }
 
-const props = defineProps<{ api: API; onJob: (id: string) => Promise<void>; onInstall: (id: string, settings: Record<string, unknown>) => Promise<string> }>();
+const props = defineProps<{ api: API; onJob: (id: string) => Promise<void>; onInstall: (id: string, settings: Record<string, unknown>) => Promise<string> 
+actor?: string;
+}>();
 const open = ref(false), busy = ref(false);
 const selected = ref<SecurityAppCatalogItem | null>(null);
+const hasDedicatedWorkspace = computed(() => selected.value?.id === "nginx-waf" || selected.value?.id === "system-hardening" || selected.value?.id === "intrusion-prevention");
+
 const initialNginxTarget=ref("");
 const status = ref<SecurityAppStatus | null>(null);
 const recoveryBlocked = ref(false);
@@ -87,6 +95,8 @@ async function recoveryState(page: SecurityRecoveryPage | null) {
   await refreshSoftwareStatus();
 }
 const form = ref<Record<string, string | number>>({});
+const stateKnown = computed(() => softwareInstallState(status.value) !== "unknown");
+
 const entrySSHPolicy = ref<IntrusionPolicySettings>();
 const banTimeControl = ref<{ $el?: HTMLElement }>();
 let editorGeneration = 0;
@@ -123,7 +133,7 @@ function editorOpened() {
   if (open.value && entrySSHPolicy.value && selected.value?.id === "intrusion-prevention")
     banTimeControl.value?.$el?.querySelector<HTMLInputElement>("input")?.focus();
 }
-const installed = computed(() => Boolean(status.value?.installed));
+const installed = computed(() => softwareInstallState(status.value) === "installed");
 const events = ref<WAFEvent[]>([]), eventsBusy = ref(false), eventsError = ref(""), eventsMore = ref(false);
 const eventRule = (event: WAFEvent) => event.rate === "REJECTED" ? "请求限速" : event.bad_method === "1" ? "请求方法" : event.bad_args === "1" ? "查询参数" : event.bad_uri === "1" ? "请求地址" : event.bad_agent === "1" ? "User-Agent" : "其他规则";
 
@@ -171,6 +181,7 @@ function show(app: SecurityAppCatalogItem, current?: SecurityAppStatus,nginxTarg
   if (app.id === "intrusion-prevention") void refreshIntrusionRequirements();
 }
 async function queue(action: "install" | "configure" | "uninstall") {
+  if (!stateKnown.value || hasDedicatedWorkspace.value) return;
   if (!selected.value || !isSecuritySoftware(selected.value.id) || busy.value) return;
   const app = selected.value;
   const gen = editorGeneration;
@@ -217,7 +228,7 @@ async function queue(action: "install" | "configure" | "uninstall") {
 async function install(app: SecurityAppCatalogItem, current?: SecurityAppStatus) {
   if (!isSecuritySoftware(app.id)) { show(app, current); return; }
   show(app, current);
-  if (current?.recovery?.blocked) return;
+  if (!stateKnown.value || hasDedicatedWorkspace.value || current?.recovery?.blocked) return;
   if (app.id === "nginx-waf" || app.id === "system-hardening") return;
   if (app.id === "intrusion-prevention") {
     const gen = editorGeneration;
@@ -237,18 +248,20 @@ defineExpose({ show, install });
 </script>
 
 <template>
-  <el-dialog v-model="open" :title="selected?.id === 'nginx-waf' ? 'Nginx 防火墙管理工作台' : selected?.id === 'system-hardening' ? '系统基线加固工作台' : `${selected?.name || '安全软件'} · 设置`" :width="selected?.id === 'nginx-waf' || selected?.id === 'system-hardening' ? 'min(1160px, 96vw)' : '560px'" class="security-app-dialog" :class="{ 'hardening-app-dialog': selected?.id === 'system-hardening' }" destroy-on-close @opened="editorOpened" @close="editorClosed">
-    <WafWorkspace v-if="selected?.id === 'nginx-waf'" :api="api" :initial-nginx-target="initialNginxTarget" :on-install="onInstall" :on-job="onJob"/>
+  <el-dialog v-model="open" :title="selected?.id === 'nginx-waf' ? 'Nginx 防火墙管理工作台' : selected?.id === 'system-hardening' ? '系统基线加固工作台' : `${selected?.name || '安全软件'} · 设置`" :width="selected?.id === 'nginx-waf' || selected?.id === 'system-hardening' || selected?.id === 'intrusion-prevention' ? 'min(1160px, 96vw)' : '560px'" class="security-app-dialog" :class="{ 'hardening-app-dialog': selected?.id === 'system-hardening' }" destroy-on-close @opened="editorOpened" @close="editorClosed">
+    <WafWorkspace v-if="selected?.id === 'nginx-waf'" :api="api" :actor="actor" :initial-nginx-target="initialNginxTarget" :on-install="onInstall" :on-job="onJob"/>
     <template v-else-if="selected?.id === 'system-hardening'">
       <HardeningWorkspace :api="api" :on-install="onInstall" :on-job="onJob" @refreshed="hardeningRecoveryInfo?.refresh()" />
       <SecurityRecoveryInfo ref="hardeningRecoveryInfo" :api="api" app-id="system-hardening" @state="recoveryState" />
     </template>
+    <IntrusionWorkspace v-else-if="selected?.id === 'intrusion-prevention'" :api="api" :on-install="onInstall" :on-job="onJob"/>
     <template v-else>
     <template v-if="selected">
+      <el-alert v-if="!stateKnown" type="warning" :closable="false" title="安装状态待核对，请刷新状态后再操作" description="不能据此认定未安装；核对前不能安装、保存或卸载。"/>
       <div class="security-app-summary">
         <SoftwareLogo :family="selected.id" />
         <div><strong>{{ selected.name }}</strong><small>{{ selected.source }} · v{{ selected.version }}</small></div>
-        <el-tag :type="recoveryBlocked ? 'warning' : installed ? (status?.healthy ? 'success' : 'warning') : 'info'">{{ recoveryBlocked ? '恢复待核对' : installed ? (status?.healthy ? '运行正常' : '需要核对') : '未安装' }}</el-tag>
+        <el-tag :type="!stateKnown ? 'warning' : recoveryBlocked ? 'warning' : installed ? (status?.healthy ? 'success' : 'warning') : 'info'">{{ !stateKnown ? '状态待核对' : recoveryBlocked ? '恢复待核对' : installed ? (status?.healthy ? '运行正常' : '需要核对') : '未安装' }}</el-tag>
       </div>
       <p class="security-app-detail">{{ status?.detail || selected.description }}</p>
       <el-alert v-if="entrySSHPolicy" :closable="false" type="info" :title="installed ? '已读取当前 sshd 实际策略；保存前会再次核对，其他防护参数也会按下方表单一起应用。' : '当前基础 SSH 防护已运行。下方预填实际策略，接管并应用后由防入侵组件统一管理。'" />
@@ -309,7 +322,7 @@ defineExpose({ show, install });
       </section>
     </template>
     </template>
-    <template #footer><template v-if="!['nginx-waf','system-hardening'].includes(selected?.id || '')"><el-button v-if="installed" type="danger" plain :disabled="recoveryBlocked" :loading="busy" @click="queue('uninstall')">卸载</el-button><span class="dialog-spacer"></span></template><el-button @click="open = false">关闭</el-button><el-button v-if="!['nginx-waf','system-hardening'].includes(selected?.id || '')" type="primary" :disabled="recoveryBlocked || (!installed && selected?.id === 'intrusion-prevention' && (requirementsBusy || intrusionRequirements?.state !== 'passed'))" :loading="busy" @click="queue(installed ? 'configure' : 'install')">{{ recoveryBlocked ? '等待恢复核对' : installed ? '保存并应用' : entrySSHPolicy ? '接管并应用' : '安装并验证' }}</el-button></template>
+    <template #footer><template v-if="!hasDedicatedWorkspace && stateKnown"><el-button v-if="installed" type="danger" plain :disabled="recoveryBlocked" :loading="busy" @click="queue('uninstall')">卸载</el-button><span class="dialog-spacer"></span></template><el-button @click="open = false">关闭</el-button><el-button v-if="!hasDedicatedWorkspace && stateKnown" type="primary" :disabled="recoveryBlocked || (!installed && selected?.id === 'intrusion-prevention' && (requirementsBusy || intrusionRequirements?.state !== 'passed'))" :loading="busy" @click="queue(installed ? 'configure' : 'install')">{{ recoveryBlocked ? '等待恢复核对' : installed ? '保存并应用' : entrySSHPolicy ? '接管并应用' : '安装并验证' }}</el-button></template>
   </el-dialog>
 </template>
 

@@ -138,7 +138,7 @@ func (s *Service) applyHardeningOperation(ctx context.Context, settings map[stri
 		return err
 	}
 	defer compatibilityUnlock()
-	lock, err := s.hardeningMutationLock()
+	lock, err := s.hardeningMutationLock(ctx)
 	if err != nil {
 		return err
 	}
@@ -255,7 +255,7 @@ func (s *Service) uninstallHardeningTransition(ctx context.Context, add func(str
 		return err
 	}
 	defer compatibilityUnlock()
-	lock, err := s.hardeningMutationLock()
+	lock, err := s.hardeningMutationLock(ctx)
 	if err != nil {
 		return err
 	}

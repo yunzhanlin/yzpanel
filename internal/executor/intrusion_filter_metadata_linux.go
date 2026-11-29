@@ -52,3 +52,7 @@ func intrusionReadFilterMetadata(read func(string, ...string) (string, error)) (
 	}
 	return value, nil
 }
+
+func intrusionVerifiedUpstreamVersion(version string) bool {
+	return version == "0.11.2" || version == "1.0.2" || version == "1.1.0"
+}

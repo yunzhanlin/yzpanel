@@ -16,7 +16,7 @@ func TestIntrusionStartupSteadyReloadOnce(t *testing.T) {
 	for _, scenario := range []string{"known", "lost-reply", "no-effect", "interrupted-before-reload"} {
 		t.Run(scenario, func(t *testing.T) {
 			ctx := context.Background()
-			dir, err := os.OpenRoot(t.TempDir())
+			dir, err := os.OpenRoot(privateFixtureDir(t))
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -1,12 +1,60 @@
 <script setup lang="ts">
+import { Calendar, VideoPlay } from "@element-plus/icons-vue";
+
 import { scheduleText, scheduleCron, schedulePayload, weekdayLabels as weekdays, type ScheduleCadence } from "./scheduleCadence";
 import { scheduleNextRunHint, validScheduleTimestamp } from "./scheduleTiming";
 import { checkedScheduleLatest, checkedScheduleRunPage, checkedRecentScheduleRuns, type ScheduleRunRecord as Run } from "./scheduleHistory";
+interface LogInspection {
+    request_id: string;
+    site_id: string;
+    state: string;
+    retention_days: number;
+    started_at: string;
+    plan_sha256?: string;
+    read_only: boolean;
+    result?: {
+        rotated: number;
+        deleted: number;
+        deleted_bytes: number;
+    };
+    continuation?: {
+        verified_at: string;
+        evidence_sha256: string;
+    };
+    files: {
+        name: string;
+        role: string;
+        state: string;
+        archive_state?: string;
+        planned_bytes: number;
+    }[];
+}
+
+const logInspection = ref<LogInspection | null>(null);
+
+const logInspectionOpen = ref(false), logInspectionBusy = ref(false), logInspectionError = ref("");
+
+const logContinuationAcknowledged = ref(false), logContinuationBusy = ref(false), logInspectedRunState = ref("");
+
+let logInspectionRequest = 0;
+
+const logFileState: Record<string, string> = {
+    absent: "当前不存在（不能据此单独推断删除原因）",
+    unverifiable: "类型、归属或权限不可核实",
+    different_inode: "当前为不同 inode，文件保留",
+    original_inode_written: "原 inode 存在，随后有写入",
+    original_inode_unchanged: "原 inode 与记录一致",
+    original_inode_owner_changed: "原 inode 仍在，日志账户归属已变化",
+};
+
+const logOperationState: Record<string, string> = { not_recorded: "无持久记录", running: "已开始，未确认完成", unknown: "结果未知，已停止自动重复执行", completed: "已保存完成结果" };
+
 import { formatPanelDateTime, panelTimeZone } from "./panelTime";
 import { calendarDateOffset, checkedScheduleStatistics, scheduleStatisticsPath, statisticsCalendarDate, type ScheduleStatistics, type ScheduleStatisticsQuery, type StatisticsPeriod } from "./scheduleStatistics";
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import PanelIcon from "./PanelIcon.vue";
 import ScheduleRunRequests from "./ScheduleRunRequests.vue";
+import ScheduleRetention from "./ScheduleRetention.vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import {
   Clock,
@@ -41,6 +89,11 @@ interface Schedule extends ScheduleCadence {
   last_run_at?: number;
   created_at: string;
   updated_at: string;
+
+schedule_type: "hourly" | "daily" | "weekly" | "monthly";
+minute: number;
+hour: number;
+weekday: number;
 }
 interface Database {
   id: string;
@@ -104,6 +157,8 @@ const schedules = ref<Schedule[]>([]),
   statisticsPeriod = ref<StatisticsPeriod>("7"),
   runPickerOpen = ref(false),
   taskSettingsOpen = ref(false);
+const statisticsDays = ref(7);
+
 const runRequests = ref<InstanceType<typeof ScheduleRunRequests> | null>(null);
 const canRunNow = computed(() => loaded.value && !!runRequests.value?.canBegin);
 let sessionEpoch = 0, disposed = false;
@@ -137,6 +192,8 @@ const lastRun = (item: Schedule) => latestRuns.value[item.id] || undefined;
 const readyPHPSites = computed(() => readySites.value.filter(site => site.php_version_id));
 const scriptSite = computed(() => readyPHPSites.value.find(site => site.id === draft.value.script_site_id));
 const scheduleKindLabel = (item: Schedule) => item.kind === "site_backup" ? "网站备份" : item.kind === "log_cleanup" ? "系统维护" : item.kind === "admin_script" ? (item.script_site_id ? "PHP 脚本" : "Shell 脚本") : item.database_engine === "mariadb" ? "MariaDB 备份" : "数据库备份";
+const statisticsRuns = computed(() => runs.value.filter((item) => item.scheduled_for >= Math.floor(Date.now() / 1000) - statisticsDays.value * 86400));
+
 function scheduleTargetSummary(row: Schedule) {
   const type = row.kind === "site_backup" ? "网站文件自动备份"
     : row.kind === "log_cleanup" ? "网站日志清理"
@@ -240,6 +297,10 @@ const freshDraft = (): Schedule => ({
   updated_at: "",
 });
 const draft = ref<Schedule>(freshDraft());
+const logParametersLocked = computed(() => editing.value &&
+    runs.value.some((run) => run.schedule_id === draft.value.id && (run.state === "queued" || run.state === "running")) &&
+    (draft.value.kind === "log_cleanup" || schedules.value.find((item) => item.id === draft.value.id)?.kind === "log_cleanup"));
+
 const readyDatabases = computed(() =>
   databases.value.databases.filter((db) => {
     const actual = databases.value.actual.servers.find(
@@ -472,6 +533,67 @@ function openScheduleLogs(item: {id:string;name:string}) {
   scheduleLogsOpen.value = true;
   void refreshScheduleLogs();
 }
+async function inspectLogRun(run: Run) {
+    if (logInspectionBusy.value)
+        return;
+    const request = ++logInspectionRequest;
+    logInspection.value = null;
+    logInspectionError.value = "";
+    logContinuationAcknowledged.value = false;
+    logInspectedRunState.value = run.state;
+    logInspectionOpen.value = true;
+    logInspectionBusy.value = true;
+    try {
+        const result = await props.api<LogInspection>(`/schedules/runs/${run.id}/log-cleanup`);
+        if (request === logInspectionRequest && logInspectionOpen.value)
+            logInspection.value = result;
+    }
+    catch (e) {
+        if (request === logInspectionRequest && logInspectionOpen.value)
+            logInspectionError.value = (e as Error).message;
+    }
+    finally {
+        if (request === logInspectionRequest)
+            logInspectionBusy.value = false;
+    }
+}
+
+function closeLogInspection() {
+    logInspectionRequest++;
+    logInspectionBusy.value = false;
+    logInspection.value = null;
+    logInspectionError.value = "";
+    logContinuationAcknowledged.value = false;
+    logInspectedRunState.value = "";
+}
+
+async function continueLogRun() {
+    const item = logInspection.value;
+    if (!item?.plan_sha256 || !logContinuationAcknowledged.value || logContinuationBusy.value)
+        return;
+    const request = logInspectionRequest;
+    logContinuationBusy.value = true;
+    logInspectionError.value = "";
+    try {
+        await props.api(`/schedules/runs/${item.request_id}/log-cleanup/continue`, "POST", {
+            request_id: item.request_id, site_id: item.site_id, plan_sha256: item.plan_sha256, acknowledge_unknown: true,
+        });
+        const checked = await props.api<LogInspection>(`/schedules/runs/${item.request_id}/log-cleanup`);
+        if (request === logInspectionRequest && logInspectionOpen.value) {
+            logInspection.value = checked;
+            logContinuationAcknowledged.value = false;
+            ElMessage.success("已保存后续可继续的核实证据；原操作仍为未知结果");
+        }
+    }
+    catch (e) {
+        if (request === logInspectionRequest && logInspectionOpen.value)
+            logInspectionError.value = (e as Error).message;
+    }
+    finally {
+        logContinuationBusy.value = false;
+    }
+}
+
 function olderScheduleLogs() { if (scheduleLogsNext.value && !scheduleLogsLoading.value) void refreshScheduleLogs([...scheduleLogsCursors.value, scheduleLogsNext.value]); }
 function newerScheduleLogs() { if (scheduleLogsCursors.value.length > 1 && !scheduleLogsLoading.value) void refreshScheduleLogs(scheduleLogsCursors.value.slice(0, -1)); }
 watch(scheduleLogsOpen, open => { if (!open) { scheduleLogsSerial++; scheduleLogsLoading.value = false; } });
@@ -702,6 +824,7 @@ defineExpose({ refresh, createSchedule, canRunNow, openRunPicker: () => { if (ca
         <el-empty v-if="!filteredSchedules.length" :description="schedules.length ? '没有符合筛选条件的计划任务' : '还没有计划任务'" />
       </div>
     </section>
+    <ScheduleRetention :api="props.api" />
     <section class="panel-card run-history">
       <div class="card-heading">
         <div>
@@ -803,13 +926,66 @@ defineExpose({ refresh, createSchedule, canRunNow, openRunPicker: () => { if (ca
     <el-dialog v-model="scheduleLogsOpen" :title="`${scheduleLogsTarget?.name || '任务'} · 执行日志`" width="min(720px, 96vw)">
       <p class="schedule-history-scope">第{{ scheduleLogsCursors.length }}页，每页最多100条，按任务提交顺序显示。<span v-if="scheduleLogsLoading" role="status">正在读取…</span></p>
       <el-alert v-if="scheduleLogsError" :title="scheduleLogsError" type="error" :closable="false" show-icon />
-      <el-table :data="scheduleLogs" max-height="440" :aria-busy="scheduleLogsLoading" :empty-text="scheduleLogsLoading ? '正在读取该任务执行记录…' : scheduleLogsError ? '读取失败，请重试' : '该任务暂无执行记录'">
+      <el-table class="schedule-log-table" :data="scheduleLogs" max-height="440" :aria-busy="scheduleLogsLoading" :empty-text="scheduleLogsLoading ? '正在读取该任务执行记录…' : scheduleLogsError ? '读取失败，请重试' : '该任务暂无执行记录'">
         <el-table-column label="时间" min-width="160"><template #default="{ row }">{{ runTime(row) }}</template></el-table-column>
         <el-table-column label="触发" width="80"><template #default="{ row }">{{ row.trigger === 'manual' ? '手动' : '计划' }}</template></el-table-column>
         <el-table-column label="结果" width="90"><template #default="{ row }">{{ stateName[row.state] }}</template></el-table-column>
         <el-table-column label="详情" min-width="220" show-overflow-tooltip><template #default="{ row }">{{ runResult(row) }}</template></el-table-column>
       </el-table>
+      <div class="schedule-log-cards">
+        <article v-for="run in scheduleLogs" :key="run.id" class="run-card">
+          <div>
+            <strong>{{ stateName[run.state] }}</strong>
+            <span>{{ run.trigger === 'manual' ? '手动' : '计划' }}</span>
+          </div>
+          <p>{{ runTime(run) }}</p>
+          <small :class="{ 'run-error': run.error }">{{ runResult(run) }}</small>
+          <el-button v-if="run.log_cleanup" link type="primary" :disabled="logInspectionBusy" @click="inspectLogRun(run)">
+            日志文件核对
+          </el-button>
+        </article>
+        <el-empty v-if="!scheduleLogs.length" description="该任务暂无执行记录" />
+      </div>
       <template #footer><el-button :disabled="scheduleLogsLoading || scheduleLogsCursors.length === 1" @click="newerScheduleLogs">上一页</el-button><el-button :disabled="scheduleLogsLoading || !scheduleLogsNext" @click="olderScheduleLogs">下一页</el-button><el-button :loading="scheduleLogsLoading" @click="refreshScheduleLogs([''])">最新记录</el-button><el-button @click="scheduleLogsOpen = false">关闭</el-button></template>
+    </el-dialog>
+    <el-dialog v-model="logInspectionOpen" title="日志文件核对" width="min(960px, 96vw)" top="4vh" :style="{ maxHeight: '92vh', overflowY: 'auto' }" destroy-on-close @close="closeLogInspection">
+      <el-alert title="默认只读核对，不读取日志正文。下方的继续执行核实仅追加证据：不清除未知记录，不重新执行轮转或删除，不发送信号。" type="info" :closable="false" show-icon />
+      <p v-if="logInspectionBusy" role="status">正在核对记录和文件身份…</p>
+      <el-alert v-if="logInspectionError" :title="logInspectionError" type="error" :closable="false" show-icon />
+      <template v-if="logInspection">
+        <p>操作状态：{{ logOperationState[logInspection.state] || '不可核实' }} · 记录保留期：{{ logInspection.retention_days || '未记录' }} 天</p>
+        <p>操作标识：<code>{{ logInspection.request_id }}</code></p>
+        <p v-if="logInspection.plan_sha256">计划 SHA-256：<code>{{ logInspection.plan_sha256 }}</code></p>
+        <el-alert v-if="logInspection.state !== 'completed'" title="未当作已成功完成。无持久记录也不能证明旧版本没有执行过；请保留当前文件和操作记录，核对后再处理。" type="warning" :closable="false" show-icon />
+        <p v-if="logInspection.result">保存的完成结果：轮转 {{ logInspection.result.rotated }} 个，删除 {{ logInspection.result.deleted }} 个，释放 {{ logInspection.result.deleted_bytes }} 字节。</p>
+        <el-alert v-if="logInspection.continuation" :title="`已于 ${formatPanelDateTime(logInspection.continuation.verified_at)} 核实后续新任务可继续；原操作仍未当作成功。新任务按自己的固定标识执行，旧任务不会重放。`" type="info" :closable="false" show-icon />
+        <p v-if="logInspection.continuation">核实证据 SHA-256：<code>{{ logInspection.continuation.evidence_sha256 }}</code></p>
+        <el-table class="log-inspection-table" :data="logInspection.files" max-height="min(32vh, 240px)" empty-text="没有可核实的持久文件计划">
+          <el-table-column prop="name" label="计划文件名" min-width="280" show-overflow-tooltip />
+          <el-table-column label="操作" width="90"><template #default="{ row }">{{ row.role === 'rotation' ? '轮转' : '过期清理' }}</template></el-table-column>
+          <el-table-column label="当前路径" min-width="180"><template #default="{ row }">{{ logFileState[row.state] || '不可核实' }}</template></el-table-column>
+          <el-table-column label="轮转归档" min-width="180"><template #default="{ row }">{{ row.archive_state ? logFileState[row.archive_state] || '不可核实' : '不涉及' }}</template></el-table-column>
+          <el-table-column prop="planned_bytes" label="计划时字节" width="115" />
+        </el-table>
+        <div class="log-inspection-cards">
+          <dl v-for="file in logInspection.files" :key="file.name" class="log-inspection-file">
+            <dt>计划文件</dt><dd><code>{{ file.name }}</code></dd>
+            <dt>操作</dt><dd>{{ file.role === 'rotation' ? '轮转' : '过期清理' }}</dd>
+            <dt>当前路径</dt><dd>{{ logFileState[file.state] || '不可核实' }}</dd>
+            <template v-if="file.archive_state">
+              <dt>轮转归档</dt><dd>{{ logFileState[file.archive_state] || '不可核实' }}</dd>
+            </template>
+            <dt>计划字节</dt><dd>{{ file.planned_bytes }}</dd>
+          </dl>
+          <el-empty v-if="!logInspection.files.length" description="没有可核实的持久文件计划" />
+        </div>
+        <div class="log-continuation" v-if="['running','unknown'].includes(logInspection.state) && !logInspection.continuation && logInspectedRunState === 'failed'">
+          <p>执行器将重新验证 Nginx 主进程、当前日志与原归档身份，并检查归档是否仍有写入句柄。条件不满足时保留阻塞；不会补删文件或重新轮转。</p>
+          <el-checkbox v-model="logContinuationAcknowledged" :disabled="logContinuationBusy">我确认原操作仍是未知结果，只请求核实后续新任务是否可以继续</el-checkbox>
+          <el-button type="primary" :loading="logContinuationBusy" :disabled="!logContinuationAcknowledged || logInspectionBusy" @click="continueLogRun">核实后续可继续条件</el-button>
+        </div>
+      </template>
+      <template #footer><el-button @click="logInspectionOpen = false">关闭</el-button></template>
     </el-dialog>
     <el-dialog v-model="taskSettingsOpen" title="新建任务默认设置" width="460px">
       <p class="run-picker-help">这些默认值保存在当前浏览器，只影响之后新建的任务。已创建任务保持原设置。</p>
@@ -1356,8 +1532,24 @@ html.dark .schedule-list :deep(.el-checkbox) { --el-checkbox-input-border: var(-
   color: #66756e;
 }
 .schedule-cards,
-.run-cards {
+.run-cards,
+.schedule-log-cards,
+.log-inspection-cards {
   display: none;
+}
+.log-continuation {
+  margin-top: 12px;
+}
+.log-continuation :deep(.el-checkbox) {
+  height: auto;
+  min-height: 32px;
+  max-width: 100%;
+  white-space: normal;
+  align-items: flex-start;
+}
+.log-continuation :deep(.el-checkbox__label) {
+  line-height: 1.45;
+  white-space: normal;
 }
 .schedule-card,
 .run-card {
@@ -1481,6 +1673,45 @@ html.dark .schedule-list :deep(.el-checkbox) { --el-checkbox-input-border: var(-
     grid-template-columns: minmax(0, 1fr);
     min-width: 0;
     gap: 12px;
+  }
+  .schedule-log-table,
+  .log-inspection-table {
+    display: none;
+  }
+  .schedule-log-cards,
+  .log-inspection-cards {
+    display: grid;
+    gap: 10px;
+    max-height: 44vh;
+    overflow-y: auto;
+  }
+  .schedule-log-cards .run-card {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .schedule-log-cards .run-card :deep(.el-button) {
+    display: flex;
+    min-height: 36px;
+    padding: 6px 0;
+    margin-top: 6px;
+  }
+  .log-inspection-file {
+    display: grid;
+    grid-template-columns: 5em minmax(0, 1fr);
+    gap: 6px 12px;
+    padding: 12px;
+    margin: 0;
+    border: 1px solid #e3eae6;
+    border-radius: 8px;
+  }
+  .log-inspection-file dd {
+    margin: 0;
+    overflow-wrap: anywhere;
+  }
+  .log-continuation :deep(.el-button) {
+    min-height: 44px;
+    max-width: 100%;
+    margin-top: 6px;
   }
   .form-grid {
     grid-template-columns: 1fr;

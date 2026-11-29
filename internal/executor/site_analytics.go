@@ -36,3 +36,19 @@ func siteAnalyticsProxy(site core.Site) string {
   }
 `, site.ID, endpoint)
 }
+
+func siteAnalyticsIdentityPath(site core.Site) string {
+	return "/etc/panel/analytics-ingress/" + site.ID + "-" + site.Settings.AnalyticsProxyIdentity + ".conf"
+}
+func siteAnalyticsHTMLInjection(site core.Site) string {
+	if !site.Settings.AnalyticsInjectHTML || site.Settings.AnalyticsEndpoint == "" || !core.ValidID(site.ID) {
+		return ""
+	}
+	return fmt.Sprintf("  # managed analytics HTML injection; site=%s\n  js_engine qjs;\n  js_import analytics_html from %s;\n  set $panel_analytics_site %s;\n", site.ID, analyticsHTMLProgramPath(), site.ID)
+}
+func siteAnalyticsHTMLFilters(site core.Site) string {
+	if !site.Settings.AnalyticsInjectHTML || site.Settings.AnalyticsEndpoint == "" || !core.ValidID(site.ID) {
+		return ""
+	}
+	return "    js_header_filter analytics_html.header;\n    js_body_filter analytics_html.body buffer_type=buffer;\n"
+}

@@ -81,3 +81,62 @@ func decodeRuntimeCompilerCgroup(text string) (string, error) {
 	}
 	return "/system.slice/" + path, nil
 }
+
+var ownApacheBodyCompilerUnit = regexp.MustCompile(`^panel-own-apache-body-worker[a-z0-9_-]{1,95}\.service$`)
+var ownNginxWAFCompilerUnit = regexp.MustCompile(`^panel-own-waf-engine-build[a-z0-9_-]{1,95}\.service$`)
+var ownAnalyticsHTMLCompilerUnit = regexp.MustCompile(`^panel-own-analytics-html-(build|worker)[a-z0-9_-]{1,85}\.service$`)
+func decodeApacheBodyCompilerCgroup(text string) (string, error) {
+	path, err := nativeCompilerCgroupUnit(text)
+	if err != nil {
+		return "", err
+	}
+	allowed := ownApacheBodyCompilerUnit.MatchString(path)
+	if id, ok := strings.CutPrefix(path, "panel-apache-body-build@"); ok {
+		id, service := strings.CutSuffix(id, ".service")
+		allowed = service && core.ValidID(id)
+	}
+	if !allowed {
+		return "", errors.New("当前服务不是固定 Apache 请求体编译服务，未执行或回收其他服务进程")
+	}
+	return "/system.slice/" + path, nil
+}
+func decodeNginxWAFCompilerCgroup(text string) (string, error) {
+	path, err := nativeCompilerCgroupUnit(text)
+	if err != nil {
+		return "", err
+	}
+	allowed := ownNginxWAFCompilerUnit.MatchString(path)
+	if id, ok := strings.CutPrefix(path, "panel-waf-engine-build@"); ok {
+		id, service := strings.CutSuffix(id, ".service")
+		allowed = service && core.ValidID(id)
+	}
+	if !allowed {
+		return "", errors.New("当前服务不是固定 Nginx 请求体编译服务，未执行或回收其他服务进程")
+	}
+	return "/system.slice/" + path, nil
+}
+func decodeAnalyticsHTMLCompilerCgroup(text string) (string, error) {
+	path, err := nativeCompilerCgroupUnit(text)
+	if err != nil {
+		return "", err
+	}
+	allowed := ownAnalyticsHTMLCompilerUnit.MatchString(path)
+	if id, ok := strings.CutPrefix(path, "panel-analytics-html-build@"); ok {
+		id, service := strings.CutSuffix(id, ".service")
+		allowed = service && core.ValidID(id)
+	}
+	if !allowed {
+		return "", errors.New("当前服务不是固定网站分析 HTML 编译服务，未执行或回收其他服务进程")
+	}
+	return "/system.slice/" + path, nil
+}
+func nativeCompilerCgroupUnit(text string) (string, error) {
+	if len(text) > 4096 || !strings.HasSuffix(text, "\n") || strings.Count(text, "\n") != 1 || strings.ContainsAny(text, "\r\x00") {
+		return "", errors.New("不能核实运行时构建服务的唯一 cgroup v2 身份")
+	}
+	path, ok := strings.CutPrefix(strings.TrimSuffix(text, "\n"), "0::/system.slice/")
+	if !ok || strings.Contains(path, "/") || len(path) > 160 {
+		return "", errors.New("运行时编译不属于独立 systemd 服务，未执行或回收")
+	}
+	return path, nil
+}

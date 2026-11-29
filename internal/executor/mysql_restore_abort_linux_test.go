@@ -172,7 +172,7 @@ func TestMySQLRestoreAbortNeverAdoptsAcceptedOrDamagedState(t *testing.T) {
 func TestMySQLRestoreAdmissionLockRejectsBusyLinksAndMode(t *testing.T) {
 	for _, kind := range []string{"busy", "symlink", "hardlink", "mode", "normal"} {
 		t.Run(kind, func(t *testing.T) {
-			base := t.TempDir()
+			base := privateFixtureDir(t)
 			id := core.ID()
 			path := filepath.Join(base, id+".admission.lock")
 			switch kind {

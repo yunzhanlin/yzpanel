@@ -359,3 +359,33 @@ func (s *Service) intrusionInspectionRoutes(m *http.ServeMux) {
 		respond(w, 200, out)
 	})
 }
+
+func intrusionSettings(settings map[string]any) (map[string]int, error) {
+	if len(settings) != 3 {
+		return nil, errors.New("SSH 防入侵清单配置字段不完整或未知")
+	}
+	out := map[string]int{}
+	for name, bounds := range map[string][2]int{"max_retry": {2, 20}, "find_time_minutes": {1, 1440}, "ban_time_minutes": {10, 10080}} {
+		raw, ok := settings[name]
+		if !ok {
+			return nil, errors.New("SSH 防入侵清单配置缺失")
+		}
+		var n int
+		switch v := raw.(type) {
+		case int:
+			n = v
+		case float64:
+			if v < float64(bounds[0]) || v > float64(bounds[1]) || v != float64(int(v)) {
+				return nil, errors.New("SSH 防入侵清单配置数值无效")
+			}
+			n = int(v)
+		default:
+			return nil, errors.New("SSH 防入侵清单配置类型无效")
+		}
+		if n < bounds[0] || n > bounds[1] {
+			return nil, errors.New("SSH 防入侵清单配置数值超限")
+		}
+		out[name] = n
+	}
+	return out, nil
+}

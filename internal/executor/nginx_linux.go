@@ -711,3 +711,61 @@ func (s *Service) nginxRoutes(m *http.ServeMux) {
 		respond(w, 200, result)
 	})
 }
+
+func nginxLock() (*os.File, error) {
+	f, e := os.OpenFile("/var/lib/panel-executor/nginx-switch.lock", os.O_CREATE|os.O_RDWR, 0600)
+	if e != nil {
+		return nil, e
+	}
+	if e = syscall.Flock(int(f.Fd()), syscall.LOCK_EX); e != nil {
+		f.Close()
+		return nil, e
+	}
+	return f, nil
+}
+func checkSites(ctx context.Context, sites []core.Site) error {
+	client := &http.Client{Timeout: 3 * time.Second, Transport: &http.Transport{Proxy: nil}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	defer client.CloseIdleConnections()
+	for _, site := range sites {
+		if !core.ValidID(site.ID) || core.ValidateSite(site.Name, site.Slug) != nil || !core.ValidDomain(site.Domain) {
+			return errors.New("无效站点清单")
+		}
+		if site.Status != "running" && site.Status != "stopped" {
+			return fmt.Errorf("站点 %s 尚有异常或未完成任务", site.Domain)
+		}
+		if e := verifySiteIngress(ctx, site, true); e != nil {
+			return e
+		}
+		req, _ := http.NewRequestWithContext(ctx, "GET", "http://127.0.0.1:19101/", nil)
+		req.Host = site.Domain
+		resp, e := client.Do(req)
+		if e != nil {
+			return fmt.Errorf("站点 %s: %w", site.Domain, e)
+		}
+		resp.Body.Close()
+		if site.Status == "stopped" && resp.StatusCode != 404 {
+			return fmt.Errorf("停用站点 %s HTTP %d，期望 404", site.Domain, resp.StatusCode)
+		}
+		if site.Status == "running" && (resp.StatusCode < 200 || resp.StatusCode >= 500) {
+			return fmt.Errorf("站点 %s HTTP %d，首页不可用", site.Domain, resp.StatusCode)
+		}
+		if site.Status == "running" && site.Settings.TLS != nil {
+			if site.Settings.TLS.Redirect && resp.StatusCode != 301 {
+				return errors.New("HTTP 未跳转到 HTTPS")
+			}
+			secure, e := siteHTTPSClient(site, site.Domain)
+			if e != nil {
+				return e
+			}
+			_, e = verifySiteHomepage(ctx, secure, site)
+			secure.CloseIdleConnections()
+			if e != nil {
+				return e
+			}
+		}
+		if site.Status == "running" && site.Settings.Mode == "redirect" && (site.Settings.TLS == nil || !site.Settings.TLS.Redirect) && resp.StatusCode != site.Settings.RedirectCode {
+			return fmt.Errorf("站点 %s 重定向状态不匹配", site.Domain)
+		}
+	}
+	return nil
+}

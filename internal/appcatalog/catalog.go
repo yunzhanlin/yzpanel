@@ -36,23 +36,13 @@ const maxManifestBytes = 128 << 10
 var idPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,62}$`)
 var targetPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{1,127}$`)
 var versionPattern = regexp.MustCompile(`^[0-9]+(?:\.[0-9]+){0,3}(?:-[A-Za-z0-9]+(?:[.-][A-Za-z0-9]+)*)?$`)
-var platformBundlePattern = regexp.MustCompile(`^/signatures/platforms/[a-z0-9][a-z0-9.-]{1,31}/(amd64|arm64)/catalog-v1\.bundle\.json$`)
 
 type Catalog struct {
+	Scope         *CatalogScope `json:"scope,omitempty"`
 	SchemaVersion int           `json:"schema_version"`
 	GeneratedAt   string        `json:"generated_at"`
 	Repository    string        `json:"repository"`
-	Scope         *CatalogScope `json:"scope,omitempty"`
 	Apps          []CatalogItem `json:"apps"`
-}
-
-type CatalogScope struct {
-	Platform     string `json:"platform"`
-	Architecture string `json:"architecture"`
-}
-
-func (s CatalogScope) bundlePath() string {
-	return "/signatures/platforms/" + s.Platform + "/" + s.Architecture + "/catalog-v1.bundle.json"
 }
 
 type CatalogItem struct {
@@ -95,28 +85,35 @@ type Uninstall struct {
 }
 
 type Manifest struct {
-	SchemaVersion         int           `json:"schema_version"`
-	ID                    string        `json:"id"`
-	Name                  string        `json:"name"`
-	Category              string        `json:"category"`
-	Version               string        `json:"version"`
-	Summary               string        `json:"summary"`
-	Stage                 string        `json:"stage"`
-	Risk                  string        `json:"risk"`
-	Delivery              Delivery      `json:"delivery"`
-	Compatibility         Compatibility `json:"compatibility"`
-	Capabilities          []string      `json:"capabilities"`
-	RequiredPanelFeatures []string      `json:"required_panel_features,omitempty"`
-	Health                Health        `json:"health"`
-	Uninstall             Uninstall     `json:"uninstall"`
+	SchemaVersion         int              `json:"schema_version"`
+	ID                    string           `json:"id"`
+	Name                  string           `json:"name"`
+	Category              string           `json:"category"`
+	Version               string           `json:"version"`
+	Summary               string           `json:"summary"`
+	Stage                 string           `json:"stage"`
+	Risk                  string           `json:"risk"`
+	Delivery              Delivery         `json:"delivery"`
+	Compatibility         Compatibility    `json:"compatibility"`
+	Capabilities          []string         `json:"capabilities"`
+	Health                Health           `json:"health"`
+	Uninstall             Uninstall        `json:"uninstall"`
+	RuleFeeds             []RuleFeed       `json:"rule_feeds,omitempty"`
+	RuleDataChannel       *RuleDataChannel `json:"rule_data_channel,omitempty"`
+	GeoDataChannel        *GeoDataChannel  `json:"geo_data_channel,omitempty"`
+	CountryDataChannel    *GeoDataChannel  `json:"country_data_channel,omitempty"`
+	RequiredPanelFeatures []string         `json:"required_panel_features,omitempty"`
 }
 
 type LoadInfo struct {
-	Source    string `json:"source"`
-	Stale     bool   `json:"stale"`
-	FetchedAt string `json:"fetched_at,omitempty"`
-	CheckedAt string `json:"checked_at,omitempty"`
-	Error     string `json:"error,omitempty"`
+	Source             string `json:"source"`
+	Stale              bool   `json:"stale"`
+	FetchedAt          string `json:"fetched_at,omitempty"`
+	CheckedAt          string `json:"checked_at,omitempty"`
+	Error              string `json:"error,omitempty"`
+	ResolvedCommit     string `json:"resolved_commit,omitempty"`
+	RetryAt            string `json:"retry_at,omitempty"`
+	ReferenceTransport string `json:"reference_transport,omitempty"`
 }
 
 // Both signature and payload travel and are cached as one atomic unit. The
@@ -127,10 +124,21 @@ type catalogBundle struct {
 }
 
 type Client struct {
-	BaseURL   string
-	PublicKey ed25519.PublicKey
-	HTTP      *http.Client
-	cacheMu   sync.Mutex
+	cacheMu                 sync.Mutex
+	BaseURL                 string
+	PublicKey               ed25519.PublicKey
+	HTTP                    *http.Client
+	catalogOnce             sync.Once
+	catalogGate             chan struct{}
+	manifestOnce            sync.Once
+	manifestGate            chan struct{}
+	githubRefMu             sync.Mutex
+	githubRetry             *githubCatalogRetryError
+	githubFailures          uint
+	githubGitRetry          *githubCatalogRetryError
+	githubGitFailures       uint
+	githubResolvedCommit    string
+	githubResolvedTransport string
 }
 
 func parsePublicKey(contents []byte) (ed25519.PublicKey, error) {
@@ -171,16 +179,30 @@ func New(baseURL string, publicKeyPEM []byte, client *http.Client) (*Client, err
 }
 
 func Default() *Client {
-	client, err := New(DefaultBaseURL, []byte(defaultPublicKey), nil)
+	base, err := officialCatalogBaseURL(officialCatalogChannel)
+	if err != nil {
+		panic(err)
+	}
+	client, err := New(base, []byte(defaultPublicKey), nil)
 	if err != nil {
 		panic(err)
 	}
 	return client
 }
 
+// NewRegistryClient gives the application store two sequential HTTPS reads
+// within a bounded request, including on slow official connections.
+func NewRegistryClient() *Client {
+	client := Default()
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.TLSHandshakeTimeout = 24 * time.Second
+	client.HTTP.Transport = transport
+	client.HTTP.Timeout = 28 * time.Second
+	return client
+}
+
 func (c *Client) get(ctx context.Context, rawURL string, limit int64) ([]byte, error) {
-	path, matchesBase := strings.CutPrefix(rawURL, c.BaseURL)
-	if !matchesBase || path != "/dist/catalog-v1.json" && path != "/signatures/catalog-v1.sig" && path != "/signatures/catalog-v1.bundle.json" && !platformBundlePattern.MatchString(path) && !strings.HasPrefix(path, "/dist/apps/") {
+	if !(strings.HasPrefix(rawURL, c.BaseURL+"/") && platformBundlePattern.MatchString(strings.TrimPrefix(rawURL, c.BaseURL))) && rawURL != c.BaseURL+"/dist/catalog-v1.json" && rawURL != c.BaseURL+"/signatures/catalog-v1.sig" && rawURL != c.BaseURL+"/signatures/catalog-v1.bundle.json" && rawURL != c.BaseURL+"/data/geodata/dbip-city-lite-v1/catalog.signed.json" && !strings.HasPrefix(rawURL, c.BaseURL+"/dist/apps/") {
 		return nil, errors.New("拒绝访问未授权的应用仓库地址")
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
@@ -189,22 +211,94 @@ func (c *Client) get(ctx context.Context, rawURL string, limit int64) ([]byte, e
 	}
 	req.Header.Set("Accept", "application/json, text/plain;q=0.8")
 	req.Header.Set("Cache-Control", "no-cache")
-	// GitHub raw is CDN-backed. A manual check must not reuse its old response.
-	if !strings.HasPrefix(path, "/dist/apps/") {
+	// Legacy/custom mutable catalogs request cache revalidation. The official
+	// catalog separately resolves an immutable commit, rather than relying on
+	// this timestamp as proof that a branch response is current.
+	if !strings.Contains(rawURL, "/dist/apps/") || rawURL == c.BaseURL+"/dist/apps/network-threat-detection/rule-data/"+ruleDataChannelID+"/catalog-v1.bundle.json" {
 		q := req.URL.Query()
 		q.Set("check", fmt.Sprint(time.Now().UnixNano()))
 		req.URL.RawQuery = q.Encode()
 	}
-	resp, err := c.HTTP.Do(req)
+	return c.readResponse(req, limit)
+}
+
+// A supplied client may allow redirects. Closed repository reads never follow
+// them, so neither a branch lookup nor a signed package can widen its origin.
+func (c *Client) readResponse(req *http.Request, limit int64) ([]byte, error) {
+	if c == nil || c.HTTP == nil || req == nil || limit < 1 {
+		return nil, errors.New("应用仓库读取环境或容量无效")
+	}
+	// One response budget, not one new budget per attempt. All caller deadlines
+	// remain parents. A supplied zero-timeout client still gets a finite budget.
+	budget := c.HTTP.Timeout
+	if budget <= 0 {
+		budget = 12 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(req.Context(), budget)
+	defer cancel()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	original := req.Clone(ctx)
+	raw, err := c.readResponseOnce(original, limit)
+	// Only an interrupted, idempotent, body-less GET can be read again. No
+	// status, quota, redirect, capacity, JSON or signature failure is retried.
+	if err == nil || original.Method != http.MethodGet || original.Body != nil && original.Body != http.NoBody || !errors.Is(err, io.ErrUnexpectedEOF) && !errors.Is(err, io.EOF) {
+		return raw, err
+	}
+	timer := time.NewTimer(100 * time.Millisecond)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-timer.C:
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	// The retry delay and deadline can expire while the scheduler is busy.
+	// Check the absolute deadline even if its cancellation callback has not run.
+	if deadline, ok := ctx.Deadline(); ok && !time.Now().Before(deadline) {
+		return nil, context.DeadlineExceeded
+	}
+	// Preserve the exact resolved commit, URL/query, headers and origin. Do not
+	// re-resolve a branch, switch transports or fall back to mutable main.
+	return c.readResponseOnce(original.Clone(ctx), limit)
+}
+
+func (c *Client) readResponseOnce(req *http.Request, limit int64) ([]byte, error) {
+	transport := *c.HTTP
+	transport.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	if officialCatalogReferenceURL(req.URL.String()) || req.URL.String() == githubCatalogGitRefURL {
+		transport.Jar = nil
+	}
+	resp, err := transport.Do(req)
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
+	if (officialCatalogReferenceURL(req.URL.String()) || req.URL.String() == githubCatalogGitRefURL) && (resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests) {
+		retry := githubCatalogRetry(resp, time.Now())
+		if req.URL.String() == githubCatalogGitRefURL {
+			retry.primaryQuota = false
+			retry.transport = "git-smart-http"
+		}
+		return nil, retry
+	}
 	if resp.StatusCode == http.StatusNotFound {
 		return nil, os.ErrNotExist
 	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("应用仓库 HTTP %d", resp.StatusCode)
+	}
+	if resp.ContentLength > limit {
+		return nil, errors.New("应用仓库响应超过上限")
+	}
+	if req.URL.String() == githubCatalogGitRefURL {
+		values := resp.Header.Values("Content-Type")
+		if len(values) != 1 || values[0] != "application/x-git-upload-pack-advertisement" {
+			return nil, errors.New("官方 Git 引用响应类型无效")
+		}
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil {
@@ -212,6 +306,9 @@ func (c *Client) get(ctx context.Context, rawURL string, limit int64) ([]byte, e
 	}
 	if int64(len(body)) > limit {
 		return nil, errors.New("应用仓库响应超过上限")
+	}
+	if resp.ContentLength > 0 && int64(len(body)) < resp.ContentLength {
+		return nil, io.ErrUnexpectedEOF
 	}
 	return body, nil
 }
@@ -236,6 +333,7 @@ func (c *Client) validateCatalog(catalog Catalog) error {
 		return errors.New("应用目录时间无效")
 	}
 	seen := map[string]bool{}
+	verifiedPackageBase := ""
 	for _, app := range catalog.Apps {
 		if seen[app.ID] || !idPattern.MatchString(app.ID) || app.Name == "" || !ValidVersion(app.Version) || len(app.Summary) < 8 {
 			return errors.New("应用目录包含重复或无效项")
@@ -253,7 +351,18 @@ func (c *Client) validateCatalog(catalog Catalog) error {
 		if !targetPattern.MatchString(app.Target) || len(app.Capabilities) == 0 || len(app.Capabilities) > 12 {
 			return errors.New("应用目录处理目标或功能无效")
 		}
-		expected := fmt.Sprintf("%s/dist/apps/%s/%s/manifest.json", c.BaseURL, app.ID, app.Version)
+		packageBase := c.BaseURL
+		// Candidate programmes must still verify previously installed stable
+		// signed records after a programme upgrade. This is one-way OFFLINE
+		// compatibility, not a network fallback, mixed catalogue or new key.
+		if c.BaseURL == CandidateBaseURL && app.PackageURL == fmt.Sprintf("%s/dist/apps/%s/%s/manifest.json", DefaultBaseURL, app.ID, app.Version) {
+			packageBase = DefaultBaseURL
+		}
+		if verifiedPackageBase != "" && verifiedPackageBase != packageBase {
+			return errors.New("应用目录不能混用正式与候选包命名空间")
+		}
+		verifiedPackageBase = packageBase
+		expected := fmt.Sprintf("%s/dist/apps/%s/%s/manifest.json", packageBase, app.ID, app.Version)
 		if app.PackageURL != expected {
 			return errors.New("应用包地址不在受信仓库路径中")
 		}
@@ -264,7 +373,7 @@ func (c *Client) validateCatalog(catalog Catalog) error {
 	return nil
 }
 
-func (c *Client) verifyCatalog(raw, signature []byte) (Catalog, error) {
+func (c *Client) verifyCatalogEnvelope(raw, signature []byte) (Catalog, error) {
 	var catalog Catalog
 	decoded, err := base64.StdEncoding.DecodeString(strings.TrimSpace(string(signature)))
 	if err != nil || len(decoded) != ed25519.SignatureSize || !ed25519.Verify(c.PublicKey, raw, decoded) {
@@ -280,50 +389,50 @@ func (c *Client) verifyCatalog(raw, signature []byte) (Catalog, error) {
 }
 
 func (c *Client) FetchCatalog(ctx context.Context) (Catalog, []byte, []byte, error) {
-	catalog, raw, signature, err := c.fetchCatalogBundle(ctx, "/signatures/catalog-v1.bundle.json", nil)
+	catalog, raw, signature, _, err := c.fetchCatalog(ctx, false)
+	return catalog, raw, signature, err
+}
+
+func (c *Client) fetchCatalog(ctx context.Context, refreshReference bool) (Catalog, []byte, []byte, string, error) {
+	var empty Catalog
+	commit, err := c.resolveCatalogCommit(ctx, refreshReference)
+	if err != nil {
+		return empty, nil, nil, "", err
+	}
+	return c.fetchCatalogResolved(ctx, commit)
+}
+
+// All files for one read come from the same immutable reference resolution.
+func (c *Client) fetchCatalogResolved(ctx context.Context, commit string) (Catalog, []byte, []byte, string, error) {
+	var empty Catalog
+	bundleRaw, bundleErr := c.getCatalogAtCommit(ctx, commit, "signatures/catalog-v1.bundle.json", 3*maxCatalogBytes)
+	if bundleErr == nil {
+		var bundle catalogBundle
+		if err := strictJSON(bundleRaw, &bundle); err != nil {
+			return empty, nil, nil, "", err
+		}
+		if len(bundle.Catalog) > maxCatalogBytes || len(bundle.Signature) > 4096 {
+			return empty, nil, nil, "", errors.New("应用目录超过上限")
+		}
+		raw, signature := []byte(bundle.Catalog), []byte(bundle.Signature)
+		catalog, err := c.verifyCatalog(raw, signature)
+		return catalog, raw, signature, commit, err
+	}
 	// Only a missing bundle permits the legacy two-file protocol. An invalid
 	// bundle or a network failure must not silently downgrade verification.
-	if !errors.Is(err, os.ErrNotExist) {
-		return catalog, raw, signature, err
+	if !errors.Is(bundleErr, os.ErrNotExist) {
+		return empty, nil, nil, "", bundleErr
 	}
-	raw, err = c.get(ctx, c.BaseURL+"/dist/catalog-v1.json", maxCatalogBytes)
+	raw, err := c.getCatalogAtCommit(ctx, commit, "dist/catalog-v1.json", maxCatalogBytes)
 	if err != nil {
-		return Catalog{}, nil, nil, err
+		return empty, nil, nil, "", err
 	}
-	signature, err = c.get(ctx, c.BaseURL+"/signatures/catalog-v1.sig", 4096)
+	signature, err := c.getCatalogAtCommit(ctx, commit, "signatures/catalog-v1.sig", 4096)
 	if err != nil {
-		return Catalog{}, nil, nil, err
+		return empty, nil, nil, "", err
 	}
-	catalog, err = c.verifyCatalogForScope(raw, signature, nil, false)
-	return catalog, raw, signature, err
-}
-
-func (c *Client) verifyCatalogForScope(raw, signature []byte, scope *CatalogScope, allowGlobal bool) (Catalog, error) {
 	catalog, err := c.verifyCatalog(raw, signature)
-	if err != nil {
-		return Catalog{}, err
-	}
-	if catalog.Scope == nil && (scope == nil || allowGlobal) || catalog.Scope != nil && scope != nil && *catalog.Scope == *scope {
-		return catalog, nil
-	}
-	return Catalog{}, errors.New("签名应用目录与当前系统及架构不匹配")
-}
-
-func (c *Client) fetchCatalogBundle(ctx context.Context, path string, scope *CatalogScope) (Catalog, []byte, []byte, error) {
-	bundleRaw, err := c.get(ctx, c.BaseURL+path, 3*maxCatalogBytes)
-	if err != nil {
-		return Catalog{}, nil, nil, err
-	}
-	var bundle catalogBundle
-	if err = strictJSON(bundleRaw, &bundle); err != nil {
-		return Catalog{}, nil, nil, err
-	}
-	if len(bundle.Catalog) > maxCatalogBytes || len(bundle.Signature) > 4096 {
-		return Catalog{}, nil, nil, errors.New("应用目录超过上限")
-	}
-	raw, signature := []byte(bundle.Catalog), []byte(bundle.Signature)
-	catalog, err := c.verifyCatalogForScope(raw, signature, scope, false)
-	return catalog, raw, signature, err
+	return catalog, raw, signature, commit, err
 }
 
 func atomicWrite(path string, body []byte, mode os.FileMode) error {
@@ -348,7 +457,13 @@ func atomicWrite(path string, body []byte, mode os.FileMode) error {
 	return err
 }
 
-func (c *Client) cachedCatalog(cacheDir string, scope *CatalogScope) (Catalog, time.Time, error) {
+func (c *Client) cachedCatalog(cacheDir string, scopes ...*CatalogScope) (Catalog, time.Time, error) {
+	if len(scopes) > 1 {
+		return Catalog{}, time.Time{}, errors.New("应用目录读取范围无效")
+	}
+	if len(scopes) == 1 {
+		return c.cachedHostCatalog(cacheDir, scopes[0])
+	}
 	var empty Catalog
 	bundlePath := filepath.Join(cacheDir, "catalog-v1.bundle.json")
 	if raw, err := boundedRead(bundlePath, 3*maxCatalogBytes); err == nil {
@@ -356,7 +471,7 @@ func (c *Client) cachedCatalog(cacheDir string, scope *CatalogScope) (Catalog, t
 		if err = strictJSON(raw, &bundle); err != nil {
 			return empty, time.Time{}, err
 		}
-		catalog, err := c.verifyCatalogForScope([]byte(bundle.Catalog), []byte(bundle.Signature), scope, true)
+		catalog, err := c.verifyCatalog([]byte(bundle.Catalog), []byte(bundle.Signature))
 		if err != nil {
 			return empty, time.Time{}, err
 		}
@@ -378,7 +493,7 @@ func (c *Client) cachedCatalog(cacheDir string, scope *CatalogScope) (Catalog, t
 	if err != nil {
 		return empty, time.Time{}, err
 	}
-	catalog, err := c.verifyCatalogForScope(raw, signature, nil, false)
+	catalog, err := c.verifyCatalog(raw, signature)
 	if err != nil {
 		return empty, time.Time{}, err
 	}
@@ -390,46 +505,37 @@ func (c *Client) cachedCatalog(cacheDir string, scope *CatalogScope) (Catalog, t
 }
 
 func (c *Client) LoadCatalog(ctx context.Context, cacheDir string, maxAge time.Duration) (Catalog, LoadInfo, error) {
-	return c.loadCatalog(ctx, cacheDir, maxAge, nil)
+	return c.loadCatalog(ctx, cacheDir, maxAge, false)
 }
 
-// LoadCatalogForHost uses an exact signed platform and architecture when the
-// repository publishes a host catalog. A host that has read one keeps its
-// own verified cache if that endpoint later disappears.
-func (c *Client) LoadCatalogForHost(ctx context.Context, cacheDir string, maxAge time.Duration, scope CatalogScope) (Catalog, LoadInfo, error) {
-	if !platformBundlePattern.MatchString(scope.bundlePath()) {
-		return Catalog{}, LoadInfo{}, errors.New("应用目录系统或架构标识无效")
-	}
-	return c.loadCatalog(ctx, cacheDir, maxAge, &scope)
+// RefreshCatalog requests a fresh official branch lookup and verifies the
+// resulting catalog with the same signature and rollback checks as LoadCatalog.
+func (c *Client) RefreshCatalog(ctx context.Context, cacheDir string) (Catalog, LoadInfo, error) {
+	return c.loadCatalog(ctx, cacheDir, 0, true)
 }
 
-func (c *Client) loadCatalog(ctx context.Context, cacheDir string, maxAge time.Duration, scope *CatalogScope) (Catalog, LoadInfo, error) {
-	c.cacheMu.Lock()
-	defer c.cacheMu.Unlock()
-	globalCacheDir := cacheDir
-	if scope != nil {
-		cacheDir = filepath.Join(cacheDir, "platforms", scope.Platform, scope.Architecture)
+func (c *Client) loadCatalog(ctx context.Context, cacheDir string, maxAge time.Duration, refreshReference bool) (Catalog, LoadInfo, error) {
+	c.catalogOnce.Do(func() { c.catalogGate = make(chan struct{}, 1) })
+	select {
+	case c.catalogGate <- struct{}{}:
+		defer func() { <-c.catalogGate }()
+	case <-ctx.Done():
+		return Catalog{}, LoadInfo{}, ctx.Err()
 	}
-	cached, modified, cacheErr := c.cachedCatalog(cacheDir, scope)
-	if cacheErr == nil && maxAge > 0 && time.Since(modified) <= maxAge {
+	if err := ctx.Err(); err != nil {
+		return Catalog{}, LoadInfo{}, err
+	}
+	if cached, modified, err := c.cachedCatalog(cacheDir); err == nil && maxAge > 0 && time.Since(modified) <= maxAge {
+		if retry := c.githubBackoff(); retry != nil {
+			return cached, catalogFailureInfo(modified, retry), nil
+		}
 		return cached, LoadInfo{Source: "verified-cache", FetchedAt: modified.UTC().Format(time.RFC3339)}, nil
 	}
-	var catalog Catalog
-	var raw, signature []byte
-	var fetchErr error
-	if scope != nil {
-		catalog, raw, signature, fetchErr = c.fetchCatalogBundle(ctx, scope.bundlePath(), scope)
-	}
-	if scope == nil || errors.Is(fetchErr, os.ErrNotExist) && (errors.Is(cacheErr, os.ErrNotExist) || cacheErr == nil && cached.Scope == nil) {
-		catalog, raw, signature, fetchErr = c.FetchCatalog(ctx)
-	}
-	// Use the previous unscoped cache as the rollback floor on the first
-	// refresh after an upgrade. It never grants access to a different scope.
-	if scope != nil && errors.Is(cacheErr, os.ErrNotExist) {
-		cached, modified, cacheErr = c.cachedCatalog(globalCacheDir, nil)
-	}
-	if fetchErr == nil && cacheErr == nil {
-		fetchErr = catalogProgress(cached, catalog)
+	catalog, raw, signature, commit, fetchErr := c.fetchCatalog(ctx, refreshReference)
+	if fetchErr == nil {
+		if previous, _, err := c.cachedCatalog(cacheDir); err == nil {
+			fetchErr = catalogProgress(previous, catalog)
+		}
 	}
 	if fetchErr == nil {
 		bundle, _ := json.Marshal(catalogBundle{Catalog: string(raw), Signature: string(signature)})
@@ -437,76 +543,79 @@ func (c *Client) loadCatalog(ctx context.Context, cacheDir string, maxAge time.D
 			return Catalog{}, LoadInfo{}, err
 		}
 		now := time.Now().UTC().Format(time.RFC3339)
-		return catalog, LoadInfo{Source: "github", FetchedAt: now, CheckedAt: now}, nil
+		return catalog, LoadInfo{Source: "github", FetchedAt: now, CheckedAt: now, ResolvedCommit: commit, ReferenceTransport: c.catalogReferenceTransport(commit)}, nil
 	}
-	if cacheErr == nil {
-		return cached, LoadInfo{Source: "verified-cache", Stale: true, FetchedAt: modified.UTC().Format(time.RFC3339), CheckedAt: time.Now().UTC().Format(time.RFC3339), Error: "仓库检查失败: " + fetchErr.Error()}, nil
+	if cached, modified, err := c.cachedCatalog(cacheDir); err == nil {
+		return cached, catalogFailureInfo(modified, fetchErr), nil
 	}
 	return Catalog{}, LoadInfo{}, fetchErr
 }
 
 func (c *Client) FetchManifest(ctx context.Context, item CatalogItem, cacheDir string) (Manifest, error) {
-	manifest, raw, err := c.fetchManifest(ctx, item)
+	var manifest Manifest
+	if err := c.validateCatalog(Catalog{SchemaVersion: 1, GeneratedAt: time.Now().UTC().Format(time.RFC3339), Apps: []CatalogItem{item}}); err != nil {
+		return manifest, err
+	}
+	// A cache never authorizes a package by itself. Recheck its complete bytes
+	// against the caller's already verified current catalog item on every read.
+	// Serialize pulls in this client with a cancellable gate, not an unbounded
+	// mutex wait. A second attempt can use the immutable verified package offline.
+	c.manifestOnce.Do(func() { c.manifestGate = make(chan struct{}, 1) })
+	select {
+	case c.manifestGate <- struct{}{}:
+		defer func() { <-c.manifestGate }()
+	case <-ctx.Done():
+		return manifest, ctx.Err()
+	}
+	if err := ctx.Err(); err != nil {
+		return manifest, err
+	}
+	cache, err := openManifestCache(cacheDir, item)
+	if err != nil {
+		return manifest, err
+	}
+	defer cache.Close()
+	if raw, err := cache.Read(); err == nil {
+		if err := ctx.Err(); err != nil {
+			return manifest, err
+		}
+		return c.verifyManifestData(item, raw)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return manifest, err
+	}
+	raw, err := c.get(ctx, item.PackageURL, maxManifestBytes)
+	if err != nil {
+		return manifest, err
+	}
+	manifest, err = c.verifyManifestData(item, raw)
 	if err != nil {
 		return Manifest{}, err
 	}
-	if err = CheckPanelRequirements(manifest); err != nil {
+	if err = ctx.Err(); err != nil {
 		return Manifest{}, err
 	}
-	path := filepath.Join(cacheDir, manifest.ID, manifest.Version, "manifest.json")
-	if err = atomicWrite(path, raw, 0600); err != nil {
+	if err = cache.Publish(raw); err != nil {
 		return Manifest{}, err
 	}
 	return manifest, nil
 }
 
-// InspectManifest reads immutable package metadata for the store's availability
-// display. Its separate cache never grants installation authority. Every cache
-// read is verified against the current signed catalog item; actions still fetch
-// and validate the package again through FetchManifest.
-func (c *Client) InspectManifest(ctx context.Context, item CatalogItem, cacheDir string) (Manifest, error) {
-	if err := c.validateManifestItem(item); err != nil {
-		return Manifest{}, err
-	}
-	path := filepath.Join(cacheDir, item.ID, item.Version, item.SHA256+".json")
-	if raw, err := boundedRead(path, maxManifestBytes); err == nil {
-		digest := sha256.Sum256(raw)
-		if hex.EncodeToString(digest[:]) == item.SHA256 {
-			// Unknown future fields remain unsupported, but immutable signed
-			// metadata need not be downloaded on every inventory refresh.
-			return c.verifyManifest(item, raw)
-		}
-	}
-	manifest, raw, err := c.fetchManifest(ctx, item)
-	if raw != nil {
-		digest := sha256.Sum256(raw)
-		if hex.EncodeToString(digest[:]) == item.SHA256 {
-			if cacheErr := atomicWrite(path, raw, 0600); cacheErr != nil {
-				return Manifest{}, cacheErr
-			}
-		}
-	}
-	return manifest, err
+// The network pull and root-side offline authority verification share the
+// exact same manifest binding and capability validation contract.
+func (c *Client) verifyManifestData(item CatalogItem, raw []byte) (Manifest, error) {
+	return c.verifyManifestDataWithAvailability(item, raw, panelFeatureAvailable)
 }
 
-func (c *Client) validateManifestItem(item CatalogItem) error {
-	return c.validateCatalog(Catalog{SchemaVersion: 1, GeneratedAt: time.Now().UTC().Format(time.RFC3339), Apps: []CatalogItem{item}})
-}
-
-func (c *Client) fetchManifest(ctx context.Context, item CatalogItem) (Manifest, []byte, error) {
-	if err := c.validateManifestItem(item); err != nil {
-		return Manifest{}, nil, err
-	}
-	raw, err := c.get(ctx, item.PackageURL, maxManifestBytes)
-	if err != nil {
-		return Manifest{}, nil, err
-	}
-	manifest, err := c.verifyManifest(item, raw)
-	return manifest, raw, err
-}
-
-func (c *Client) verifyManifest(item CatalogItem, raw []byte) (Manifest, error) {
+// The availability seam is private and used ONLY by ABI/crypto fixtures.
+// Production always supplies the actual compiled feature set above.
+func (c *Client) verifyManifestDataWithAvailability(item CatalogItem, raw []byte, available func(string) bool) (Manifest, error) {
 	var manifest Manifest
+	if len(raw) == 0 || len(raw) > maxManifestBytes {
+		return manifest, errors.New("应用包超过容量或为空")
+	}
+	if err := c.validateCatalog(Catalog{SchemaVersion: 1, GeneratedAt: time.Now().UTC().Format(time.RFC3339), Apps: []CatalogItem{item}}); err != nil {
+		return manifest, err
+	}
 	digest := sha256.Sum256(raw)
 	if hex.EncodeToString(digest[:]) != item.SHA256 {
 		return manifest, errors.New("应用包 SHA-256 与已签名目录不一致")
@@ -523,6 +632,18 @@ func (c *Client) verifyManifest(item CatalogItem, raw []byte) (Manifest, error) 
 	if manifest.Stage != "ready" {
 		return Manifest{}, errors.New("该应用尚未通过安装验收")
 	}
+	if err := validatePanelRequirements(manifest, available); err != nil {
+		return Manifest{}, err
+	}
+	if err := validateRuleFeeds(manifest); err != nil {
+		return Manifest{}, err
+	}
+	if err := validateGeoDataChannel(manifest); err != nil {
+		return Manifest{}, err
+	}
+	if err := validateCountryDataChannel(manifest); err != nil {
+		return Manifest{}, err
+	}
 	return manifest, nil
 }
 
@@ -533,4 +654,16 @@ func Find(catalog Catalog, id string) (CatalogItem, bool) {
 		}
 	}
 	return CatalogItem{}, false
+}
+
+// A host-specific signed catalog cannot replace the global cache namespace.
+func (c *Client) verifyCatalog(raw, signature []byte) (Catalog, error) {
+	catalog, err := c.verifyCatalogEnvelope(raw, signature)
+	if err != nil {
+		return Catalog{}, err
+	}
+	if catalog.Scope != nil {
+		return Catalog{}, errors.New("指定系统目录不能作为全局应用目录")
+	}
+	return catalog, nil
 }

@@ -3,6 +3,7 @@
 package executor
 
 import (
+ "fmt"
 	"context"
 	"errors"
 	"local/panel/internal/core"
@@ -20,10 +21,19 @@ func (s *Service) siteArchiveRoutes(m *http.ServeMux) {
 			respond(w, 400, map[string]string{"error": "网站归档预检标识或参数无效"})
 			return
 		}
+		if err := s.integrityKernelReference(id); err != nil {
+			respond(w, 409, map[string]string{"error": err.Error()})
+			return
+		}
+		s.mu.Lock()
+		defer s.mu.Unlock()
 		finish, err := s.lockWAFSiteMutation()
 		if err == nil {
 			defer finish()
 			err = s.wafSiteArchiveReference(id)
+		}
+		if err == nil {
+			err = s.nfsSiteArchiveReference(id)
 		}
 		if err != nil {
 			respond(w, 409, map[string]string{"error": err.Error()})
@@ -88,6 +98,12 @@ func (s *Service) ArchiveSite(ctx context.Context, in core.SiteArchiveRequest) (
 	defer files()
 	if e = ctx.Err(); e != nil {
 		return result, e
+	}
+	if err := s.integrityKernelReference(in.Site.ID); err != nil {
+		return result, err
+	}
+	if err := s.nfsSiteArchiveReference(in.Site.ID); err != nil {
+		return result, err
 	}
 	if !core.ValidID(in.Site.ID) || !core.ValidID(in.JobID) || !core.ValidDomain(in.Site.Domain) || in.Site.Settings.WebServer != "nginx" && in.Site.Settings.WebServer != "apache" || in.Site.Settings.WebServer == "nginx" && len(in.Sites) != 0 || in.Site.Settings.WebServer == "apache" && (!core.ValidID(in.AttemptID) || len(in.Sites) == 0) {
 		return result, errors.New("归档站点身份或类型无效")
@@ -228,4 +244,30 @@ func (t *siteArchiveTransition) publish(ctx context.Context) (core.ApplyResult, 
 		return result, e
 	}
 	return result, nil
+}
+
+
+// Called with s.mu held in both advisory preflight and the actual archive.
+// A missing installation is distinct from an unreadable or invalid receipt.
+// This read-only check creates no NFS lock, config, report or recovery record.
+func (s *Service) nfsSiteArchiveReference(siteID string) error {
+	if _, err := s.moduleInstalledRecord("nfs-manager"); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("NFS 安装记录无法核对，未归档网站: %w", err)
+	}
+	v, err := s.nfsServerConfig()
+	if err != nil {
+		return fmt.Errorf("NFS 导出清单无法核对，未归档网站: %w", err)
+	}
+	if _, err := os.Lstat(filepath.Join(s.moduleDir("nfs-manager"), "pending-server.json")); !errors.Is(err, os.ErrNotExist) {
+		return errors.New("NFS 有待恢复或无法核对的导出清单，请先恢复再归档网站")
+	}
+	for _, export := range v.Exports {
+		if export.SiteID == siteID {
+			return errors.New("网站仍被 NFS 导出引用，先移除共享导出再归档；网站文件不会删除")
+		}
+	}
+	return nil
 }

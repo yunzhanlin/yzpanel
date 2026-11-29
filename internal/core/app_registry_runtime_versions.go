@@ -64,7 +64,7 @@ func applyRegistryRuntimeStatus(status *AppRegistryStatus, app appcatalog.Catalo
 			continue
 		}
 		known, ok := runtimecatalog.Find(row.ID)
-		if !appcatalog.ValidVersion(row.Version) || ok && (known.Version != row.Version || known.Family != row.Family) || !ok && row.ID != row.Family+"-"+row.Version {
+		if !appcatalog.ValidVersion(row.Version) || ok && (known.Version != row.Version || known.Family != row.Family) || !ok && row.ID != row.Family+"-"+row.Version && row.ID != row.Family+"-system" {
 			status.StateKnown = false
 			return
 		}
@@ -87,12 +87,18 @@ func applyRegistryRuntimeStatus(status *AppRegistryStatus, app appcatalog.Catalo
 		selected = maximum
 	}
 	status.InstalledVersion, status.InstalledRuntimeVersion = selected, selected
+	status.VersionSource = "upstream-runtime"
 	status.VersionKnown, status.Healthy = true, true
 	status.TargetRuntimeInstalled = exact
 	if !reviewed {
 		if validAnnouncement {
 			comparison, comparable := appcatalog.CompareVersions(selected, announced)
-			status.UpdateAvailable = sameSeries == "" || comparable && comparison < 0
+			status.UpdateAvailable = comparable && comparison < 0
+			if status.UpdateAvailable {
+				status.UpdateSupported = false
+				status.UpdateKind = "panel-upgrade"
+				status.UpdateDetail = "仓库已公布更新运行时，但当前面板没有已审核安装源；请先升级面板"
+			}
 		}
 		return
 	}
@@ -115,17 +121,24 @@ func applyRegistryRuntimeStatus(status *AppRegistryStatus, app appcatalog.Catalo
 	status.UpdateAvailable, status.UpdateKind = true, "runtime-package-review"
 	receipt, exists := receipts[app.ID+":"+target]
 	if !exact || !exists {
+		status.UpdateAvailable, status.UpdateKind = true, "runtime-package-review"
+		if exact && dockerMetricsPackage(app) {
+			status.UpdateKind = "docker-metrics-review"
+		}
 		return
 	}
 	digest, digestErr := hex.DecodeString(receipt.SHA256)
 	base, _, _ := strings.Cut(receipt.Version, "-")
-	if receipt.AppID != app.ID || receipt.Scope != target || receipt.Target != app.Target && receipt.Target != target || !appcatalog.ValidVersion(receipt.Version) || base != release.Version || digestErr != nil || len(digest) != 32 || receipt.Version == app.Version && receipt.SHA256 != app.SHA256 {
+	if receipt.AppID != app.ID || receipt.Scope != target || receipt.Target != app.Target && receipt.Target != target || !appcatalog.ValidVersion(receipt.Version) || base != release.Version && !dockerMetricsPackage(app) || digestErr != nil || len(digest) != 32 || hex.EncodeToString(digest) != receipt.SHA256 || receipt.Version == app.Version && receipt.SHA256 != app.SHA256 {
 		status.RuntimeUpdateIssue = "应用包版本记录与实际运行时或当前签名摘要不一致，请核对原安装任务"
 		return
 	}
 	status.InstalledPackageVersion = receipt.Version
 	comparison, comparable = appcatalog.CompareVersions(receipt.Version, app.Version)
 	status.UpdateAvailable = comparable && comparison < 0
+	if status.UpdateAvailable && exact && dockerMetricsPackage(app) {
+		status.UpdateKind = "docker-metrics-review"
+	}
 }
 
 // A future signed announcement can inform the user that a program is newer.
@@ -166,6 +179,50 @@ func registryAnnouncedRuntimeVersion(app appcatalog.CatalogItem, family string) 
 	if family == "php" {
 		branch := map[string]string{"php-82": "8.2", "php-83": "8.3", "php-84": "8.4", "php-85": "8.5"}[app.ID]
 		if branch == "" || versionBranch(version) != branch {
+			return "", false
+		}
+	} else if app.ID != family {
+		return "", false
+	}
+	return version, true
+}
+
+func announcedUnreviewedRuntimeVersion(app appcatalog.CatalogItem, family string) (string, bool) {
+	if app.Provider != "runtime" || family == "" || family == "docker" || !strings.HasPrefix(app.Target, family+"-") {
+		return "", false
+	}
+	version := strings.TrimPrefix(app.Target, family+"-")
+	parts := strings.Split(version, ".")
+	if len(parts) != 3 {
+		return "", false
+	}
+	for _, part := range parts {
+		if part == "" || len(part) > 1 && part[0] == '0' {
+			return "", false
+		}
+		for _, digit := range part {
+			if digit < '0' || digit > '9' {
+				return "", false
+			}
+		}
+	}
+	if _, comparable := appcatalog.CompareVersions(version, version); !comparable {
+		return "", false
+	}
+	if app.Version != version {
+		base, revision, found := strings.Cut(app.Version, "-compat")
+		if !found || base != version || len(revision) == 0 || len(revision) > 4 || revision[0] == '0' {
+			return "", false
+		}
+		for _, digit := range revision {
+			if digit < '0' || digit > '9' {
+				return "", false
+			}
+		}
+	}
+	if family == "php" {
+		branch := map[string]string{"php-82": "8.2", "php-83": "8.3", "php-84": "8.4", "php-85": "8.5"}[app.ID]
+		if branch == "" || parts[0]+"."+parts[1] != branch {
 			return "", false
 		}
 	} else if app.ID != family {

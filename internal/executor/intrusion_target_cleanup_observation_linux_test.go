@@ -271,7 +271,7 @@ func TestIntrusionTargetCleanupObservationRejectsSameByteReplacement(t *testing.
 func TestIntrusionTargetCleanupObservationEmptyReceiptRequiresExactPrivateFile(t *testing.T) {
 	for _, kind := range []string{"empty", "mode", "hardlink", "symlink", "directory", "fifo"} {
 		t.Run(kind, func(t *testing.T) {
-			base := t.TempDir()
+			base := privateFixtureDir(t)
 			root, e := os.OpenRoot(base)
 			if e != nil {
 				t.Fatal(e)

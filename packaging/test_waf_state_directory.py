@@ -42,6 +42,47 @@ class WAFStateDirectoryTests(unittest.TestCase):
                 with self.assertRaises(ValueError):module.prepare(root,create)
             self.assertEqual(stat.S_IMODE(target.stat().st_mode),0o777)
 
+    def test_exact_legacy_root_body_parent_is_preserved_without_permission_repair(self):
+        with tempfile.TemporaryDirectory(prefix="panel-waf-legacy-body-") as directory:
+            root=pathlib.Path(directory);module.prepare(root,True)
+            target=root/'var/cache/panel-waf-body';os.chown(target,0,0);target.chmod(0o755)
+            site=target/('a'*32);site.mkdir(mode=0o700)
+            owner=__import__('pwd').getpwnam('www-data');os.chown(site,owner.pw_uid,owner.pw_gid)
+            evidence=site/'retained';evidence.write_bytes(b'original private body fixture');evidence.chmod(0o600)
+            before={p:(p.lstat().st_ino,p.lstat().st_mode,p.lstat().st_uid,p.lstat().st_gid) for p in (target,site,evidence)}
+            for create in (False,True):
+                module.prepare(root,create)
+                self.assertEqual(before,{p:(p.lstat().st_ino,p.lstat().st_mode,p.lstat().st_uid,p.lstat().st_gid) for p in before})
+                self.assertEqual(evidence.read_bytes(),b'original private body fixture')
+
+    def test_legacy_body_exception_rejects_other_owners_modes_groups_and_links(self):
+        for kind in ('private-mode','group-mode','foreign-group','foreign-owner','writable','symlink','ancestor-symlink'):
+            with self.subTest(kind=kind),tempfile.TemporaryDirectory(prefix="panel-waf-legacy-body-") as directory:
+                root=pathlib.Path(directory);module.prepare(root,True);target=root/'var/cache/panel-waf-body'
+                os.chown(target,0,0);target.chmod(0o755)
+                if kind=='private-mode':target.chmod(0o700)
+                elif kind=='group-mode':target.chmod(0o750)
+                elif kind=='foreign-group':os.chown(target,0,65534)
+                elif kind=='foreign-owner':os.chown(target,65534,0)
+                elif kind=='writable':target.chmod(0o777)
+                elif kind=='symlink':
+                    retained=target.with_name('retained-original-body');target.rename(retained);target.symlink_to(retained)
+                elif kind=='ancestor-symlink':
+                    original=root/'var/cache';retained=root/'retained-original-cache';original.rename(retained);original.symlink_to(retained)
+                before=target.lstat()
+                for create in (False,True):
+                    with self.assertRaises(ValueError):module.prepare(root,create)
+                    after=target.lstat();self.assertEqual((before.st_ino,before.st_mode,before.st_uid,before.st_gid),(after.st_ino,after.st_mode,after.st_uid,after.st_gid))
+
+    def test_foreign_body_path_is_refused_before_any_state_namespace_creation(self):
+        with tempfile.TemporaryDirectory(prefix="panel-waf-body-precheck-") as directory:
+            root=pathlib.Path(directory);target=root/'var/cache/panel-waf-body'
+            target.mkdir(parents=True,mode=0o700);original=target.stat().st_ino
+            for create in (False,True):
+                with self.assertRaises(ValueError):module.prepare(root,create)
+                self.assertFalse((root/'var/lib').exists())
+                self.assertEqual((target.stat().st_ino,stat.S_IMODE(target.stat().st_mode)),(original,0o700))
+
     def test_check_is_read_only_and_create_preserves_existing_contents(self):
         with tempfile.TemporaryDirectory(prefix="panel-waf-state-test-") as directory:
             root=pathlib.Path(directory);target=root/"var/lib/panel-waf"

@@ -21,7 +21,7 @@ func TestIntrusionIdleSocketPreparesOnlySSHRuntime(t *testing.T) {
 	if err := os.Mkdir(s.systemPath("/run"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.applyIntrusion(context.Background(), intrusionSettings(2), true, func(string) {}); err != nil {
+	if err := s.applyIntrusion(context.Background(), intrusionFixtureSettings(2), true, func(string) {}); err != nil {
 		t.Fatal(err)
 	}
 	st, err := os.Lstat(s.systemPath("/run/sshd"))
@@ -41,7 +41,7 @@ func TestIntrusionRuntimePrerequisiteRefusesInactiveSocket(t *testing.T) {
 			if err := os.Mkdir(s.systemPath("/run"), 0o755); err != nil {
 				t.Fatal(err)
 			}
-			if err := s.applyIntrusion(context.Background(), intrusionSettings(2), true, func(string) {}); err == nil || m.mutations != 0 {
+			if err := s.applyIntrusion(context.Background(), intrusionFixtureSettings(2), true, func(string) {}); err == nil || m.mutations != 0 {
 				t.Fatal("inactive socket received a mutation", err, m.mutations)
 			}
 			if _, err := os.Lstat(s.systemPath("/run/sshd")); !errors.Is(err, os.ErrNotExist) {

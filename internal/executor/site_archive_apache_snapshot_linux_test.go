@@ -64,6 +64,11 @@ func (m *archiveApacheUnitModel) run(ctx context.Context, bin string, args ...st
 
 func apacheArchiveSnapshotFixture(t *testing.T, active, enabled bool) (*siteArchiveTransition, runtimecatalog.Release, *archiveApacheUnitModel) {
 	t.Helper()
+	return apacheArchiveSnapshotFixtureForRelease(t, active, enabled, runtimecatalog.Apache[0])
+}
+
+func apacheArchiveSnapshotFixtureForRelease(t *testing.T, active, enabled bool, r runtimecatalog.Release) (*siteArchiveTransition, runtimecatalog.Release, *archiveApacheUnitModel) {
+	t.Helper()
 	s, target := archiveFixture(t, nil)
 	target.Status = "running"
 	target.Settings.WebServer = "apache"
@@ -78,7 +83,6 @@ func apacheArchiveSnapshotFixture(t *testing.T, active, enabled bool) (*siteArch
 	if e := os.MkdirAll(filepath.Dir(s.Config.ApacheSiteConfig), 0755); e != nil {
 		t.Fatal(e)
 	}
-	r := runtimecatalog.Apache[0]
 	content, _, e := renderApacheSitesForRelease(r, []core.Site{peer, target}, s.Config.SitesDir)
 	if e != nil {
 		t.Fatal(e)

@@ -676,8 +676,8 @@ class ReleaseStagingTests(unittest.TestCase):
   for license_present in (False,True):
    with self.subTest(license_present=license_present),tempfile.TemporaryDirectory() as tmp:
     root=pathlib.Path(tmp);here=root/'source';here.mkdir();release=root/'target';stage=root/'target.tmp';stage.mkdir()
-    for name in ('bin','web','systemd','config'):(here/name).mkdir();(here/name/'payload').write_text('payload '+name)
-    for name in ('RELEASE','prune-releases.sh','managed-units.py','installer-guard.py','install.sh','verify-release.sh','first-install.py','fresh-install.py','recovery-guard.py','waf-state-directory.py','waf-build-directories.py','update-dependencies.py','SOURCE_INPUTS.json','BUILD_CHECKS.txt'):(here/name).write_text('test '+name)
+    for name in ('bin','web','systemd','config','updater'):(here/name).mkdir();(here/name/'payload').write_text('payload '+name)
+    for name in ('RELEASE','prune-releases.sh','managed-units.py','installer-guard.py','install.sh','verify-release.sh','first-install.py','fresh-install.py','install-updater.py','recovery-guard.py','waf-state-directory.py','waf-build-directories.py','prune-releases.py','fresh-ssh-policy.py','native-build-directories.py','backup-directories.py','release-file-modes.py','upgrade-release.py','development-upgrade.py','start-guard-install.py','update-dependencies.py','SOURCE_INPUTS.json','BUILD_CHECKS.txt'):(here/name).write_text('test '+name)
     if license_present:(here/'THIRD_PARTY_NOTICES.txt').write_text('mandatory redistributable license fixture')
     checks={str(p.relative_to(here)):hashlib.sha256(p.read_bytes()).hexdigest() for p in here.rglob('*') if p.is_file()}
     (here/'SHA256SUMS').write_text(''.join(sha+'  '+name+'\n' for name,sha in checks.items()))

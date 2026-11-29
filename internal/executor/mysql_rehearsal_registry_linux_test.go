@@ -36,7 +36,7 @@ func TestMySQLRehearsalGlobalAdmissionCrossProcess(t *testing.T) {
 		}
 		return
 	}
-	parent := t.TempDir()
+	parent := privateFixtureDir(t)
 	if e := os.Chmod(parent, 0700); e != nil {
 		t.Fatal(e)
 	}
@@ -76,7 +76,7 @@ func TestMySQLRehearsalRegistryKeepsUnknownEffects(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Skip("root-owned Linux rehearsal registry required")
 	}
-	parent := t.TempDir()
+	parent := privateFixtureDir(t)
 	if e := os.Chmod(parent, 0700); e != nil {
 		t.Fatal(e)
 	}
@@ -211,7 +211,7 @@ func TestMySQLRehearsalReferenceBlocksLifecycleMove(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Skip("root-owned Linux rehearsal registry required")
 	}
-	parent := t.TempDir()
+	parent := privateFixtureDir(t)
 	os.Chmod(parent, 0700)
 	base := filepath.Join(parent, "registry")
 	lock, e := lockMySQLRehearsalAdmission(base, true)

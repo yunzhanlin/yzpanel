@@ -21,28 +21,40 @@ import (
 
 type Config struct{ DataDir, WebDir, Origin, Socket, Listen string }
 type Server struct {
-	Store            *Store
-	Executor         *ExecutorClient
-	AppCatalog       *appcatalog.Client
-	Config           Config
-	mux              *http.ServeMux
-	mu               sync.Mutex
-	panelAccessMu    sync.Mutex
-	attempts         map[string][]time.Time
-	terminalMu       sync.Mutex
-	securityScanMu   sync.Mutex
-	terminalGrants   map[string]terminalGrant
-	terminalSessions map[string]terminalSessionOwner
-	accountSecretKey []byte
-	bootstrap        string
-	analyticsRateMu  sync.Mutex
-	analyticsRates   map[string]analyticsRate
-	analyticsGlobal  analyticsRate
+	Store              *Store
+	Executor           *ExecutorClient
+	AppCatalog         *appcatalog.Client
+	Config             Config
+	mux                *http.ServeMux
+	mu                 sync.Mutex
+	panelAccessMu      sync.Mutex
+	attempts           map[string][]time.Time
+	terminalMu         sync.Mutex
+	securityScanMu     sync.Mutex
+	terminalGrants     map[string]terminalGrant
+	terminalSessions   map[string]terminalSessionOwner
+	accountSecretKey   []byte
+	bootstrap          string
+	analyticsRateMu    sync.Mutex
+	analyticsRates     map[string]analyticsRate
+	analyticsGlobal    analyticsRate
+	analyticsMinute    analyticsRate
+	outboundMu         sync.Mutex
+	outboundCollectMu  sync.Mutex
+	outboundDispatchMu sync.Mutex
+	outboundCancels    map[string]context.CancelFunc
+	reportExportMu     sync.Mutex
+	reportExports      map[string]loadBalanceReportExport
+	reportExportBytes  int
+	reportExportSeq    uint64
+	dailyWorkerMu      sync.Mutex
+	dailyWorkerStarted bool
+	dailyWorkerStatus  DailyWorkerStatus
 }
 type identity struct{ ID, Username, CSRF string }
 
 func NewServer(s *Store, c Config) (*Server, error) {
-	a := &Server{Store: s, Executor: NewExecutorClient(c.Socket), AppCatalog: appcatalog.Default(), Config: c, attempts: map[string][]time.Time{}, terminalGrants: map[string]terminalGrant{}, terminalSessions: map[string]terminalSessionOwner{}}
+	a := &Server{Store: s, Executor: NewExecutorClient(c.Socket), AppCatalog: appcatalog.NewRegistryClient(), Config: c, attempts: map[string][]time.Time{}, terminalGrants: map[string]terminalGrant{}, terminalSessions: map[string]terminalSessionOwner{}}
 	key, err := s.accountKey(c.DataDir)
 	if err != nil {
 		return nil, err
@@ -111,6 +123,9 @@ func NewServer(s *Store, c Config) (*Server, error) {
 	a.nodeRoutes(m)
 	a.phpWorkerRoutes(m)
 	a.notificationRoutes(m)
+	a.outboundNotificationRoutes(m)
+	a.platformMaintenanceRoutes(m)
+	a.platformMaintenanceRemoteRoutes(m)
 	a.sessionPolicyRoutes(m)
 	a.softwareAppRoutes(m)
 	a.appRegistryRoutes(m)
@@ -131,11 +146,10 @@ func NewServer(s *Store, c Config) (*Server, error) {
 			fail(w, 403, "账户授权不可用")
 			return
 		}
-		send(w, 200, map[string]any{"username": u.Username, "csrf": u.CSRF, "version": "0.1.0-dev", "role": access.Role, "menu_ids": access.MenuIDs, "menu_catalog": MenuPermissionCatalog(), "permission_revision": access.Revision})
+		send(w, 200, map[string]any{"user_id": u.ID, "username": u.Username, "csrf": u.CSRF, "version": "0.1.0-dev", "role": access.Role, "menu_ids": access.MenuIDs, "menu_catalog": MenuPermissionCatalog(), "permission_revision": access.Revision})
 	}))
 	m.HandleFunc("POST /api/logout", a.authorize(func(w http.ResponseWriter, r *http.Request, u identity) {
-		name, _ := a.sessionCookieScope(r)
-		c, _ := r.Cookie(name)
+		c, _, _ := a.sessionCookie(r)
 		_, _ = s.DB.Exec(`DELETE FROM sessions WHERE token_hash=?`, Hash(c.Value))
 		_ = s.Audit(u.Username, "auth.logout", "session", "success")
 		a.cookie(w, r, "", -1)
@@ -173,6 +187,22 @@ func NewServer(s *Store, c Config) (*Server, error) {
 		if e != nil {
 			fail(w, 404, "任务不存在")
 			return
+		}
+		if j.Kind == "switch_apache" && j.State == "needs_attention" {
+			result, detail, certain := s.observeApacheRuntimeCompletion(r.Context(), a.Executor, j)
+			if certain {
+				raw, _ := json.Marshal(result.Steps)
+				state := "succeeded"
+				if detail != "" {
+					state = "failed"
+				}
+				_, updateErr := s.DB.ExecContext(r.Context(), `UPDATE runtime_jobs SET state=?,error=?,steps=?,updated_at=? WHERE id=? AND kind='switch_apache' AND payload=? AND state IN ('running','needs_attention')`, state, detail, string(raw), Now(), j.ID, j.Payload)
+				if updateErr == nil {
+					if fresh, readErr := s.Job(j.ID); readErr == nil {
+						j = fresh
+					}
+				}
+			}
 		}
 		send(w, 200, j)
 	}))
@@ -263,6 +293,7 @@ func NewServer(s *Store, c Config) (*Server, error) {
 		send(w, 200, out)
 	}))
 	m.HandleFunc("POST /api/runtimes/install", a.authorize(a.installRuntime))
+	a.apacheRuntimeRoutes(m)
 	m.HandleFunc("POST /api/runtimes/install-bundle", a.authorize(a.installRuntimeBundle))
 	m.HandleFunc("POST /api/runtimes/nginx/switch", a.authorize(func(w http.ResponseWriter, r *http.Request, u identity) {
 		var in struct {
@@ -279,6 +310,7 @@ func NewServer(s *Store, c Config) (*Server, error) {
 		send(w, 202, map[string]string{"job_id": id})
 	}))
 
+	m.HandleFunc("POST /api/sites/{id}/php/preview", a.authorize(a.previewPHP))
 	m.HandleFunc("POST /api/sites/{id}/php", a.authorize(a.switchPHP))
 	m.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) { fail(w, 404, "接口不存在") })
 	files := panelStaticHandler(c.WebDir)
@@ -370,7 +402,7 @@ func (a *Server) sessionCookieScope(r *http.Request) (string, string) {
 		}
 		return "panel_public_session_unavailable", "/"
 	}
-	return "panel_session", "/"
+	return a.sessionCookieName(), "/"
 }
 func (a *Server) cookie(w http.ResponseWriter, r *http.Request, value string, maxAge int) {
 	secure := r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https"
@@ -492,8 +524,7 @@ func (a *Server) login(w http.ResponseWriter, r *http.Request) {
 }
 func (a *Server) authorize(next func(http.ResponseWriter, *http.Request, identity)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		name, _ := a.sessionCookieScope(r)
-		c, err := r.Cookie(name)
+		c, legacy, err := a.sessionCookie(r)
 		if err != nil {
 			fail(w, 401, "请先登录")
 			return
@@ -519,6 +550,9 @@ func (a *Server) authorize(next func(http.ResponseWriter, *http.Request, identit
 		if !a.appRoleAllowed(u, r) {
 			fail(w, 403, "当前角色不允许访问该资源")
 			return
+		}
+		if legacy {
+			a.migrateSessionCookie(w, r, c)
 		}
 		next(w, r, u)
 	}
@@ -584,8 +618,10 @@ func (a *Server) siteConfig(w http.ResponseWriter, r *http.Request, u identity) 
 	send(w, 200, result)
 }
 func (a *Server) overview(w http.ResponseWriter, r *http.Request, u identity) {
+	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
+	defer cancel()
 	var result map[string]any
-	if err := a.Executor.Call(r.Context(), "GET", "/v1/overview", nil, &result); err != nil {
+	if err := a.Executor.Call(ctx, "GET", "/v1/overview", nil, &result); err != nil {
 		fail(w, 503, err.Error())
 		return
 	}
@@ -668,7 +704,7 @@ func (a *Server) runtimes(w http.ResponseWriter, r *http.Request, u identity) {
 	}
 	catalog := []map[string]any{
 		{"family": "nginx", "name": "Nginx", "versions": []string{"Stable", "Mainline"}, "description": "全局网站入口 · 切换前校验全部站点与模块", "state": "available", "releases": runtimecatalog.Nginx},
-		{"family": "apache", "name": "Apache", "versions": []string{"2.4 Stable"}, "description": "兼容型 Web 服务 · 独立目录安装，不占用 Nginx 全局入口", "state": "available", "releases": runtimecatalog.Apache},
+		{"family": "apache", "name": "Apache", "versions": []string{"2.4 Stable"}, "description": "兼容型 Web 服务 · 独立目录安装，不占用 Nginx 全局入口", "state": "available", "releases": runtimecatalog.ApacheReleaseChoices()},
 		{"family": "mysql", "name": "MySQL", "versions": []string{"8.0", "8.4"}, "description": "独立实例与数据目录 · 8.4 LTS 优先，8.0 用于兼容迁移", "state": "available", "releases": runtimecatalog.MySQL()},
 	}
 	if releases := runtimecatalog.MariaDB(); len(releases) > 0 {
@@ -682,7 +718,7 @@ func (a *Server) runtimes(w http.ResponseWriter, r *http.Request, u identity) {
 			}
 			return "unavailable"
 		}(), "releases": runtimecatalog.DockerReleaseOn(runtimecatalog.HostPlatform())},
-		map[string]any{"family": "php", "name": "PHP", "versions": []string{"8.2", "8.3", "8.4", "8.5"}, "description": "多个 PHP-FPM 版本共存 · 每站独立绑定版本与扩展", "state": "available", "releases": runtimecatalog.PHP},
+		map[string]any{"family": "php", "name": "PHP", "versions": []string{"8.2", "8.3", "8.4", "8.5"}, "description": "多个 PHP-FPM 版本共存 · 每站独立绑定版本与扩展", "state": "available", "releases": runtimecatalog.PHPReleaseChoices()},
 		map[string]any{"family": "node", "name": "Node.js", "versions": []string{"22 LTS", "24 LTS"}, "description": "官方 LTS 二进制 · node 与 npm 随版本共存", "state": "available", "releases": runtimecatalog.Node()},
 	)
 	actual["catalog"] = catalog
@@ -722,6 +758,7 @@ func (a *Server) switchPHP(w http.ResponseWriter, r *http.Request, u identity) {
 		ReleaseID                *string `json:"release_id"`
 		ExpectedReleaseID        *string `json:"expected_release_id"`
 		ExpectedSettingsRevision *int64  `json:"expected_settings_revision"`
+		ExpectedConfigSHA        string  `json:"expected_config_sha"`
 	}
 	if !decode(w, r, &in) {
 		return
@@ -738,7 +775,7 @@ func (a *Server) switchPHP(w http.ResponseWriter, r *http.Request, u identity) {
 		}
 		expected = &sitePHPBinding{ReleaseID: *in.ExpectedReleaseID, SettingsRevision: *in.ExpectedSettingsRevision}
 	}
-	id, e := a.Store.queuePHP(r.PathValue("id"), release, u.Username, r.Header.Get("Idempotency-Key"), expected)
+	id, e := a.Store.queuePHPRequest(r.PathValue("id"), release, u.Username, r.Header.Get("Idempotency-Key"), expected, in.ExpectedConfigSHA)
 	if e != nil {
 		fail(w, 409, e.Error())
 		return

@@ -533,34 +533,10 @@ func (w *limitBackupWriter) Write(b []byte) (int, error) {
 func verifyMySQLBackup(b core.DatabaseBackup) error {
 	return verifyMySQLBackupAt(mysqlBackups, b)
 }
-func verifyMySQLBackupAt(base string, b core.DatabaseBackup) error {
-	if !filepath.IsAbs(base) || filepath.Clean(base) != base {
-		return errors.New("备份根目录无效")
-	}
-	if e := core.ValidateDatabaseBackupProvenance(b); e != nil {
-		return e
-	}
-	if !core.ValidID(b.ID) || !core.ValidID(b.ServerID) {
-		return errors.New("无效备份标识")
-	}
-	path := filepath.Join(base, b.ServerID, b.ID+".sql")
-	if e := ordinary(path, false); e != nil {
-		return e
-	}
-	f, e := os.Open(path)
-	if e != nil {
-		return e
-	}
-	defer f.Close()
-	h := sha256.New()
-	n, e := io.Copy(h, io.LimitReader(f, 4*1024*1024*1024+1))
-	if e != nil {
-		return e
-	}
-	if n != b.Bytes || hex.EncodeToString(h.Sum(nil)) != b.SHA256 {
-		return errors.New("备份大小或 SHA-256 不匹配，拒绝恢复")
-	}
-	return nil
+func verifyMySQLBackupAt(base string,b core.DatabaseBackup)error{
+ if filepath.Clean(base)!=base{return errors.New("备份目录无效")}
+ if err:=core.ValidateDatabaseBackupProvenance(b);err!=nil{return err}
+ f,_,err:=openVerifiedBackup(context.Background(),base,b);if err!=nil{return err};return f.Close()
 }
 func restoreMySQL(ctx context.Context, s core.DatabaseServer, db core.Database, b core.DatabaseBackup) error {
 	return restoreMySQLAt(ctx, mysqlBackups, s, db, b)
@@ -1113,4 +1089,9 @@ func mysqlRoutes(m *http.ServeMux) {
 		}
 		respond(w, 200, map[string]string{"username": cred.Username, "password": cred.Password, "host": "127.0.0.1", "port": strconv.Itoa(m.Server.Port), "database": db.Name, "socket": mysqlSocket(m.Server.ID)})
 	})
+}
+
+func verifyMySQLBackupContext(ctx context.Context,b core.DatabaseBackup)error{
+ if err:=core.ValidateDatabaseBackupProvenance(b);err!=nil{return err}
+ f,_,err:=openVerifiedBackup(ctx,mysqlBackups,b);if err!=nil{return err};return f.Close()
 }

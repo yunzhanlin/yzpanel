@@ -33,7 +33,7 @@ class InstalledReleaseVerificationTests(unittest.TestCase):
         (self.root / 'SHA256SUMS').write_text('\n'.join(checksums) + '\n')
         # Model the public release, independently of the caller's private umask.
         for path in (self.root, *self.root.rglob('*')):
-            path.chmod(0o755 if path.is_dir() or path.parent.name == 'bin' else 0o644)
+            path.chmod(0o755 if path.is_dir() or path.parent.name == 'bin' or path.name in ('install.sh','verify-release.sh','prune-releases.sh') else 0o644)
 
     def verify(self, *args):
         return subprocess.run(['bash', str(VERIFY), str(self.root), *args], capture_output=True, text=True)

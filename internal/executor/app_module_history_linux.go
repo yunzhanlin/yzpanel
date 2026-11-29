@@ -3,12 +3,14 @@
 package executor
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
-	"local/panel/internal/core"
 	"os"
-	"path/filepath"
 	"strings"
+	"time"
+
+	"local/panel/internal/core"
 )
 
 // Never retain request bodies: module inputs can contain passwords and tokens.
@@ -25,6 +27,9 @@ type moduleEvent struct {
 	Conflicts  int    `json:"conflicts_count,omitempty"`
 	Changes    int    `json:"changes_count,omitempty"`
 	Restored   int    `json:"restored_count,omitempty"`
+
+	Findings    int `json:"findings_count,omitempty"`
+	Quarantined int `json:"quarantined_count,omitempty"`
 }
 
 func moduleCount(result map[string]any, field string) int {
@@ -52,7 +57,7 @@ func (s *Service) appendModuleEvent(id, action, trigger string, in core.AppModul
 	if operationError != nil {
 		event.Outcome = "failed"
 		event.Error = operationError.Error()
-		for _, secret := range []string{in.Password, in.Token} {
+		for _, secret := range []string{in.Password, in.Token, in.RemotePrivateKey} {
 			if secret != "" {
 				event.Error = strings.ReplaceAll(event.Error, secret, "[已隐藏]")
 			}
@@ -62,6 +67,22 @@ func (s *Service) appendModuleEvent(id, action, trigger string, in core.AppModul
 		}
 	}
 	if value, ok := result.(map[string]any); ok {
+		if id == "php-code-security" {
+			if action == "run" {
+				event.Findings = moduleCount(value, "findings")
+			}
+			if action == "quarantine" {
+				event.Quarantined = moduleCount(value, "quarantined")
+			}
+			if action == "restore-quarantine" || action == "recover-quarantine" {
+				event.Restored = moduleCount(value, "restored")
+			}
+			if row, ok := value["record"].(map[string]any); ok {
+				if resource, ok := row["id"].(string); ok && core.ValidID(resource) {
+					event.ResourceID = resource
+				}
+			}
+		}
 		event.Copied = moduleCount(value, "copied")
 		event.Conflicts = moduleCount(value, "conflicts")
 		if sites, ok := value["sites"].([]any); ok {
@@ -76,10 +97,16 @@ func (s *Service) appendModuleEvent(id, action, trigger string, in core.AppModul
 			event.Outcome = "conflicts"
 		}
 	}
-	path := filepath.Join(s.moduleDir(id), "history.json")
 	events := []moduleEvent{}
-	if err := moduleRead(path, &events); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := s.moduleRetrospectiveRecord(id, "history.json", &events); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return errors.New("历史记录损坏，未覆盖旧记录")
+	}
+	detail, detailErr := fileMonitorDetailFromResult(id, event, result)
+	if detailErr != nil {
+		return detailErr
+	}
+	if err := s.saveModuleLedger(id, events, &event, detail); err != nil {
+		return err
 	}
 	events = append(events, event)
 	if len(events) > 100 {
@@ -95,23 +122,22 @@ func (s *Service) appendModuleEvent(id, action, trigger string, in core.AppModul
 		}
 		events = events[1:]
 	}
-	return moduleWrite(path, events)
+	return s.writeModuleRetrospectiveRecord(id, "history.json", events)
 }
 func (s *Service) moduleHistory(id string, in core.AppModuleInput) (any, error) {
+	if _, err := s.moduleInstalledRecord(id); err != nil && !errors.Is(err, os.ErrNotExist) {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if id != "load-balance" || !s.moduleActionInstalled(ctx, id) {
+			return nil, errors.New("安装记录无法核对，未读取或修改原历史")
+		}
+	}
 	events := []moduleEvent{}
-	err := moduleRead(filepath.Join(s.moduleDir(id), "history.json"), &events)
+	err := s.moduleRetrospectiveRecord(id, "history.json", &events)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
-	selected := []moduleEvent{}
-	for i := len(events) - 1; i >= 0; i-- {
-		event := events[i]
-		if in.SiteID != "" && event.SiteID != in.SiteID || in.ResourceID != "" && event.ResourceID != in.ResourceID {
-			continue
-		}
-		selected = append(selected, event)
-	}
-	return map[string]any{"history": selected, "history_limited": true, "scope": "保留最近 100 条 / 384 KiB 执行摘要；不保存密码、令牌或完整请求正文"}, nil
+	return s.readModuleLedger(id, in, events)
 }
 
 func boundedModulePaths(paths []string) []string {

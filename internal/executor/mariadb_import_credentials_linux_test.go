@@ -130,8 +130,13 @@ func TestMariaDBCredentialTrustedParents(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Skip("requires isolated Linux root")
 	}
-	// The production root walk must reject /tmp despite a private final folder.
-	dir := t.TempDir()
+	// The production root walk must reject the actual world-writable /tmp,
+	// even when this runner normally uses an owned trusted TMPDIR.
+	dir, err := os.MkdirTemp("/tmp", "panel-mariadb-untrusted-ancestor-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
 	f, e := openMariaDBCredentialRoot(dir)
 	if f != nil {
 		f.Close()

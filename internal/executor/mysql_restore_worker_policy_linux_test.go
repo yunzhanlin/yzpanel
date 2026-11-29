@@ -17,7 +17,7 @@ func recoveryNamespacePolicyFixture(t *testing.T) (string, string) {
 	if os.Geteuid() != 0 {
 		t.Skip("root-owned Linux policy filesystem acceptance")
 	}
-	root := t.TempDir()
+	root := privateFixtureDir(t)
 	path := filepath.Join(root, mysqlWholeRecoveryNamespacePolicyPath)
 	if e := os.MkdirAll(filepath.Dir(path), 0o755); e != nil {
 		t.Fatal(e)

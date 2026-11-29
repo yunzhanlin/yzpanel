@@ -186,7 +186,7 @@ func TestMySQLWholeCandidateViewsRejectSealOrBeforeImageReplacement(t *testing.T
 }
 
 func TestMySQLWholeCandidateCredentialUsesOriginalSecretContract(t *testing.T) {
-	dir := t.TempDir()
+	dir := privateFixtureDir(t)
 	plan := mysqlRehearsalPlan{Administrator: "private_fixture_admin", Socket: "/run/panel-private-fixture/mysql.sock"}
 	secret := core.ID() + core.ID()
 	config := "[client]\nprotocol=SOCKET\nuser=" + mysqlRehearsalClientUser(plan) + "\npassword=" + secret + "\nsocket=" + plan.Socket + "\n"

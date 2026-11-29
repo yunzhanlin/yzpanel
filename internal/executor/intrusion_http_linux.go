@@ -4,8 +4,10 @@ package executor
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
+	"os"
 	"time"
 
 	"local/panel/internal/core"
@@ -54,6 +56,10 @@ func (s *Service) intrusionMutationRoutes(m *http.ServeMux) {
 			return
 		}
 		defer unlock()
+		if _, err := s.readSoftwareManifest("intrusion-prevention"); err != nil && !errors.Is(err, os.ErrNotExist) {
+			respond(w, 409, map[string]any{"error": "防入侵原安装身份无法核对；未执行变更", "state_unknown": true})
+			return
+		}
 		result := core.ApplyResult{Steps: []core.Step{}}
 		add := func(message string) {
 			result.Steps = append(result.Steps, core.Step{Time: core.Now(), Message: message})

@@ -88,6 +88,13 @@ func verifiedRuntimeSourceCache(ctx context.Context, destination, want string) (
 // Publish only after EOF, the size bound, the reviewed SHA-256 and fsync.
 // A failed attempt remains private; an existing destination is never replaced.
 func streamVerifiedRuntimeSource(body io.Reader, want, destination string) error {
+	return streamVerifiedRuntimeSourceWithContext(context.Background(), body, want, destination)
+}
+
+func streamVerifiedRuntimeSourceWithContext(ctx context.Context, body io.Reader, want, destination string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if !runtimeSourceDigestValid(want) {
 		return errors.New("源码固定 SHA-256 无效")
 	}
@@ -106,15 +113,21 @@ func streamVerifiedRuntimeSource(body io.Reader, want, destination string) error
 		return err
 	}
 	if n > runtimeSourceMaxBytes {
-		return errors.New("源码包超过 64 MiB，拒绝发布")
+		return errors.New("源码包超过限制（64 MiB），拒绝发布")
 	}
 	if hex.EncodeToString(h.Sum(nil)) != want {
 		return errors.New("源码 SHA-256 不匹配，拒绝执行")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	if err := f.Sync(); err != nil {
 		return err
 	}
 	if err := f.Close(); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 	if err := unix.Renameat2(unix.AT_FDCWD, pending, unix.AT_FDCWD, destination, unix.RENAME_NOREPLACE); err != nil {

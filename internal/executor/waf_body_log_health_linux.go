@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"syscall"
 )
 
@@ -38,8 +39,28 @@ func (s *Service) verifyWAFHealthLock(lock *os.File) error {
 	if !ok || pathErr != nil || !os.SameFile(info, pathInfo) || !info.Mode().IsRegular() || info.Mode().Perm() != 0600 || stat.Uid != uint32(os.Geteuid()) || stat.Nlink != 1 {
 		return errors.New("WAF 事务锁文件身份不一致")
 	}
-	data, err := readModuleProcFile("/proc/locks", 1<<20)
-	if err != nil || !moduleFlockOwner(string(data), os.Getpid(), uint64(stat.Dev), stat.Ino) {
+	// The global lock list is not a descriptor witness: another independently
+	// opened fd in this process can name the same inode without owning its lock.
+	// Its seq-file walk can also miss a held entry during unrelated lock churn.
+	// Control pins this actual fd against Close/reuse while inspecting fdinfo.
+	raw, err := lock.SyscallConn()
+	if err != nil {
+		return err
+	}
+	owned := false
+	err = raw.Control(func(fd uintptr) {
+		var current syscall.Stat_t
+		if syscall.Fstat(int(fd), &current) != nil || current.Dev != stat.Dev || current.Ino != stat.Ino || current.Mode != stat.Mode || current.Uid != stat.Uid || current.Nlink != 1 {
+			return
+		}
+		data, readErr := readModuleProcFile("/proc/self/fdinfo/"+strconv.FormatUint(uint64(fd), 10), 16<<10)
+		if readErr != nil || !wafDescriptorExclusiveFlock(data, os.Getpid(), uint64(current.Dev), current.Ino) {
+			return
+		}
+		named, namedErr := os.Lstat(filepath.Join(s.Config.SecurityDir, "waf-configuration.lock"))
+		owned = namedErr == nil && os.SameFile(info, named) && named.Mode() == info.Mode()
+	})
+	if err != nil || !owned {
 		return errors.New("WAF 事务锁未由当前执行进程持有")
 	}
 	return nil

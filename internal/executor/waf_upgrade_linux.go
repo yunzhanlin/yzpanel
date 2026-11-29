@@ -181,6 +181,13 @@ func (s *Service) verifyWAFVersionUpgradeImages(manifest softwareManifest, cfg c
 			return errors.New("WAF 版本迁移不能改变原文件 UID/GID")
 		}
 		want, ok := files[change.Path]
+		if !ok && change.Path == s.wafCountryInstancePath() {
+			if seen[change.Path] || validateWAFCountryGuardFile(manifest.Version, targetVersion, change) != nil {
+				return errors.New("地域实例不属于原升级事务的唯一新成员")
+			}
+			seen[change.Path] = true
+			continue
+		}
 		if ok && !bytes.Equal(change.NextData, nextFiles[change.Path]) {
 			return errors.New("WAF 版本迁移包含策略或安装身份之外的变化")
 		}
@@ -243,6 +250,9 @@ func (s *Service) verifyWAFVersionUpgradeImages(manifest softwareManifest, cfg c
 		if !seen[path] {
 			return errors.New("WAF 版本迁移遗漏共享规则或清单")
 		}
+	}
+	if targetVersion == core.WAFCountryDataVersion && !seen[s.wafCountryInstancePath()] {
+		return errors.New("WAF 版本迁移遗漏地域实例身份")
 	}
 	if wafSharedRulesVersion(targetVersion) && activeNginxBodyScopes(cfg) > 0 {
 		if !seen[s.systemPath(wafSharedBodyPath)] || !seen[s.systemPath(wafNativeMetadataPath)] {

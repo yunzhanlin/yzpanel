@@ -113,7 +113,7 @@ func nativeChainCipher(t *testing.T, s *Service, v verifiedSystemBundle, m wafNa
 
 func stageNativeChainFixture(t *testing.T, v verifiedSystemBundle, cipher []byte) (WAFNativeLogReport, string, string, string) {
 	t.Helper()
-	base := t.TempDir()
+	base := privateFixtureDir(t)
 	stage := filepath.Join(base, "stage")
 	work := filepath.Join(base, "work")
 	target := filepath.Join(base, "var/lib/panel-waf/recovered-history")

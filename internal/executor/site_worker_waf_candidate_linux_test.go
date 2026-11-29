@@ -3,6 +3,7 @@
 package executor
 
 import (
+ "context"
 	"bytes"
 	"encoding/json"
 	"local/panel/internal/core"
@@ -23,7 +24,7 @@ func workerWAFCandidateFixture(t *testing.T, mode string) (*Service, siteWorkerT
 	if err := os.MkdirAll(public, 0750); err != nil {
 		t.Fatal(err)
 	}
-	old, err := s.renderManagedSiteConfig(v.OldSite, public, true)
+	old, err := s.renderManagedSiteConfig(context.Background(), v.OldSite, public, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -41,7 +42,7 @@ func TestSiteWorkerCandidateContainsScopedWAFAndHonorsDisabledSite(t *testing.T)
 	for _, mode := range []string{"block", "observe", "off"} {
 		t.Run(mode, func(t *testing.T) {
 			s, v, public := workerWAFCandidateFixture(t, mode)
-			content, err := s.renderManagedSiteConfig(v.Request.Site, public, true)
+			content, err := s.renderManagedSiteConfig(context.Background(), v.Request.Site, public, true)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -50,18 +51,18 @@ func TestSiteWorkerCandidateContainsScopedWAFAndHonorsDisabledSite(t *testing.T)
 				t.Fatal("transaction candidate lost the scoped managed CC directive")
 			}
 			v.CandidateNginx = []byte(content)
-			got, err := s.siteWorkerCandidateNginx(v)
+			got, err := s.siteWorkerCandidateNginx(context.Background(), v)
 			if err != nil || !bytes.Equal(got, []byte(content)) {
 				t.Fatal("complete saved candidate changed", err)
 			}
-			disabled, err := s.renderManagedSiteConfig(v.Request.Site, public, false)
+			disabled, err := s.renderManagedSiteConfig(context.Background(), v.Request.Site, public, false)
 			if err != nil || disabled != "# managed by panel; site="+v.Request.Site.ID+"; disabled\n" {
 				t.Fatal("disabled website emitted a server or WAF block", err)
 			}
 			optOut := v.Request.Site
 			value := false
 			optOut.Settings.WAFEnabled = &value
-			disabledWAF, err := s.renderManagedSiteConfig(optOut, public, true)
+			disabledWAF, err := s.renderManagedSiteConfig(context.Background(), optOut, public, true)
 			if err != nil || strings.Contains(disabledWAF, wafCCSiteBegin) || !strings.Contains(disabledWAF, "panel-waf-disabled") {
 				t.Fatal("explicit WAF opt-out was not preserved", err)
 			}
@@ -74,11 +75,11 @@ func TestSiteWorkerLegacyWAFCandidateRecoversExactBytesWithoutChangingSnapshot(t
 		t.Run(mode, func(t *testing.T) {
 			s, v, public := workerWAFCandidateFixture(t, mode)
 			original, _ := json.Marshal(v)
-			candidate, err := s.siteWorkerCandidateNginx(v)
+			candidate, err := s.siteWorkerCandidateNginx(context.Background(), v)
 			if err != nil {
 				t.Fatal(err)
 			}
-			want, err := s.renderManagedSiteConfig(v.Request.Site, public, true)
+			want, err := s.renderManagedSiteConfig(context.Background(), v.Request.Site, public, true)
 			if err != nil || !bytes.Equal(candidate, []byte(want)) || bytes.Equal(candidate, v.CandidateNginx) {
 				t.Fatal("legacy candidate did not resolve to the exact published config", err)
 			}
@@ -133,7 +134,7 @@ func TestSiteWorkerLegacyWAFCandidateRejectsChangedOldConfigOrPolicy(t *testing.
 					t.Fatal(err)
 				}
 			}
-			if _, err := s.siteWorkerCandidateNginx(v); err == nil {
+			if _, err := s.siteWorkerCandidateNginx(context.Background(), v); err == nil {
 				t.Fatal("unproven legacy policy/config drift accepted", fault)
 			}
 		})

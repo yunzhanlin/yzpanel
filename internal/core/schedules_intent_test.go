@@ -680,7 +680,7 @@ func TestScheduleStartedLogCleanupKeepsRetentionAndSite(t *testing.T) {
 		if in.SiteID != site || in.RetentionDays != 30 || r.URL.Path != "/v1/sites/"+site+"/logs/cleanup" {
 			t.Fatal("log cleanup scope changed", r.URL.Path, in)
 		}
-		return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"rotated":1,"deleted":0,"deleted_bytes":0}`))}, nil
+		return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"rotated":1,"deleted":0,"deleted_bytes":0,"files":[]}`))}, nil
 	})}}
 	if e = s.executeLogCleanupScheduleRun(context.Background(), ex, now); e != nil {
 		t.Fatal(e)

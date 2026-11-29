@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 
 	"golang.org/x/crypto/acme"
 )
@@ -15,7 +16,17 @@ import (
 const acmeEABDDL = `CREATE TABLE acme_external_bindings(provider TEXT PRIMARY KEY CHECK(provider='zerossl'),credential_cipher BLOB NOT NULL,updated_at TEXT NOT NULL)`
 
 func (s *Store) migrateACMEEAB() error {
-	tx, e := s.DB.Begin()
+	return MigrateACMEExternalBindings(s.DB, Now())
+}
+
+// The same fixed migration can project a private recovery snapshot. No key is
+// decrypted, inferred or rewritten; the supplied original migration time binds
+// its receipt, as with the other exact recovery schema migrations.
+func MigrateACMEExternalBindings(db *sql.DB, at string) error {
+	if _, err := time.Parse(time.RFC3339, at); err != nil {
+		return err
+	}
+	tx, e := db.Begin()
 	if e != nil {
 		return e
 	}
@@ -31,7 +42,7 @@ func (s *Store) migrateACMEEAB() error {
 		if _, e = tx.Exec(acmeEABDDL); e != nil {
 			return e
 		}
-		if _, e = tx.Exec(`INSERT INTO schema_migrations VALUES(68,?)`, Now()); e != nil {
+		if _, e = tx.Exec(`INSERT INTO schema_migrations VALUES(68,?)`, at); e != nil {
 			return e
 		}
 	}

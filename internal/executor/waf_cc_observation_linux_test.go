@@ -42,7 +42,7 @@ func TestWAF220UpgradePreservesTrustedProxyAndPausedBodyWithScopedCC(t *testing.
 			if !s.softwareStatus(context.Background(), "nginx-waf").Healthy {
 				t.Fatal("valid historical 2.2.0 no longer readable")
 			}
-			if err := s.updateSoftware(context.Background(), "nginx-waf", core.WAFVersion, func(string) {}); err != nil {
+			if err := applyWAFMetadataUpgradeFixture(t, s); err != nil {
 				t.Fatal(err)
 			}
 			afterManifest, _ := s.readSoftwareManifest("nginx-waf")

@@ -33,27 +33,50 @@ type Config struct {
 	RunInput                                                                                    InputCommand
 }
 type Service struct {
-	recoveryAccessVerifier     func(context.Context, core.PanelAccess) error // Set only by the independently owned root recovery worker.
-	fileTransactionApplication string                                        // Fixed internal file transaction adapter; never populated from requests.
-	wafMaintenanceStarted      bool
-	Config                     Config
-	mu                         sync.Mutex
-	sshPreviewMu               sync.Mutex
-	siteMutationAdmissionMu    sync.Mutex
-	monitorProcessSampleMu     sync.Mutex
-	monitorProcessInFlight     *monitorProcessFlight
-	terminal                   *terminalManager
-	phpWorkerQueueMu           sync.Mutex
-	phpWorkerQueueStarted      bool
-	phpWorkerQueueWake         chan struct{}
-	phpAcceptWakeMu            sync.Mutex
-	phpAcceptWakeStarted       bool
-	phpAcceptWakePolicyMu      sync.Mutex // Serializes wake evidence across idle scans and locked readiness.
-	phpAcceptWakePolicies      map[string]*phpAcceptWakePolicy
-	siteApplyQueueMu           sync.Mutex
-	siteApplyQueueStarted      bool
-	siteApplyQueueWake         chan struct{}
-	moduleAutoBlocked          map[string]bool // Guarded by mu; persistence failures stop automatic writes.
+	recoveryAccessVerifier      func(context.Context, core.PanelAccess) error // Set only by the independently owned root recovery worker.
+	fileTransactionApplication  string                                        // Fixed internal file transaction adapter; never populated from requests.
+	wafMaintenanceStarted       bool
+	Config                      Config
+	mu                          sync.Mutex
+	sshPreviewMu                sync.Mutex
+	siteMutationAdmissionMu     sync.Mutex
+	monitorProcessSampleMu      sync.Mutex
+	monitorProcessInFlight      *monitorProcessFlight
+	terminal                    *terminalManager
+	phpWorkerQueueMu            sync.Mutex
+	phpWorkerQueueStarted       bool
+	phpWorkerQueueWake          chan struct{}
+	phpAcceptWakeMu             sync.Mutex
+	phpAcceptWakeStarted        bool
+	phpAcceptWakePolicyMu       sync.Mutex // Serializes wake evidence across idle scans and locked readiness.
+	phpAcceptWakePolicies       map[string]*phpAcceptWakePolicy
+	siteApplyQueueMu            sync.Mutex
+	siteApplyQueueStarted       bool
+	siteApplyQueueWake          chan struct{}
+	moduleAutoBlocked           map[string]bool // Guarded by mu; persistence failures stop automatic writes.
+	statisticsArchiveScanCursor map[string]int  // Guarded by mu; bounded scheduling only, never history authority.
+	moduleWorkers               workerLifecycle
+	integrityKernelRunning      sync.Map
+	integrityKernelWake         chan struct{}
+	moduleWatchWake             chan struct{}
+	moduleWatchStatus           map[string]moduleRealtimeStatus // Guarded by mu; runtime status is never a persisted promise.
+	idsOperationMu              sync.Mutex
+	idsOperationStarted         bool
+	idsOperationWake            chan struct{}
+	idsOperationError           error
+	diskHostMu                  sync.Mutex
+	lbHealthStatusMu            sync.Mutex
+	lbHealthWorkerError         string
+	lbHealthWorkerCheckedAt     string
+	geoCache                    statisticsGeoCache
+}
+
+type moduleRealtimeStatus struct {
+	State       string `json:"state"`
+	Directories int    `json:"directories"`
+	Overflows   uint64 `json:"overflows"`
+	Error       string `json:"error,omitempty"`
+	UpdatedAt   string `json:"updated_at"`
 }
 
 func New(c Config) *Service {
@@ -194,34 +217,11 @@ func runCommandInput(ctx context.Context, input []byte, name string, args ...str
 	return out.String(), nil
 }
 func atomicWrite(path string, b []byte, mode os.FileMode) error {
-	f, err := os.CreateTemp(filepath.Dir(path), ".panel-write-")
+	owner, err := existingFileOwner(path)
 	if err != nil {
 		return err
 	}
-	name := f.Name()
-	defer os.Remove(name)
-	if err = f.Chmod(mode); err == nil {
-		_, err = f.Write(b)
-	}
-	if err == nil {
-		err = f.Sync()
-	}
-	closeErr := f.Close()
-	if err != nil {
-		return err
-	}
-	if closeErr != nil {
-		return closeErr
-	}
-	if err = os.Rename(name, path); err != nil {
-		return err
-	}
-	dir, err := os.Open(filepath.Dir(path))
-	if err == nil {
-		defer dir.Close()
-		err = dir.Sync()
-	}
-	return err
+	return atomicWriteWithOwner(path, b, mode, owner)
 }
 func ordinary(path string, dir bool) error {
 	st, err := os.Lstat(path)
@@ -242,6 +242,11 @@ func (s *Service) Apply(ctx context.Context, in core.ApplyRequest) (result core.
 func (s *Service) applySite(ctx context.Context, in core.ApplyRequest, preservePublic bool) (result core.ApplyResult, retErr error) {
 	if in.Operation != "" {
 		return core.ApplyResult{Restored: true}, errors.New("操作类型不能通过网站应用入口执行")
+	}
+	// Observe an existing Apache transaction before reading candidate site
+	// metadata; unrelated or malformed candidate data cannot hide this owner.
+	if err := s.apacheNativeBodyNoPending(); err != nil {
+		return core.ApplyResult{Restored: true}, err
 	}
 	if e := s.siteApplyGuard(in.Site.ID, in.AttemptID); e != nil {
 		return core.ApplyResult{}, e
@@ -305,20 +310,34 @@ func (s *Service) applySite(ctx context.Context, in core.ApplyRequest, preserveP
 			return result, e
 		}
 	}
+	upstream, balanceErr := s.siteLoadBalanceUpstream(ctx, in.Site, in.Enabled)
+	if balanceErr != nil {
+		return result, balanceErr
+	}
 	if err := s.checkDomainOwners(in.Site); err != nil {
 		return result, err
 	}
+	var bindingConfig string
+	if in.PreviousBindingSite != nil && (in.ExpectedConfigSHA == "" || in.ExpectedCandidateSHA == "") {
+		return result, errors.New("网站分流变更需要当前和候选配置摘要")
+	}
 	if in.ExpectedConfigSHA != "" {
 		cfg := filepath.Join(s.Config.ConfDir, in.Site.ID+".conf")
-		if err := ordinary(cfg, false); err != nil {
-			return result, err
-		}
-		old, err := os.ReadFile(cfg)
+		old, err := readPHPSwitchConfig(cfg)
 		if err != nil {
 			return result, err
 		}
 		if core.Hash(string(old)) != in.ExpectedConfigSHA {
 			return result, errors.New("实际 Nginx 配置已发生变化，请重新预览")
+		}
+		if in.PreviousBindingSite != nil {
+			bindingConfig, err = s.siteBindingCandidate(in, string(old), upstream)
+			if err != nil {
+				return result, err
+			}
+			if core.Hash(bindingConfig+"\x00"+upstream) != in.ExpectedCandidateSHA {
+				return result, errors.New("候选分流配置已变化，请重新预览")
+			}
 		}
 	}
 	add("校验站点标识、目录归属与期望状态")
@@ -335,6 +354,10 @@ func (s *Service) applySite(ctx context.Context, in core.ApplyRequest, preserveP
 	}
 	if transitionErr != nil {
 		return result, transitionErr
+	}
+	phpPlan, planErr := s.phpSwitchPreservationPlan(in)
+	if planErr != nil {
+		return result, planErr
 	}
 	dir := filepath.Join(s.Config.SitesDir, in.Site.ID)
 	if _, err := os.Lstat(dir); errors.Is(err, os.ErrNotExist) {
@@ -495,9 +518,26 @@ func (s *Service) applySite(ctx context.Context, in core.ApplyRequest, preserveP
 	if in.ExpectedConfigSHA != "" && core.Hash(string(old)) != in.ExpectedConfigSHA {
 		return result, errors.New("保存期间实际 Nginx 配置已变化，请重新预览")
 	}
-	content, renderErr := s.renderManagedSiteConfig(in.Site, public, in.Enabled)
+	content, renderErr := renderSiteConfigWithUpstream(in.Site, public, upstream)
+	if phpPlan != nil {
+		if !hadOld || string(old) != phpPlan.original {
+			return result, errors.New("PHP 切换期间实际 Nginx 配置已变化，未覆盖原配置")
+		}
+		content, renderErr = phpPlan.candidate, nil
+	}
+	if !in.Enabled {
+		content, renderErr = disabledSiteConfig(in.Site), nil
+	}
 	if renderErr != nil {
 		return result, renderErr
+	}
+	if bindingConfig != "" {
+		content = bindingConfig
+	} else if in.Enabled && phpPlan == nil {
+		content, renderErr = s.preserveWAFBodySiteConfig(content, in.Site.ID)
+		if renderErr != nil {
+			return result, renderErr
+		}
 	}
 	backupDir := filepath.Join(s.Config.StateDir, "backups")
 	if err := os.MkdirAll(backupDir, 0700); err != nil {
@@ -667,6 +707,8 @@ func (s *Service) applySite(ctx context.Context, in core.ApplyRequest, preserveP
 }
 func (s *Service) Handler() http.Handler {
 	m := http.NewServeMux()
+	s.phpSwitchPreviewRoutes(m)
+	s.platformMaintenanceRoutes(m)
 	m.HandleFunc("GET /v1/health", func(w http.ResponseWriter, r *http.Request) { respond(w, 200, map[string]string{"status": "ok"}) })
 	runtimeRoutes(m)
 	phpExtensionRoutes(m)
@@ -674,6 +716,7 @@ func (s *Service) Handler() http.Handler {
 	s.certificateRoutes(m)
 	mysqlRoutes(m)
 	s.nginxRoutes(m)
+	s.apacheRuntimeRoutes(m)
 	s.fileRoutes(m)
 	s.systemFileRoutes(m)
 	s.siteSettingsRoutes(m)

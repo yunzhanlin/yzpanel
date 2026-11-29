@@ -31,3 +31,38 @@ func readNativeInstallAttempt(raw string) (nativeInstallAttempt, error) {
 	}
 	return attempt, nil
 }
+
+// A retained upgrade proof accepts only the historical canonical intent or
+// that same intent with the paired durable attempt fields issued by Core.
+// The complete original bytes are still bound in the evidence digest.
+func validRuntimeInstallProofPayload(raw, base string) bool {
+	if raw == base {
+		return true
+	}
+	var expected, object map[string]json.RawMessage
+	if json.Unmarshal([]byte(base), &expected) != nil || expected == nil {
+		return false
+	}
+	fields := make([]string, 0, len(expected)+2)
+	for key := range expected {
+		fields = append(fields, key)
+	}
+	fields = append(fields, "native_attempt", "native_retry")
+	if !hardeningObjectJSONShape([]byte(raw), fields) || json.Unmarshal([]byte(raw), &object) != nil {
+		return false
+	}
+	canonical, err := json.Marshal(object)
+	if err != nil || string(canonical) != raw {
+		return false
+	}
+	var id string
+	var retry bool
+	if json.Unmarshal(object["native_attempt"], &id) != nil || !ValidID(id) || string(object["native_retry"]) != "false" && string(object["native_retry"]) != "true" || json.Unmarshal(object["native_retry"], &retry) != nil {
+		return false
+	}
+	delete(object, "native_attempt")
+	delete(object, "native_retry")
+	normalized, err := json.Marshal(object)
+	want, wantErr := json.Marshal(expected)
+	return err == nil && wantErr == nil && string(normalized) == string(want)
+}

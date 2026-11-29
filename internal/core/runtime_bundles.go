@@ -61,6 +61,7 @@ func (s *Store) QueueInstallBundle(releases []string, key, actor string) (Runtim
 	if !errors.Is(e, sql.ErrNoRows) {
 		return out, e
 	}
+	stamp := Now()
 	for _, id := range releases {
 		var installed, active int
 		if e = tx.QueryRow(`SELECT count(*) FROM runtime_installations WHERE id=? AND status='installed'`, id).Scan(&installed); e != nil {
@@ -76,16 +77,20 @@ func (s *Store) QueueInstallBundle(releases []string, key, actor string) (Runtim
 		if active > 0 {
 			return RuntimeBundleResult{}, errors.New("组合中的版本已有活动任务，请先核对任务中心")
 		}
+		release, _ := runtimecatalog.Find(id)
+		if e = runtimecatalog.RuntimeInstallAdmission(release); e != nil {
+			return RuntimeBundleResult{}, e
+		}
 		jobID := ID()
 		jobKey := "bundle:" + Hash(key+":"+id)
 		attemptPayload, e := newNativeInstallAttempt("{}", false)
 		if e != nil {
 			return RuntimeBundleResult{}, e
 		}
-		if _, e = tx.Exec(`INSERT INTO runtime_jobs(id,target_id,kind,state,payload,idempotency_key,created_at,updated_at) VALUES(?,?,'install_runtime','queued',?,?,?,?)`, jobID, id, attemptPayload, jobKey, Now(), Now()); e != nil {
+		if _, e = tx.Exec(`INSERT INTO runtime_jobs(id,target_id,kind,state,payload,idempotency_key,created_at,updated_at) VALUES(?,?,'install_runtime','queued',?,?,?,?)`, jobID, id, attemptPayload, jobKey, stamp, stamp); e != nil {
 			return RuntimeBundleResult{}, e
 		}
-		if _, e = tx.Exec(`INSERT INTO audit_logs(actor,action,target,result,created_at) VALUES(?,'runtime.install',?,'queued',?)`, actor, id, Now()); e != nil {
+		if _, e = tx.Exec(`INSERT INTO audit_logs(actor,action,target,result,created_at) VALUES(?,'runtime.install',?,'queued',?)`, actor, id, stamp); e != nil {
 			return RuntimeBundleResult{}, e
 		}
 		out.JobIDs = append(out.JobIDs, jobID)
@@ -94,7 +99,7 @@ func (s *Store) QueueInstallBundle(releases []string, key, actor string) (Runtim
 	if e != nil {
 		return RuntimeBundleResult{}, e
 	}
-	if _, e = tx.Exec(`INSERT INTO runtime_install_bundles(idempotency_key,request_hash,result_json,created_at) VALUES(?,?,?,?)`, key, digest, string(encoded), Now()); e != nil {
+	if _, e = tx.Exec(`INSERT INTO runtime_install_bundles(idempotency_key,request_hash,result_json,created_at) VALUES(?,?,?,?)`, key, digest, string(encoded), stamp); e != nil {
 		return RuntimeBundleResult{}, e
 	}
 	if e = tx.Commit(); e != nil {

@@ -1,12 +1,17 @@
 package core
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
+	"time"
+
+	"local/panel/internal/appcatalog"
 )
 
 var dockerNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$`)
@@ -50,165 +55,75 @@ type DockerJobResult struct {
 }
 
 type DockerProjectRequest struct {
-	JobID      string `json:"job_id"`
-	ProjectID  string `json:"project_id"`
-	Action     string `json:"action"`
-	Name       string `json:"name,omitempty"`
-	Compose    string `json:"compose,omitempty"`
-	TemplateID string `json:"template_id,omitempty"`
+	JobID           string `json:"job_id"`
+	ProjectID       string `json:"project_id"`
+	Action          string `json:"action"`
+	Name            string `json:"name,omitempty"`
+	Compose         string `json:"compose,omitempty"`
+	TemplateID      string `json:"template_id,omitempty"`
+	RequestSHA      string `json:"request_sha,omitempty"`
+	TemplateProfile string `json:"template_profile,omitempty"`
+	SiteID          string `json:"site_id,omitempty"`
+	ActorID         string `json:"actor_id,omitempty"`
+	MySQLServerID   string `json:"mysql_server_id,omitempty"`
 }
 
 func dockerTemplate(id string, port int) (string, error) {
+	return dockerTemplateOnArchitecture(id, port, runtime.GOARCH)
+}
+
+// Host architecture is compiled, never accepted from an HTTP request. The
+// template and registry share a native architecture policy.
+func dockerTemplateOnArchitecture(id string, port int, arch string) (string, error) {
 	if port < 1024 || port > 65535 {
 		return "", errors.New("应用模板主机端口应为 1024–65535")
 	}
-	if _, ok := LegacyPHPImages[id]; ok {
+	if _, ok := LegacyPHPImage(id); ok {
+		if !LegacyPHPArchitectureSupported(id, arch) {
+			return "", errors.New("已审核旧版 PHP 隔离模板仅支持 AMD64；ARM64 和其他架构不启用模拟运行")
+		}
 		return isolatedPHPTemplate(id, port), nil
 	}
 	switch id {
-	case "rabbitmq":
+	case RabbitMQLegacyTemplate, RabbitMQ440Template:
 		if port == 65535 {
 			return "", errors.New("双端口应用的起始端口不能为 65535")
 		}
-		password := Token()
-		return fmt.Sprintf(`services:
-  rabbitmq:
-    image: rabbitmq:4.1.4-management-alpine@sha256:5cbd7145b0306399ad68422c3350b6cbd1bb95704b39f5896480e5b6d4238a04
-    restart: unless-stopped
-    hostname: cloudstack-rabbitmq
-    environment:
-      RABBITMQ_DEFAULT_USER: paneladmin
-      RABBITMQ_DEFAULT_PASS: "%s"
-      RABBITMQ_SERVER_ADDITIONAL_ERL_ARGS: "+S 2:2 +SDcpu 1 +SDio 1"
-    mem_limit: 512m
-    ports:
-      - "127.0.0.1:%d:15672"
-      - "127.0.0.1:%d:5672"
-    volumes:
-      - data:/var/lib/rabbitmq
-    healthcheck:
-      test: ["CMD", "rabbitmq-diagnostics", "-q", "check_running"]
-      interval: 15s
-      timeout: 20s
-      retries: 20
-      start_period: 120s
-volumes:
-  data: {}
-`, password, port, port+1), nil
-	case "openlitespeed":
+		return rabbitMQCompose(id, port, Token()), nil
+	case OpenLiteSpeedLegacyTemplate, OpenLiteSpeed194Template:
 		if port == 65535 {
 			return "", errors.New("双端口应用的起始端口不能为 65535")
 		}
-		password := Token()
-		bootstrap := `set -eu
-if [ -z "$(ls -A /usr/local/lsws/conf)" ]; then cp -R /usr/local/lsws/.conf/. /usr/local/lsws/conf/; fi
-if [ -z "$(ls -A /usr/local/lsws/admin/conf)" ]; then cp -R /usr/local/lsws/admin/.conf/. /usr/local/lsws/admin/conf/; fi
-if [ ! -d /var/www/vhosts/cloudstack/html ]; then
-  mkdir -p /var/www/vhosts/cloudstack
-  cp -R /usr/local/lsws/Example/. /var/www/vhosts/cloudstack/
-fi
-sed -i 's#vhRoot[[:space:]]*Example/#vhRoot /var/www/vhosts/cloudstack/#' /usr/local/lsws/conf/httpd_config.conf
-HASH=$(/usr/local/lsws/admin/fcgi-bin/admin_php -q /usr/local/lsws/admin/misc/htpasswd.php "$CLOUDSTACK_ADMIN_PASSWORD")
-printf 'admin:%s\n' "$HASH" > /usr/local/lsws/admin/conf/htpasswd
-chmod 600 /usr/local/lsws/admin/conf/htpasswd
-exec /entrypoint.sh
-`
-		return fmt.Sprintf(`services:
-  openlitespeed:
-    image: litespeedtech/openlitespeed:1.8.4-lsphp83@sha256:6f50ba204e66f1c746dd183f3022340ca912124c414669755db7f4701167f268
-    restart: unless-stopped
-    entrypoint: ["/bin/sh", "-c"]
-    command: [%s]
-    environment:
-      CLOUDSTACK_ADMIN_PASSWORD: "%s"
-    mem_limit: 512m
-    ports:
-      - "127.0.0.1:%d:8088"
-      - "127.0.0.1:%d:7080"
-    volumes:
-      - server-conf:/usr/local/lsws/conf
-      - admin-conf:/usr/local/lsws/admin/conf
-      - site-data:/var/www/vhosts
-    healthcheck:
-      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8088/ >/dev/null"]
-      interval: 15s
-      timeout: 10s
-      retries: 18
-      start_period: 60s
-volumes:
-  server-conf: {}
-  admin-conf: {}
-  site-data: {}
-`, strconv.Quote(strings.ReplaceAll(bootstrap, "$", "$$")), password, port, port+1), nil
+		return openLiteSpeedCompose(id, port, Token()), nil
 	case "nginx-static":
-		return "services:\n  web:\n    image: nginx:1.28.0-alpine\n    restart: unless-stopped\n    ports:\n      - \"127.0.0.1:" + strconv.Itoa(port) + ":80\"\n", nil
+		return fmt.Sprintf(`services:
+  web:
+    image: %s
+    restart: unless-stopped
+    mem_limit: 256m
+    ports:
+      - "127.0.0.1:%d:80"
+    volumes:
+      - site-data:/usr/share/nginx/html
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "--max-time", "2", "--output", "/dev/null", "http://127.0.0.1/"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+      start_period: 10s
+volumes:
+  site-data: {}
+`, dockerNginxStaticImage, port), nil
 	case "redis-cache":
 		return "services:\n  redis:\n    image: redis:8.2.9-alpine\n    restart: unless-stopped\n    ports:\n      - \"127.0.0.1:" + strconv.Itoa(port) + ":6379\"\n    volumes:\n      - data:/data\nvolumes:\n  data: {}\n", nil
 	case "memcached-cache":
-		return "services:\n  memcached:\n    image: memcached:1.6.45-alpine\n    restart: unless-stopped\n    command: [\"memcached\", \"-m\", \"128\", \"-I\", \"4m\"]\n    ports:\n      - \"127.0.0.1:" + strconv.Itoa(port) + ":11211\"\n    healthcheck:\n      test: [\"CMD-SHELL\", \"printf 'version\\r\\n' | nc -w 2 127.0.0.1 11211 | grep -q '^VERSION'\"]\n      interval: 10s\n      timeout: 3s\n      retries: 12\n", nil
-	case "phpmyadmin":
-		return fmt.Sprintf(`services:
-  phpmyadmin:
-    image: phpmyadmin:5.2.2-apache@sha256:6b5ab5f9ebfe3dbb38388b5695c2ff5ba3e26cdc2c4ce0bd97092eefc6a20bfd
-    restart: unless-stopped
-    environment:
-      PMA_ARBITRARY: "1"
-      UPLOAD_LIMIT: "256M"
-    ports:
-      - "127.0.0.1:%d:80"
-    healthcheck:
-      test: ["CMD-SHELL", "php -r '$$s=@fsockopen(\"127.0.0.1\",80); exit($$s?0:1);'"]
-      interval: 10s
-      timeout: 5s
-      retries: 18
-      start_period: 30s
-`, port), nil
-	case "mongodb":
-		password := Token()
-		return fmt.Sprintf(`services:
-  mongodb:
-    image: mongo:8.0@sha256:d0d926f94df099bff534b7ee5b5986458131a22489dfff8664509af0c1e2ca9c
-    restart: unless-stopped
-    environment:
-      MONGO_INITDB_ROOT_USERNAME: paneladmin
-      MONGO_INITDB_ROOT_PASSWORD: "%s"
-    ports:
-      - "127.0.0.1:%d:27017"
-    volumes:
-      - data:/data/db
-    healthcheck:
-      test: ["CMD-SHELL", "mongosh --username paneladmin --password '%s' --authenticationDatabase admin --quiet --eval 'quit(db.adminCommand({ping:1}).ok ? 0 : 2)'"]
-      interval: 15s
-      timeout: 20s
-      retries: 18
-      start_period: 60s
-volumes:
-  data: {}
-`, password, port, password), nil
-	case "elasticsearch":
-		return fmt.Sprintf(`services:
-  elasticsearch:
-    image: docker.elastic.co/elasticsearch/elasticsearch:9.1.4@sha256:62a245d92e8d14440e1e43a1b4f08d37aef316d82f198b4f878985948aa2d1d8
-    restart: unless-stopped
-    environment:
-      discovery.type: single-node
-      xpack.security.enabled: "false"
-      node.store.allow_mmap: "false"
-      ES_JAVA_OPTS: "-Xms512m -Xmx512m"
-    mem_limit: 1g
-    ports:
-      - "127.0.0.1:%d:9200"
-    volumes:
-      - data:/usr/share/elasticsearch/data
-    healthcheck:
-      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:9200/_cluster/health >/dev/null"]
-      interval: 15s
-      timeout: 15s
-      retries: 20
-      start_period: 15m
-volumes:
-  data: {}
-`, port), nil
+		return "services:\n  memcached:\n    image: " + appcatalog.MemcachedDigestImage + "\n    restart: unless-stopped\n    command: [\"memcached\", \"-m\", \"128\", \"-I\", \"4m\"]\n    ports:\n      - \"127.0.0.1:" + strconv.Itoa(port) + ":11211\"\n    healthcheck:\n      test: [\"CMD-SHELL\", \"printf 'version\\r\\n' | nc -w 2 127.0.0.1 11211 | grep -q '^VERSION'\"]\n      interval: 10s\n      timeout: 3s\n      retries: 12\n", nil
+	case PhpMyAdminLegacyTemplate, PhpMyAdmin523Template:
+		return PhpMyAdminCompose(id, port, "", "")
+	case MongoDBLegacyTemplate, MongoDB8038Template:
+		return mongoDBCompose(id, port, Token()), nil
+	case ElasticsearchLegacyTemplate, ElasticsearchSnapshotTemplate:
+		return elasticsearchCompose(id, port, Token()), nil
 	case "node-service":
 		return "services:\n  app:\n    image: node:24.21.0-alpine\n    restart: unless-stopped\n    command: [\"node\", \"-e\", \"require('http').createServer((q,s)=>s.end('Node.js managed by YunZhan')).listen(3000)\"]\n    ports:\n      - \"127.0.0.1:" + strconv.Itoa(port) + ":3000\"\n", nil
 	case "wordpress-blog":
@@ -260,8 +175,32 @@ func ValidateDockerProject(v DockerProjectRequest) error {
 	if !ValidID(v.JobID) || !ValidID(v.ProjectID) {
 		return errors.New("Compose 作业标识无效")
 	}
+	if v.RequestSHA != "" && (v.Action != "create" || !dockerRequestDigestPattern.MatchString(v.RequestSHA)) {
+		return errors.New("Compose 原请求摘要无效")
+	}
+	if v.MySQLServerID != "" && (v.Action != "create" || !IsPhpMyAdminTemplate(v.TemplateID) || !ValidID(v.MySQLServerID)) {
+		return errors.New("本机 MySQL 仅适用于新建 phpMyAdmin 实例")
+	}
+	// This closed profile is not an exemption for generic Docker requests.
+	// Lifecycle operations use their own original-request authority; neither
+	// an actor label nor a copied website ID can grant host access here.
+	if v.TemplateProfile == "" {
+		if v.SiteID != "" || v.ActorID != "" {
+			return errors.New("通用 Compose 请求不能借用账户或网站安装身份")
+		}
+	} else {
+		if v.TemplateProfile != MemcachedUnixProfile || v.Action != "create" || !ValidID(v.ActorID) || v.RequestSHA != "" {
+			return errors.New("Compose 专用安装策略或原账户身份无效")
+		}
+		if err := ValidateMemcachedUnixRequest(v.TemplateID, v.TemplateProfile, v.ProjectID, v.SiteID, v.Compose); err != nil {
+			return err
+		}
+	}
 	switch v.Action {
 	case "create":
+		if RetiredLegacyPHPTemplate(v.TemplateID) {
+			return errors.New("PHP 8.0 以下版本已从商店移除，不再提供新部署；原项目和数据保留")
+		}
 		if !validDockerResourceName(v.Name) || len(v.Name) > 40 || len(v.Compose) < 20 || len(v.Compose) > 48*1024 || strings.ContainsRune(v.Compose, 0) {
 			return errors.New("Compose 项目名称或内容无效")
 		}
@@ -328,7 +267,25 @@ func ValidateDockerJob(v DockerJobRequest) error {
 
 func validDockerObjectID(id string) bool { return dockerIDPattern.MatchString(id) }
 
+func ValidDockerContainerID(id string) bool { return len(id) == 64 && validDockerObjectID(id) }
+
+// Existing lifecycle operations accept legacy short IDs. New operations require
+// an exact ID so a resumed browser session cannot affect a different container.
+func ValidDockerContainerAction(id, action string) bool {
+	switch action {
+	case "start", "stop", "restart":
+		return validDockerObjectID(id)
+	case "pause", "unpause":
+		return ValidDockerContainerID(id)
+	default:
+		return false
+	}
+}
+
 func (a *Server) dockerRoutes(m *http.ServeMux) {
+	a.dockerJobObservationRoutes(m)
+	a.dockerRabbitMQRoutes(m)
+	a.dockerElasticsearchRoutes(m)
 	m.HandleFunc("POST /api/docker/projects/{id}/credentials", a.authorize(func(w http.ResponseWriter, r *http.Request, u identity) {
 		var out any
 		if e := a.Executor.Call(r.Context(), "GET", "/v1/docker/projects/"+r.PathValue("id")+"/credentials", nil, &out); e != nil {
@@ -409,10 +366,8 @@ func (a *Server) dockerRoutes(m *http.ServeMux) {
 			if project.ID != projectID {
 				continue
 			}
-			_, legacy := LegacyPHPImages[project.TemplateID]
-			bindable := project.TemplateID == "wordpress-blog" || project.TemplateID == "openlitespeed" || legacy
-			if !bindable || project.State != "running" || project.Services == 0 || project.Running != project.Services || project.Healthy != project.Services || project.HostPort < 1024 || project.HostPort > 65535 {
-				fail(w, 409, "仅能绑定已通过健康检查的 WordPress、隔离 PHP 或 OpenLiteSpeed 模板")
+			if !dockerProjectSiteBindingAllowed(project.TemplateID, project.State, project.Services, project.Running, project.Healthy, project.HostPort) {
+				fail(w, 409, "仅能绑定已通过完整健康检查的受管网站模板")
 				return
 			}
 			if e := a.checkWAFWebCreation(r.Context()); e != nil {
@@ -431,22 +386,66 @@ func (a *Server) dockerRoutes(m *http.ServeMux) {
 	}))
 	m.HandleFunc("GET /api/docker/templates", a.authorize(func(w http.ResponseWriter, r *http.Request, u identity) {
 		templates := []map[string]any{
-			{"id": "nginx-static", "name": "Nginx 静态网站", "image": "nginx:1.28.0-alpine", "description": "回环端口提供官方 Nginx 默认站点", "container_port": 80},
+			{"id": "nginx-static", "name": "Nginx 静态网站", "image": dockerNginxStaticImage, "description": "回环端口提供官方 Nginx 默认站点", "container_port": 80},
 			{"id": "redis-cache", "name": "Redis 缓存", "image": "redis:8.2.9-alpine", "description": "带持久命名卷的 Redis 单实例", "container_port": 6379},
-			{"id": "memcached-cache", "name": "Memcached 缓存", "image": "memcached:1.6.45-alpine", "description": "128 MB 内存上限，只通过主机回环端口访问", "container_port": 11211},
-			{"id": "phpmyadmin", "name": "phpMyAdmin", "image": "phpmyadmin:5.2.2-apache@sha256:6b5ab5f…", "description": "固定摘要镜像，只通过主机回环端口访问", "container_port": 80},
-			{"id": "mongodb", "name": "MongoDB", "image": "mongo:8.0@sha256:d0d926f…", "description": "启用认证与持久卷的 MongoDB 8.0 单实例", "container_port": 27017},
-			{"id": "elasticsearch", "name": "Elasticsearch", "image": "elasticsearch:9.1.4@sha256:62a245d…", "description": "1 GiB 容器上限、512 MiB JVM 的单节点检索服务", "container_port": 9200},
+			{"id": "memcached-cache", "name": "Memcached 缓存", "image": appcatalog.MemcachedDigestImage, "description": "固定 OCI 摘要、128 MB 缓存，只通过主机回环端口访问", "container_port": 11211},
+			{"id": PhpMyAdmin523Template, "name": "phpMyAdmin 5.2.3", "image": dockerPhpMyAdmin523Image, "description": "PHP 8.3.36，固定官方摘要，只通过主机回环端口访问", "container_port": 80},
+			{"id": MongoDB8038Template, "name": "MongoDB 8.0.38", "image": dockerMongoDB8038Image, "description": "固定官方摘要，回环连接、认证与独立持久卷", "container_port": 27017},
+			{"id": ElasticsearchSnapshotTemplate, "name": "Elasticsearch 9.1.4", "image": dockerElasticsearchImage, "description": "回环端口、账号认证、持久数据与独立快照卷", "container_port": 9200},
 			{"id": "node-service", "name": "Node.js 服务", "image": "node:24.21.0-alpine", "description": "可直接访问的 Node.js HTTP 示例", "container_port": 3000},
 			{"id": "wordpress-blog", "name": "WordPress 博客", "image": "wordpress:7.1.2-php8.3-apache + mariadb:11.8.9", "description": "独立 PHP 8.3 + MariaDB，持久卷保存网站与数据", "container_port": 80},
-			{"id": "rabbitmq", "name": "RabbitMQ", "image": "rabbitmq:4.1.4-management-alpine", "description": "认证消息队列与管理后台，持久数据卷", "container_port": 15672},
-			{"id": "openlitespeed", "name": "OpenLiteSpeed", "image": "litespeedtech/openlitespeed:1.8.4-lsphp83", "description": "独立网站与 HTTPS 管理后台，随机管理员密码", "container_port": 8088},
+			{"id": RabbitMQ440Template, "name": "RabbitMQ", "image": "rabbitmq:4.4.0-management-alpine", "description": "认证消息队列与管理后台，持久数据卷", "container_port": 15672},
+			{"id": OpenLiteSpeed194Template, "name": "OpenLiteSpeed 1.9.4", "image": dockerOpenLiteSpeed194Image, "description": "独立网站与回环 HTTPS 管理后台，随机管理员密码", "container_port": 8088},
 		}
-		for _, version := range []string{"52", "53", "54", "55", "56", "70", "71", "72", "73", "74", "80", "81"} {
+		if err := MongoDBKernelCompatibility(MongoDB8038Template); err != nil {
+			for _, template := range templates {
+				if template["id"] == MongoDB8038Template {
+					template["compatibility_detail"] = err.Error()
+					break
+				}
+			}
+		}
+		seen := make(map[string]bool)
+		for _, release := range finalLegacyPHPReleases {
+			if RetiredLegacyPHPTemplate(release.template) || seen[release.appID] {
+				continue
+			}
+			seen[release.appID] = true
+			worker := "PHP-FPM"
+			if release.template == legacyPHP52BookwormTemplate {
+				worker = "PHP FastCGI"
+			}
+			templates = append(templates, map[string]any{
+				"id": release.template, "name": "PHP " + release.version + " 隔离环境", "image": release.image,
+				"description": "AMD64 / ARM64；仅用于旧站兼容迁移，独立 " + worker + "、Nginx 和数据卷", "container_port": 8080,
+			})
+		}
+		for _, version := range []string{"80", "81"} {
+			if runtime.GOARCH != "amd64" {
+				continue
+			}
 			id := "php-legacy-" + version
 			templates = append(templates, map[string]any{"id": id, "name": "PHP " + version[:1] + "." + version[1:] + " 隔离环境", "image": LegacyPHPImages[id], "description": "已停止官方维护；独立 PHP-FPM + Nginx，仅回环端口，不接触主机网站目录", "container_port": 8080})
 		}
 		send(w, 200, map[string]any{"templates": templates})
+	}))
+	m.HandleFunc("GET /api/docker/project-requests/{key}", a.authorize(func(w http.ResponseWriter, r *http.Request, u identity) {
+		job, _, _, err := a.dockerCreateIdentity(u.ID, r.PathValue("key"), nil)
+		if err != nil {
+			fail(w, 400, err.Error())
+			return
+		}
+		var out DockerCreateRequestStatus
+		if err := a.Executor.Call(r.Context(), http.MethodGet, "/v1/docker/project-requests/"+job, nil, &out); err != nil {
+			fail(w, 409, err.Error())
+			return
+		}
+		if !validComposeCreateStatus(out, job) {
+			fail(w, 409, "原始创建回执身份无法核对；未重新提交")
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		send(w, 200, out)
 	}))
 	m.HandleFunc("POST /api/docker/projects", a.authorize(func(w http.ResponseWriter, r *http.Request, u identity) {
 		var in struct {
@@ -459,26 +458,39 @@ func (a *Server) dockerRoutes(m *http.ServeMux) {
 			return
 		}
 		compose := in.Compose
+		if RetiredLegacyPHPTemplate(in.TemplateID) {
+			rejectDockerCreateBeforeDispatch(w, "PHP 8.0 以下版本已从商店移除，不再提供新部署；原项目和数据保留")
+			return
+		}
 		if in.TemplateID != "" {
 			if compose != "" {
-				fail(w, 400, "模板和自定义 Compose 不能同时提交")
+				rejectDockerCreateBeforeDispatch(w, "模板和自定义 Compose 不能同时提交")
 				return
 			}
 			var e error
 			compose, e = dockerTemplate(in.TemplateID, in.HostPort)
 			if e != nil {
-				fail(w, 400, e.Error())
+				rejectDockerCreateBeforeDispatch(w, e.Error())
 				return
 			}
 		}
-		op := DockerProjectRequest{JobID: ID(), ProjectID: ID(), Action: "create", Name: in.Name, Compose: compose, TemplateID: in.TemplateID}
+		job, project, digest, identityErr := a.dockerCreateIdentity(u.ID, r.Header.Get("Idempotency-Key"), in)
+		if identityErr != nil {
+			rejectDockerCreateBeforeDispatch(w, identityErr.Error())
+			return
+		}
+		op := DockerProjectRequest{JobID: job, ProjectID: project, RequestSHA: digest, Action: "create", Name: in.Name, Compose: compose, TemplateID: in.TemplateID}
 		if e := ValidateDockerProject(op); e != nil {
-			fail(w, 400, e.Error())
+			rejectDockerCreateBeforeDispatch(w, e.Error())
 			return
 		}
 		var out DockerJobResult
 		if e := a.Executor.Call(r.Context(), http.MethodPost, "/v1/docker/projects/jobs", op, &out); e != nil {
 			fail(w, 409, e.Error())
+			return
+		}
+		if !validComposeCreateResult(out, op.JobID, op.ProjectID) {
+			fail(w, 409, "创建回执无法核对；原请求已保留，请只核对原任务，不重复创建")
 			return
 		}
 		_ = a.Store.Audit(u.Username, "docker.compose.create", in.Name, "queued")
@@ -618,6 +630,26 @@ func (a *Server) dockerRoutes(m *http.ServeMux) {
 		_ = a.Store.Audit(u.Username, "docker.volume.delete", name, "success")
 		send(w, 200, out)
 	}))
+	for _, observation := range []string{"stats", "state"} {
+		m.HandleFunc("GET /api/docker/containers/{id}/"+observation, a.authorize(func(w http.ResponseWriter, r *http.Request, _ identity) {
+			id := r.PathValue("id")
+			if !ValidDockerContainerID(id) {
+				fail(w, http.StatusBadRequest, "容器标识无效")
+				return
+			}
+			ctx, cancel := context.WithTimeout(r.Context(), 7*time.Second)
+			defer cancel()
+			var out any
+			if err := a.Executor.Call(ctx, http.MethodGet, "/v1/docker/containers/"+id+"/"+observation, nil, &out); err != nil {
+				fail(w, http.StatusConflict, err.Error())
+				return
+			}
+			if observation == "state" {
+				w.Header().Set("Cache-Control", "no-store")
+			}
+			send(w, http.StatusOK, out)
+		}))
+	}
 	m.HandleFunc("GET /api/docker/containers/{id}/logs", a.authorize(func(w http.ResponseWriter, r *http.Request, u identity) {
 		id := r.PathValue("id")
 		if !validDockerObjectID(id) {
@@ -663,7 +695,7 @@ func (a *Server) dockerRoutes(m *http.ServeMux) {
 	}))
 	m.HandleFunc("POST /api/docker/containers/{id}/{action}", a.authorize(func(w http.ResponseWriter, r *http.Request, u identity) {
 		id, action := r.PathValue("id"), r.PathValue("action")
-		if !validDockerObjectID(id) || (action != "start" && action != "stop" && action != "restart") {
+		if !ValidDockerContainerAction(id, action) {
 			fail(w, 400, "容器操作无效")
 			return
 		}

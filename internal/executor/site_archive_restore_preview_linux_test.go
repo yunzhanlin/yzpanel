@@ -165,7 +165,14 @@ func TestArchiveRestorePlanReportsChangedSourcesAndRuntimeFilesWithoutRepair(t *
 func TestArchiveRestorePlanCertificateChecksDoNotInstallOrExposePrivateKeys(t *testing.T) {
 	for _, scenario := range []string{"valid", "missing", "tampered", "uncovered"} {
 		t.Run(scenario, func(t *testing.T) {
-			s, site := archiveFixture(t, nil)
+			s, site := archiveFixture(t, func(_ context.Context, bin string, args ...string) (string, error) {
+				call := strings.Join(args, " ")
+				if bin == "/usr/sbin/nginx" && call == "-t" || bin == "/usr/bin/systemctl" && call == "reload nginx" {
+					return "", nil
+				}
+				t.Fatal("certificate preview fixture attempted an unexpected host command", bin, args)
+				return "", nil
+			})
 			s.Config.SystemRoot = t.TempDir()
 			site.Domain = "tls.localhost"
 			site.Status = "running"

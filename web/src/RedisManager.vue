@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, ref, watch, onBeforeUnmount } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { Plus, Refresh, Tickets } from "@element-plus/icons-vue";
 
@@ -21,11 +21,13 @@ interface Instance {
   clients: number;
   used_memory: number;
   logical_dbs?: { index: number; keys: number }[];
+  auth_mode?: string;
 }
+interface RedisCredentials { host: string; port: number; username: string; password: string; auth_mode: string }
 interface KeysPage { db: number; cursor: string; keys: string[]; omitted: number }
 interface KeyInfo { db: number; name: string; kind: string; ttl_seconds: number; size: number }
 interface KeyPreview { db: number; name: string; kind: string; total: number; sampled: boolean; truncated: boolean; items: { name: string; value: string }[] }
-const props = defineProps<{ api: API; installed: Runtime[] }>();
+const props = defineProps<{ api: API; installed: Runtime[]; csrf: string; access: { role: string; menu_ids: string[]; site_ids?: string[] } | null }>();
 const emit = defineEmits<{ changed: [] }>();
 const drawer = ref(false),
   loading = ref(false),
@@ -53,7 +55,137 @@ let hashFieldReadSequence = 0;
 let keyInfoReadSequence = 0;
 let keysLoadSequence = 0;
 const instances = ref<Instance[]>([]);
+const credentialsOpen = ref(false), credentialsLoading = ref(false), credentials = ref<RedisCredentials | null>(null), credentialsName = ref("");
+let credentialsSequence = 0, credentialsTimer: ReturnType<typeof setTimeout> | null = null;
+function clearCredentials() {
+  credentialsSequence++;
+  if (credentialsTimer !== null) clearTimeout(credentialsTimer);
+  credentialsTimer = null;
+  if (credentials.value) credentials.value.password = "";
+  credentials.value = null; credentialsName.value = ""; credentialsOpen.value = false; credentialsLoading.value = false;
+}
+interface RedisPersistence {
+  instance_id: string;
+  last_snapshot: number;
+  snapshot_duration_seconds: number;
+  changes_since_last_save: number;
+  snapshot_running: boolean;
+  snapshot_status: "ok" | "err";
+  aof_enabled: boolean;
+  aof_rewrite_running: boolean;
+  aof_rewrite_scheduled: boolean;
+  aof_write_status: "ok" | "err";
+}
+const persistenceInstance = ref<Instance | null>(null);
+const persistence = ref<RedisPersistence | null>(null);
+const persistenceOpen = ref(false);
+const persistenceBusy = ref(false);
+const persistenceError = ref("");
+const persistenceNotice = ref("");
+const persistenceConfirm = ref(false);
+let persistenceSequence = 0;
+const canManagePersistence = () => canReadCredentials() && !props.access?.site_ids?.length;
+function resetPersistence() {
+  persistenceSequence++;
+  persistenceInstance.value = null;
+  persistence.value = null;
+  persistenceBusy.value = false;
+  persistenceError.value = "";
+  persistenceNotice.value = "";
+  persistenceConfirm.value = false;
+}
+watch(persistenceOpen, visible => { if (!visible) resetPersistence(); }, { flush: "sync" });
+function openPersistence(item: Instance) {
+  if (!canManagePersistence() || item.status !== "running" || item.auth_mode !== "acl-password-v2") return;
+  resetPersistence();
+  persistenceInstance.value = item;
+  persistenceOpen.value = true;
+  void updatePersistence();
+}
+async function updatePersistence(create = false) {
+  const item = persistenceInstance.value;
+  if (!item || persistenceBusy.value || !canManagePersistence() || !persistenceOpen.value) return;
+  const token = managerToken(), sequence = ++persistenceSequence;
+  const current = () => managerCurrent(token) && persistenceOpen.value && sequence === persistenceSequence;
+  const endpoint = `/redis/instances/${item.id}/persistence`;
+  persistenceBusy.value = true;
+  persistenceError.value = "";
+  persistenceConfirm.value = false;
+  if (create) persistenceNotice.value = "请求结果待核对，请刷新持久化状态。";
+  try {
+    if (create) {
+      const pending = await props.api<{ instance_id: string }>(endpoint, "POST", { confirm_id: item.id });
+      if (!current()) return;
+      if (pending.instance_id !== item.id) throw new Error("Redis 快照结果与实例不一致");
+      persistenceNotice.value = "后台快照已启动。刷新状态可查看保存结果。";
+    }
+    const out = await props.api<RedisPersistence>(endpoint);
+    if (!current()) return;
+    if (out.instance_id !== item.id) throw new Error("Redis 持久化状态与实例不一致");
+    persistence.value = out;
+    if (!create) persistenceNotice.value = "";
+  } catch (error) {
+    if (current()) {
+      persistence.value = null;
+      persistenceError.value = error instanceof Error ? error.message : "读取 Redis 持久化状态失败";
+    }
+  } finally {
+    if (current()) persistenceBusy.value = false;
+  }
+}
+const canReadCredentials = () => props.access?.role === "admin" && props.access.menu_ids.includes("databases") && Boolean(props.csrf);
+async function showCredentials(item: Instance) {
+  if (!canReadCredentials() || !drawer.value || item.auth_mode !== "acl-password-v2") return;
+  clearCredentials();
+  const token = managerToken(), sequence = ++credentialsSequence;
+  credentialsLoading.value = true;
+  try {
+    const out = await props.api<RedisCredentials>(`/redis/instances/${item.id}/credentials`, "POST", {});
+    if (!managerCurrent(token) || !drawer.value || sequence !== credentialsSequence || !canReadCredentials()) { out.password = ""; return; }
+    if (out.host !== "127.0.0.1" || out.port !== item.port || out.username !== `app-${item.id.slice(0, 12)}` || out.auth_mode !== "acl-password-v2" || !/^[a-f0-9]{64}$/.test(out.password)) { out.password = ""; throw new Error("Redis 应用凭据格式无效"); }
+    credentials.value = out; credentialsName.value = item.name; credentialsOpen.value = true;
+    credentialsTimer = setTimeout(clearCredentials, 60_000);
+  } catch (error) {
+    if (managerCurrent(token) && drawer.value && sequence === credentialsSequence) ElMessage.error(error instanceof Error ? error.message : "读取 Redis 应用凭据失败");
+  } finally {
+    if (managerCurrent(token) && sequence === credentialsSequence) credentialsLoading.value = false;
+  }
+}
+watch(credentialsOpen, visible => { if (!visible) clearCredentials(); }, { flush: "sync" });
+function concealCredentialsOnVisibility() { if (typeof document !== "undefined" && document.hidden) clearCredentials(); }
+if (typeof window !== "undefined") window.addEventListener("pagehide", clearCredentials);
+if (typeof document !== "undefined") document.addEventListener("visibilitychange", concealCredentialsOnVisibility);
 const form = ref({ name: "", release_id: "", port: 16379, max_memory_mb: 128 });
+let managerEpoch = 0, keysEpoch = 0, managerAlive = true, resetting = false, refreshSequence = 0, logSequence = 0;
+const authority = () => JSON.stringify([props.csrf, props.access]);
+const canManage = () => Boolean(props.csrf) && Boolean(props.access?.menu_ids.some(id => id === "databases" || id === "runtimes"));
+function managerToken() { return { epoch: managerEpoch, authority: authority() }; }
+function managerCurrent(token: ReturnType<typeof managerToken>) { return managerAlive && canManage() && token.epoch === managerEpoch && token.authority === authority(); }
+function keysToken() { return { manager: managerToken(), epoch: keysEpoch, instance: keysInstance.value?.id, db: keysDB.value }; }
+function keysContextCurrent(token: ReturnType<typeof keysToken>) { return managerCurrent(token.manager) && keysOpen.value && drawer.value && token.instance === keysInstance.value?.id && token.db === keysDB.value; }
+function keysCurrent(token: ReturnType<typeof keysToken>) { return keysContextCurrent(token) && token.epoch === keysEpoch; }
+function resetKeyDetails() {
+  keysEpoch++; keyInfoReadSequence++; hashFieldReadSequence++;
+  keyInfo.value = null; keyValue.value = null; keyPreview.value = null; keyDraft.value = ""; keyEditing.value = false;
+  keyHashField.value = null; keyHashValue.value = null; keyHashDraft.value = ""; keyHashNewField.value = ""; keyHashNewValue.value = ""; keyHashAdding.value = false;
+  keyValueLoading.value = false; keyValueSaving.value = false; keyPreviewLoading.value = false; keyHashLoading.value = false; keyHashSaving.value = false; keyHashDeleting.value = false; keyHashAddSaving.value = false;
+}
+function resetKeys() { keysLoadSequence++; resetKeyDetails(); keysList.value = []; keysCursor.value = "0"; keysOmitted.value = 0; keysLoading.value = false; }
+function resetManager() {
+  if (resetting) return;
+  resetting = true;
+  try { managerEpoch++; refreshSequence++; logSequence++; clearCredentials(); persistenceOpen.value = false; resetPersistence(); resetKeys(); drawer.value = false; keysOpen.value = false; keysInstance.value = null; logsOpen.value = false; logs.value = ""; instances.value = []; createOpen.value = false; loading.value = false; form.value = { name: "", release_id: "", port: 16379, max_memory_mb: 128 }; }
+  finally { resetting = false; }
+}
+watch(() => [props.csrf, JSON.stringify(props.access)], resetManager, { flush: "sync" });
+watch(drawer, visible => { if (!visible) resetManager(); }, { flush: "sync" });
+watch(() => [keysOpen.value, keysInstance.value?.id, keysDB.value], () => { if (!resetting) resetKeys(); }, { flush: "sync" });
+watch(logsOpen, visible => { if (!visible) { logSequence++; logs.value = ""; } }, { flush: "sync" });
+onBeforeUnmount(() => {
+  managerAlive = false; resetManager();
+  if (typeof window !== "undefined") window.removeEventListener("pagehide", clearCredentials);
+  if (typeof document !== "undefined") document.removeEventListener("visibilitychange", concealCredentialsOnVisibility);
+});
 const releases = computed(() =>
   props.installed.filter(
     (r) => r.family === "redis" && r.status === "installed",
@@ -68,26 +200,33 @@ const memory = (bytes: number) =>
     : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 
 async function refresh() {
+  const token = managerToken(), sequence = ++refreshSequence;
+  if (!managerCurrent(token)) return;
   loading.value = true;
   try {
-    instances.value = (
+    const result = (
       await props.api<{ instances: Instance[] }>("/redis/instances")
     ).instances;
+    if (managerCurrent(token) && sequence === refreshSequence) instances.value = result;
   } catch (e) {
-    ElMessage.error(e instanceof Error ? e.message : "读取 Redis 实例失败");
+    if (managerCurrent(token) && sequence === refreshSequence) ElMessage.error(e instanceof Error ? e.message : "读取 Redis 实例失败");
   } finally {
-    loading.value = false;
+    if (managerCurrent(token) && sequence === refreshSequence) loading.value = false;
   }
 }
 async function open(instanceID?: string, db = 0) {
+  const token = managerToken();
+  if (!managerCurrent(token)) return;
   drawer.value = true;
   await refresh();
+  if (!managerCurrent(token) || !drawer.value) return;
   if (instanceID) {
     const item = instances.value.find((value) => value.id === instanceID);
     if (item) await showKeys(item, db);
   }
 }
 async function showKeys(item: Instance, db = 0) {
+  if (!managerCurrent(managerToken()) || !drawer.value) return;
   if (item.status !== "running") { ElMessage.warning("请先启动 Redis 实例"); return; }
   keysInstance.value = item;
   keysDB.value = db;
@@ -115,6 +254,9 @@ async function loadKeys(next: boolean) {
   const sequence = ++keysLoadSequence;
   const cursor = next ? keysCursor.value : "0";
   const pattern = keysPattern.value.trim() || "*";
+  if (!next) resetKeyDetails();
+  const token = keysToken();
+  if (!keysCurrent(token)) return;
   keysLoading.value = true;
   if (!next) {
     keysList.value = [];
@@ -133,7 +275,7 @@ async function loadKeys(next: boolean) {
   }
   try {
     const page = await props.api<KeysPage>(`/redis/instances/${item.id}/keys?db=${db}&cursor=${encodeURIComponent(cursor)}&pattern=${encodeURIComponent(pattern)}`);
-    if (sequence !== keysLoadSequence || keysInstance.value?.id !== item.id || keysDB.value !== db) return;
+    if (!keysCurrent(token) || sequence !== keysLoadSequence || keysInstance.value?.id !== item.id || keysDB.value !== db) return;
     keysCursor.value = page.cursor;
     keysOmitted.value = page.omitted;
     keysList.value = next ? [...new Set([...keysList.value, ...page.keys])].slice(0, 500) : page.keys;
@@ -141,6 +283,9 @@ async function loadKeys(next: boolean) {
   finally { if (sequence === keysLoadSequence) keysLoading.value = false; }
 }
 async function showKeyInfo(name: string) {
+  if (!drawer.value || !keysOpen.value) return;
+  resetKeyDetails();
+  const token = keysToken();
   const item = keysInstance.value, db = keysDB.value;
   if (!item) return;
   const sequence = ++keyInfoReadSequence;
@@ -155,10 +300,12 @@ async function showKeyInfo(name: string) {
   keyEditing.value = false;
   try {
     const info = await props.api<KeyInfo>(`/redis/instances/${item.id}/keys/info?db=${db}&name=${encodeURIComponent(name)}`);
-    if (sequence === keyInfoReadSequence && keysInstance.value?.id === item.id && keysDB.value === db && info.name === name) keyInfo.value = info;
+    if (keysCurrent(token) && sequence === keyInfoReadSequence && keysInstance.value?.id === item.id && keysDB.value === db && info.name === name) keyInfo.value = info;
   } catch (e) { if (sequence === keyInfoReadSequence) ElMessage.error(e instanceof Error ? e.message : "读取 Redis 键详情失败"); }
 }
 async function saveKeyValue() {
+  const token = keysToken();
+  if (!keysCurrent(token)) return;
   const item = keysInstance.value, selected = keyInfo.value, oldValue = keyValue.value;
   if (!item || !selected || oldValue === null) return;
   const draft = keyDraft.value;
@@ -166,16 +313,19 @@ async function saveKeyValue() {
   keyValueSaving.value = true;
   try {
     await props.api(`/redis/instances/${item.id}/keys/value`, "PUT", { db: selected.db, name: selected.name, old_value: oldValue, value: draft });
+    if (!keysCurrent(token)) return;
     if (keysInstance.value?.id === item.id && keysDB.value === selected.db && keyInfo.value === selected) {
       keyValue.value = draft;
       keyEditing.value = false;
       keyInfo.value = { ...selected, size: new TextEncoder().encode(draft).length };
     }
     ElMessage.success("Redis 文本键已更新，原有效期已保留");
-  } catch (e) { ElMessage.error(e instanceof Error ? e.message : "更新 Redis 键失败"); }
-  finally { keyValueSaving.value = false; }
+  } catch (e) { if (keysCurrent(token)) ElMessage.error(e instanceof Error ? e.message : "更新 Redis 键失败"); }
+  finally { if (keysCurrent(token)) keyValueSaving.value = false; }
 }
 async function setKeyTTL() {
+  const token = keysToken();
+  if (!keysCurrent(token)) return;
   const item = keysInstance.value, selected = keyInfo.value;
   if (!item || !selected) return;
   try {
@@ -184,36 +334,45 @@ async function setKeyTTL() {
       "设置 Redis 键有效期",
       { inputValue: String(Math.max(0, selected.ttl_seconds)), inputValidator: (value: string) => /^(0|[1-9]\d*)$/.test(value) && Number(value) <= 31536000 || "请输入 0–31536000 秒", confirmButtonText: "保存有效期", cancelButtonText: "取消" },
     );
+    if (!keysCurrent(token) || keyInfo.value !== selected) return;
     const seconds = Number(prompt.value);
     await props.api(`/redis/instances/${item.id}/keys/ttl`, "PUT", { db: selected.db, name: selected.name, ttl_seconds: seconds === 0 ? -1 : seconds });
+    if (!keysCurrent(token) || keyInfo.value !== selected) return;
     if (keysInstance.value?.id === item.id && keysDB.value === selected.db && keyInfo.value === selected) await showKeyInfo(selected.name);
+    if (!keysContextCurrent(token) || keyInfo.value?.name !== selected.name) return;
     ElMessage.success("Redis 键有效期已更新");
-  } catch (e) { if (e instanceof Error) ElMessage.error(e.message); }
+  } catch (e) { if (keysCurrent(token) && e instanceof Error) ElMessage.error(e.message); }
 }
 async function loadKeyValue() {
+  const token = keysToken();
+  if (!keysCurrent(token)) return;
   const item = keysInstance.value, selected = keyInfo.value;
   if (!item || !selected || selected.kind !== "string") return;
   keyValueLoading.value = true;
   try {
     const out = await props.api<{ value: string }>(`/redis/instances/${item.id}/keys/value?db=${selected.db}&name=${encodeURIComponent(selected.name)}`);
-    if (keysInstance.value?.id === item.id && keyInfo.value === selected && keysDB.value === selected.db) keyValue.value = out.value;
-  } catch (e) { ElMessage.error(e instanceof Error ? e.message : "读取键内容失败"); }
-  finally { keyValueLoading.value = false; }
+    if (keysCurrent(token) && keysInstance.value?.id === item.id && keyInfo.value === selected && keysDB.value === selected.db) keyValue.value = out.value;
+  } catch (e) { if (keysCurrent(token)) ElMessage.error(e instanceof Error ? e.message : "读取键内容失败"); }
+  finally { if (keysCurrent(token)) keyValueLoading.value = false; }
 }
 async function loadKeyPreview() {
+  const token = keysToken();
+  if (!keysCurrent(token)) return;
   const item = keysInstance.value, selected = keyInfo.value;
   if (!item || !selected || !["hash", "list", "set", "zset"].includes(selected.kind)) return;
   keyPreviewLoading.value = true;
   try {
     const out = await props.api<KeyPreview>(`/redis/instances/${item.id}/keys/preview?db=${selected.db}&name=${encodeURIComponent(selected.name)}`);
-    if (keysInstance.value?.id === item.id && keyInfo.value === selected && keysDB.value === selected.db) keyPreview.value = out;
-  } catch (e) { ElMessage.error(e instanceof Error ? e.message : "读取键预览失败"); }
-  finally { keyPreviewLoading.value = false; }
+    if (keysCurrent(token) && keysInstance.value?.id === item.id && keyInfo.value === selected && keysDB.value === selected.db) keyPreview.value = out;
+  } catch (e) { if (keysCurrent(token)) ElMessage.error(e instanceof Error ? e.message : "读取键预览失败"); }
+  finally { if (keysCurrent(token)) keyPreviewLoading.value = false; }
 }
 function canEditHashField(field: string) {
   return field !== "[二进制内容]" && new TextEncoder().encode(field).length > 0 && new TextEncoder().encode(field).length < 512;
 }
 async function editHashField(field: string) {
+  const token = keysToken();
+  if (!keysCurrent(token)) return;
   const item = keysInstance.value, selected = keyInfo.value;
   if (!item || !selected || selected.kind !== "hash" || !canEditHashField(field)) return;
   keyHashField.value = null;
@@ -222,7 +381,7 @@ async function editHashField(field: string) {
   keyHashLoading.value = true;
   try {
     const out = await props.api<{ value: string }>(`/redis/instances/${item.id}/keys/hash-field?db=${selected.db}&name=${encodeURIComponent(selected.name)}&field=${encodeURIComponent(field)}`);
-    if (sequence !== hashFieldReadSequence || keysInstance.value?.id !== item.id || keyInfo.value !== selected || keysDB.value !== selected.db) return;
+    if (!keysCurrent(token) || sequence !== hashFieldReadSequence || keysInstance.value?.id !== item.id || keyInfo.value !== selected || keysDB.value !== selected.db) return;
     keyHashField.value = field;
     keyHashValue.value = out.value;
     keyHashDraft.value = out.value;
@@ -230,6 +389,8 @@ async function editHashField(field: string) {
   finally { if (sequence === hashFieldReadSequence) keyHashLoading.value = false; }
 }
 async function saveHashField() {
+  const token = keysToken();
+  if (!keysCurrent(token)) return;
   const item = keysInstance.value, selected = keyInfo.value, field = keyHashField.value, oldValue = keyHashValue.value;
   if (!item || !selected || !field || oldValue === null) return;
   const draft = keyHashDraft.value;
@@ -237,35 +398,45 @@ async function saveHashField() {
   keyHashSaving.value = true;
   try {
     await props.api(`/redis/instances/${item.id}/keys/hash-field`, "PUT", { db: selected.db, name: selected.name, field, old_value: oldValue, value: draft });
+    if (!keysCurrent(token) || keyInfo.value !== selected) return;
     if (keysInstance.value?.id === item.id && keyInfo.value === selected && keysDB.value === selected.db && keyHashField.value === field) {
       keyHashValue.value = draft;
       await loadKeyPreview();
     }
+    if (!keysCurrent(token)) return;
     ElMessage.success("哈希字段已更新，键有效期保持不变");
-  } catch (e) { ElMessage.error(e instanceof Error ? e.message : "更新哈希字段失败"); }
-  finally { keyHashSaving.value = false; }
+  } catch (e) { if (keysCurrent(token)) ElMessage.error(e instanceof Error ? e.message : "更新哈希字段失败"); }
+  finally { if (keysCurrent(token)) keyHashSaving.value = false; }
 }
 async function removeHashField() {
+  const token = keysToken();
+  if (!keysCurrent(token)) return;
   const item = keysInstance.value, selected = keyInfo.value, field = keyHashField.value, oldValue = keyHashValue.value;
   if (!item || !selected || !field || oldValue === null) return;
   try {
     const confirmation = await ElMessageBox.prompt(`从 ${selected.name} 删除字段 ${field}。请输入完整字段名确认。`, "删除 Redis 哈希字段", { type: "warning", inputPlaceholder: field, confirmButtonText: "删除字段", cancelButtonText: "取消" });
+    if (!keysCurrent(token) || keyInfo.value !== selected || keyHashField.value !== field) return;
     if (confirmation.value !== field) { ElMessage.error("字段名不匹配，未执行删除"); return; }
     keyHashDeleting.value = true;
     const result = await props.api<{ key_exists: boolean }>(`/redis/instances/${item.id}/keys/hash-field`, "DELETE", { db: selected.db, name: selected.name, field, old_value: oldValue, confirm_field: confirmation.value });
+    if (!keysCurrent(token) || keyInfo.value !== selected) return;
     if (keysInstance.value?.id === item.id && keyInfo.value === selected && keysDB.value === selected.db) {
       keyHashField.value = null;
       keyHashValue.value = null;
-      if (result.key_exists) { await showKeyInfo(selected.name); await loadKeyPreview(); }
+      if (result.key_exists) { await showKeyInfo(selected.name); if (!keysContextCurrent(token) || keyInfo.value?.name !== selected.name) return; await loadKeyPreview(); }
       else { keysList.value = keysList.value.filter(name => name !== selected.name); keyInfo.value = null; keyPreview.value = null; }
     }
+    if (!keysContextCurrent(token)) return;
     await refresh();
+    if (!keysContextCurrent(token)) return;
     emit("changed");
     ElMessage.success("Redis 哈希字段已删除");
-  } catch (e) { if (e instanceof Error) ElMessage.error(e.message); }
-  finally { keyHashDeleting.value = false; }
+  } catch (e) { if (keysCurrent(token) && e instanceof Error) ElMessage.error(e.message); }
+  finally { if (keysCurrent(token)) keyHashDeleting.value = false; }
 }
 async function addHashField() {
+  const token = keysToken();
+  if (!keysCurrent(token)) return;
   const item = keysInstance.value, selected = keyInfo.value;
   const field = keyHashNewField.value, value = keyHashNewValue.value;
   if (!item || !selected || selected.kind !== "hash") return;
@@ -273,20 +444,26 @@ async function addHashField() {
   keyHashAddSaving.value = true;
   try {
     await props.api(`/redis/instances/${item.id}/keys/hash-field`, "POST", { db: selected.db, name: selected.name, field, value });
+    if (!keysCurrent(token) || keyInfo.value !== selected) return;
     if (keysInstance.value?.id === item.id && keyInfo.value === selected && keysDB.value === selected.db) {
       keyHashAdding.value = false;
       keyHashNewField.value = "";
       keyHashNewValue.value = "";
       await showKeyInfo(selected.name);
+      if (!keysContextCurrent(token) || keyInfo.value?.name !== selected.name) return;
       await loadKeyPreview();
     }
+    if (!keysContextCurrent(token)) return;
     await refresh();
+    if (!keysContextCurrent(token)) return;
     emit("changed");
     ElMessage.success("Redis 哈希字段已添加");
-  } catch (e) { ElMessage.error(e instanceof Error ? e.message : "添加哈希字段失败"); }
-  finally { keyHashAddSaving.value = false; }
+  } catch (e) { if (keysCurrent(token)) ElMessage.error(e instanceof Error ? e.message : "添加哈希字段失败"); }
+  finally { if (keysCurrent(token)) keyHashAddSaving.value = false; }
 }
 async function removeKey() {
+  const token = keysToken();
+  if (!keysCurrent(token)) return;
   const item = keysInstance.value, selected = keyInfo.value;
   if (!item || !selected) return;
   try {
@@ -295,20 +472,24 @@ async function removeKey() {
       "删除 Redis 键",
       { type: "warning", confirmButtonText: "删除此键", cancelButtonText: "取消", inputPlaceholder: selected.name },
     );
+    if (!keysCurrent(token) || keyInfo.value !== selected) return;
     if (confirmation.value !== selected.name) { ElMessage.error("键名不匹配，未执行删除"); return; }
     await props.api(`/redis/instances/${item.id}/keys`, "DELETE", { db: selected.db, name: selected.name, confirm_name: confirmation.value });
+    if (!keysCurrent(token) || keyInfo.value !== selected) return;
     keysList.value = keysList.value.filter(name => name !== selected.name);
     keyInfo.value = null;
     keyValue.value = null;
     keyEditing.value = false;
     ElMessage.success("Redis 键已删除");
     await refresh();
+    if (!keysContextCurrent(token)) return;
     emit("changed");
   } catch (e) {
     if (e instanceof Error) ElMessage.error(e.message);
   }
 }
 function create() {
+  if (!managerCurrent(managerToken()) || !drawer.value) return;
   if (!releases.value.length) {
     ElMessage.warning("请先安装 Redis 运行环境");
     return;
@@ -325,6 +506,8 @@ function create() {
   createOpen.value = true;
 }
 async function submit() {
+  const token = managerToken();
+  if (!managerCurrent(token) || !createOpen.value) return;
   if (!form.value.name.trim()) {
     ElMessage.warning("请输入实例名称");
     return;
@@ -335,37 +518,49 @@ async function submit() {
       ...form.value,
       name: form.value.name.trim(),
     });
+    if (!managerCurrent(token)) return;
     createOpen.value = false;
     ElMessage.success("Redis 实例已创建并通过 PING");
     await refresh();
+    if (!managerCurrent(token)) return;
     emit("changed");
   } catch (e) {
-    ElMessage.error(e instanceof Error ? e.message : "创建失败");
+    if (managerCurrent(token)) ElMessage.error(e instanceof Error ? e.message : "创建失败");
   } finally {
-    loading.value = false;
+    if (managerCurrent(token)) loading.value = false;
   }
 }
 async function action(item: Instance, value: "start" | "stop" | "restart") {
+  const token = managerToken();
+  if (!managerCurrent(token) || !drawer.value) return;
   try {
     await props.api(`/redis/instances/${item.id}/${value}`, "POST", {});
+    if (!managerCurrent(token)) return;
     ElMessage.success("实例状态已更新");
     await refresh();
+    if (!managerCurrent(token)) return;
     emit("changed");
   } catch (e) {
-    ElMessage.error(e instanceof Error ? e.message : "操作失败");
+    if (managerCurrent(token)) ElMessage.error(e instanceof Error ? e.message : "操作失败");
   }
 }
 async function showLogs(item: Instance) {
+  const token = managerToken(), sequence = ++logSequence;
+  if (!managerCurrent(token) || !drawer.value) return;
   try {
-    logs.value = (
+    const content = (
       await props.api<{ content: string }>(`/redis/instances/${item.id}/logs`)
     ).content;
+    if (!managerCurrent(token) || !drawer.value || sequence !== logSequence) return;
+    logs.value = content;
     logsOpen.value = true;
   } catch (e) {
-    ElMessage.error(e instanceof Error ? e.message : "读取日志失败");
+    if (managerCurrent(token) && drawer.value && sequence === logSequence) ElMessage.error(e instanceof Error ? e.message : "读取日志失败");
   }
 }
 async function remove(item: Instance) {
+  const token = managerToken();
+  if (!managerCurrent(token) || !drawer.value) return;
   try {
     const name = await ElMessageBox.prompt(
       `将停止实例并永久删除数据目录。请输入实例名称 ${item.name}`,
@@ -377,11 +572,14 @@ async function remove(item: Instance) {
         type: "warning",
       },
     );
+    if (!managerCurrent(token) || !drawer.value) return;
     await props.api(`/redis/instances/${item.id}`, "DELETE", {
       confirm_name: name.value,
     });
+    if (!managerCurrent(token)) return;
     ElMessage.success("Redis 实例与数据已删除");
     await refresh();
+    if (!managerCurrent(token)) return;
     emit("changed");
   } catch (e) {
     if (e instanceof Error) ElMessage.error(e.message);
@@ -448,6 +646,7 @@ defineExpose({ open, refresh });
         ></el-table-column
       >
       <el-table-column label="连接" width="75" prop="clients" />
+      <el-table-column label="认证" min-width="155"><template #default="{ row }"><el-tag :type="row.auth_mode === 'acl-password-v2' ? 'success' : 'warning'">{{ row.auth_mode === 'acl-password-v2' ? 'ACL · 管理对端验真' : row.auth_mode === 'acl-password-v1' ? '旧 ACL · 需安全迁移' : '旧实例 · 未认证' }}</el-tag></template></el-table-column>
       <el-table-column label="状态" width="95"
         ><template #default="{ row }"
           ><el-tag
@@ -468,7 +667,7 @@ defineExpose({ open, refresh });
           ></template
         ></el-table-column
       >
-      <el-table-column label="操作" min-width="245" fixed="right"
+      <el-table-column label="操作" min-width="350" fixed="right"
         ><template #default="{ row }"
           ><el-button
             link
@@ -482,6 +681,9 @@ defineExpose({ open, refresh });
             @click="action(row, 'restart')"
             >重启</el-button
           ><el-button link type="primary" @click="showLogs(row)">日志</el-button
+          ><el-button link type="primary" :disabled="!canReadCredentials() || row.auth_mode !== 'acl-password-v2'" :loading="credentialsLoading" @click="showCredentials(row)">应用凭据</el-button
+          ><el-button v-if="canManagePersistence() && row.auth_mode === 'acl-password-v2'" link type="primary"
+            :disabled="row.status !== 'running'" @click="openPersistence(row)">持久化</el-button
           ><el-button link type="primary" :disabled="row.status !== 'running'" @click="showKeys(row)">查看键</el-button
           ><el-button link type="danger" @click="remove(row)"
             >删除</el-button
@@ -492,11 +694,19 @@ defineExpose({ open, refresh });
     <div class="redis-security">
       <strong>访问边界</strong
       ><span
-        >所有实例只监听 127.0.0.1，启用 protected-mode，并由独立 panel-redis
-        系统账户运行。</span
+        >所有实例只监听 127.0.0.1。新实例关闭默认免密账号，使用独立应用 ACL 凭据；旧实例不会自动改密或重启。逻辑库不是账号隔离边界。</span
       >
     </div>
   </el-drawer>
+  <el-dialog v-model="credentialsOpen" :title="`${credentialsName || 'Redis'} · 应用连接凭据`" width="540px" destroy-on-close>
+    <el-alert title="仅返回应用账号，不能执行管理类或危险命令。密码 60 秒后、关闭窗口、切换账号或隐藏页面时清空。" type="info" :closable="false" />
+    <el-form v-if="credentials" label-position="top" autocomplete="off">
+      <el-form-item label="本机地址"><el-input :model-value="`${credentials.host}:${credentials.port}`" readonly /></el-form-item>
+      <el-form-item label="ACL 用户名"><el-input :model-value="credentials.username" readonly autocomplete="off" /></el-form-item>
+      <el-form-item label="应用密码"><el-input :model-value="credentials.password" type="password" show-password readonly autocomplete="new-password" aria-label="Redis 应用密码" /></el-form-item>
+    </el-form>
+    <template #footer><el-button @click="clearCredentials">关闭并清空</el-button></template>
+  </el-dialog>
   <el-dialog v-model="keysOpen" :title="`${keysInstance?.name || 'Redis'} · db${keysDB} 键浏览`" width="740px" class="redis-keys-dialog">
     <p class="redis-key-note">SCAN 每批最多请求 50 个键。文本字符串和哈希字段可按需读取、编辑（最多 4 KiB）；列表、有序集合、哈希和集合可查看最多 20 项。删除单键需要输入完整键名确认。</p>
     <div class="redis-key-toolbar">
@@ -571,6 +781,29 @@ defineExpose({ open, refresh });
         >创建并启动</el-button
       ></template
     >
+  </el-dialog>
+  <el-dialog v-model="persistenceOpen" :title="`${persistenceInstance?.name || 'Redis'} · 持久化`"
+    width="min(560px, 96vw)" destroy-on-close>
+    <el-alert v-if="persistenceError" :title="persistenceError" type="error" :closable="false" />
+    <p v-if="persistenceNotice" role="status">{{ persistenceNotice }}</p>
+    <el-descriptions v-if="persistence" :column="1" border>
+      <el-descriptions-item label="RDB 最近保存">{{ persistence.last_snapshot ? new Date(persistence.last_snapshot * 1000).toLocaleString()  : "本次启动后暂无保存时间" }}</el-descriptions-item>
+      <el-descriptions-item label="RDB 当前状态">{{ persistence.snapshot_running ? "正在保存" : persistence.snapshot_status === "err" ? "最近保存失败" : persistence.snapshot_duration_seconds >= 0 ? "最近保存正常" : "空闲" }}</el-descriptions-item>
+      <el-descriptions-item label="待快照变更">{{ persistence.changes_since_last_save }}</el-descriptions-item>
+      <el-descriptions-item label="AOF 写入">{{ !persistence.aof_enabled ? "未启用" : persistence.aof_write_status === "ok" ? "正常" : "失败" }}</el-descriptions-item>
+      <el-descriptions-item v-if="persistence.aof_enabled" label="AOF 重写">{{ persistence.aof_rewrite_running ? "进行中" : persistence.aof_rewrite_scheduled ? "已排队" : "空闲" }}</el-descriptions-item>
+    </el-descriptions>
+    <el-alert v-if="persistenceConfirm" title="Redis 将在后台创建 RDB 快照。数据量较大时可能增加内存和磁盘负载。" :closable="false" type="warning" />
+    <template #footer>
+      <el-button @click="persistenceOpen = false">关闭</el-button>
+      <el-button :loading="persistenceBusy" @click="updatePersistence()">刷新状态</el-button>
+      <template v-if="persistenceConfirm">
+        <el-button @click="persistenceConfirm = false">取消</el-button>
+        <el-button :disabled="persistenceBusy" type="primary" @click="updatePersistence(true)">确认创建</el-button>
+      </template>
+      <el-button v-else :disabled="persistenceBusy || !persistence || persistence.snapshot_running || persistence.aof_rewrite_running || persistence.aof_rewrite_scheduled"
+        type="primary" @click="persistenceConfirm = true">创建 RDB 快照</el-button>
+    </template>
   </el-dialog>
   <el-dialog v-model="logsOpen" title="Redis 服务日志" width="760px">
     <pre class="redis-logs">{{ logs || "暂无日志" }}</pre>

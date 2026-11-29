@@ -12,6 +12,7 @@ import (
 	"local/panel/internal/core"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 )
 
@@ -19,7 +20,7 @@ func TestBackupDownloadChecksContentOwnershipAndBoundaries(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Skip("real root file ownership is tested in the dedicated Linux VM")
 	}
-	base := t.TempDir()
+	base := privateFixtureDir(t)
 	os.Chmod(base, 0700)
 	data := []byte("CREATE TABLE sample(id INT);\nINSERT INTO sample VALUES(7);\n")
 	sum := sha256.Sum256(data)
@@ -81,11 +82,35 @@ func TestBackupDownloadChecksContentOwnershipAndBoundaries(t *testing.T) {
 	os.Symlink(file+".original", file)
 	rejected(b)
 	os.Remove(file)
+	if err := syscall.Mkfifo(file, 0600); err != nil {
+		t.Fatal(err)
+	}
+	rejected(b)
+	os.Remove(file)
 	os.Rename(file+".original", file)
 	os.Chmod(dir, 0755)
 	rejected(b)
 	os.Chmod(dir, 0700)
 	valid()
+	pinned, _, err := openVerifiedBackup(context.Background(), base, b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pinned.Close()
+	if err := os.Rename(file, file+".pinned"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, modified, 0600); err != nil {
+		t.Fatal(err)
+	}
+	pinnedBytes, err := io.ReadAll(pinned)
+	if err != nil || string(pinnedBytes) != string(data) {
+		t.Fatal("verified file descriptor changed after the original name was replaced", err)
+	}
+	rejected(b)
+	if err := os.Rename(file+".pinned", file); err != nil {
+		t.Fatal(err)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	f, _, err := openVerifiedBackup(ctx, base, b)
@@ -101,7 +126,7 @@ func TestScheduledBackupDeletionIsVerifiedAndIdempotent(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Skip("real root file ownership is tested in the dedicated Linux VM")
 	}
-	base := t.TempDir()
+	base := privateFixtureDir(t)
 	os.Chmod(base, 0700)
 	data := []byte("CREATE TABLE retention(id INT);\n")
 	sum := sha256.Sum256(data)

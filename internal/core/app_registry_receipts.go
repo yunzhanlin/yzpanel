@@ -59,10 +59,15 @@ func (s *Store) registryReceipts() (map[string]registryReceipt, error) {
 // A queued request is not an installation. Persist the receipt only after its
 // real job succeeded; failures leave the previous version untouched.
 func (a *Server) reconcileRegistryReceipts(ctx context.Context) error {
+	// Keep failed native updates' original signed pending identity for an
+	// explicit retry. Exclude them from the bounded batch so old failures
+	// cannot prevent newer successful jobs from receiving their receipts.
 	rows, err := a.Store.DB.Query(`SELECT p.job_id,p.app_id,p.scope,p.version,p.sha256,p.target,p.provider
 		FROM app_registry_pending p LEFT JOIN runtime_jobs j ON j.id=p.job_id
-		WHERE p.provider='compose' OR j.state IN ('succeeded','failed')
-		OR (j.state='needs_attention' AND CASE WHEN json_valid(j.payload) THEN json_type(j.payload,'$.signed_security') IS NULL ELSE 1 END)
+		WHERE (p.provider='compose' OR j.state IN ('succeeded','failed')
+		OR (j.state='needs_attention' AND CASE WHEN json_valid(j.payload) THEN json_type(j.payload,'$.signed_security') IS NULL ELSE 1 END))
+		AND NOT (p.provider='runtime' AND j.state IN ('failed','needs_attention')
+		AND EXISTS(SELECT 1 FROM app_registry_update_requests u WHERE u.job_id=p.job_id))
 		ORDER BY p.created_at LIMIT 64`)
 	if err != nil {
 		return err

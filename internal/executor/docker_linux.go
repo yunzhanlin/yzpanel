@@ -3,7 +3,6 @@
 package executor
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/binary"
@@ -34,49 +33,16 @@ func dockerClient(timeout time.Duration) *http.Client {
 }
 
 func dockerRequest(ctx context.Context, method, path string, in, out any, max int64) ([]byte, error) {
-	var body io.Reader
-	if in != nil {
-		b, e := json.Marshal(in)
-		if e != nil {
-			return nil, e
-		}
-		body = bytes.NewReader(b)
+	if method == http.MethodGet || method == http.MethodHead {
+		return dockerRequestUnlocked(ctx, method, path, in, out, max)
 	}
-	req, e := http.NewRequestWithContext(ctx, method, "http://docker"+path, body)
-	if e != nil {
-		return nil, e
-	}
-	if in != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	resp, e := dockerClient(10 * time.Minute).Do(req)
-	if e != nil {
-		return nil, fmt.Errorf("Docker daemon 连接失败: %w", e)
-	}
-	defer resp.Body.Close()
-	b, e := io.ReadAll(io.LimitReader(resp.Body, max+1))
-	if e != nil {
-		return nil, e
-	}
-	if int64(len(b)) > max {
-		return nil, errors.New("Docker 响应超过限制")
-	}
-	if resp.StatusCode >= 400 {
-		var message struct {
-			Message string `json:"message"`
-		}
-		_ = json.Unmarshal(b, &message)
-		if message.Message == "" {
-			message.Message = fmt.Sprintf("Docker daemon HTTP %d", resp.StatusCode)
-		}
-		return nil, errors.New(message.Message)
-	}
-	if out != nil && len(b) > 0 {
-		if e = json.Unmarshal(b, out); e != nil {
-			return nil, e
-		}
-	}
-	return b, nil
+	var raw []byte
+	err := withDockerMutation(ctx, func(bound context.Context) error {
+		var err error
+		raw, err = dockerOrdinaryRequest(bound, method, path, in, out, max, dockerRequestUnlocked)
+		return err
+	})
+	return raw, err
 }
 
 func dockerAvailable(ctx context.Context) error {
@@ -111,16 +77,18 @@ func dockerOverview(ctx context.Context) (map[string]any, error) {
 
 func dockerContainers(ctx context.Context) (any, error) {
 	var out []struct {
-		ID      string            `json:"Id"`
-		Names   []string          `json:"Names"`
-		Image   string            `json:"Image"`
-		ImageID string            `json:"ImageID"`
-		Command string            `json:"Command"`
-		Created int64             `json:"Created"`
-		State   string            `json:"State"`
-		Status  string            `json:"Status"`
-		Labels  map[string]string `json:"Labels"`
-		Ports   []struct {
+		PanelProtected        bool              `json:"panel_protected"`
+		PanelProtectionReason string            `json:"panel_protection_reason,omitempty"`
+		ID                    string            `json:"Id"`
+		Names                 []string          `json:"Names"`
+		Image                 string            `json:"Image"`
+		ImageID               string            `json:"ImageID"`
+		Command               string            `json:"Command"`
+		Created               int64             `json:"Created"`
+		State                 string            `json:"State"`
+		Status                string            `json:"Status"`
+		Labels                map[string]string `json:"Labels"`
+		Ports                 []struct {
 			IP          string `json:"IP"`
 			PrivatePort int    `json:"PrivatePort"`
 			PublicPort  int    `json:"PublicPort"`
@@ -128,6 +96,23 @@ func dockerContainers(ctx context.Context) (any, error) {
 		} `json:"Ports"`
 	}
 	_, e := dockerRequest(ctx, http.MethodGet, "/containers/json?all=1", nil, &out, 8*1024*1024)
+	for i := range out {
+		protected := dockerContainerRetained("", out[i].Labels)
+		for _, name := range out[i].Names {
+			protected = protected || dockerContainerRetained(name, nil)
+		}
+		out[i].PanelProtected = protected
+		if protected {
+			out[i].PanelProtectionReason = dockerRetentionReason
+			_, migration := out[i].Labels[rabbitMQMigrationVolumeJobLabel]
+			for _, name := range out[i].Names {
+				migration = migration || strings.HasPrefix(strings.TrimPrefix(name, "/"), rabbitMQOfflineContainerPrefix)
+			}
+			if migration {
+				out[i].PanelProtectionReason = "RabbitMQ 离线迁移容器由原任务管理"
+			}
+		}
+	}
 	return map[string]any{"containers": out}, e
 }
 
@@ -203,6 +188,9 @@ func dockerCreateVolume(ctx context.Context, name string) (any, error) {
 	if !dockerResourceNamePattern.MatchString(name) {
 		return nil, errors.New("Docker 卷名称无效")
 	}
+	if strings.HasPrefix(name, rabbitMQMigrationVolumePrefix) {
+		return nil, errors.New("RabbitMQ 迁移数据卷由原任务管理")
+	}
 	payload := map[string]any{
 		"Name":   name,
 		"Driver": "local",
@@ -238,6 +226,9 @@ func dockerDeleteVolume(ctx context.Context, name string) error {
 	if !dockerResourceNamePattern.MatchString(name) {
 		return errors.New("Docker 卷名称无效")
 	}
+	if strings.HasPrefix(name, rabbitMQMigrationVolumePrefix) {
+		return errors.New("RabbitMQ 迁移数据卷由原任务管理")
+	}
 	var inspect struct {
 		Labels map[string]string `json:"Labels"`
 	}
@@ -252,6 +243,10 @@ func dockerDeleteVolume(ctx context.Context, name string) error {
 		return errors.New("拒绝删除非面板创建的 Docker 卷")
 	}
 	if panelCompose {
+		retained, err := productionRabbitMQMigrationStore().retainsOriginalVolume(ctx, name)
+		if err != nil || retained {
+			return errors.New("RabbitMQ 原数据卷由迁移记录保留")
+		}
 		entries, _ := os.ReadDir(dockerProjects)
 		for _, entry := range entries {
 			if !entry.IsDir() || !core.ValidID(entry.Name()) {
@@ -323,30 +318,7 @@ func readDockerJobRequest(id string) (core.DockerJobRequest, error) {
 }
 
 func dockerPull(ctx context.Context, image string) error {
-	req, e := http.NewRequestWithContext(ctx, http.MethodPost, "http://docker/images/create?fromImage="+url.QueryEscape(image), nil)
-	if e != nil {
-		return e
-	}
-	resp, e := dockerClient(20 * time.Minute).Do(req)
-	if e != nil {
-		return e
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode >= 400 {
-		b, _ := io.ReadAll(io.LimitReader(resp.Body, 128*1024))
-		return fmt.Errorf("镜像拉取失败: %s", strings.TrimSpace(string(b)))
-	}
-	scanner := bufio.NewScanner(io.LimitReader(resp.Body, 64*1024*1024))
-	scanner.Buffer(make([]byte, 64*1024), 1024*1024)
-	for scanner.Scan() {
-		var item struct {
-			Error string `json:"error"`
-		}
-		if json.Unmarshal(scanner.Bytes(), &item) == nil && item.Error != "" {
-			return errors.New(item.Error)
-		}
-	}
-	return scanner.Err()
+	return withDockerMutation(ctx, func(bound context.Context) error { return dockerPullUnlocked(bound, image) })
 }
 
 func dockerCreate(ctx context.Context, op core.DockerJobRequest) (string, error) {
@@ -429,6 +401,19 @@ func RunDockerJob(id string) (ret error) {
 }
 
 func (s *Service) dockerRoutes(m *http.ServeMux) {
+	s.rabbitMQMigrationRoutes(m)
+	s.memcachedAppUpdateAdmissionRoutes(m)
+	s.memcachedUnixInstallAdmissionRoutes(m)
+	s.memcachedUnixWorkspaceRoutes(m)
+	s.memcachedUnixControlRoutes(m)
+	inner := http.NewServeMux()
+	s.dockerManagementRoutes(inner)
+	guarded := dockerMutationHandler(inner)
+	m.Handle("/v1/docker", guarded)
+	m.Handle("/v1/docker/", guarded)
+}
+
+func (s *Service) dockerManagementRoutes(m *http.ServeMux) {
 	m.HandleFunc("GET /v1/docker", func(w http.ResponseWriter, r *http.Request) {
 		out, e := dockerOverview(r.Context())
 		if e != nil {
@@ -518,6 +503,8 @@ func (s *Service) dockerRoutes(m *http.ServeMux) {
 		}
 		respond(w, 200, map[string]bool{"ok": true})
 	})
+	m.HandleFunc("GET /v1/docker/containers/{id}/stats", dockerContainerStats)
+	m.HandleFunc("GET /v1/docker/containers/{id}/state", dockerContainerState)
 	m.HandleFunc("GET /v1/docker/containers/{id}/logs", func(w http.ResponseWriter, r *http.Request) {
 		logs, e := dockerLogs(r.Context(), r.PathValue("id"))
 		if e != nil {
@@ -602,14 +589,15 @@ func (s *Service) dockerRoutes(m *http.ServeMux) {
 		}
 		respond(w, 200, result)
 	})
-	for _, action := range []string{"start", "stop", "restart"} {
+	for _, action := range []string{"start", "stop", "restart", "pause", "unpause"} {
 		action := action
 		m.HandleFunc("POST /v1/docker/containers/{id}/"+action, func(w http.ResponseWriter, r *http.Request) {
-			if !dockerObjectPattern.MatchString(r.PathValue("id")) {
+			id := r.PathValue("id")
+			if !core.ValidDockerContainerAction(id, action) {
 				respond(w, 400, map[string]string{"error": "Docker 对象标识无效"})
 				return
 			}
-			path := "/containers/" + r.PathValue("id") + "/" + action
+			path := "/containers/" + id + "/" + action
 			if action == "stop" || action == "restart" {
 				path += "?t=10"
 			}
@@ -643,4 +631,55 @@ func (s *Service) dockerRoutes(m *http.ServeMux) {
 		respond(w, 200, map[string]bool{"ok": true})
 	})
 	s.dockerComposeRoutes(m)
+}
+
+func dockerRequestUnlocked(ctx context.Context, method, path string, in, out any, max int64) ([]byte, error) {
+	var body io.Reader
+	if in != nil {
+		b, e := json.Marshal(in)
+		if e != nil {
+			return nil, e
+		}
+		body = bytes.NewReader(b)
+	}
+	req, e := http.NewRequestWithContext(ctx, method, "http://docker"+path, body)
+	if e != nil {
+		return nil, e
+	}
+	if in != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, e := dockerClient(10 * time.Minute).Do(req)
+	if e != nil {
+		return nil, fmt.Errorf("Docker daemon 连接失败: %w", e)
+	}
+	defer resp.Body.Close()
+	b, e := io.ReadAll(io.LimitReader(resp.Body, max+1))
+	if e != nil {
+		return nil, e
+	}
+	if int64(len(b)) > max {
+		return nil, errors.New("Docker 响应超过限制")
+	}
+	if resp.StatusCode >= 400 {
+		var message struct {
+			Message string `json:"message"`
+		}
+		_ = json.Unmarshal(b, &message)
+		if message.Message == "" {
+			message.Message = fmt.Sprintf("Docker daemon HTTP %d", resp.StatusCode)
+		}
+		return nil, errors.New(message.Message)
+	}
+	if out != nil && len(b) > 0 {
+		if e = json.Unmarshal(b, out); e != nil {
+			return nil, e
+		}
+	}
+	return b, nil
+}
+func dockerPullUnlocked(ctx context.Context, image string) error {
+	return dockerPullFromDaemon(ctx, image, dockerClient(20*time.Minute), func(c context.Context, ref string) ([]byte, error) {
+		return dockerRequest(c, http.MethodGet, "/images/"+url.PathEscape(ref)+"/json", nil, nil, 1<<20)
+	})
 }

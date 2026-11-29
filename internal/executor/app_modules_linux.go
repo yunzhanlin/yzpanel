@@ -7,23 +7,19 @@ import (
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
-	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"golang.org/x/sys/unix"
 	"io"
-	"io/fs"
 	"local/panel/internal/appcatalog"
 	"local/panel/internal/core"
-	"net"
+	"local/panel/internal/diskjob"
 	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
-	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -89,54 +85,162 @@ func moduleRead(path string, value any) error {
 	return json.Unmarshal(b, value)
 }
 func (s *Service) moduleInstalled(id string) bool {
-	var v map[string]any
-	return moduleRead(filepath.Join(s.moduleDir(id), "installed.json"), &v) == nil && v["id"] == id
+	_, err := s.moduleInstalledRecord(id)
+	return err == nil
 }
 
 func (s *Service) appModuleStatus(ctx context.Context, id string) core.SoftwareAppStatus {
+	if id == "load-balance" {
+		if status, native := s.loadBalanceStreamAppStatus(ctx); native {
+			return status
+		}
+	}
 	out := core.SoftwareAppStatus{ID: id, Detail: "未安装"}
-	if !s.moduleInstalled(id) {
+	if id == "website-statistics-v2" {
+		if _, err := os.Lstat(s.statisticsLogTransactionService().wafPendingPath()); !errors.Is(err, os.ErrNotExist) {
+			out.StateUnknown = true
+			out.Detail = "存在待恢复统计日志事务；未宣称应用或采集已正常生效"
+			return out
+		}
+	}
+	manifest, err := s.moduleInstalledRecord(id)
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			out.StateUnknown = true
+			out.Detail = "安装记录身份、权限或内容无法核对；未将异常当作未安装，请先核对原记录"
+		}
 		return out
 	}
 	out.Installed = true
 	out.Enabled = true
-	var manifest map[string]any
-	if moduleRead(filepath.Join(s.moduleDir(id), "installed.json"), &manifest) != nil {
-		out.Healthy = false
-		out.Detail = "安装记录读取失败"
-		return out
-	}
 	out.Version, _ = manifest["version"].(string)
+	if id == "platform-ops" || id == "disk-analysis" {
+		out.InstallationID, _ = manifest["installation_id"].(string)
+	}
 	if out.Version == "" {
 		out.Version = "1.0"
 	} // pre-versioned modules
+	if id == "pm2-manager" && out.Version == core.PM2ConfigurationArchiveAppVersion {
+		instance, ok := manifest["installation_id"].(string)
+		if !ok || !core.ValidID(instance) {
+			out.StateUnknown = true
+			out.Detail = "PM2 配置封存安装实例无法核对；未补写授权编号"
+			return out
+		}
+		out.InstallationID = instance
+	}
 	out.Settings, _ = manifest["settings"].(map[string]any)
 	out.Healthy = true
 	out.Detail = "模块已安装，可配置并执行"
+	if id == "website-statistics-v2" {
+		if comparison, valid := appcatalog.CompareVersions(out.Version, statisticsIdentityVersion); valid && comparison >= 0 {
+			if err := s.statisticsInstalledReady(ctx); err != nil {
+				out.Healthy = false
+				out.Detail = err.Error()
+			}
+		}
+	}
+	if id == "load-balance" {
+		if _, err := os.Lstat(s.loadBalancePendingPath()); !errors.Is(err, os.ErrNotExist) {
+			out.Healthy = false
+			out.Detail = "存在待恢复入口事务；未宣称配置已生效"
+			return out
+		}
+		entries, err := s.loadBalanceEntries()
+		if err != nil {
+			out.Healthy = false
+			out.Detail = err.Error()
+			return out
+		}
+		health, err := s.loadBalanceHealthReports(entries, time.Now().UTC())
+		if err != nil {
+			out.Healthy = false
+			out.Detail = err.Error()
+			return out
+		}
+		out.Detail = loadBalanceStatusDetail(entries, health, s.loadBalanceHealthVersion())
+	}
 	switch id {
 	case "pure-ftpd":
 		v, e := s.Config.Run(ctx, "/usr/bin/systemctl", "is-active", "panel-pure-ftpd")
 		out.Healthy = e == nil && strings.TrimSpace(v) == "active"
+		if config, configErr := s.ftpConfig(); configErr != nil {
+			out.Healthy = false
+		} else if data, _, certificateErr := s.ftpCertificate(config); certificateErr != nil {
+			out.Healthy = false
+		} else if current, readErr := ftpPrivateRead(filepath.Join(s.moduleDir(id), "server.pem"), 49152); readErr != nil || core.Hash(string(current)) != core.Hash(string(data)) {
+			out.Healthy = false
+		}
+		if _, runtimeErr := s.ftpBinary("pure-ftpd"); runtimeErr != nil {
+			out.Healthy = false
+		}
+		if s.ftpRecoveryPending() {
+			out.Healthy = false
+			out.Detail = "FTP 有待恢复事务，请先恢复并刷新"
+		}
+		out.Enabled = out.Healthy
 	case "pm2-manager":
 		out.Healthy = s.appDependencyReady(id)
+		if !out.Healthy {
+			out.Detail = "PM2 共享运行库尚未通过独立 Root 副本核对；请更新应用，原项目和服务保留"
+		}
+		if records, err := s.pm2ConfigRecords(); err != nil {
+			out.Healthy = false
+			out.Detail = "PM2 配置事务不可核对，请检查原记录"
+		} else {
+			for _, record := range records {
+				if record.Receipt == nil && record.Cancellation == nil {
+					out.Healthy = false
+					out.Detail = "PM2 配置更新中断，请查看原事务并显式恢复"
+					break
+				}
+			}
+		}
 	case "nfs-manager":
-		out.Healthy = exists(s.systemPath("/sbin/mount.nfs")) || exists(s.systemPath("/usr/sbin/mount.nfs"))
+		out.Healthy = s.appDependencyReady(id) && !s.nfsPending()
+		if core.NFSPrivateClientVersionSupported(out.Version) {
+			out.Healthy = out.Healthy && s.nfsPrivateClientReady()
+		}
+	case "php-code-security":
+		rows, err := s.phpQuarantineRecords()
+		if err != nil {
+			out.Healthy = false
+			out.Detail = "隔离记录身份或完整性异常，请核对隔离箱"
+		} else {
+			for _, row := range rows {
+				if row.State == "prepared" || row.State == "conflict" || row.State == "restoring" {
+					out.Healthy = false
+					out.Detail = "存在待核对的隔离或恢复事务，请查看隔离箱"
+					break
+				}
+			}
+		}
 	case "apache-waf":
 		out.Healthy = exists(filepath.Join(s.moduleDir(id), "rules.conf"))
 		if out.Healthy {
 			state, err := s.Config.Run(ctx, "/usr/bin/systemctl", "is-active", "panel-apache")
 			out.Healthy = err == nil && strings.TrimSpace(state) == "active"
 		}
-		if cfg, err := core.DecodeApacheWAFConfig(out.Settings); err == nil {
+		if out.Healthy {
+			if err := s.verifyApacheWAFHealth(ctx, out.Version, out.Settings); err != nil {
+				out.Healthy = false
+				out.Detail = err.Error()
+			}
+		}
+		if cfg, err := core.DecodeApacheWAFVersionConfig(out.Settings, out.Version); err == nil {
 			out.Enabled = cfg.Policy.Mode != "off"
 		}
 	}
-	if !out.Healthy {
+	if !out.Healthy && out.Detail == "模块已安装，可配置并执行" {
 		out.Detail = "模块已安装，但依赖或服务未就绪"
 	}
 	return out
 }
 func (s *Service) appModuleLifecycle(ctx context.Context, id, action string, settings map[string]any, add func(string)) error {
+	return s.appModuleLifecycleVersion(ctx, id, action, settings, "", add)
+}
+
+func (s *Service) appModuleLifecycleVersion(ctx context.Context, id, action string, settings map[string]any, selectedVersion string, add func(string)) error {
 	if softwareWritesSharedWeb(id) {
 		if err := s.sharedWebMutationGuard(); err != nil {
 			return err
@@ -145,37 +249,213 @@ func (s *Service) appModuleLifecycle(ctx context.Context, id, action string, set
 	if _, ok := core.FindAppModule(id); !ok {
 		return errors.New("未知模块")
 	}
+	if id == "load-balance" && loadBalanceStreamIndependentLifecycle(selectedVersion) {
+		return errLoadBalanceStreamIndependentLifecycle
+	}
+	if selectedVersion != "" {
+		if action != "install" {
+			return errors.New("安装版本选择不适用于该应用或动作；配置保存不能代替版本更新")
+		}
+		if err := core.ValidateSoftwareInstallVersion(id, selectedVersion); err != nil {
+			return err
+		}
+	} else {
+		if id == "disk-analysis" && action == "install" && core.SoftwareImplementationVersion(id) == diskjob.HostAppVersion {
+			return errors.New("全盘磁盘应用安装须明确选择签名版本；旧直接接口不能隐式启用主机权限")
+		}
+		if id == "platform-ops" && action == "install" {
+			return errors.New("维护应用安装须使用签名应用的明确版本，未把旧接口升级为新授权")
+		}
+		selectedVersion = core.SoftwareImplementationVersion(id)
+		if core.ValidIntegrityKernelApplication(id) && action == "install" {
+			// The legacy unversioned endpoint never selected the new signed
+			// kernel-write ABI. Keep its old, monitor-only installation.
+			selectedVersion = "1.4.1"
+		}
+		if id == "mobile-pwa" && action == "install" {
+			// The pre-native direct interface never opted into signed1.3.2
+			// delivery. Preserve its legacy identity, including retained old jobs.
+			selectedVersion = "1.3.0"
+		}
+		if id == "php-code-security" && action == "install" {
+			selectedVersion = "1.3.0"
+		}
+		if id == "daily-report" && action == "install" {
+			selectedVersion = "1.4.0"
+		}
+		if id == "network-threat-detection" && action == "install" {
+			selectedVersion = "1.3.1"
+		}
+		if id == "pure-ftpd" && action == "install" {
+			selectedVersion = "1.0.54-compat6"
+		}
+		if id == "site-diagnosis" && action == "install" {
+			selectedVersion = "1.2.0"
+		}
+		if id == "website-analytics" && action == "install" {
+			selectedVersion = core.AnalyticsQueryContextAppVersion
+		}
+		if id == "user-manager" && action == "install" {
+			selectedVersion = "1.3.1"
+		}
+		if id == "task-manager" && action == "install" {
+			selectedVersion = "1.2.1"
+		}
+	}
+	if id == "website-statistics-v2" && action == "install" && (selectedVersion == statisticsIdentityVersion || selectedVersion == statisticsGeographyVersion) {
+		return s.statisticsVersionLifecycle(ctx, selectedVersion, "install", settings, add)
+	}
+	originalModule, originalModuleErr := s.moduleInstalledRecord(id)
+	if originalModuleErr != nil && !errors.Is(originalModuleErr, os.ErrNotExist) {
+		return errors.New("原安装记录身份、权限或内容无法核对，未执行安装、配置或卸载")
+	}
+	if id == "files-sync" {
+		if action == "install" && originalModuleErr == nil {
+			return errors.New("文件同步已安装，请使用签名更新流程；不覆盖原安装、连接和备份")
+		}
+		if action == "install" {
+			if err := s.remoteCopyVersionPreflight(selectedVersion, false); err != nil {
+				return err
+			}
+		}
+	}
+	if core.ValidIntegrityKernelApplication(id) {
+		if action == "install" && originalModuleErr == nil {
+			return errors.New("应用已安装，请使用签名更新流程；安装不能覆盖原版本、基线或内核任务")
+		}
+		if action == "uninstall" || action == "install" {
+			if err := s.integrityKernelReference(""); err != nil {
+				return err
+			}
+		}
+	}
+	if id == "load-balance" {
+		version, _ := originalModule["version"].(string)
+		resolved, boundaryErr := resolveLoadBalanceStreamLegacyLifecycle(selectedVersion, version, action, originalModuleErr == nil)
+		if boundaryErr != nil {
+			return boundaryErr
+		}
+		selectedVersion = resolved
+	}
+	if id == "disk-analysis" && s.diskHostLifecycleNeeded(action, selectedVersion) {
+		lease, err := s.diskHostLifecycleBarrier(ctx)
+		if err != nil {
+			return err
+		}
+		defer lease.Close()
+	}
+	if id == "website-statistics-v2" && action != "install" {
+		record, err := s.moduleInstalledRecord(id)
+		if err == nil && record["version"] == statisticsGeographyVersion {
+			lease, err := statisticsGeoInstanceLease(true)
+			if err != nil {
+				return err
+			}
+			defer lease.Close()
+		}
+	}
+	if id == "website-statistics-v2" {
+		reader, err := s.statisticsLogReadLock()
+		if err != nil {
+			return err
+		}
+		defer reader.Close()
+	}
+	if (id == "website-statistics-v2" || id == "website-analytics" || id == "platform-ops" || id == "disk-analysis" || id == "mobile-pwa" || id == "php-code-security" || id == "site-diagnosis" || id == "user-manager" || id == "task-manager") && action == "install" && s.moduleInstalled(id) {
+		return errors.New("应用已安装；请使用签名更新流程，安装不能覆盖版本、实例或原历史")
+	}
+	if id == "website-statistics-v2" && action == "install" {
+		schema, err := s.statisticsHistorySchemaReadOnly(ctx)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		if schema == 2 {
+			return errors.New("保留的统计历史已使用2.5格式；拒绝安装旧版覆盖身份，原数据保留")
+		}
+	}
 	if action == "uninstall" {
 		if !s.moduleInstalled(id) {
 			return errors.New("模块未安装")
+		}
+		if id == "files-sync" {
+			if err := s.remoteSyncUninstallPreflight(); err != nil {
+				return err
+			}
 		}
 		if id == "pure-ftpd" {
 			if _, e := s.Config.Run(ctx, "/usr/bin/systemctl", "disable", "--now", "panel-pure-ftpd"); e != nil {
 				return e
 			}
 		}
+		if id == "network-threat-detection" {
+			ids := s.threatIDSTransactionService()
+			lock, err := ids.lockWAFConfiguration()
+			if err != nil {
+				return err
+			}
+			defer lock.Close()
+			if err := ids.threatIDSUninstallPreflight(ctx); err != nil {
+				return err
+			}
+		}
+		if id == "php-code-security" {
+			if err := s.phpQuarantineReference(""); err != nil {
+				return err
+			}
+		}
 		if id == "nfs-manager" {
+			v, err := s.nfsServerConfig()
+			if err != nil {
+				return err
+			}
+			if len(v.Exports) > 0 || s.nfsActive(ctx) || s.nfsPending() {
+				return errors.New("NFS 仍有服务端导出、运行服务或待恢复事务；先停止并移除导出，文件不会删除")
+			}
 			rows, _ := filepath.Glob(filepath.Join(s.moduleDir(id), "mounts", "*.json"))
 			if len(rows) > 0 {
 				return errors.New("仍有 NFS 挂载，请先卸载挂载点")
 			}
+			if _, err = s.Config.Run(ctx, "/usr/bin/systemctl", "disable", "--now", nfsServerUnit); err != nil {
+				return err
+			}
 		}
 		if id == "load-balance" {
-			rows, _ := filepath.Glob(filepath.Join(s.moduleDir(id), "balancers", "*.json"))
+			lock, err := s.lockWAFConfiguration()
+			if err != nil {
+				return err
+			}
+			defer lock.Close()
+			if _, err := os.Lstat(s.loadBalancePendingPath()); !errors.Is(err, os.ErrNotExist) {
+				return errors.New("仍有负载均衡待恢复事务，拒绝卸载")
+			}
+			rows, err := s.loadBalanceEntries()
+			if err != nil {
+				return err
+			}
 			if len(rows) > 0 {
 				return errors.New("仍有负载均衡入口，请先移除")
 			}
 		}
 		if id == "pm2-manager" {
+			if err := s.pm2NoPendingConfigurationArchives(); err != nil {
+				return err
+			}
+			records, err := s.pm2ConfigRecords()
+			if err != nil {
+				return err
+			}
+			for _, record := range records {
+				if record.Receipt == nil && record.Cancellation == nil {
+					return errors.New("PM2 配置事务未恢复，拒绝卸载；原记录保留")
+				}
+			}
 			rows, _ := filepath.Glob(filepath.Join(s.moduleDir(id), "apps", "*.json"))
 			if len(rows) > 0 {
 				return errors.New("仍有 PM2 项目，请先删除项目")
 			}
 		}
 		if id == "apache-waf" {
-			if e := s.apacheModuleWAF(ctx, false); e != nil {
-				return e
-			}
+			return s.removeApacheWAF(ctx, add)
 		}
 		if e := os.Remove(filepath.Join(s.moduleDir(id), "installed.json")); e != nil {
 			return e
@@ -192,6 +472,11 @@ func (s *Service) appModuleLifecycle(ctx context.Context, id, action string, set
 	if e := os.MkdirAll(s.moduleDir(id), 0700); e != nil {
 		return e
 	}
+	directory, err := s.moduleRecordDirectory(id)
+	if err != nil {
+		return err
+	}
+	directory.Close()
 	switch id {
 	case "website-analytics", "website-statistics-v2":
 		if e := s.enableAnalyticsLogs(ctx); e != nil {
@@ -206,58 +491,190 @@ func (s *Service) appModuleLifecycle(ctx context.Context, id, action string, set
 			return e
 		}
 	case "nfs-manager":
-		if !exists(s.systemPath("/sbin/mount.nfs")) && !exists(s.systemPath("/usr/sbin/mount.nfs")) {
+		ready := s.appDependencyReady(id)
+		if core.NFSPrivateClientVersionSupported(selectedVersion) {
+			ready = s.nfsPrivateClientReady()
+		}
+		if !ready {
 			if e := s.appDependencies(ctx, id); e != nil {
 				return e
 			}
 		}
-	case "apache-waf":
-		return s.applyApacheWAF(ctx, settings, action == "install", add)
-	}
-	add("固定功能处理器与依赖检查通过")
-	installedAt := core.Now()
-	if action == "configure" {
-		var previous map[string]any
-		if e := moduleRead(filepath.Join(s.moduleDir(id), "installed.json"), &previous); e != nil {
+		if core.NFSPrivateClientVersionSupported(selectedVersion) && !s.nfsPrivateClientReady() {
+			return errors.New("NFS 独立客户端运行时未完整核对，未写入新版本身份")
+		}
+		if e := os.MkdirAll(s.systemPath("/var/lib/panel-executor/nfs-server-recovery"), 0700); e != nil {
 			return e
 		}
-		if at, ok := previous["installed_at"].(string); ok {
-			installedAt = at
+	case "apache-waf":
+		if action == "install" && core.ApacheWAFNativeVersion(selectedVersion) {
+			return s.applyApacheNativeWAFVersion(ctx, settings, true, false, selectedVersion, add)
+		}
+		if action == "configure" {
+			record, err := s.moduleInstalledRecord(id)
+			if err != nil {
+				return err
+			}
+			if version, ok := record["version"].(string); ok && core.ApacheWAFNativeVersion(version) {
+				return s.applyApacheNativeWAFVersion(ctx, settings, false, false, version, add)
+			}
+		}
+		return s.applyApacheWAF(ctx, settings, action == "install", false, add)
+	}
+	add("固定功能处理器与依赖检查通过")
+	installedRecord := map[string]any{"id": id, "version": selectedVersion, "settings": settings, "installed_at": core.Now()}
+	if id == "pm2-manager" && selectedVersion == core.PM2ConfigurationArchiveAppVersion {
+		installedRecord["installation_id"] = core.ID()
+	}
+	if id == "platform-ops" && core.PlatformMaintenanceVersionSupported(selectedVersion) {
+		installedRecord["installation_id"] = core.ID()
+	}
+	if id == "disk-analysis" && diskjob.HostAppVersionSupported(selectedVersion) {
+		installedRecord["installation_id"] = core.ID()
+	}
+	if action == "configure" {
+		previous, e := s.moduleInstalledRecord(id)
+		if e != nil {
+			return e
+		}
+		// Saving settings is not an application update. Keep the verified
+		// original version, optional legacy fields and update/install times.
+		// In particular, a newer panel must not opt old statistics into its
+		// new history schema merely because the user saved a configuration.
+		installedRecord = previous
+		installedRecord["settings"] = settings
+	}
+	manifestPath := filepath.Join(s.moduleDir(id), "installed.json")
+	previous, e := backupFile(manifestPath)
+	if e != nil {
+		return e
+	}
+	if e = moduleWrite(manifestPath, installedRecord); e != nil {
+		return e
+	}
+	if id == "pure-ftpd" && action == "install" && !previous.existed {
+		_, e = s.Config.Run(ctx, "/usr/bin/systemctl", "enable", "--now", "panel-pure-ftpd.service")
+		if e == nil {
+			config, configErr := s.ftpConfig()
+			if configErr == nil {
+				data, _, certErr := s.ftpCertificate(config)
+				if certErr == nil {
+					e = s.ftpReady(ctx, config, data)
+				} else {
+					e = certErr
+				}
+			} else {
+				e = configErr
+			}
+		}
+		if e != nil {
+			_, _ = s.Config.Run(context.WithoutCancel(ctx), "/usr/bin/systemctl", "disable", "--now", "panel-pure-ftpd.service")
+			if restoreErr := restoreFiles([]fileBackup{previous}); restoreErr != nil {
+				return errors.New("FTP 首次启动失败，安装记录恢复失败")
+			}
+			return e
 		}
 	}
-	return moduleWrite(filepath.Join(s.moduleDir(id), "installed.json"), map[string]any{"id": id, "version": core.SoftwareImplementationVersion(id), "settings": settings, "installed_at": installedAt})
+	return nil
 }
 
 func (s *Service) updateSoftware(ctx context.Context, id, version string, add func(string)) error {
-	if id == "intrusion-prevention" {
-		if version != intrusionTransactionVersion {
-			return errors.New("防入侵更新仅允许当前完整事务版本")
-		}
-		return s.applyIntrusionOperation(ctx, nil, "update", add)
-	}
-	if id == "nginx-waf" && wafSharedRulesVersion(version) {
-		return errors.New("共享规则更新必须绑定原软件任务及独立尝试，不能通过普通更新处理器执行")
-	}
-	if id == "system-hardening" {
-		if version != core.HardeningAppVersion {
-			return errors.New("加固更新仅接受当前固定完整版本")
-		}
-		manifest, err := s.readSoftwareManifest(id)
-		if err != nil {
+	if id == "files-sync" {
+		if err := s.remoteCopyVersionPreflight(version, true); err != nil {
 			return err
 		}
-		return s.applyHardeningOperation(ctx, manifest.Settings, "update", add)
 	}
-	if id == "nginx-waf" && version == core.WAFVersion {
-		if m, err := s.readSoftwareManifest(id); err == nil && wafLegacyVersion(m.Version) {
-			return s.upgradeWAFLegacy(ctx, add)
+	if core.ValidIntegrityKernelApplication(id) {
+		if err := s.integrityKernelReference(""); err != nil {
+			return err
 		}
+	}
+	if id == "load-balance" && loadBalanceStreamIndependentLifecycle(version) {
+		return errLoadBalanceStreamIndependentLifecycle
 	}
 	if err := core.ValidateSoftwareUpdate(id, version); err != nil {
 		return err
 	}
+	if id == "intrusion-prevention" {
+		return s.applyIntrusionOperation(context.WithValue(ctx, intrusionVersionContextKey{}, version), nil, "update", add)
+	}
+	if id == "system-hardening" {
+		if version != core.HardeningAppVersion {
+			return errors.New("加固更新仅支持固定完整1.1.0，未仅修改版本标签")
+		}
+		old, err := s.readSoftwareManifest(id)
+		if err != nil {
+			return err
+		}
+		return s.applyHardeningOperation(ctx, old.Settings, "update", add)
+	}
+	if id == "disk-analysis" && (diskjob.HostAppVersionSupported(version) || s.diskHostLifecycleNeeded("update", version)) {
+		lease, err := s.diskHostLifecycleBarrier(ctx)
+		if err != nil {
+			return err
+		}
+		defer lease.Close()
+	}
+	if id == "website-statistics-v2" && (version == statisticsIdentityVersion || version == statisticsGeographyVersion) {
+		return s.statisticsVersionLifecycle(ctx, version, "update", nil, add)
+	}
+	if id == "website-statistics-v2" {
+		reader, err := s.statisticsLogReadLock()
+		if err != nil {
+			return err
+		}
+		defer reader.Close()
+	}
 	status := s.softwareStatus(ctx, id)
-	if !status.Installed || !status.Healthy {
+	if id == "pm2-manager" && (version == core.PM2RootVendorAppVersion || version == core.PM2ConfigurationArchiveAppVersion) {
+		if err := s.preparePM2RootVendorUpdate(ctx, status, add); err != nil {
+			return err
+		}
+		status = s.softwareStatus(ctx, id)
+	}
+	if id == "load-balance" && loadBalanceStreamIndependentLifecycle(status.Version) {
+		return errLoadBalanceStreamIndependentLifecycle
+	}
+	stoppedFTP := false
+	if id == "pure-ftpd" && status.Installed && !status.Healthy && !s.ftpRecoveryPending() {
+		state, _ := s.Config.Run(ctx, "/usr/bin/systemctl", "is-active", "panel-pure-ftpd.service")
+		if strings.TrimSpace(state) == "inactive" {
+			config, e := s.ftpConfig()
+			if e != nil {
+				return e
+			}
+			pem, _, e := s.ftpCertificate(config)
+			if e != nil {
+				return e
+			}
+			current, e := ftpPrivateRead(filepath.Join(s.moduleDir(id), "server.pem"), 49152)
+			if e != nil || core.Hash(string(current)) != core.Hash(string(pem)) {
+				return errors.New("停止的 FTP 证书或配置不完整，未更新")
+			}
+			text, e := ftpPrivateRead(filepath.Join(s.moduleDir(id), "users.passwd"), 1<<20)
+			if e != nil {
+				return e
+			}
+			if _, e = ftpPublicUsers(text, s.Config.SitesDir); e != nil {
+				return e
+			}
+			if _, e = ftpPrivateRead(filepath.Join(s.moduleDir(id), "users.pdb"), 4<<20); e != nil {
+				return e
+			}
+			if _, e = s.ftpBinary("pure-ftpd"); e != nil {
+				return e
+			}
+			stoppedFTP = true
+		}
+	}
+	legacyApache := false
+	if id == "apache-waf" && version == core.ApacheWAFVersion && status.Installed && (status.Version == "2.2.0" || status.Version == "2.1.0" || status.Version == "2.0.0" || status.Version == "1.0") && !status.Healthy {
+		if err := s.verifyApacheWAFLegacyUpgrade(ctx, status); err != nil {
+			return fmt.Errorf("旧版 Apache 防护完整性未通过，未开始签名迁移：%w", err)
+		}
+		legacyApache = true
+	}
+	if !status.Installed || (!status.Healthy && !stoppedFTP && !legacyApache) {
 		return errors.New("应用未安装或健康检查未通过，未修改版本记录")
 	}
 	cmp, valid := appcatalog.CompareVersions(version, status.Version)
@@ -269,11 +686,37 @@ func (s *Service) updateSoftware(ctx context.Context, id, version string, add fu
 		if err != nil {
 			return err
 		}
+		if wafLegacyVersion(manifest.Version) {
+			return s.upgradeWAFLegacy(ctx, add)
+		}
 		return s.applyWAF(ctx, manifest.Settings, false, add)
 	}
 	if _, ok := core.FindAppModule(id); ok {
+		if id == "nfs-manager" && core.NFSPrivateClientVersionSupported(version) {
+			if !s.nfsPrivateClientReady() {
+				return errors.New("NFS 独立客户端未完整准备，保留原应用版本和服务")
+			}
+			add("独立挂载工具和完整许可证校验通过；保留共享、挂载、原运行时和系统 RPC 服务")
+		}
+		if id == "pure-ftpd" && cmp > 0 {
+			if s.validateFTPRuntime() != nil {
+				if err := s.appDependencies(ctx, id); err != nil {
+					return err
+				}
+			}
+			if err := s.activateFTPRuntime(ctx); err != nil {
+				return err
+			}
+			add("FTP 固定源码、构建补丁、独立程序和许可证校验通过；切换失败将恢复原服务")
+		}
 		if id == "apache-waf" && cmp > 0 {
-			return s.applyApacheWAF(ctx, status.Settings, false, add)
+			if core.ApacheWAFNativeVersion(version) {
+				return s.applyApacheNativeWAFVersion(ctx, status.Settings, false, true, version, add)
+			}
+			if version != core.ApacheWAFVersion {
+				return errors.New("Apache WAF 更新目标与当前受限处理器版本不符，拒绝隐式版本切换")
+			}
+			return s.applyApacheWAF(ctx, status.Settings, false, true, add)
 		}
 		var manifest map[string]any
 		path := filepath.Join(s.moduleDir(id), "installed.json")
@@ -281,6 +724,29 @@ func (s *Service) updateSoftware(ctx context.Context, id, version string, add fu
 			return err
 		}
 		manifest["version"], manifest["updated_at"] = version, core.Now()
+		if id == "pm2-manager" && version == core.PM2ConfigurationArchiveAppVersion {
+			if status.Version != version {
+				manifest["installation_id"] = core.ID()
+			} else if instance, ok := manifest["installation_id"].(string); !ok || !core.ValidID(instance) {
+				return errors.New("原 PM2 封存实例无法核对；未补写或恢复授权")
+			}
+		}
+		if id == "disk-analysis" && diskjob.HostAppVersionSupported(version) {
+			if status.Version != version {
+				manifest["installation_id"] = core.ID()
+			} else if instance, ok := manifest["installation_id"].(string); !ok || !core.ValidID(instance) {
+				return errors.New("原全盘应用安装实例不能核对；未补写或恢复授权")
+			}
+		}
+		if id == "platform-ops" && core.PlatformMaintenanceVersionSupported(version) {
+			// A genuine version transition gets a new installation authority.
+			// Same-version repair preserves a verified existing instance.
+			if status.Version != version {
+				manifest["installation_id"] = core.ID()
+			} else if instance, ok := manifest["installation_id"].(string); !ok || !core.ValidID(instance) {
+				return errors.New("原维护安装实例不可核对，未补写或恢复授权")
+			}
+		}
 		if err := moduleWrite(path, manifest); err != nil {
 			return err
 		}
@@ -294,12 +760,36 @@ func (s *Service) updateSoftware(ctx context.Context, id, version string, add fu
 			return err
 		}
 	}
-	add("当前签名面板已包含新版功能处理器；健康检查通过，保留配置、数据、基线与历史")
+	if stoppedFTP {
+		add("FTP 受管运行时已核对；保持服务停止及原开机启动设置，未声明正在运行或已完成 TLS 连接验证")
+	} else {
+		add("当前签名面板已包含新版功能处理器；健康检查通过，保留配置、数据、基线与历史")
+	}
 	return nil
 }
 func (s *Service) appModuleRoutes(m *http.ServeMux) {
+	s.ftpTransferHistoryRoutes(m)
+	s.taskInventoryRoutes(m)
+	s.remoteIndependentDownloadRoutes(m)
+	s.pm2ConfigurationArchiveReadRoutes(m)
+	s.pm2ConfigurationReadRoutes(m)
+	s.pm2ProjectsReadRoutes(m)
+	s.diskHostObservationRoutes(m)
+	s.diskHostProducerRoutes(m)
+	s.diskHostCancelRoutes(m)
+	s.diskHostRecoveryRoutes(m)
+	s.networkIDSOperationRoutes(m)
+	s.networkIDSRuleFeedJobRoutes(m)
+	s.statisticsGeoJobRoutes(m)
+	s.wafCountryRoutes(m)
+	s.analyticsHTMLRoutes(m)
+	s.analyticsGeographyRoutes(m)
 	s.appDependencyRoutes(m)
+	s.fileMonitorHistoryDetailRoutes(m)
+	s.fileMonitorKernelRoutes(m)
 	s.apacheWAFWorkspaceRoutes(m)
+	s.moduleAlertRoutes(m)
+	s.integrityKernelRoutes(m)
 	m.HandleFunc("GET /v1/app-modules/{id}/history", func(w http.ResponseWriter, r *http.Request) {
 		id := r.PathValue("id")
 		if _, ok := core.FindAppModule(id); !ok {
@@ -308,7 +798,12 @@ func (s *Service) appModuleRoutes(m *http.ServeMux) {
 		}
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		out, err := s.moduleHistory(id, core.AppModuleInput{})
+		filter, err := core.ParseModuleHistoryQuery(r.URL.Query())
+		if err != nil {
+			respond(w, 400, map[string]string{"error": err.Error()})
+			return
+		}
+		out, err := s.moduleHistory(id, filter)
 		if err != nil {
 			respond(w, 409, map[string]string{"error": err.Error()})
 			return
@@ -322,9 +817,16 @@ func (s *Service) appModuleRoutes(m *http.ServeMux) {
 			respond(w, 404, map[string]string{"error": "未知模块"})
 			return
 		}
+		status := s.appModuleStatus(r.Context(), id)
 		var report any
-		_ = moduleRead(filepath.Join(s.moduleDir(id), "last-report.json"), &report)
-		respond(w, 200, map[string]any{"definition": d, "guidance": core.ModuleGuidance(id), "status": s.appModuleStatus(r.Context(), id), "report": report})
+		reportUnknown := false
+		if !status.StateUnknown {
+			if err := s.moduleRetrospectiveRecord(id, "last-report.json", &report); err != nil {
+				report = nil
+				reportUnknown = !errors.Is(err, os.ErrNotExist)
+			}
+		}
+		respond(w, 200, map[string]any{"definition": d, "guidance": core.ModuleGuidance(id), "status": status, "report": report, "report_state_unknown": reportUnknown || status.StateUnknown})
 	})
 	m.HandleFunc("POST /v1/app-modules/{id}/{action}", func(w http.ResponseWriter, r *http.Request) {
 		id, action := r.PathValue("id"), r.PathValue("action")
@@ -332,23 +834,94 @@ func (s *Service) appModuleRoutes(m *http.ServeMux) {
 			respond(w, 400, map[string]string{"error": "未知操作"})
 			return
 		}
-		if !s.moduleInstalled(id) {
+		if moduleWritesSharedWeb(id, action) {
+			unlock, err := s.lockWebMutationContext(r.Context(), true)
+			if err != nil {
+				respond(w, 409, map[string]string{"error": err.Error()})
+				return
+			}
+			defer unlock()
+		}
+		if id == "network-threat-detection" && core.NetworkIDSBackgroundAction(action) {
+			respond(w, 409, map[string]string{"error": "IDS 原生控制须通过持久化后台任务；同步请求不会执行启停或配置"})
+			return
+		}
+		if !s.moduleActionInstalled(r.Context(), id) {
 			respond(w, 409, map[string]string{"error": "请先安装应用模块"})
 			return
 		}
 		var in core.AppModuleInput
-		if !readJSON(w, r, &in) {
+		if id == "files-sync" && core.RemoteIndependentBackupAction(action) {
+			var raw json.RawMessage
+			if !readJSON(w, r, &raw) {
+				return
+			}
+			var inputErr error
+			in, inputErr = core.DecodeRemoteIndependentInput(action, raw)
+			if inputErr != nil {
+				respond(w, 400, map[string]string{"error": inputErr.Error()})
+				return
+			}
+		} else if id == "load-balance" && core.LoadBalanceHistoryAction(action) {
+			var raw json.RawMessage
+			if !readJSON(w, r, &raw) {
+				return
+			}
+			var inputErr error
+			in, inputErr = core.DecodeLoadBalanceHistoryInput(action, raw)
+			if inputErr != nil {
+				respond(w, 400, map[string]string{"error": inputErr.Error()})
+				return
+			}
+		} else if id == "pm2-manager" && core.PM2ConfigurationArchiveAction(action) {
+			var raw json.RawMessage
+			if !readJSON(w, r, &raw) {
+				return
+			}
+			var inputErr error
+			in, inputErr = core.DecodePM2ConfigurationArchiveInput(action, raw)
+			if inputErr != nil {
+				respond(w, 400, map[string]string{"error": inputErr.Error()})
+				return
+			}
+		} else if !readJSON(w, r, &in) {
 			return
 		}
-		unlock, lockErr := s.lockWebMutationContext(r.Context(), moduleWritesSharedWeb(id, action))
-		if lockErr != nil {
-			respond(w, 409, map[string]string{"error": lockErr.Error()})
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		// A lifecycle job can uninstall this module while the request waits
+		// for the executor mutex. Recheck inside the same critical section as
+		// the operation so a queued request cannot recreate orphan resources.
+		if !s.moduleActionInstalled(r.Context(), id) {
+			respond(w, 409, map[string]string{"error": "应用安装状态无法核对，未执行排队操作"})
 			return
 		}
-		defer unlock()
+		if id == "pm2-manager" && core.PM2ConfigurationArchiveAction(action) {
+			if err := s.pm2ConfigurationArchiveVersion(in.PM2InstallationID); err != nil {
+				respond(w, 409, map[string]string{"error": err.Error()})
+				return
+			}
+		}
+		if action != "history" && !(id == "pm2-manager" && (action == "stop" || action == "recover-configuration" || action == "cancel-configuration-request" || action == "recover-configuration-archive" || action == "restore-configuration-archive")) {
+			if err := s.moduleRetrospectivePreflight(id); err != nil {
+				respond(w, 409, map[string]any{"error": err.Error(), "report_state_unknown": true})
+				return
+			}
+		}
 		out, e := s.runAppModule(r.Context(), id, action, in)
+		stopResult, verifiedStop := pm2VerifiedStopResult(id, action, out, e)
 		if action != "history" && action != "policies" && action != "run-plan" {
 			if historyErr := s.appendModuleEvent(id, action, "manual", in, out, e); historyErr != nil && e == nil {
+				if verifiedStop {
+					stopResult["history_persisted"] = false
+					stopResult["last_report_persisted"] = false
+					stopResult["persistence_warning"] = "已核对受管服务停止且开机启动关闭；执行历史无法持久保存。原记录保留，请只读核对服务与存储，不要重试配置或恢复。"
+					respond(w, 200, stopResult)
+					return
+				}
+				if id == "files-sync" {
+					s.remotePlanControlRecordFailed(action, in)
+				}
 				e = fmt.Errorf("业务可能已执行，但历史保存失败，请核对结果：%w", historyErr)
 			}
 		}
@@ -356,9 +929,28 @@ func (s *Service) appModuleRoutes(m *http.ServeMux) {
 			respond(w, 409, map[string]string{"error": e.Error()})
 			return
 		}
-		if e = moduleWrite(filepath.Join(s.moduleDir(id), "last-report.json"), map[string]any{"time": core.Now(), "action": action, "result": out}); e != nil {
+		if action == "history" {
+			respond(w, 200, out)
+			return
+		}
+		if verifiedStop {
+			stopResult["history_persisted"] = true
+		}
+		if e = s.writeModuleRetrospectiveRecord(id, "last-report.json", map[string]any{"time": core.Now(), "action": action, "result": out}); e != nil {
+			if verifiedStop {
+				stopResult["last_report_persisted"] = false
+				stopResult["persistence_warning"] = "已核对受管服务停止且开机启动关闭；当前报告保存失败。原记录保留，请只读核对服务与存储，不要重试配置或恢复。"
+				respond(w, 200, stopResult)
+				return
+			}
+			if id == "files-sync" {
+				s.remotePlanControlRecordFailed(action, in)
+			}
 			respond(w, 500, map[string]string{"error": e.Error()})
 			return
+		}
+		if verifiedStop {
+			stopResult["last_report_persisted"] = true
 		}
 		respond(w, 200, out)
 	})
@@ -369,24 +961,41 @@ func (s *Service) runAppModule(ctx context.Context, id, action string, in core.A
 	}
 	switch id {
 	case "website-tamper-proof", "enterprise-tamper-proof", "file-monitor":
-		if action == "policies" || action == "pause" || action == "resume" {
+		if action == "policies" || action == "pause" || action == "resume" || action == "watch-mode" {
 			return s.moduleIntegrityControl(id, action, in)
 		}
 		return s.moduleIntegrity(ctx, id, action, in)
 	case "files-sync":
+		if strings.Contains(action, "remote") {
+			return s.moduleRemoteSync(ctx, action, in)
+		}
 		if action != "preview" && action != "sync" {
 			return s.moduleSyncPlans(ctx, action, in)
 		}
 		return s.moduleSync(ctx, in, action == "preview" || in.DryRun)
 	case "php-code-security":
-		return s.modulePHPScanFiltered(ctx, in)
+		return s.modulePHPQuarantine(ctx, action, in)
 	case "disk-analysis":
 		return s.moduleDiskAt(ctx, in.SiteID, in.Path)
 	case "site-diagnosis":
-		return s.moduleDiagnosis(ctx, in.SiteID)
-	case "website-analytics", "website-statistics-v2":
+		if record, err := s.moduleInstalledRecord(id); err != nil || record["version"] != appcatalog.SiteDiagnosisApacheVersion {
+			in.DiagnosisApacheSites = nil
+		}
+		if action == "diagnosis-batch" {
+			return s.moduleDiagnosisBatch(ctx, in)
+		}
+		return s.moduleDiagnosis(ctx, in)
+	case "website-statistics-v2":
+		return s.moduleStatisticsHistory(ctx, in)
+	case "website-analytics":
 		return s.moduleAnalyticsFiltered(ctx, in)
 	case "network-threat-detection":
+		if action == "ids-report" {
+			return s.moduleThreatIDSReport(ctx, in)
+		}
+		if strings.HasPrefix(action, "ids-") {
+			return s.moduleThreatIDSControl(ctx, action, in)
+		}
 		return s.moduleThreat(ctx, action)
 	case "task-manager":
 		return s.moduleTasks(ctx, action, in)
@@ -397,104 +1006,31 @@ func (s *Service) runAppModule(ctx context.Context, id, action string, in core.A
 	case "pure-ftpd":
 		return s.moduleFTP(ctx, action, in)
 	case "pm2-manager":
+		if core.PM2ConfigurationArchiveAction(action) {
+			if err := s.pm2ConfigurationArchiveVersion(in.PM2InstallationID); err != nil {
+				return nil, err
+			}
+		}
 		return s.modulePM2(ctx, action, in)
 	case "apache-waf":
 		return s.apacheWAFReport(ctx)
 	case "mobile-pwa":
-		return map[string]any{"manifest": "/manifest.webmanifest", "installable": true, "session_model": "HTTPS + HttpOnly + SameSite + CSRF + TOTP"}, nil
+		record, err := s.moduleInstalledRecord(id)
+		if err != nil {
+			return nil, err
+		}
+		version, ok := record["version"].(string)
+		if !ok && record["version"] != nil {
+			return nil, errors.New("移动应用的原安装版本无法核对；未改变原记录")
+		}
+		if version == "" {
+			version = "1.0" // original pre-versioned PWA installations
+		}
+		return core.NativeMobileDeliveryForVersion(version)
 	case "user-manager", "platform-ops", "daily-report":
 		return map[string]any{"handler": "panel-api", "ready": true}, nil
 	}
 	return nil, errors.New("模块没有处理器")
-}
-func scanModuleFiles(ctx context.Context, root *os.Root, excludes []string, snapshot func(string, []byte) error) (map[string]moduleFile, bool, error) {
-	files := map[string]moduleFile{}
-	var total int64
-	partial := false
-	entries, metadataBytes := 0, 0
-	for _, p := range excludes {
-		if !core.ValidFilePath(p, false) {
-			return nil, false, errors.New("排除路径无效")
-		}
-	}
-	e := fs.WalkDir(root.FS(), ".", func(path string, d fs.DirEntry, e error) error {
-		if e != nil {
-			return e
-		}
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		if path == "." {
-			return nil
-		}
-		entries++
-		if entries > 100000 {
-			partial = true
-			return fs.SkipAll
-		}
-		for _, p := range excludes {
-			if path == p || strings.HasPrefix(path, p+"/") {
-				if d.IsDir() {
-					return fs.SkipDir
-				}
-				return nil
-			}
-		}
-		if d.Type()&os.ModeSymlink != 0 {
-			return errors.New("扫描目录包含符号链接: " + path)
-		}
-		if d.IsDir() {
-			return nil
-		}
-		info, e := d.Info()
-		if e != nil {
-			return e
-		}
-		if !info.Mode().IsRegular() {
-			return errors.New("扫描目录包含特殊文件")
-		}
-		if !core.ValidFilePath(path, false) {
-			return errors.New("扫描发现不支持的文件路径，请配置排除规则")
-		}
-		encoded, _ := json.Marshal(path)
-		if metadataBytes+len(encoded)+160 > 3<<20 {
-			partial = true
-			return nil
-		}
-		if len(files) >= 10000 || info.Size() > 8<<20 || total+info.Size() > moduleMaxBytes {
-			partial = true
-			return nil
-		}
-		f, e := regularFile(root, path)
-		if e != nil {
-			return e
-		}
-		before, e := f.Stat()
-		if e != nil {
-			f.Close()
-			return e
-		}
-		b, e := io.ReadAll(io.LimitReader(f, 8<<20+1))
-		after, statErr := f.Stat()
-		f.Close()
-		if e != nil {
-			return e
-		}
-		current, pathErr := root.Lstat(path)
-		if statErr != nil || pathErr != nil || !os.SameFile(info, before) || !os.SameFile(before, current) || !current.Mode().IsRegular() || int64(len(b)) != info.Size() || before.Size() != after.Size() || !before.ModTime().Equal(after.ModTime()) || before.Mode() != after.Mode() || after.Size() != current.Size() || !after.ModTime().Equal(current.ModTime()) || after.Mode() != current.Mode() {
-			return errors.New("扫描时文件发生变化")
-		}
-		total += int64(len(b))
-		sha := sha256.Sum256(b)
-		hash := hex.EncodeToString(sha[:])
-		files[path] = moduleFile{hash, info.Size(), uint32(info.Mode().Perm())}
-		metadataBytes += len(encoded) + 160
-		if snapshot != nil {
-			return snapshot(hash, b)
-		}
-		return nil
-	})
-	return files, partial, e
 }
 func (s *Service) moduleBaselineKey() ([]byte, error) {
 	path := filepath.Join(s.Config.SecurityDir, "modules", "integrity-key")
@@ -566,6 +1102,11 @@ func (s *Service) moduleIntegrity(ctx context.Context, id, action string, in cor
 	}
 	results := []any{}
 	for _, site := range ids {
+		if action == "baseline" && core.ValidIntegrityKernelApplication(id) {
+			if e := s.integrityKernelReference(site); e != nil {
+				return nil, e
+			}
+		}
 		f, e := s.openFiles(site)
 		if e != nil {
 			return nil, e
@@ -588,7 +1129,7 @@ func (s *Service) moduleIntegrity(ctx context.Context, id, action string, in cor
 			if e = os.MkdirAll(filepath.Join(dir, "blobs"), 0700); e != nil {
 				return nil, e
 			}
-			files, partial, e := scanModuleFiles(ctx, f.public, in.Excludes, func(hash string, b []byte) error { return atomicWrite(filepath.Join(dir, "blobs", hash), b, 0600) })
+			files, partial, e := scanModuleFiles(ctx, f, in.Excludes, func(hash string, b []byte) error { return atomicWrite(filepath.Join(dir, "blobs", hash), b, 0600) })
 			if e != nil {
 				return nil, e
 			}
@@ -601,7 +1142,7 @@ func (s *Service) moduleIntegrity(ctx context.Context, id, action string, in cor
 			if e != nil {
 				return nil, e
 			}
-			if e = s.resetIntegrityControl(id, site, in.Interval); e != nil {
+			if e = s.resetIntegrityControl(id, site, in.Interval, in.Realtime); e != nil {
 				return nil, e
 			}
 			if e = moduleWrite(path, base); e != nil {
@@ -611,7 +1152,9 @@ func (s *Service) moduleIntegrity(ctx context.Context, id, action string, in cor
 				return nil, e
 			}
 			delete(s.moduleAutoBlocked, id+"/"+site)
-			results = append(results, map[string]any{"site_id": site, "files": len(files), "signature": base.Signature, "auto_restore": base.AutoRestore})
+			s.wakeIntegrityWatcher()
+			policy, _ := s.readIntegrityPolicy(id, site)
+			results = append(results, map[string]any{"site_id": site, "files": len(files), "signature": base.Signature, "auto_restore": base.AutoRestore, "realtime": policy.Realtime, "revision": policy.Revision})
 			continue
 		}
 		var base moduleBaseline
@@ -621,7 +1164,7 @@ func (s *Service) moduleIntegrity(ctx context.Context, id, action string, in cor
 		if base.SiteID != site || !hmac.Equal([]byte(base.Signature), []byte(baselineSignature(base, key))) {
 			return nil, errors.New("基线签名校验失败")
 		}
-		current, partial, e := scanModuleFiles(ctx, f.public, base.Excludes, nil)
+		current, partial, e := scanModuleFiles(ctx, f, base.Excludes, nil)
 		if e != nil {
 			return nil, e
 		}
@@ -677,7 +1220,7 @@ func (s *Service) moduleIntegrity(ctx context.Context, id, action string, in cor
 					return nil, errors.New("备份摘要不匹配")
 				}
 				if v, ok := current[change.Path]; ok {
-					previous, err := readModuleFile(f.public, change.Path)
+					previous, err := readModuleFile(f, change.Path)
 					if err != nil {
 						return nil, err
 					}
@@ -720,100 +1263,6 @@ func (s *Service) moduleIntegrity(ctx context.Context, id, action string, in cor
 	}
 	return map[string]any{"sites": results}, nil
 }
-func readModuleFile(root *os.Root, path string) ([]byte, error) {
-	f, e := regularFile(root, path)
-	if e != nil {
-		return nil, e
-	}
-	defer f.Close()
-	b, e := io.ReadAll(io.LimitReader(f, (8<<20)+1))
-	if len(b) > 8<<20 {
-		return nil, errors.New("文件超过 8MiB")
-	}
-	return b, e
-}
-func moduleWriteSiteFile(f *siteFiles, path string, data []byte, mode os.FileMode) error {
-	return moduleWriteSiteFileGuarded(f, path, data, mode, nil, false)
-}
-func moduleWriteSiteFileGuarded(f *siteFiles, path string, data []byte, mode os.FileMode, expected *moduleFile, enforce bool) error {
-	if !core.ValidFilePath(path, false) {
-		return errors.New("文件路径无效")
-	}
-	parent := ""
-	if filepath.Dir(path) != "." {
-		for _, part := range strings.Split(filepath.Dir(path), "/") {
-			parent = filepath.Join(parent, part)
-			e := f.public.Mkdir(parent, 0755)
-			created := e == nil
-			if e != nil && !errors.Is(e, os.ErrExist) {
-				return e
-			}
-			st, err := f.public.Lstat(parent)
-			if err != nil {
-				return err
-			}
-			if !st.IsDir() || st.Mode()&os.ModeSymlink != 0 {
-				return errors.New("拒绝链接或非目录父路径")
-			}
-			dir, err := f.public.OpenFile(parent, os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW, 0)
-			if err != nil {
-				return err
-			}
-			if created {
-				err = dir.Chown(f.uid, f.gid)
-			}
-			dir.Close()
-			if err != nil {
-				return err
-			}
-		}
-	}
-	// Replace by a private temporary inode: never truncate a user-created hard link.
-	if st, e := f.public.Lstat(path); e == nil && !st.Mode().IsRegular() {
-		return errors.New("拒绝覆盖链接或特殊文件")
-	} else if e != nil && !errors.Is(e, os.ErrNotExist) {
-		return e
-	}
-	temporary := filepath.Join(filepath.Dir(path), ".cloudstack-"+core.Token())
-	out, e := f.public.OpenFile(temporary, os.O_CREATE|os.O_EXCL|os.O_WRONLY|syscall.O_NOFOLLOW, 0600)
-	if e != nil {
-		return e
-	}
-	defer f.public.Remove(temporary)
-	if e = out.Chown(f.uid, f.gid); e == nil {
-		_, e = out.Write(data)
-	}
-	if e == nil {
-		e = out.Chmod(mode & 0777)
-	}
-	if e == nil {
-		e = out.Sync()
-	}
-	closeErr := out.Close()
-	if e != nil {
-		return e
-	}
-	if closeErr != nil {
-		return closeErr
-	}
-	if enforce && expected == nil {
-		return renameBetween(f.public, temporary, f.public, path, false)
-	}
-	if enforce {
-		current, err := readModuleFile(f.public, path)
-		if err != nil {
-			return err
-		}
-		info, err := f.public.Lstat(path)
-		if err != nil {
-			return err
-		}
-		if !info.Mode().IsRegular() || core.Hash(string(current)) != expected.SHA || int64(len(current)) != expected.Size || uint32(info.Mode().Perm()) != expected.Mode {
-			return errors.New("写入前目标文件已改变，未覆盖")
-		}
-	}
-	return f.public.Rename(temporary, path)
-}
 func (s *Service) moduleSync(ctx context.Context, in core.AppModuleInput, preview bool) (any, error) {
 	if in.TargetProjectID != "" {
 		if in.TargetSiteID != "" {
@@ -834,12 +1283,18 @@ func (s *Service) moduleSync(ctx context.Context, in core.AppModuleInput, previe
 		return nil, e
 	}
 	defer target.Close()
-	a, partial, e := scanModuleFiles(ctx, source.public, in.Excludes, nil)
-	if e != nil || partial {
+	a, partial, e := scanModuleFiles(ctx, source, in.Excludes, nil)
+	if e != nil {
+		return nil, fmt.Errorf("来源扫描失败：%w", e)
+	}
+	if partial {
 		return nil, errors.New("来源扫描不完整")
 	}
-	b, partial, e := scanModuleFiles(ctx, target.public, in.Excludes, nil)
-	if e != nil || partial {
+	b, partial, e := scanModuleFiles(ctx, target, in.Excludes, nil)
+	if e != nil {
+		return nil, fmt.Errorf("目标扫描失败：%w", e)
+	}
+	if partial {
 		return nil, errors.New("目标扫描不完整")
 	}
 	checkpointPath := filepath.Join(s.moduleDir("files-sync"), in.SiteID+"-"+in.TargetSiteID+".json")
@@ -868,7 +1323,7 @@ func (s *Service) moduleSync(ctx context.Context, in core.AppModuleInput, previe
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
-			data, err := readModuleFile(source.public, p)
+			data, err := readModuleFile(source, p)
 			if err != nil {
 				return nil, err
 			}
@@ -894,113 +1349,7 @@ func (s *Service) moduleDisk(ctx context.Context, id string) (any, error) {
 	return s.moduleDiskAt(ctx, id, "")
 }
 func (s *Service) moduleDiskAt(ctx context.Context, id, selectedPath string) (any, error) {
-	if !core.ValidFilePath(selectedPath, true) {
-		return nil, errors.New("请选择网站内的普通目录")
-	}
-	f, e := s.openFiles(id)
-	if e != nil {
-		return nil, e
-	}
-	defer f.Close()
-	root := f.public
-	if selectedPath != "" && selectedPath != "." {
-		parent := ""
-		for _, part := range strings.Split(selectedPath, "/") {
-			parent = filepath.Join(parent, part)
-			info, err := f.public.Lstat(parent)
-			if err != nil || !info.IsDir() {
-				return nil, errors.New("子目录包含链接或不是普通目录")
-			}
-		}
-		root, e = f.public.OpenRoot(selectedPath)
-		if e != nil {
-			return nil, e
-		}
-		defer root.Close()
-	}
-	var total int64
-	count := 0
-	entries := 0
-	partial := false
-	rows := []map[string]any{}
-	dirs := map[string]int64{}
-	extensions := map[string]int64{}
-	rootChildren := map[string]int64{}
-	keyBudget := 200 << 10
-	addSize := func(group map[string]int64, key string, size int64) {
-		if _, present := group[key]; !present {
-			cost := 6*len(key) + 32
-			if len(key) > 512 || len(group) >= 1000 || cost > keyBudget {
-				partial = true
-				return
-			}
-			keyBudget -= cost
-		}
-		group[key] += size
-	}
-	e = fs.WalkDir(root.FS(), ".", func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		if entries >= 100000 {
-			partial = true
-			return fs.SkipAll
-		}
-		entries++
-		if d.IsDir() || d.Type()&os.ModeSymlink != 0 {
-			return nil
-		}
-		st, err := d.Info()
-		if err != nil {
-			return err
-		}
-		if !st.Mode().IsRegular() {
-			return nil
-		}
-		if count >= 100000 {
-			partial = true
-			return fs.SkipAll
-		}
-		count++
-		total += st.Size()
-		addSize(dirs, filepath.Dir(p), st.Size())
-		ext := strings.ToLower(filepath.Ext(p))
-		if ext == "" {
-			ext = "无扩展名"
-		}
-		addSize(extensions, ext, st.Size())
-		child, _, _ := strings.Cut(p, "/")
-		addSize(rootChildren, child, st.Size())
-		fullPath := filepath.Join(selectedPath, p)
-		row := map[string]any{"path": fullPath, "bytes": st.Size(), "can_drill": core.ValidFilePath(fullPath, false)}
-		if len(fullPath) > 512 {
-			row["path"] = fullPath[:512] + "…"
-			row["can_drill"] = false
-			partial = true
-		} else {
-			row["directory"] = filepath.Dir(fullPath)
-		}
-		if len(rows) < 100 {
-			rows = append(rows, row)
-		} else if st.Size() > rows[len(rows)-1]["bytes"].(int64) {
-			rows[len(rows)-1] = row
-		} else {
-			return nil
-		}
-		sort.Slice(rows, func(i, j int) bool { return rows[i]["bytes"].(int64) > rows[j]["bytes"].(int64) })
-		return nil
-	})
-	if e != nil {
-		return nil, e
-	}
-	sort.Slice(rows, func(i, j int) bool { return rows[i]["bytes"].(int64) > rows[j]["bytes"].(int64) })
-	if len(rows) > 100 {
-		rows = rows[:100]
-	}
-	return map[string]any{"site_id": id, "path": selectedPath, "total_bytes": total, "files": count, "directories": dirs, "children": rootChildren, "extensions": extensions, "largest_files": rows, "partial": partial, "scope": "仅选定网站 public 目录；跳过符号链接，不删除任何文件"}, nil
+	return s.diskUsageReport(ctx, id, selectedPath)
 }
 
 var phpModuleRules = []struct{ name, pattern, severity string }{
@@ -1020,7 +1369,7 @@ func (s *Service) modulePHPScanFiltered(ctx context.Context, in core.AppModuleIn
 		return nil, e
 	}
 	defer f.Close()
-	files, partial, e := scanModuleFiles(ctx, f.public, in.Excludes, nil)
+	files, partial, e := scanModuleFiles(ctx, f, in.Excludes, nil)
 	if e != nil {
 		return nil, e
 	}
@@ -1043,7 +1392,7 @@ scan:
 			return nil, ctx.Err()
 		}
 		scanned++
-		b, err := readModuleFile(f.public, p)
+		b, err := readModuleFile(f, p)
 		if err != nil {
 			return nil, err
 		}
@@ -1063,7 +1412,7 @@ scan:
 			for _, index := range matches {
 				line := strings.Count(string(b[:index[0]]), "\n") + 1
 				evidence := string(b[index[0]:min(index[1], index[0]+512)])
-				findings = append(findings, map[string]any{"path": p, "line": line, "rule": rule.name, "severity": rule.severity, "evidence": evidence, "sha256": files[p].SHA})
+				findings = append(findings, map[string]any{"site_id": id, "path": p, "line": line, "rule": rule.name, "severity": rule.severity, "evidence": evidence, "sha256": phpSHA(b)})
 				severityCounts[rule.severity]++
 				ruleCounts[rule.name]++
 				if len(findings) >= 500 {
@@ -1075,82 +1424,6 @@ scan:
 	}
 	return map[string]any{"site_id": id, "scanned_php": scanned, "findings": findings, "findings_count": len(findings), "severity_counts": severityCounts, "rule_counts": ruleCounts, "excludes": in.Excludes, "checked_at": core.Now(), "partial": partial, "interpretation": "只读静态扫描 PHP / PHTML / INC；注释和合法函数也可能命中，需要结合上下文人工判断；未修改或隔离文件"}, nil
 }
-func (s *Service) moduleDiagnosis(ctx context.Context, id string) (any, error) {
-	f, e := s.openFiles(id)
-	if e != nil {
-		return nil, e
-	}
-	defer f.Close()
-	b, e := f.root.ReadFile(".panel-site.json")
-	if e != nil {
-		return nil, e
-	}
-	var marker map[string]string
-	_ = json.Unmarshal(b, &marker)
-	domain := marker["domain"]
-	if !core.ValidDomain(domain) {
-		return nil, errors.New("站点域名无效")
-	}
-	checks := map[string]any{}
-	dnsctx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	addresses, dnserr := net.DefaultResolver.LookupHost(dnsctx, domain)
-	cancel()
-	checks["dns"] = map[string]any{"addresses": addresses, "ok": dnserr == nil}
-	req, _ := http.NewRequestWithContext(ctx, "GET", "http://127.0.0.1:19101/", nil)
-	req.Host = domain
-	client := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{Proxy: nil}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	resp, err := client.Do(req)
-	if err == nil {
-		checks["http"] = map[string]any{"status": resp.StatusCode, "ok": resp.StatusCode >= 200 && resp.StatusCode < 400}
-		resp.Body.Close()
-	} else {
-		checks["http"] = map[string]any{"ok": false, "error": err.Error()}
-	}
-	output, configErr := s.checkNginxConfig(ctx)
-	if configErr != nil && output == "" {
-		output = configErr.Error()
-	}
-	checks["nginx"] = map[string]any{"ok": configErr == nil, "output": output}
-	scan, e := inspectSiteFiles(f)
-	if e != nil {
-		return nil, e
-	}
-	checks["files"] = scan
-	tlsctx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
-	conn, tlsErr := (&tls.Dialer{NetDialer: &net.Dialer{}, Config: &tls.Config{ServerName: domain, MinVersion: tls.VersionTLS12}}).DialContext(tlsctx, "tcp", net.JoinHostPort(domain, "443"))
-	tlsReport := map[string]any{"valid": tlsErr == nil}
-	if tlsErr != nil {
-		tlsReport["error"] = tlsErr.Error()
-	}
-	if secure, ok := conn.(*tls.Conn); ok {
-		state := secure.ConnectionState()
-		if len(state.PeerCertificates) > 0 {
-			tlsReport["not_after"] = state.PeerCertificates[0].NotAfter.UTC().Format(time.RFC3339)
-			tlsReport["issuer"] = state.PeerCertificates[0].Issuer.String()
-		}
-	}
-	if conn != nil {
-		conn.Close()
-	}
-	checks["tls_certificate"] = tlsReport
-	passed := 0
-	recommendations := []map[string]any{}
-	for _, item := range []struct{ key, advice string }{{"dns", "检查域名 A / AAAA、DNS 生效及是否指向预期服务器；本地测试域名可能不具备公网 DNS。"}, {"http", "检查首页、站点绑定、访问权限和应用错误日志；403 / 404 不属于健康首页响应。"}, {"nginx", "运行 Nginx 配置检查，修复语法错误后再重载，不要在校验失败时覆盖线上配置。"}, {"tls_certificate", "检查域名 443、可信证书链、证书有效期和 HTTPS 配置。"}} {
-		check, _ := checks[item.key].(map[string]any)
-		ok, _ := check["ok"].(bool)
-		if item.key == "tls_certificate" {
-			ok, _ = check["valid"].(bool)
-		}
-		if ok {
-			passed++
-		} else {
-			recommendations = append(recommendations, map[string]any{"check": item.key, "advice": item.advice})
-		}
-	}
-	return map[string]any{"site_id": id, "domain": domain, "checked_at": core.Now(), "checks": checks, "passed_checks": passed, "total_checks": 4, "score": passed * 25, "recommendations": recommendations, "scope": "评分仅反映本次四项连通性与配置检查，不代表安全认证或公网可用性承诺"}, nil
-}
-
 func (s *Service) moduleAnalytics(ctx context.Context, id string) (any, error) {
 	return s.moduleAnalyticsFiltered(ctx, core.AppModuleInput{SiteID: id})
 }
@@ -1230,41 +1503,14 @@ func (s *Service) moduleThreat(ctx context.Context, action string) (any, error) 
 	return out, nil
 }
 func (s *Service) moduleTasks(ctx context.Context, action string, in core.AppModuleInput) (any, error) {
+	if action == "terminate" {
+		return terminateTaskProcess(ctx, in.PID, in.StartTime)
+	}
 	first, total, e := readProcessSample("/proc")
 	if e != nil {
 		return nil, e
 	}
-	if action == "terminate" {
-		p, ok := first[in.PID]
-		if !ok || in.PID < 2 || in.StartTime == 0 || p.StartTime != in.StartTime {
-			return nil, errors.New("进程身份已经改变")
-		}
-		uidInfo, e := os.Stat(filepath.Join("/proc", strconv.Itoa(in.PID)))
-		if e != nil {
-			return nil, e
-		}
-		uid := uidInfo.Sys().(*syscall.Stat_t).Uid
-		if uid == 0 {
-			return nil, errors.New("不允许终止 root 进程")
-		}
-		cmdline, _ := os.ReadFile(filepath.Join("/proc", strconv.Itoa(in.PID), "cgroup"))
-		if !strings.Contains(string(cmdline), "panel-node@") && !strings.Contains(string(cmdline), "panel-pm2@") && !strings.Contains(string(cmdline), "panel-php@") {
-			return nil, errors.New("仅允许终止云栈受管进程")
-		}
-		fd, err := unix.PidfdOpen(in.PID, 0)
-		if err != nil {
-			return nil, err
-		}
-		defer unix.Close(fd)
-		fresh, _, err := readProcessSample("/proc")
-		if err != nil || fresh[in.PID].StartTime != in.StartTime {
-			return nil, errors.New("进程身份已经改变")
-		}
-		if e = unix.PidfdSendSignal(fd, unix.SIGTERM, nil, 0); e != nil {
-			return nil, e
-		}
-		return map[string]any{"signal": "SIGTERM", "pid": in.PID}, nil
-	}
+	started := time.Now()
 	select {
 	case <-ctx.Done():
 		return nil, ctx.Err()
@@ -1274,35 +1520,62 @@ func (s *Service) moduleTasks(ctx context.Context, action string, in core.AppMod
 	if e != nil {
 		return nil, e
 	}
-	processes := computeProcesses(first, second, total, totalSecond, 250*time.Millisecond)
+	processes := computeProcesses(first, second, total, totalSecond, time.Since(started))
+	if len(processes) > 500 {
+		processes = processes[:500]
+	}
 	rows := []map[string]any{}
 	for _, p := range processes {
-		uidInfo, statErr := os.Stat(filepath.Join("/proc", strconv.Itoa(p.PID)))
-		cgroup, _ := os.ReadFile(filepath.Join("/proc", strconv.Itoa(p.PID), "cgroup"))
-		managed := strings.Contains(string(cgroup), "panel-node@") || strings.Contains(string(cgroup), "panel-pm2@") || strings.Contains(string(cgroup), "panel-php@")
-		canTerminate := false
-		if statErr == nil {
-			if stat, ok := uidInfo.Sys().(*syscall.Stat_t); ok {
-				canTerminate = p.PID > 1 && stat.Uid != 0 && managed
-			}
+		identity, identityErr := readTaskProcessIdentity("/proc", p.PID)
+		managed := identityErr == nil && identity.StartTime == second[p.PID].StartTime
+		canTerminate := managed && identity.SafeUser
+		var cpu, read, write any
+		if p.CPUAvailable {
+			cpu = p.CPUPercent
 		}
-		rows = append(rows, map[string]any{"pid": p.PID, "name": p.Name, "cpu_percent": p.CPUPercent, "memory": p.Memory, "read_rate": p.ReadRate, "write_rate": p.WriteRate, "state": p.State, "start_time": second[p.PID].StartTime, "managed": managed, "can_terminate": canTerminate})
+		if p.IOAvailable {
+			read, write = p.ReadRate, p.WriteRate
+		}
+		rows = append(rows, map[string]any{"pid": p.PID, "name": p.Name, "cpu_percent": cpu, "cpu_available": p.CPUAvailable, "io_available": p.IOAvailable, "memory": p.Memory, "read_rate": read, "write_rate": write, "state": p.State, "start_time": second[p.PID].StartTime, "managed": managed, "can_terminate": canTerminate})
 	}
-	connections, _ := s.Config.Run(ctx, "/usr/bin/ss", "-H", "-ntp")
-	return map[string]any{"processes": rows, "connections": connections}, nil
+	connections, connectionErr := s.Config.Run(ctx, "/usr/bin/ss", "-H", "-ntp")
+	out := processSnapshotLimits(first, second, len(rows))
+	out["processes"], out["connections"], out["connections_available"] = rows, connections, connectionErr == nil
+	return out, nil
 }
 
 // The worker resumes from private persisted policies after executor restarts.
 func (s *Service) StartAppModuleWorker() {
-	go func() {
+	s.StartAppModuleWorkerContext(context.Background())
+}
+
+func (s *Service) StartAppModuleWorkerContext(ctx context.Context) {
+	s.moduleWorkers.start(ctx, func() {
 		s.mu.Lock()
-		s.recoverSyncPlans()
+		s.moduleWatchWake = make(chan struct{}, 1)
+		s.integrityKernelWake = make(chan struct{}, 1)
 		s.mu.Unlock()
-		ticker := time.NewTicker(5 * time.Second)
-		defer ticker.Stop()
-		for now := range ticker.C {
-			s.runDueSyncPlans(now.UTC())
-			s.runDueIntegrity(now.UTC())
+	}, s.runIntegrityWatcher, s.runIntegrityKernelWorker, s.runLoadBalanceHealthWorker,
+		s.runWAFBodyLogRotationWorker, s.runWAFBodyLogRetentionWorker, s.runApacheNumericLogRotationWorker,
+		s.runThreatIDSRotationWorker, s.runStatisticsHistoryWorker,
+		s.runStatisticsGeoCacheWorker, s.runRemoteSyncWorker, s.runScheduledModuleWorker)
+}
+
+func (s *Service) runScheduledModuleWorker(ctx context.Context) {
+	s.mu.Lock()
+	if ctx.Err() == nil {
+		s.recoverSyncPlans()
+	}
+	s.mu.Unlock()
+	ticker := time.NewTicker(5 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case now := <-ticker.C:
+			s.runDueSyncPlansContext(ctx, now.UTC())
+			s.runDueIntegrityContext(ctx, now.UTC())
 		}
-	}()
+	}
 }

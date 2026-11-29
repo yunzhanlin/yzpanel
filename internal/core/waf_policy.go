@@ -67,6 +67,8 @@ type WAFConfig struct {
 	TrustedProxy     *WAFTrustedProxyConfig     `json:"trusted_proxy,omitempty"`
 	BodyLogRotation  *WAFBodyLogRotationConfig  `json:"body_log_rotation,omitempty"`
 	BodyLogRetention *WAFBodyLogRetentionConfig `json:"body_log_retention,omitempty"`
+	Country          *WAFCountryConfig          `json:"country,omitempty"`
+	ApacheCC         *ApacheWAFCCConfig         `json:"apache_cc,omitempty"`
 }
 
 func DefaultWAFConfig() WAFConfig {
@@ -102,6 +104,9 @@ func DecodeWAFConfig(raw map[string]any) (WAFConfig, error) {
 	d.DisallowUnknownFields()
 	if e = d.Decode(&v); e != nil {
 		return v, fmt.Errorf("WAF 配置包含未知字段或类型错误：%w", e)
+	}
+	if v.ApacheCC != nil {
+		return v, errors.New("Nginx 不接受 Apache 原生 CC 引擎引用")
 	}
 	if v.Profile != "balanced" && v.Profile != "strict" || v.Rate < 5 || v.Rate > 200 {
 		return v, errors.New("防护级别为 balanced/strict，默认速率为 5–200 次/秒")
@@ -315,4 +320,39 @@ func WAFPatterns(profile string) map[string]string {
 		p["scanner"] += `|zgrab|dirbuster|gobuster`
 	}
 	return p
+}
+
+func WAFMetadataScopedSites(v WAFConfig) []string {
+	ids := map[string]bool{}
+	if v.Body != nil {
+		for _, site := range v.Body.Sites {
+			ids[site.SiteID] = true
+		}
+	}
+	for _, p := range v.Policy.Sites {
+		ids[p.SiteID] = true
+	}
+	for _, xs := range v.Policy.Lists {
+		for _, x := range xs {
+			if x.SiteID != "" {
+				ids[x.SiteID] = true
+			}
+		}
+	}
+	for _, r := range v.Policy.Rules {
+		if r.SiteID != "" {
+			ids[r.SiteID] = true
+		}
+	}
+	for _, r := range v.Policy.CCRules {
+		if r.SiteID != "" {
+			ids[r.SiteID] = true
+		}
+	}
+	out := []string{}
+	for id := range ids {
+		out = append(out, id)
+	}
+	sort.Strings(out)
+	return out
 }

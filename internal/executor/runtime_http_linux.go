@@ -147,3 +147,48 @@ func verifyRuntimeVersion(ctx context.Context, r runtimecatalog.Release) error {
 	}
 	return nil
 }
+
+func verifyRuntimeProgramVersion(ctx context.Context, r runtimecatalog.Release, binary string) error {
+	c, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	// Preserve the original default-configuration probe: bypassing php.ini
+	// would hide configuration/extension errors from inventory health status.
+	args := []string{"-r", "echo PHP_VERSION;"}
+	if r.Family == "nginx" {
+		args = []string{"-v"}
+	}
+	if r.Family == "apache" {
+		args = []string{"-v"}
+	}
+	if r.Family == "mysql" {
+		args = []string{"--no-defaults", "--version"}
+	}
+	if r.Family == "mariadb" {
+		args = []string{"--no-defaults", "--version"}
+	}
+	if r.Family == "docker" {
+		args = []string{"version", "--format", "{{.Server.Version}}"}
+	}
+	if r.Family == "redis" {
+		args = []string{"--version"}
+	}
+	if r.Family == "node" {
+		args = []string{"--version"}
+	}
+	cmd := exec.CommandContext(c, binary, args...)
+	cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C"}
+	if r.Family == "mysql" {
+		cmd.Env = mysqlEnv(r)
+	}
+	out := &boundedBuffer{max: 32768}
+	cmd.Stdout = out
+	cmd.Stderr = out
+	cmd.WaitDelay = time.Second
+	if e := cmd.Run(); e != nil {
+		return e
+	}
+	if out.truncated || !runtimeVersionOutputMatches(r, out.String()) {
+		return errors.New("实际程序版本与精确版本目录不匹配")
+	}
+	return nil
+}

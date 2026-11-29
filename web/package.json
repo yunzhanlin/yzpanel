@@ -11,6 +11,7 @@
   },
   "dependencies": {
     "@element-plus/icons-vue": "2.3.2",
+    "@noble/hashes": "2.4.0",
     "@xterm/addon-fit": "^0.10.0",
     "@xterm/xterm": "^5.5.0",
     "element-plus": "2.14.5",
@@ -22,7 +23,7 @@
     "@vitejs/plugin-vue": "6.0.8",
     "prettier": "3.9.6",
     "typescript": "5.9.3",
-    "vite": "8.2.2",
+    "vite": "8.4.0",
     "vue-tsc": "3.3.11"
   }
 }

@@ -337,6 +337,13 @@ func slicesCloneSystemSources(in []systemSource) []systemSource {
 }
 
 func TestRecoveryAnonymousFilePublicationWithoutDACReadSearch(t *testing.T) {
+	// Prove the capability boundary directly. The old syscall's result can
+	// differ between kernels even with the same actual capability mask.
+	header := unix.CapUserHeader{Version: unix.LINUX_CAPABILITY_VERSION_3}
+	caps := [2]unix.CapUserData{}
+	if err := unix.Capget(&header, &caps[0]); err != nil || caps[0].Effective&(1<<unix.CAP_DAC_READ_SEARCH) != 0 || caps[0].Permitted&(1<<unix.CAP_DAC_READ_SEARCH) != 0 {
+		t.Fatal("test requires actual absence of DAC_READ_SEARCH", caps, err)
+	}
 	base, dir := backupRecoveryDirectory(t)
 	fd, e := unix.Openat(int(dir.Fd()), ".", unix.O_RDWR|unix.O_TMPFILE|unix.O_CLOEXEC, 0600)
 	if e != nil {
@@ -350,10 +357,13 @@ func TestRecoveryAnonymousFilePublicationWithoutDACReadSearch(t *testing.T) {
 	old := unix.Linkat(fd, "", int(dir.Fd()), "old-empty-path", unix.AT_EMPTY_PATH)
 	t.Logf("original AT_EMPTY_PATH result: %v", old)
 	if old == nil {
-		t.Fatal("test profile unexpectedly has DAC_READ_SEARCH authority")
-	}
-	if _, e = os.Lstat(filepath.Join(base, "old-empty-path")); !os.IsNotExist(e) {
-		t.Fatal("old syscall unexpectedly published", e)
+		before, statErr := f.Stat()
+		linked, linkErr := os.Stat(filepath.Join(base, "old-empty-path"))
+		if statErr != nil || linkErr != nil || !os.SameFile(before, linked) {
+			t.Fatal("old syscall did not link this held inode", statErr, linkErr)
+		}
+	} else if _, e = os.Lstat(filepath.Join(base, "old-empty-path")); !os.IsNotExist(e) {
+		t.Fatal("failed old syscall unexpectedly published", e)
 	}
 	if e = unix.Linkat(unix.AT_FDCWD, "/proc/self/fd/"+fmt.Sprint(fd), int(dir.Fd()), "own-fd", unix.AT_SYMLINK_FOLLOW); e != nil {
 		t.Fatal(e)

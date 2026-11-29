@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"local/panel/internal/core"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -25,6 +26,8 @@ type procSample struct {
 	RSS       uint64
 	Read      uint64
 	Write     uint64
+
+	IOAvailable bool
 }
 
 func (s *Service) monitorProcessRoutes(m *http.ServeMux) {
@@ -171,7 +174,7 @@ func readProcessSample(base string) (map[int]procSample, uint64, error) {
 		}
 		ioData, ioErr := os.ReadFile(filepath.Join(base, entry.Name(), "io"))
 		if ioErr == nil {
-			proc.Read, proc.Write = parseProcIO(string(ioData))
+			proc.Read, proc.Write, proc.IOAvailable = parseProcIO(string(ioData))
 		}
 		out[pid] = proc
 	}
@@ -182,7 +185,7 @@ func parseProcStat(pid int, data string, pageSize uint64) (procSample, error) {
 	var out procSample
 	end := strings.LastIndex(data, ")")
 	start := strings.Index(data, "(")
-	if start < 0 || end <= start || end+1 >= len(data) {
+	if start < 0 || end <= start || end+1 >= len(data) || !strings.HasPrefix(data, strconv.Itoa(pid)+" (") {
 		return out, errors.New("进程状态格式无效")
 	}
 	fields := strings.Fields(data[end+1:])
@@ -193,7 +196,7 @@ func parseProcStat(pid int, data string, pageSize uint64) (procSample, error) {
 	systemTicks, e2 := strconv.ParseUint(fields[12], 10, 64)
 	startTime, e3 := strconv.ParseUint(fields[19], 10, 64)
 	rssPages, e4 := strconv.ParseUint(fields[21], 10, 64)
-	if e1 != nil || e2 != nil || e3 != nil || e4 != nil {
+	if e1 != nil || e2 != nil || e3 != nil || e4 != nil || pageSize == 0 || userTicks > math.MaxUint64-systemTicks || rssPages > math.MaxUint64/pageSize {
 		return out, errors.New("进程状态数值无效")
 	}
 	name := data[start+1 : end]
@@ -203,17 +206,25 @@ func parseProcStat(pid int, data string, pageSize uint64) (procSample, error) {
 	return procSample{PID: pid, Name: name, State: fields[0], StartTime: startTime, Ticks: userTicks + systemTicks, RSS: rssPages * pageSize}, nil
 }
 
-func parseProcIO(data string) (uint64, uint64) {
+func parseProcIO(data string) (uint64, uint64, bool) {
+	if len(data) > 8192 {
+		return 0, 0, false
+	}
 	var read, write uint64
+	seen := map[string]bool{}
 	for _, line := range strings.Split(data, "\n") {
 		fields := strings.Fields(line)
-		if len(fields) != 2 {
+		if len(fields) == 0 || fields[0] != "read_bytes:" && fields[0] != "write_bytes:" {
 			continue
+		}
+		if len(fields) != 2 || seen[fields[0]] {
+			return 0, 0, false
 		}
 		value, err := strconv.ParseUint(fields[1], 10, 64)
-		if err != nil {
-			continue
+		if err != nil || strconv.FormatUint(value, 10) != fields[1] {
+			return 0, 0, false
 		}
+		seen[fields[0]] = true
 		switch fields[0] {
 		case "read_bytes:":
 			read = value
@@ -221,28 +232,34 @@ func parseProcIO(data string) (uint64, uint64) {
 			write = value
 		}
 	}
-	return read, write
+	if len(seen) != 2 {
+		return 0, 0, false
+	}
+	return read, write, true
 }
 
 func computeProcesses(before, after map[int]procSample, totalBefore, totalAfter uint64, elapsed time.Duration) []core.MonitorProcess {
 	out := []core.MonitorProcess{}
 	seconds := elapsed.Seconds()
 	for pid, next := range after {
-		p := core.MonitorProcess{PID: pid, Name: next.Name, Memory: next.RSS, State: next.State}
+		p := core.MonitorProcess{PID: pid, Name: next.Name, Memory: next.RSS, State: next.State, StartTime: next.StartTime}
 		if old, ok := before[pid]; ok && old.StartTime == next.StartTime && seconds > 0 {
 			if totalAfter > totalBefore && next.Ticks >= old.Ticks {
 				p.CPUPercent = float64(next.Ticks-old.Ticks) * 100 / float64(totalAfter-totalBefore)
+				p.CPUAvailable = true
 			}
-			if next.Read >= old.Read {
+			if old.IOAvailable && next.IOAvailable && next.Read >= old.Read && next.Write >= old.Write {
+				p.IOAvailable = true
 				p.ReadRate = float64(next.Read-old.Read) / seconds
-			}
-			if next.Write >= old.Write {
 				p.WriteRate = float64(next.Write-old.Write) / seconds
 			}
 		}
 		out = append(out, p)
 	}
 	sort.Slice(out, func(i, j int) bool {
+		if out[i].CPUAvailable != out[j].CPUAvailable {
+			return out[i].CPUAvailable
+		}
 		if out[i].CPUPercent == out[j].CPUPercent {
 			return out[i].Memory > out[j].Memory
 		}
@@ -273,4 +290,9 @@ func rankMonitorProcesses(rows []core.MonitorProcess, sortBy string) {
 		}
 		return a > b
 	})
+}
+
+func processSnapshotLimits(first, second map[int]procSample, displayed int) map[string]any {
+	limited := displayed < len(second)
+	return map[string]any{"sample_limit": 2000, "display_limit": 500, "sampled_processes": len(second), "displayed_processes": displayed, "display_limited": limited, "partial": len(first) >= 2000 || len(second) >= 2000 || limited}
 }

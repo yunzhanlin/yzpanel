@@ -27,7 +27,7 @@ func nativeLogRecoveryFixture(t *testing.T) (verifiedSystemBundle, WAFNativeLogR
 	}
 	r.CipherSHA256 = strings.Repeat("b", 64)
 	r.CipherBytes = 1024
-	base := t.TempDir()
+	base := privateFixtureDir(t)
 	stage := filepath.Join(base, "history-stage")
 	work := filepath.Join(base, "work")
 	target := filepath.Join(base, "var/lib/panel-waf/recovered-history")

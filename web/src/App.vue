@@ -1,4 +1,30 @@
 <script setup lang="ts">
+import { resourcePercent, resourceSeries } from "./resourceMetrics";
+
+import { panelHealthState, panelSampleIsCurrent } from "./panelHealth";
+
+import { EpochReadGate } from "./epochReadGate";
+
+import { RegistryRequestIdentity, type RegistryPendingRequest, type RegistryRequestOutcome } from "./registryRequestIdentity";
+
+import { RegistryFreshness, type RegistryReadTicket, type RegistryCheckReceipt } from "./registryFreshness";
+
+import { FrontendReleaseWatch, assertFrontendMutationCurrent, type FrontendReleaseStatus } from "./frontendRelease";
+
+import { registryVersionLabel } from "./registryVersionLabel";
+
+import { registryUpdateActionLabel, registryUpdateBadge, registryManualUpdateReview } from "./registryUpdateLabel";
+
+import { canOpenAppModule, menuPermissionIDs } from "./menuPermissions";
+
+import { DeferredWorkspace, WorkspaceCodeLoadError, scopeWorkspaceAPI, scopeWorkspaceOperation } from "./deferredWorkspace";
+
+import { shallowRef } from "vue";
+
+import { Fold, VideoPause, Timer } from "@element-plus/icons-vue";
+
+import { resetLoginUpdateReminder } from "./panelUpdateReminder";
+
 import { formatPanelDate, formatPanelDateTime } from "./panelTime";
 import { randomId } from "./randomId";
 import { publicSiteURL, siteAddressHint } from "./siteAddress";
@@ -14,8 +40,15 @@ import RuntimeInstallRequests from "./RuntimeInstallRequests.vue";
 import { registryUnavailableLabel, registryUpdateLabel, registryModuleName, registryInstalledVersionLabel } from "./registryAvailability";
 import themeLightPreview from "./assets/panel-theme-light.jpg";
 import themeDarkPreview from "./assets/panel-theme-dark.jpg";
-import AppModuleManager from "./AppModuleManager.vue";
+import type AppModuleManager from "./AppModuleManager.vue";
 import { isSecuritySoftware, softwareManagerKind } from "./softwareRouting";
+import { normalizeStoreSearch, sortStoreSearchResults } from "./storeSearch";
+import { confirmPhpMyAdminInstall, type PhpMyAdminServer } from "./phpMyAdminInstall";
+import { useMobileNavigation } from "./mobileNavigation";
+import { phpSecurityFor, phpSecurityExposure, type PHPReleaseSafety } from "./phpSecurity";
+import { parsePHPSwitchPreview, samePHPSwitchContext, type PHPSwitchContext, type PHPSwitchPreview } from "./phpSwitchPreview";
+import { softwareInstallState, uniqueSoftwareStatus } from "./softwareState";
+import { reconcileRuntimeChoices } from "./runtimeSelection";
 import type { SecurityAppCatalogItem, SecurityAppStatus } from "./SecurityAppManager.vue";
 import PanelIcon from "./PanelIcon.vue";
 import SiteTrafficChart from "./SiteTrafficChart.vue";
@@ -28,7 +61,6 @@ import DatabaseJobRecovery from "./DatabaseJobRecovery.vue";
 import BuildLogViewer from "./BuildLogViewer.vue";
 import ReleaseUpdateNotice from "./ReleaseUpdateNotice.vue";
 import PanelUpdateManager from "./PanelUpdateManager.vue";
-import { resetLoginUpdateReminder } from "./panelUpdateReminder";
 import LocalRecoveryProgress from "./LocalRecoveryProgress.vue";
 import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
@@ -66,6 +98,8 @@ import {
   ArrowDown,
   VideoPlay,
 } from "@element-plus/icons-vue";
+import { composeHostPortSettings, isComposeHostPort } from "./composeHostPorts";
+
 const AccountManager = defineAsyncComponent(() => import("./AccountManager.vue")) as typeof import("./AccountManager.vue")["default"];
 const CertificateManager = defineAsyncComponent(() => import("./CertificateManager.vue")) as typeof import("./CertificateManager.vue")["default"];
 const DatabaseManager = defineAsyncComponent(() => import("./DatabaseManager.vue")) as typeof import("./DatabaseManager.vue")["default"];
@@ -73,6 +107,8 @@ const FileManager = defineAsyncComponent(() => import("./FileManager.vue")) as t
 const SiteSettingsManager = defineAsyncComponent(() => import("./SiteSettingsManager.vue")) as typeof import("./SiteSettingsManager.vue")["default"];
 const BatchSSLManager = defineAsyncComponent(() => import("./BatchSSLManager.vue")) as typeof import("./BatchSSLManager.vue")["default"];
 const SiteArchiveManager = defineAsyncComponent(() => import("./SiteArchiveManager.vue")) as typeof import("./SiteArchiveManager.vue")["default"];
+const ApacheRuntimeManager = defineAsyncComponent(() => import("./ApacheRuntimeManager.vue")) as typeof import("./ApacheRuntimeManager.vue")["default"];
+const apacheRuntimeManager = ref<InstanceType<typeof ApacheRuntimeManager>|null>(null);
 const RuntimeLifecycleManager = defineAsyncComponent(() => import("./RuntimeLifecycleManager.vue")) as typeof import("./RuntimeLifecycleManager.vue")["default"];
 const NginxManager = defineAsyncComponent(() => import("./NginxManager.vue")) as typeof import("./NginxManager.vue")["default"];
 const PHPExtensionManager = defineAsyncComponent(() => import("./PHPExtensionManager.vue")) as typeof import("./PHPExtensionManager.vue")["default"];
@@ -85,6 +121,26 @@ const SecurityManager = defineAsyncComponent(() => import("./SecurityManager.vue
 const TerminalManager = defineAsyncComponent(() => import("./TerminalManager.vue")) as typeof import("./TerminalManager.vue")["default"];
 const SystemToolsManager = defineAsyncComponent(() => import("./SystemToolsManager.vue")) as typeof import("./SystemToolsManager.vue")["default"];
 const DockerManager = defineAsyncComponent(() => import("./DockerManager.vue")) as typeof import("./DockerManager.vue")["default"];
+const MemcachedAppUpdate = defineAsyncComponent(() => import("./MemcachedAppUpdate.vue")) as typeof import("./MemcachedAppUpdate.vue")["default"];
+
+const memcachedAppUpdate = ref<InstanceType<typeof MemcachedAppUpdate> | null>(null);
+
+const MemcachedHistory = defineAsyncComponent(() => import("./MemcachedHistory.vue")) as typeof import("./MemcachedHistory.vue")["default"];
+
+const memcachedHistory = ref<InstanceType<typeof MemcachedHistory> | null>(null);
+
+const memcachedActor = computed(() => (accessPlan.value as (AccessPlan & {
+    user_id?: string;
+}) | null)?.user_id || "");
+
+const MemcachedUnixManager = defineAsyncComponent(() => import("./MemcachedUnixManager.vue")) as typeof import("./MemcachedUnixManager.vue")["default"];
+
+const memcachedUnixManager = ref<InstanceType<typeof MemcachedUnixManager> | null>(null);
+
+const memcachedFullAdmin = computed(() => accessPlan.value?.role === "admin" && menuPermissionIDs.every(id => accessPlan.value?.menu_ids.includes(id)) && !((accessPlan.value as (AccessPlan & {
+    site_ids?: string[];
+}) | null)?.site_ids?.length));
+
 const RedisManager = defineAsyncComponent(() => import("./RedisManager.vue")) as typeof import("./RedisManager.vue")["default"];
 const MariaDBManager = defineAsyncComponent(() => import("./MariaDBManager.vue")) as typeof import("./MariaDBManager.vue")["default"];
 const NodeManager = defineAsyncComponent(() => import("./NodeManager.vue")) as typeof import("./NodeManager.vue")["default"];
@@ -111,6 +167,7 @@ interface Job {
   database_name?: string;
   recovery_requested?: boolean;
   whole_instance_restore?: boolean;
+  retry_blocked?: boolean;
   state: string;
   error: string;
   created_at: string;
@@ -172,6 +229,10 @@ interface Overview {
     pending_jobs: number;
     attention_jobs: number;
   };
+
+cpu_available?: boolean;
+memory_available?: boolean;
+disk_percent_available?: boolean;
 }
 interface Runtimes {
   retired?: { id: string; retired_at: string; architecture: string }[];
@@ -200,6 +261,8 @@ interface Runtimes {
       channel: string;
       source_url: string;
       sha256: string;
+      installation_allowed?: boolean;
+      security?: PHPReleaseSafety["security"];
     }[];
   }[];
 }
@@ -219,11 +282,14 @@ interface RegistryApp {
   package_url: string;
   sha256: string;
 }
-interface RegistryStatus { waf_package_review?: boolean; installed_runtime_version?: string; installed_package_version?: string; target_runtime_version?: string; package_verified?: boolean; package_state?: string; id: string; state_known?: boolean; installed: boolean; healthy: boolean; detail: string; supported?: boolean; compatibility_detail?: string; installed_version?: string; latest_version?: string; version_known?: boolean; update_available?: boolean; update_supported?: boolean; update_kind?: string; update_detail?: string }
+interface RegistryStatus { waf_package_review?: boolean; installed_runtime_version?: string; installed_package_version?: string; target_runtime_version?: string; package_verified?: boolean; package_state?: string; id: string; state_known?: boolean; installed: boolean; healthy: boolean; detail: string; supported?: boolean; compatibility_detail?: string; installed_version?: string; latest_version?: string; version_known?: boolean; update_available?: boolean; update_supported?: boolean; update_kind?: string; update_detail?: string 
+version_source?: string;
+instances?: { id: string; version?: string; version_source?: string; update_available?: boolean }[];
+}
 interface AppRegistry {
   catalog: { schema_version: number; generated_at: string; repository: string; apps: RegistryApp[] };
   status: RegistryStatus[];
-  source: { source: string; stale: boolean; fetched_at?: string; checked_at?: string; error?: string };
+  source: { source: string; stale: boolean; fetched_at?: string; checked_at?: string; error?: string; resolved_commit?: string; retry_at?: string };
   host?: { platform: string; architecture: string };
 }
 const user = ref(""),
@@ -234,27 +300,59 @@ const user = ref(""),
   error = ref(""),
   authError = ref("");
 const accessPlan = ref<AccessPlan | null>(null);
+const registryPending = ref<RegistryPendingRequest[]>([]);
+
+const registryRequestIdentity = new RegistryRequestIdentity({
+    getItem: key => window.sessionStorage.getItem(key),
+    setItem: (key, value) => window.sessionStorage.setItem(key, value),
+    removeItem: key => window.sessionStorage.removeItem(key),
+}, randomId, () => { registryPending.value = registryRequestIdentity.list(); });
+
+const registryReviewing = ref<string[]>([]);
+
+const registryFreshness = new RegistryFreshness<AppRegistry>();
+
+const registryLastCheck = ref<RegistryCheckReceipt | undefined>();
+
 let accessEpoch = 0;
+const canManageSites = computed(() => accessPlan.value?.role === "admin" && canOpenView(accessPlan.value, "sites"));
+
+const accountRoleLabel = computed(() => accessPlan.value?.role === "admin" ? "管理员" : accessPlan.value?.role === "operator" ? "指定网站操作员" : "只读账户");
+
 const inventoryRefreshGate = createInventoryRefreshGate();
 let inventoryReadError = "";
-function clearAccessData() {
+function clearAccessData(preserveRegistryRequests = false) {
   accessEpoch++;
+  pendingRedisOpen.value = null;
   inventoryRefreshGate.reset(); inventoryReadError = "";
+  resetSiteTraffic();
+  creating.value = false; phpOpen.value = false; phpTarget.value = null; submittingPHP.value = false; phpSubmissions.value = new Map();
+  registrySecuritySubmissions.value = new Map(); registrySecurityBusy.value = new Set(); registrySecurityReady.value = false; registrySecurityError.value = "";
+  runtimeInstallConfirming.value = false; runtimeInstallRefreshing.value = false; buildLogViewer.value?.close();
+  cancelAppModuleLoad();
+  appModuleComponent.value = undefined;
+  securityWorkspaceScope.value = undefined;
+  securityWorkspaceEpoch.value++;
+  if (!preserveRegistryRequests) registryRequestIdentity.clear();
+  registryReviewing.value = [];
   sites.value = []; jobs.value = []; audits.value = []; siteCertificates.value = [];
-  resetSiteTraffic(); overview.value = null; samples.value = [];
+  siteTraffic.value = null; overview.value = null; samples.value = [];
+  overviewReadError.value = ""; overviewReceivedAt.value = null;
   notifications.value = []; notificationUnread.value = 0;
   runtimes.value = { installed: [], catalog: [] }; softwareApps.value = { catalog: [], status: [] };
+  versions.value = {}; explicitRuntimeVersions.value = {};
   appRegistry.value = { catalog: { schema_version: 1, generated_at: "", repository: "", apps: [] }, status: [], source: { source: "", stale: false } };
-  selectedJob.value = null; jobOpen.value = false; createOpen.value = false; creating.value = false;
-  phpOpen.value = false; phpTarget.value = null; submittingPHP.value = false;
-  phpSubmissions.value = new Map();
-  registrySecuritySubmissions.value = new Map();registrySecurityBusy.value=new Set();registrySecurityReady.value=false;registrySecurityError.value="";
-  runtimeInstallConfirming.value = false; runtimeInstallRefreshing.value = false;
-  buildLogViewer.value?.close();
+  registryFreshness.reset(); registryLastCheck.value = undefined; registryChecking.value = false;
+  selectedJob.value = null; jobOpen.value = false; createOpen.value = false;
+  siteTrafficLoadedAt = 0;
 }
-function applyAccess(value: unknown) {
+function applyAccess(value: unknown, restoreRegistryRequests = false) {
   if (!validAccessPlan(value)) throw new Error("账户授权未正确加载，请重新登录");
-  accessPlan.value = value; clearAccessData();loadRegistrySecurityRequests();
+  accessPlan.value = value; clearAccessData(restoreRegistryRequests);
+  const actor = (value as AccessPlan & { user_id?: string }).user_id || "";
+  registryRequestIdentity.bind(actor, restoreRegistryRequests);
+  loadRegistrySecurityRequests();
+  bindSecurityWorkspace();
   if (!canOpenView(value, view.value)) view.value = value.menu_ids[0] || "account";
 }
 async function permittedRead<T>(path: string): Promise<T | undefined> {
@@ -282,6 +380,7 @@ const securityManager = ref<InstanceType<typeof SecurityManager> | null>(null);
 const terminalManager = ref<InstanceType<typeof TerminalManager> | null>(null);
 const dockerManager = ref<InstanceType<typeof DockerManager> | null>(null);
 const redisManager = ref<InstanceType<typeof RedisManager> | null>(null);
+const pendingRedisOpen = ref<number | null>(null);
 const mariadbManager = ref<InstanceType<typeof MariaDBManager> | null>(null);
 const nodeManager = ref<InstanceType<typeof NodeManager> | null>(null);
 async function manualRefresh() {
@@ -308,11 +407,12 @@ const username = ref("admin"),
   bootstrap = ref(""),
   view = ref("overview"),
   sidebar = ref(false);
+const { isMobile: navigationIsMobile, sidebarElement, menuButtonElement, sidebarInert, backgroundInert, openNavigation, closeNavigation } = useMobileNavigation(sidebar);
+
 const settingsTab = ref("basic");
 const theme = ref<"light" | "dark">("light");
 const sidebarStyle = ref<"default" | "compact">("default");
 const narrowNavigation = ref(window.matchMedia("(max-width: 640px)").matches);
-const navigationButton = ref<HTMLButtonElement | null>(null);
 const navigationExpanded = computed(() => narrowNavigation.value ? sidebar.value : sidebarStyle.value !== "compact");
 const displayDensity = ref<"comfortable" | "compact">("comfortable");
 const searchOpen = ref(false),
@@ -347,7 +447,7 @@ function saveRegistrySecurityRequests(){
   sessionStorage.setItem(registrySecurityStorageKey(),raw);
   if(sessionStorage.getItem(registrySecurityStorageKey())!==raw)throw Error("安全软件原请求记录无法读回，未继续提交");
 }
-const samples = ref<{ cpu: number; memory: number; time: number }[]>([]),
+const samples = ref<{ cpu: number | null; memory: number | null; time: number }[]>([]),
   query = ref(""),
   siteStatusFilter = ref("all"),
   sitePHPFilter = ref("all"),
@@ -376,6 +476,19 @@ const versions = ref<Record<string, string>>({
   node: "node-24.21.0",
   docker: "docker-debian-26.1.5",
 });
+const explicitRuntimeVersions = ref<Record<string, string>>({});
+
+function applyRuntimeChoices(value: Runtimes) {
+    const next = reconcileRuntimeChoices(value, versions.value, explicitRuntimeVersions.value);
+    versions.value = next.selected;
+    explicitRuntimeVersions.value = next.explicit;
+}
+
+function rememberRuntimeVersion(family: string) {
+    explicitRuntimeVersions.value = { ...explicitRuntimeVersions.value, [family]: versions.value[family] };
+    applyRuntimeChoices(runtimes.value);
+}
+
 const storeCategories = [
   { id: "recommended", label: "推荐" },
   { id: "web", label: "Web 环境" },
@@ -396,7 +509,7 @@ const storeCategory = ref<string>("recommended"),
   storeStatus = ref("all"),
   storeSort = ref("recommended");
 const showReferenceRuntimeCards = computed(() =>
-  storeCategory.value === "recommended" && !storeSearch.value.trim() && !["updates", "unavailable"].includes(storeStatus.value),
+  appRegistry.value.catalog.apps.length === 0 && storeCategory.value === "recommended" && !storeSearch.value.trim() && !["updates", "unavailable"].includes(storeStatus.value),
 );
 function showAllStoreApps() {
   storeCategory.value = "all";
@@ -440,7 +553,7 @@ function openBuiltInStoreApp(app: BuiltInStoreApp) {
   else go(app.page);
 }
 const filteredBuiltInApps = computed(() => {
-  const term = storeSearch.value.trim().toLowerCase();
+  const term = normalizeStoreSearch(storeSearch.value);
   if (storeCategory.value === "recommended" && !term) return [];
   if (["unavailable", "updates"].includes(storeStatus.value)) return [];
   const items = builtInStoreApps.filter((app) => {
@@ -448,29 +561,32 @@ const filteredBuiltInApps = computed(() => {
     if (!["recommended", "all", app.category].includes(storeCategory.value)) return false;
     if (storeStatus.value === "installed" && app.templateId) return false;
     if (storeStatus.value === "installable" && !app.templateId) return false;
-    return !term || `${app.name} ${app.description} ${app.tags.join(" ")}`.toLowerCase().includes(term);
+    return !term || normalizeStoreSearch(`${app.name} ${app.description} ${app.tags.join(" ")}`).includes(term);
   });
-  return storeSort.value === "name" ? [...items].sort((a, b) => a.name.localeCompare(b.name, "zh-CN")) : items;
+  if (storeSort.value === "name") return [...items].sort((a, b) => a.name.localeCompare(b.name, "zh-CN"));
+  return storeSort.value === "recommended" ? sortStoreSearchResults(items, term, app => [app.name, app.id]) : items;
 });
 const filteredCatalog = computed(() => {
+  // Runtime version selection is not a signed application update signal.
   if (storeStatus.value === "updates") return [];
   if (appRegistry.value.catalog.apps.length && !showReferenceRuntimeCards.value) return [];
-  const term = storeSearch.value.trim().toLowerCase();
+  const term = normalizeStoreSearch(storeSearch.value);
   const items = runtimes.value.catalog.filter((rt) => {
     if (storeCategory.value !== "recommended" && storeCategory.value !== "all" && !storeFamilies[storeCategory.value]?.includes(rt.family)) return false;
-    if (term && !`${rt.name} ${rt.family} ${rt.description} ${(rt.versions || []).join(" ")}`.toLowerCase().includes(term)) return false;
-    const selected = versions.value[rt.family] || "";
-    const installed = runtimeInstalled(selected);
+    if (term && !normalizeStoreSearch(`${rt.name} ${rt.family} ${rt.description} ${(rt.versions || []).join(" ")}`).includes(term)) return false;
+    const installed = runtimeInstalled(versions.value[rt.family] || "");
     if (storeStatus.value === "installed" && !installed) return false;
-    if (storeStatus.value === "installable" && (installed || rt.state !== "available" || runtimeBusy(selected))) return false;
+    if (storeStatus.value === "installable" && (installed || rt.state !== "available")) return false;
     if (storeStatus.value === "unavailable" && rt.state === "available") return false;
     return true;
   });
   if (storeSort.value === "name") items.sort((a, b) => a.name.localeCompare(b.name, "zh-CN"));
   if (storeSort.value === "installed") items.sort((a, b) => Number(runtimeInstalled(versions.value[b.family] || "")) - Number(runtimeInstalled(versions.value[a.family] || "")));
-  return items;
+  return storeSort.value === "recommended" ? sortStoreSearchResults(items, term, rt => [rt.name, rt.family]) : items;
 });
-const softwareStatus = (id: string) => softwareApps.value.status.find((item) => item.id === id);
+const softwareStatus = (id: string) => uniqueSoftwareStatus(softwareApps.value.status, id);
+const softwareState = (id: string) => softwareInstallState(softwareStatus(id));
+
 const hasSecurityRecovery = (id: string) => id === "system-hardening" || id === "intrusion-prevention";
 const securityRecoveryBlocked = (id: string) => hasSecurityRecovery(id) && (!softwareStatus(id)?.recovery || softwareStatus(id)?.recovery?.blocked !== false);
 const securityRecoveryLabel = (id: string) => softwareStatus(id)?.recovery?.state === "applying" ? "正在处理" : "恢复待核对";
@@ -479,6 +595,66 @@ function openRegistryRecovery(app: RegistryApp) {
   if (software) openSoftwareApp(software);
 }
 const softwareManager = ref<InstanceType<typeof SecurityAppManager> | null>(null);
+const securityWorkspaceEpoch = ref(0);
+
+const securityWorkspaceScope = shallowRef<{
+    actor: string;
+    api: typeof api;
+    install: typeof queueSoftwareInstall;
+    job: typeof lifecycleJob;
+}>();
+
+function bindSecurityWorkspace() {
+    const epoch = accessEpoch, session = csrf.value, account = user.value;
+    const current = () => !appModuleScopeDisposed && epoch === accessEpoch && session === csrf.value &&
+        !!session && !!account && user.value === account && !accountChanging.value && validAccessPlan(accessPlan.value) && accessPlan.value.role === "admin";
+    securityWorkspaceScope.value = {
+        actor: (accessPlan.value as (AccessPlan & {
+            user_id?: string;
+        }) | null)?.user_id || "",
+        api: scopeWorkspaceAPI(api, current),
+        install: scopeWorkspaceOperation(queueSoftwareInstall, current),
+        job: scopeWorkspaceOperation(async (id: string) => {
+            await refresh();
+            if (!current())
+                throw new Error("账户已改变，未打开旧账户的安全软件任务");
+            await revealJob(id, current);
+        }, current),
+    };
+}
+
+async function replaceAccountSession(value: {
+    username: string;
+    csrf: string;
+}) {
+    user.value = value.username;
+    csrf.value = value.csrf;
+    clearAccessData(true);
+    const epoch = accessEpoch, session = csrf.value;
+    try {
+        const me = await api<AccessPlan & {
+            username: string;
+            csrf: string;
+        }>("/me");
+        if (epoch !== accessEpoch || session !== csrf.value || !user.value)
+            return;
+        if (me.username !== value.username || me.csrf !== session)
+            throw new Error("新会话身份尚未核实，请重新登录");
+        applyAccess(me, true);
+        bindSecurityWorkspace();
+        void refresh();
+    }
+    catch (cause) {
+        if (epoch !== accessEpoch || session !== csrf.value)
+            return;
+        user.value = "";
+        csrf.value = "";
+        accessPlan.value = null;
+        clearAccessData(true);
+        authError.value = cause instanceof Error ? cause.message : "新会话授权尚未核实，请重新登录";
+    }
+}
+
 const banPolicyOpening = ref(false);
 async function openSSHBanPolicy() {
   if (banPolicyOpening.value) return;
@@ -502,10 +678,82 @@ async function openSSHBanPolicy() {
   } finally { banPolicyOpening.value = false; }
 }
 const appModuleManager = ref<InstanceType<typeof AppModuleManager> | null>(null);
+const appModuleComponent = shallowRef<typeof AppModuleManager>();
+
+const appModuleLoading = ref(false), appModuleLoadError = ref(""), appModuleLoadTarget = ref("");
+
+const appModuleReloadRequired = ref(false);
+
+const appModuleLoader = new DeferredWorkspace(async () => (await import("./AppModuleManager.vue")).default);
+
+let appModuleScopeDisposed = false;
+
+const appModuleAPI = shallowRef(scopeWorkspaceAPI(api, () => false));
+
+const appModuleInstall = shallowRef(scopeWorkspaceOperation(queueSoftwareInstall, () => false));
+
+const appModuleJob = shallowRef(scopeWorkspaceOperation(lifecycleJob, () => false));
+
+function cancelAppModuleLoad() {
+    appModuleLoader.reset();
+    appModuleLoading.value = false;
+    appModuleLoadError.value = "";
+    appModuleLoadTarget.value = "";
+    appModuleReloadRequired.value = false;
+}
+
+function reloadAppModuleWorkspace() {
+    if (!appModuleReloadRequired.value || !appModuleLoadError.value || appModuleLoading.value)
+        return;
+    cancelAppModuleLoad();
+    // Explicit user action only. Never persist an app/operation intent or
+    // automatically replay an installation, update, or configuration request.
+    window.location.reload();
+}
+
+async function openAppModule(id: string) {
+  if (!/^[a-z0-9][a-z0-9-]{1,62}$/.test(id) || !user.value || !canOpenAppModule(accessPlan.value, id)) {
+    ElMessage.error("当前账户不能打开该应用，请核对授权后重试"); return;
+  }
+  const ticket = appModuleLoader.begin(), epoch = accessEpoch, session = csrf.value;
+  const current = () => appModuleLoader.current(ticket) && epoch === accessEpoch && session === csrf.value && !!user.value && canOpenAppModule(accessPlan.value, id);
+  appModuleLoading.value = true; appModuleLoadError.value = ""; appModuleLoadTarget.value = id;
+  appModuleReloadRequired.value = false;
+  try {
+    const component = await appModuleLoader.load(ticket);
+    if (!component || !current()) return;
+    if (!appModuleComponent.value) {
+      const scopeCurrent = () => !appModuleScopeDisposed && epoch === accessEpoch && session === csrf.value && !!user.value;
+      appModuleAPI.value = scopeWorkspaceAPI(api, scopeCurrent);
+      appModuleInstall.value = scopeWorkspaceOperation(queueSoftwareInstall, scopeCurrent);
+      appModuleJob.value = scopeWorkspaceOperation(async (job: string) => {
+        await refresh();
+        if (!scopeCurrent()) throw new Error("账户已改变，未打开旧账户任务");
+        await revealJob(job, scopeCurrent);
+      }, scopeCurrent);
+    }
+    appModuleComponent.value = component;
+    await nextTick();
+    if (!current()) return;
+    if (!appModuleManager.value) throw new Error("应用界面未完成挂载，请重试");
+    appModuleLoading.value = false;
+    await appModuleManager.value.show(id);
+  } catch (cause) {
+    if (current()) {
+      appModuleReloadRequired.value = cause instanceof WorkspaceCodeLoadError;
+      const detail = cause instanceof Error ? cause.message.slice(0, 512) : "界面读取未完成";
+      appModuleLoadError.value = `应用 ${id} 的界面未打开：${detail}。这次打开界面的操作没有提交安装、更新或配置变更。`;
+    }
+  } finally { if (current()) appModuleLoading.value = false; }
+}
+
 function openSoftwareApp(app: SecurityAppCatalogItem) {
   const manager = softwareManagerKind(app);
+  if (manager === "security" && (!securityWorkspaceScope.value || accountChanging.value || !user.value || !canOpenAppModule(accessPlan.value, app.id))) {
+    ElMessage.error("当前账户不能打开该安全软件，请核对授权后重试"); return;
+  }
   if (manager === "security") softwareManager.value?.show(app, softwareStatus(app.id));
-  else if (manager === "module") void appModuleManager.value?.show(app.id);
+  else if (manager === "module") void openAppModule(app.id);
   else ElMessage.error("当前面板没有该应用的管理界面，请升级面板后重试");
 }
 function prepareNginxWaf(target:string){
@@ -514,7 +762,16 @@ function prepareNginxWaf(target:string){
   softwareManager.value?.show(app,softwareStatus(app.id),target);
 }
 function installSoftwareApp(app: SecurityAppCatalogItem) {
-  if (softwareManagerKind(app) === "security") void softwareManager.value?.install(app, softwareStatus(app.id));
+  if (softwareState(app.id) === "unknown") {
+    ElMessage.warning("安装状态尚未核对；已保留原记录，仅打开状态页，不提交安装");
+    openSoftwareApp(app); return;
+  }
+  if (softwareManagerKind(app) === "security") {
+    if (!securityWorkspaceScope.value || accountChanging.value || !user.value || !canOpenAppModule(accessPlan.value, app.id)) {
+      ElMessage.error("当前账户不能安装该安全软件，请核对授权后重试"); return;
+    }
+    void softwareManager.value?.install(app, softwareStatus(app.id));
+  }
   else openSoftwareApp(app);
 }
 function signedRegistrySecurityApp(app: RegistryApp): boolean {
@@ -571,6 +828,7 @@ async function closeRegistrySecurity(submission: RegistrySecuritySubmission){
   catch(error){if(epoch===accessEpoch&&error instanceof Error)ElMessage.error(error.message);}
 }
 async function queueSoftwareInstall(id: string, settings: Record<string, unknown> = {}): Promise<string> {
+  if (softwareState(id) === "unknown") throw new Error("安装状态尚未核对；未提交安装");
   if (isSecuritySoftware(id) && (!registrySecurityReady.value || pendingRegistrySecurity(id))) throw new Error("请先在软件商店核对该软件的原请求。");
   const software = softwareApps.value.catalog.find(item => item.id === id);
   if (!software || !softwareManagerKind(software)) throw new Error("当前面板没有该应用的已审核处理器");
@@ -593,7 +851,7 @@ async function queueSoftwareInstall(id: string, settings: Record<string, unknown
 }
 const filteredSoftwareApps = computed(() => {
   if (appRegistry.value.catalog.apps.length) return [];
-  const term = storeSearch.value.trim().toLowerCase();
+  const term = normalizeStoreSearch(storeSearch.value);
   if (storeCategory.value === "recommended" && !term) return [];
   if (["updates", "unavailable"].includes(storeStatus.value)) return [];
   const items = softwareApps.value.catalog.filter((app) => {
@@ -601,38 +859,110 @@ const filteredSoftwareApps = computed(() => {
     if (["deployment", "professional"].includes(storeCategory.value) && app.category !== storeCategory.value) return false;
     if (!["recommended", "all", "deployment", "professional"].includes(storeCategory.value) && !registryCategoryMap[storeCategory.value]?.includes(catalogID)) return false;
     const status = softwareStatus(app.id);
-    if (term && !`${app.name} ${app.family} ${app.description} ${app.capabilities.join(" ")}`.toLowerCase().includes(term)) return false;
-    if (storeStatus.value === "installed" && !status?.installed) return false;
-    if (storeStatus.value === "installable" && status?.installed) return false;
+    if (term && !normalizeStoreSearch(`${app.name} ${app.family} ${app.description} ${app.capabilities.join(" ")}`).includes(term)) return false;
+    const state = softwareInstallState(status);
+    if (storeStatus.value === "installed" && state !== "installed") return false;
+    if (storeStatus.value === "installable" && state !== "absent") return false;
     if (storeStatus.value === "unavailable") return false;
     return true;
   });
   if (storeSort.value === "name") items.sort((a, b) => a.name.localeCompare(b.name, "zh-CN"));
-  if (storeSort.value === "installed") items.sort((a, b) => Number(Boolean(softwareStatus(b.id)?.installed)) - Number(Boolean(softwareStatus(a.id)?.installed)));
-  return items;
+  if (storeSort.value === "installed") items.sort((a, b) => Number(softwareState(b.id) === "installed") - Number(softwareState(a.id) === "installed"));
+  return storeSort.value === "recommended" ? sortStoreSearchResults(items, term, app => [app.name, app.id, app.family]) : items;
 });
 const registryStatus = (id: string) => appRegistry.value.status.find((item) => item.id === id);
 const registryName = (app: RegistryApp) => registryModuleName(app, softwareApps.value.catalog);
 const registryVerifiedPackages = computed(() => appRegistry.value.status.filter(item => item.package_verified).length);
 const registryChecking = ref(false);
 const registryUpdates = computed(() => appRegistry.value.status.filter(item => item.update_available).length);
+function applyRegistryRead(ticket: RegistryReadTicket, result: AppRegistry): boolean {
+    const accepted = registryFreshness.complete(ticket, result);
+    if (!accepted)
+        return false;
+    appRegistry.value = accepted;
+    registryLastCheck.value = registryFreshness.lastSuccessfulCheck();
+    return true;
+}
+
+function failRegistryRead(ticket: RegistryReadTicket, message: string): boolean {
+    const accepted = registryFreshness.failure(ticket, appRegistry.value, message);
+    if (!accepted)
+        return false;
+    appRegistry.value = accepted;
+    registryLastCheck.value = registryFreshness.lastSuccessfulCheck();
+    return true;
+}
+
 async function checkRegistryUpdates() {
   if (registryChecking.value) return;
   registryChecking.value = true;
+  const ticket = registryFreshness.begin("check");
   try {
-    appRegistry.value = await api<AppRegistry>("/app-registry?refresh=1");
+    if (!applyRegistryRead(ticket, await api<AppRegistry>("/app-registry?refresh=1"))) return;
     if (appRegistry.value.source.stale) ElMessage.warning("仓库检查失败，当前显示已验签缓存；尚未确认最新版本");
-    else ElMessage.success(`已检查 GitHub 应用目录，${registryUpdates.value} 项可更新或核对`);
+    else ElMessage.success(`已检查 GitHub 应用目录，${registryUpdates.value} 个应用有新版`);
   } catch (e) {
-    appRegistry.value.source = { ...appRegistry.value.source, stale: true, error: (e as Error).message };
+    if (!failRegistryRead(ticket, (e as Error).message)) return;
     ElMessage.error((e as Error).message);
-  } finally { registryChecking.value = false; }
+  } finally { if (registryFreshness.isCurrentCheck(ticket)) registryChecking.value = false; }
+}
+async function reviewRegistryRequest(pending: RegistryPendingRequest) {
+  if (registryReviewing.value.includes(pending.key)) return;
+  registryReviewing.value = [...registryReviewing.value, pending.key];
+  const epoch = accessEpoch;
+  try {
+    const result = await api<RegistryRequestOutcome>(`/app-registry/${pending.app}/requests/${pending.key}`);
+    if (epoch !== accessEpoch) return;
+    const finished = registryRequestIdentity.observe(pending, result);
+    if (finished) ElMessage.success(result.state === 'closed_without_submission' ? "原请求已安全关闭且未入队，可以修改配置后提交新请求" : `原任务已明确${result.state === 'succeeded' ? '完成' : '失败'}；如需再次安装，请明确提交新任务`);
+    else ElMessage.warning(result.state_known ? `原任务状态：${states[result.state] || result.state}；未重复安装` : "原任务结果仍未知，已保留原请求；未重复安装");
+    if (result.provider === "compose") void dockerManager.value?.open(pending.app === "phpmyadmin" ? "phpmyadmin" : undefined);
+    else if (result.job_id) await revealJob(result.job_id);
+    await refresh();
+  } catch (e) { if (epoch === accessEpoch) ElMessage.error((e as Error).message); }
+  finally { if (epoch === accessEpoch) registryReviewing.value = registryReviewing.value.filter(key => key !== pending.key); }
+}
+async function closeUnsubmittedRegistryRequest(pending: RegistryPendingRequest) {
+  if (pending.job || registryReviewing.value.includes(pending.key)) return;
+  registryReviewing.value = [...registryReviewing.value, pending.key];
+  const epoch = accessEpoch;
+  try {
+    const result = await api<RegistryRequestOutcome>(`/app-registry/${pending.app}/requests/${pending.key}/close`, "POST", {
+      action: pending.action, expected_version: pending.version, expected_sha256: pending.sha256,
+    });
+    if (epoch !== accessEpoch) return;
+    registryRequestIdentity.observe(pending, result);
+    ElMessage.success("原请求已安全关闭且未入队；迟到的旧请求也不能入队，可修改配置后重新提交");
+  } catch (e) { if (epoch === accessEpoch) ElMessage.error((e as Error).message); }
+  finally { if (epoch === accessEpoch) registryReviewing.value = registryReviewing.value.filter(key => key !== pending.key); }
+}
+async function openMemcachedHistory(app: RegistryApp) {
+  if (app.id !== "memcached") return;
+  if (app.version === "1.6.45-compat4" || registryStatus(app.id)?.instances?.some(v=>v.version==="1.6.45-compat4")) {
+    if (!memcachedUnixManager.value) { ElMessage.info("缓存管理界面正在加载；未提交操作"); return; }
+    await memcachedUnixManager.value.open(app,"history"); return;
+  }
+  const manager = memcachedHistory.value;
+  if (!manager) { ElMessage.info("记录界面尚在加载；未提交任何更新"); return; }
+  await manager.open(registryStatus(app.id)?.instances || []);
 }
 async function updateRegistryApp(app: RegistryApp) {
   if ((signedRegistrySecurityApp(app) && !registrySecurityReady.value) || pendingRegistrySecurity(app.target)) { ElMessage.warning("请先在软件商店核对该软件的原请求。"); return; }
   if (securityRecoveryBlocked(app.target)) { ElMessage.warning(softwareStatus(app.target)?.recovery?.detail || "安全软件恢复状态尚未核对"); return; }
   const status = registryStatus(app.id);
+  if (registryManualUpdateReview(status)) { ElMessage.warning(status?.update_detail || "请先核对原运行环境和迁移方案；未提交更新"); return; }
+  if (appRegistry.value.source.stale) { ElMessage.warning("请先完成应用目录检查，再提交更新"); return; }
   if (!status?.update_supported) { ElMessage.warning(status?.update_detail || "请先核对应用版本"); return; }
+  if (status.update_kind === "compose-parallel") {
+    await installRegistryApp(app, true);
+    return;
+  }
+  if (app.id === "memcached" && status.update_kind === "memcached-original") {
+    const manager = memcachedAppUpdate.value;
+    if (!manager) { ElMessage.info("更新界面尚在加载，请稍后再打开；尚未提交更新"); return; }
+    await manager.open(app, status.instances || []);
+    return;
+  }
   registryInstalling.value = [...registryInstalling.value, app.id];
   try {
     const job = signedRegistrySecurityApp(app)
@@ -640,7 +970,7 @@ async function updateRegistryApp(app: RegistryApp) {
       : (await api<{ job_id: string }>(`/app-registry/${app.id}/update`, "POST", { expected_version: app.version, expected_sha256: app.sha256 })).job_id;
     await refresh();
     await revealJob(job);
-    ElMessage.success(status.waf_package_review ? "已提交 WAF 规则核对，成功后登记签名应用包" : `${app.name} 更新任务已提交；成功完成后才记录新版本`);
+    ElMessage.success(status.waf_package_review ? "已提交 WAF 规则核对，成功后登记签名应用包" : status.update_kind === "runtime-package-review" ? `${app.name} 应用包核对/安装任务已提交；成功完成后才记录版本` : `${app.name} 更新任务已提交；成功完成后才记录新版本`);
   } catch (e) { ElMessage.error((e as Error).message); }
   finally { registryInstalling.value = registryInstalling.value.filter(id => id !== app.id); }
 }
@@ -654,13 +984,13 @@ const registryCategoryMap: Record<string, string[]> = {
 };
 const filteredRegistryApps = computed(() => {
   if (showReferenceRuntimeCards.value) return [];
-  const term = storeSearch.value.trim().toLowerCase();
+  const term = normalizeStoreSearch(storeSearch.value);
   const items = appRegistry.value.catalog.apps.filter((app) => {
-    if (storeCategory.value === "recommended" && (app.stage !== "ready" || app.risk === "eol") && !term) return false;
+    if (storeCategory.value === "recommended" && storeStatus.value !== "updates" && (app.stage !== "ready" || app.risk === "eol") && !term) return false;
     if (["deployment", "professional"].includes(storeCategory.value) && app.category !== storeCategory.value) return false;
     if (!["recommended", "all", "deployment", "professional"].includes(storeCategory.value) && !registryCategoryMap[storeCategory.value]?.includes(app.id)) return false;
     const localName = softwareApps.value.catalog.find(item => item.id === app.target)?.name || "";
-    if (term && !`${app.name} ${localName} ${app.id} ${app.summary} ${app.capabilities.join(" ")}`.toLowerCase().includes(term)) return false;
+    if (term && !normalizeStoreSearch(`${app.name} ${localName} ${app.id} ${app.summary} ${app.capabilities.join(" ")}`).includes(term)) return false;
     const status = registryStatus(app.id);
     if (storeStatus.value === "installed" && !status?.installed) return false;
     if (storeStatus.value === "updates" && !status?.update_available) return false;
@@ -670,22 +1000,37 @@ const filteredRegistryApps = computed(() => {
   });
   if (storeSort.value === "name") items.sort((a, b) => registryName(a).localeCompare(registryName(b), "zh-CN"));
   if (storeSort.value === "installed") items.sort((a, b) => Number(Boolean(registryStatus(b.id)?.installed)) - Number(Boolean(registryStatus(a.id)?.installed)));
-  return items;
+  return storeSort.value === "recommended" ? sortStoreSearchResults(items, term, app => [
+    app.name, app.id, softwareApps.value.catalog.find(item => item.id === app.target)?.name || "",
+  ]) : items;
 });
 function openRegistryApp(app: RegistryApp) {
+  if (app.id === "redis" && app.provider === "runtime") {
+    if (!canOpenView(accessPlan.value, "databases")) return;
+    pendingRedisOpen.value = accessEpoch;
+    go("databases");
+    return;
+  }
+ if (app.id === "apache") { void apacheRuntimeManager.value?.open(); return; }
+  if (app.id === "memcached" && (app.version === "1.6.45-compat4" || registryStatus(app.id)?.instances?.some(v=>v.version==="1.6.45-compat4"))) {
+    if (!memcachedUnixManager.value) { ElMessage.info("缓存管理界面正在加载；未提交操作"); return; }
+    void memcachedUnixManager.value.open(app);return;
+  }
   if (app.provider === "panel-module") {
     const software = softwareApps.value.catalog.find(item => item.id === app.target);
     if (software) openSoftwareApp(software);
-    else if (!isSecuritySoftware(app.target)) void appModuleManager.value?.show(app.target);
+    else if (!isSecuritySoftware(app.target)) void openAppModule(app.target);
     else ElMessage.warning("安全软件目录尚未加载，请刷新后重试");
   }
+  else if (app.id === "phpmyadmin" && canOpenAppModule(accessPlan.value, "docker-manager")) void dockerManager.value?.open("phpmyadmin");
   else if (app.manage_route === "docker") void dockerManager.value?.open();
   else go(app.manage_route || "runtimes");
 }
-async function installRegistryApp(app: RegistryApp) {
+async function installRegistryApp(app: RegistryApp, parallel = false) {
   const status = registryStatus(app.id);
+  if (parallel && (!status?.update_supported || status.update_kind !== "compose-parallel")) return;
   if (status?.state_known === false) { ElMessage.warning("当前安装状态尚未确认，请刷新后再试"); return; }
-  if (status?.installed) {
+  if (status?.installed && !parallel) {
     openRegistryApp(app);
     return;
   }
@@ -698,16 +1043,41 @@ async function installRegistryApp(app: RegistryApp) {
     openRegistryApp(app);
     return;
   }
+  if (app.id === "memcached" && app.provider === "compose" && app.version === "1.6.45-compat4") {
+    if (!memcachedUnixManager.value) { ElMessage.info("缓存安装界面正在加载；未提交安装"); return; }
+    await memcachedUnixManager.value.open(app,"install");return;
+  }
   const body: Record<string, unknown> = { expected_version: app.version, expected_sha256: app.sha256 };
   try {
-	if (app.provider === "compose") {
-	  const defaultPort = ({ "memcached-cache": 21211, mongodb: 27017, elasticsearch: 19200 } as Record<string, number>)[app.target] || 18080;
-      const answer = await ElMessageBox.prompt("应用只会绑定到主机回环地址，请输入 1024–65535 之间的本机端口。", `安装 ${app.name}`, {
-		inputValue: String(defaultPort),
-        inputValidator: (value: string) => Number.isInteger(Number(value)) && Number(value) >= 1024 && Number(value) <= 65535 || "端口必须在 1024–65535 之间",
-        confirmButtonText: "验签并安装",
-        cancelButtonText: "取消",
-      });
+    if (app.id === "phpmyadmin" && app.provider === "compose") {
+      const epoch = accessEpoch;
+      let servers: PhpMyAdminServer[] = [];
+      let localUnavailable = false;
+      if (accessPlan.value?.role === "admin" && canOpenView(accessPlan.value, "databases")) {
+        try {
+          const result = await api<{ servers: (PhpMyAdminServer & { status: string })[] }>("/databases");
+          servers = result.servers.filter(server => server.status === "running" && /^[0-9a-f]{32}$/.test(server.id));
+        } catch { localUnavailable = true; }
+      }
+      if (epoch !== accessEpoch) return;
+      const answer = await confirmPhpMyAdminInstall(composeHostPortSettings(app.target).preferred, servers, localUnavailable, parallel);
+      if (epoch !== accessEpoch) return;
+      body.host_port = answer.hostPort;
+      if (answer.serverID) body.settings = { mysql_server_id: answer.serverID };
+    } else if (app.provider === "compose") {
+      const ports = composeHostPortSettings(app.target);
+      const preferred = parallel && app.target === "mongodb-8038" ? 27018 : ports.preferred;
+      const range = `请输入 1024–${ports.max} 之间的本机端口。`;
+      const answer = await ElMessageBox.prompt(
+        `应用只会绑定到主机回环地址。${range}${ports.detail}${parallel ? " 新容器使用独立数据卷，旧容器继续运行。" : ""}`,
+        `安装 ${app.name}`,
+        {
+          inputValue: String(preferred),
+          inputValidator: (value: string) => isComposeHostPort(app.target, Number(value)) || range,
+          confirmButtonText: "验签并安装",
+          cancelButtonText: "取消",
+        },
+      );
       body.host_port = Number(answer.value);
     } else {
       await ElMessageBox.confirm(`面板将从云栈官方 GitHub 仓库拉取 ${app.name} ${app.version} 清单，验证 Ed25519 目录签名和应用包 SHA-256 后再执行受限安装。`, `安装 ${app.name}`, {
@@ -720,7 +1090,7 @@ async function installRegistryApp(app: RegistryApp) {
     const result = await api<{ job_id?: string }>(`/app-registry/${app.id}/install`, "POST", body);
     await refresh();
     if (result.job_id && app.provider !== "compose") await revealJob(result.job_id);
-    else if (app.provider === "compose") void dockerManager.value?.open();
+    else if (app.provider === "compose") void dockerManager.value?.open(app.id === "phpmyadmin" ? "phpmyadmin" : undefined);
     ElMessage.success(`${app.name} 安装任务已提交`);
   } catch (e) {
     if (e instanceof Error && e.message !== "cancel") ElMessage.error(e.message);
@@ -731,7 +1101,7 @@ async function installRegistryApp(app: RegistryApp) {
 const showPanelRuntime = computed(() =>
   ["recommended", "all", "tools"].includes(storeCategory.value) &&
   ["all", "installed"].includes(storeStatus.value) &&
-  (!storeSearch.value.trim() || "云栈面板 panel 运维".includes(storeSearch.value.trim().toLowerCase())),
+  (!normalizeStoreSearch(storeSearch.value) || normalizeStoreSearch("云栈面板 panel 运维").includes(normalizeStoreSearch(storeSearch.value))),
 );
 const fileSiteID = ref("");
 const settingsOpen = ref(false),
@@ -761,7 +1131,20 @@ const phpOpen = ref(false),
   phpTarget = ref<Site | null>(null),
   phpSelection = ref(""),
   submittingPHP = ref(false);
-const phpSubmissions = ref(new Map<string, { key: string; site: Site; release: string }>());
+const phpPreview = shallowRef<PHPSwitchPreview>();
+
+let phpPreviewEpoch = 0;
+
+function phpSwitchContext(): PHPSwitchContext | null {
+    const site = sites.value.find(item => item.id === phpTarget.value?.id);
+    if (!phpOpen.value || !site || !accessPlan.value || !["admin", "operator"].includes(accessPlan.value.role) || !canOpenView(accessPlan.value, "sites"))
+        return null;
+    return { site_id: site.id, release_id: phpSelection.value, current_release_id: site.php_version_id,
+        revision: site.settings_revision, access: JSON.stringify(accessPlan.value) };
+}
+
+watch(() => JSON.stringify(phpSwitchContext()), () => { phpPreviewEpoch++; phpPreview.value = undefined; }, {flush:"sync"});
+const phpSubmissions = ref(new Map<string, { key: string; site: Site; release: string; configSHA: string }>());
 const pendingPHPSwitch = computed(() => phpTarget.value && phpSubmissions.value.get(phpTarget.value.id));
 const installedPHP = computed(() =>
   runtimes.value.installed.filter(
@@ -830,9 +1213,17 @@ function runtimeCardStatus(id: string, available: boolean) {
 function runtimeCardAction(id: string) {
   return runtimeInstallLabel(id) || (runtimeBusy(id) ? "处理中" : runtimeInstalled(id) ? "版本管理" : "安装");
 }
+const phpReleaseChoices = computed(() => runtimes.value.catalog.find(row => row.family === "php")?.releases || []);
+const phpExposure = computed(() => phpSecurityExposure(phpReleaseChoices.value, runtimes.value.installed, sites.value));
+const phpSecurity = (id: string) => phpSecurityFor(phpReleaseChoices.value, id);
+function runtimeInstallable(id: string) {
+  const catalog = runtimes.value.catalog.find(row => row.releases?.some(release => release.id === id));
+  const release = catalog?.releases?.find(row => row.id === id);
+  return !!release && (!["php", "apache"].includes(catalog?.family || "") || release.installation_allowed === true);
+}
 const versionManagerOpen = ref(false), versionManagerFamily = ref(""), versionManagerSelection = ref("");
 const versionManagerRuntime = computed(() => runtimes.value.catalog.find(item => item.family === versionManagerFamily.value));
-const versionManagerAvailable = computed(() => versionManagerRuntime.value?.releases?.filter(item => !runtimeInstalled(item.id) && !runtimeBusy(item.id)) || []);
+const versionManagerAvailable = computed(() => versionManagerRuntime.value?.releases?.filter(item => !runtimeInstalled(item.id) && runtimeInstallable(item.id) && !runtimeBusy(item.id)) || []);
 function openVersionManager(family: string) {
   versionManagerFamily.value = family;
   versionManagerSelection.value = versionManagerAvailable.value[0]?.id || "";
@@ -841,7 +1232,7 @@ function openVersionManager(family: string) {
 function openRuntimeSettings(family: string, id: string) {
   if (family === "mysql") go("databases");
   else if (family === "nginx") nginxManager.value?.inspect(id);
-  else if (family === "apache") go("sites");
+  else if (family === "apache") void apacheRuntimeManager.value?.open();
   else if (family === "php") extensionManager.value?.inspect(id);
   else lifecycleManager.value?.inspect(id);
 }
@@ -858,6 +1249,7 @@ async function installRuntime(family: string) {
   const id = versions.value[family];
   const release = runtimes.value.catalog.find(r => r.family === family)?.releases?.find(r => r.id === id);
   if (!release || runtimeInstalled(id) || runtimeBusy(id) || runtimeInstallConfirming.value) return;
+  if (!runtimeInstallable(id)) { ElMessage.warning("该精确版本不允许新安装；历史运行环境保留，请选择维护版本"); return; }
   if (!runtimeInstallRequests.value?.canBegin) { ElMessage.warning("请先在软件商店核对原安装请求"); return; }
   const epoch=accessEpoch;runtimeInstallConfirming.value=true;
   try {
@@ -916,15 +1308,47 @@ function choosePHP(site: Site) {
   phpSelection.value = pending?.release ?? site.php_version_id ?? "";
   phpOpen.value = true;
 }
+async function readPHPPreview() {
+    const context = phpSwitchContext(), epoch = phpPreviewEpoch;
+    if (!context)
+        throw Error("网站或账户权限已变化，请重新打开 PHP 切换");
+    const value = await api<unknown>(`/sites/${context.site_id}/php/preview`, "POST", { release_id: context.release_id });
+    if (epoch !== phpPreviewEpoch || !samePHPSwitchContext(context, phpSwitchContext()))
+        throw Error("PHP 选择或网站状态已变化，原预览已失效");
+    const preview = parsePHPSwitchPreview(value, context);
+    phpPreview.value = preview;
+    return { context, preview, epoch };
+}
+
+async function previewPHP() {
+    if (submittingPHP.value)
+        return;
+    submittingPHP.value = true;
+    try {
+        await readPHPPreview();
+    }
+    catch (e) {
+        ElMessage.error((e as Error).message);
+    }
+    finally {
+        submittingPHP.value = false;
+    }
+}
+
 async function switchPHP() {
   const site = phpTarget.value;
   const pending = pendingPHPSwitch.value;
   if (!site || submittingPHP.value || (!pending && phpSwitchBlockReason.value)) return;
-  const submission = pending || { key: randomId(), site, release: phpSelection.value };
   const epoch = accessEpoch;
-  phpSubmissions.value.set(site.id, submission);
   submittingPHP.value = true;
   try {
+    let submission = pending;
+    if (!submission) {
+      const {context, preview, epoch: previewEpoch} = await readPHPPreview();
+      if (epoch !== accessEpoch || previewEpoch !== phpPreviewEpoch || !samePHPSwitchContext(context, phpSwitchContext())) throw Error("网站状态已变化，请重新预览");
+      submission = Object.freeze({key: randomId(), site: {...site}, release: context.release_id, configSHA: preview.config_sha});
+      phpSubmissions.value.set(site.id, submission);
+    }
     const result = await api<{ job_id: string }>(
       `/sites/${site.id}/php`,
       "POST",
@@ -932,6 +1356,7 @@ async function switchPHP() {
         release_id: submission.release,
         expected_release_id: submission.site.php_version_id || "",
         expected_settings_revision: submission.site.settings_revision,
+        expected_config_sha: submission.configSHA,
       },
       submission.key,
     );
@@ -943,14 +1368,13 @@ async function switchPHP() {
     await revealJob(result.job_id);
   } catch (e) {
     if (epoch !== accessEpoch) return;
-    if (e instanceof PanelResponseError && [400, 403, 409].includes(e.status)) {
-      phpSubmissions.value.delete(site.id);
-    }
+    if (e instanceof PanelResponseError && [400, 403, 409].includes(e.status)) phpSubmissions.value.delete(site.id);
     ElMessage.error((e as Error).message);
   } finally {
     if (epoch === accessEpoch) submittingPHP.value = false;
   }
 }
+
 const allNav = [
   { key: "overview", label: "概览", icon: Odometer },
   { key: "sites", label: "网站", icon: Monitor },
@@ -967,6 +1391,18 @@ const allNav = [
 ];
 const nav = computed(() => allNav.filter(item => canOpenView(accessPlan.value, item.key)));
 const panelVersion = import.meta.env.VITE_PANEL_VERSION || "0.1.0-dev";
+const frontendReleaseStatus = shallowRef<FrontendReleaseStatus>({ kind: "idle" });
+
+const frontendReleaseWatch = new FrontendReleaseWatch({
+    // Go's FileServer redirects /index.html to ./; use the canonical document
+    // URL directly, and refuse redirects instead of following arbitrary targets.
+    indexURL: new URL("./", document.baseURI).href,
+    loadedEntry: document.querySelector<HTMLScriptElement>('script[type="module"][src]')?.src || "",
+    publish: value => { frontendReleaseStatus.value = value; },
+});
+
+function reloadFrontend() { window.location.reload(); }
+
 const runtimeCardTags: Record<string, string[]> = {
   nginx: ["Web 服务", "反向代理", "高性能"],
   apache: ["Web 服务", "开源", "跨平台"],
@@ -1054,6 +1490,10 @@ const siteTLSState = (site: Site) => {
   if (cert.status === "valid") return { label: "已部署", kind: "site-ok" };
   return { label: "需核对", kind: "site-alert" };
 };
+const siteURL = (site: Site) => site.settings.public_ingress
+    ? `${site.settings.tls?.certificate_id ? "https" : "http"}://${site.domain}`
+    : `http://${site.domain}:19101`;
+
 const expiringSites = computed(() => sites.value.filter((site) => {
   const expiry = siteExpiry(site);
   return expiry && new Date(expiry).getTime() - Date.now() <= 30 * 86400000;
@@ -1071,6 +1511,32 @@ const siteTodayBytes = (site: Site) => {
   return record ? `${formatTrafficBytes(record.today_bytes, 1)}${siteTrafficError.value ? '（上次）' : ''}` : "—";
 };
 const siteTrafficDays = computed(() => siteTraffic.value?.days || []);
+const siteTrafficFocus = ref<number | null>(null);
+
+const focusedTrafficDay = computed(() => siteTrafficFocus.value === null ? null : siteTrafficDays.value[siteTrafficFocus.value] || null);
+
+const siteTrafficAmount = (value: number) => value < 1024 ? `${value} B` : value < 1048576 ? `${(value / 1024).toFixed(2)} KB` : value < 1073741824 ? `${(value / 1048576).toFixed(2)} MB` : `${(value / 1073741824).toFixed(2)} GB`;
+
+const siteTrafficMaxBytes = computed(() => Math.max(0, ...siteTrafficDays.value.map(day => day.bytes)));
+
+const siteTrafficUnit = computed(() => siteTrafficMaxBytes.value >= 1073741824 ? { label: "GB", divisor: 1073741824 } : siteTrafficMaxBytes.value >= 1048576 ? { label: "MB", divisor: 1048576 } : siteTrafficMaxBytes.value >= 1024 ? { label: "KB", divisor: 1024 } : { label: "B", divisor: 1 });
+
+const siteTrafficTick = (fraction: number) => {
+    const value = siteTrafficMaxBytes.value * fraction / siteTrafficUnit.value.divisor;
+    return siteTrafficUnit.value.label === "B" ? Math.round(value).toString() : value.toFixed(value >= 10 ? 1 : 2);
+};
+
+const siteTrafficY = (field: "bytes" | "requests", index: number) => {
+    const days = siteTrafficDays.value;
+    const max = Math.max(1, ...days.map((day) => day[field]));
+    return 133 - ((days[index]?.[field] || 0) / max) * 100;
+};
+
+const siteTrafficLine = (field: "bytes" | "requests") => {
+    const days = siteTrafficDays.value;
+    return days.map((_, index) => `${42 + index * 91},${siteTrafficY(field, index)}`).join(" ");
+};
+
 const siteReminders = computed(() => {
   const reminders: { title: string; detail: string; severity: string; date: string }[] = [];
   for (const site of sites.value) {
@@ -1089,48 +1555,68 @@ const pending = computed(
   () =>
     jobs.value.filter((j) => ["queued", "running"].includes(j.state)).length,
 );
-const jobNames: Record<string, string> = {
-  acme_certificate: "申请 / 续期证书",
-  create_site: "创建网站",
-  configure_site: "更新网站配置",
-  enable_site: "启用网站",
-  disable_site: "停用网站",
-  archive_site: "归档网站",
-  restore_archive: "恢复归档网站",
-  install_runtime: "安装运行环境",
-  software_install: "安装安全软件",
-  software_configure: "更新安全软件配置",
-  software_uninstall: "卸载安全软件",
-  software_update: "更新应用版本 · 保留配置",
-  waf_engine_build: "构建 Nginx 请求体引擎",
-  install_php_extension: "安装 PHP 独立扩展",
-  switch_php: "切换 PHP 版本",
-  switch_nginx: "切换 Nginx 入口",
-  retire_runtime: "卸载运行环境",
-  restore_runtime: "恢复运行环境",
-  purge_runtime_copy: "清理恢复副本",
-  create_instance: "创建 MySQL 实例",
-  start_instance: "启动 MySQL 实例",
-  stop_instance: "停止 MySQL 实例",
-  restart_instance: "重启 MySQL 实例",
-  create_database: "创建数据库",
-  import_database: "导入 SQL",
-  overwrite_database: "覆盖导入 SQL",
-  create_account: "创建数据库账号",
-  update_account: "修改数据库权限",
-  rotate_account: "更新数据库账号密码",
-  enable_account: "启用数据库账号",
-  disable_account: "停用数据库账号",
-  quarantine_account: "回收数据库账号",
-  restore_account: "恢复数据库账号",
-  quarantine_database: "回收数据库",
-  recover_database: "恢复回收数据库",
-  backup_database: "备份数据库",
-  restore_database: "恢复数据库",
-  backup_site: "备份网站文件",
-  restore_site: "恢复网站文件",
-  migrate_database: "迁移 MySQL 数据库",
+const jobNames: Record<string,string> = {
+acme_certificate: "申请 / 续期证书",
+create_site: "创建网站",
+configure_site: "更新网站配置",
+enable_site: "启用网站",
+disable_site: "停用网站",
+archive_site: "归档网站",
+restore_archive: "恢复归档网站",
+install_runtime: "安装运行环境",
+docker_metrics_review: "核对 Docker 资源监控应用包",
+software_install: "安装安全软件",
+software_configure: "更新安全软件配置",
+software_uninstall: "卸载安全软件",
+software_update: "更新应用版本 · 保留配置",
+waf_engine_build: "Nginx WAF 引擎构建",
+install_php_extension: "安装 PHP 独立扩展",
+switch_php: "切换 PHP 版本",
+switch_nginx: "切换 Nginx 入口",
+switch_apache: "切换 Apache 运行版本",
+retire_runtime: "卸载运行环境",
+restore_runtime: "恢复运行环境",
+purge_runtime_copy: "清理恢复副本",
+create_instance: "创建 MySQL 实例",
+start_instance: "启动 MySQL 实例",
+stop_instance: "停止 MySQL 实例",
+restart_instance: "重启 MySQL 实例",
+create_database: "创建数据库",
+import_database: "导入 SQL",
+overwrite_database: "覆盖导入 SQL",
+create_account: "创建数据库账号",
+update_account: "修改数据库权限",
+rotate_account: "更新数据库账号密码",
+enable_account: "启用数据库账号",
+disable_account: "停用数据库账号",
+quarantine_account: "回收数据库账号",
+restore_account: "恢复数据库账号",
+quarantine_database: "回收数据库",
+recover_database: "恢复回收数据库",
+backup_database: "备份数据库",
+restore_database: "恢复数据库",
+backup_site: "备份网站文件",
+restore_site: "恢复网站文件",
+migrate_database: "迁移 MySQL 数据库",
+statistics_geodata: "已签名离线城市库任务",
+network_ids_rulefeed_install: "网络威胁规则库任务",
+apache_body_build: "Apache 请求检测引擎构建",
+analytics_html_build: "网站分析采集引擎构建"
 };
+function canRetryJob(job: Pick<Job, "kind" | "state" | "retry_blocked">) {
+  return !job.retry_blocked && ["failed", "needs_attention"].includes(job.state) && Object.hasOwn(jobNames, job.kind) && !["statistics_geodata", "network_ids_rulefeed_install", "waf_engine_build", "apache_body_build", "analytics_html_build"].includes(job.kind);
+}
+function emptyJobSteps(job: Pick<Job, "state">) {
+  const states: Record<string, string> = {
+    queued: "任务已持久化，等待执行。",
+    running: "执行服务正在处理，结果会自动更新。",
+    succeeded: "任务记录为已完成；原记录未包含分步骤信息。",
+    failed: "任务已失败；保留原错误与证据，不代表仍在执行。",
+    needs_attention: "原任务结果待核对；保留原编号与证据，不能据此认定未执行。",
+    cancelled: "任务已取消；请核对原记录中已发生的变更，不自动重发。",
+  };
+  return states[job.state] || "任务状态无法确认；请核对原记录。";
+}
 const isStoreInstallJob = (job: Job) =>
   job.kind === "install_runtime" || job.kind === "waf_engine_build" || job.kind.startsWith("software_");
 const storeInstallQueue = computed(() =>
@@ -1203,10 +1689,10 @@ const searchResults = computed<GlobalSearchResult[]>(() => {
   if ("刷新当前页面".includes(term) || "refresh".includes(term)) {
     results.push({ key: "command:refresh", category: "命令", label: "刷新当前页面", detail: pageTitles[view.value] || "当前页面", target: "refresh" });
   }
-  if ("创建网站".includes(term) || "新建站点".includes(term)) {
+  if (canManageSites.value && ("创建网站".includes(term) || "新建站点".includes(term))) {
     results.push({ key: "command:create-site", category: "命令", label: "创建网站", detail: "打开新建网站表单", target: "create-site" });
   }
-  results.push({ key: "file:search", category: "文件", label: `在网站文件中搜索“${searchText.value.trim()}”`, detail: "搜索所选站点的根目录", target: "file", value: searchText.value.trim() });
+  if (canOpenView(accessPlan.value, "files")) results.push({ key: "file:search", category: "文件", label: `在网站文件中搜索“${searchText.value.trim()}”`, detail: "搜索所选站点的根目录", target: "file", value: searchText.value.trim() });
   return results.slice(0, 14);
 });
 const states: Record<string, string> = {
@@ -1248,13 +1734,15 @@ const date = (s: string) =>
     second: "2-digit",
     hour12: false,
   });
-const bytes = (v = 0) =>
-  v >= 1073741824
+const bytes = (v?: number | null) =>
+  typeof v !== 'number' || !Number.isFinite(v) || v<0 ? '待核对' : v >= 1073741824
     ? (v / 1073741824).toFixed(1) + " GB"
     : v >= 1048576
       ? (v / 1048576).toFixed(0) + " MB"
       : (v / 1024).toFixed(0) + " KB";
-const percent = (v = 0) => Math.max(0, Math.min(100, v)).toFixed(1);
+const percent = (v: number | null) => v===null?'待核对':v.toFixed(1);
+const overviewMetric = (field: 'cpu_percent' | 'memory_percent' | 'disk_percent') => resourcePercent(overview.value?.[field], overview.value?.[field === 'cpu_percent' ? 'cpu_available' : field === 'memory_percent' ? 'memory_available' : 'disk_percent_available'], field === 'cpu_percent');
+
 const uptime = computed(() => {
   const s = overview.value?.uptime_seconds;
   if (typeof s !== "number" || !Number.isFinite(s) || s < 0 || s > Number.MAX_SAFE_INTEGER) return "—";
@@ -1264,30 +1752,44 @@ const uptime = computed(() => {
     + hours + " 小时 " + minutes + " 分";
 });
 const serverSampleTime = computed(() => overview.value?.sampled_at ? formatPanelDateTime(overview.value.sampled_at) : "—");
-const healthState = computed(() => {
-  if (!canReadPath(accessPlan.value, "/overview")) return { label: "受限账户", kind: "warning" };
-  if (error.value) return { label: "连接异常", kind: "error" };
-  if (!overview.value) return { label: "正在获取状态", kind: "warning" };
-  if (!overview.value.nginx_active) return { label: "网站入口待检查", kind: "warning" };
-  return { label: "服务器运行正常", kind: "ok" };
-});
-const series = (field: "cpu" | "memory") =>
-  samples.value
-    .map(
-      (s, i) =>
-        `${samples.value.length > 1 ? (i / (samples.value.length - 1)) * 720 : 0},${180 - Math.min(100, Math.max(0, s[field])) * 1.6}`,
-    )
-    .join(" ");
+const overviewReadError = ref("");
+
+const overviewReceivedAt = ref<number | null>(null);
+
+const healthClock = ref({ monotonic: performance.now(), wall: Date.now() });
+
+const healthInput = computed(() => ({
+    permitted: canReadPath(accessPlan.value, "/overview"), overview: overview.value,
+    readError: overviewReadError.value, receivedAt: overviewReceivedAt.value,
+    monotonicNow: healthClock.value.monotonic, wallNow: healthClock.value.wall,
+}));
+
+const healthState = computed(() => panelHealthState(healthInput.value));
+const sampleIsCurrent = computed(() => panelSampleIsCurrent(healthInput.value));
+
+const series = (field: "cpu" | "memory") => resourceSeries(samples.value.map(s=>s[field]));
 const go = (key: string) => {
   if (!canOpenView(accessPlan.value, key)) return;
   const previousView = view.value;
   view.value = key;
   query.value = "";
-  sidebar.value = false;
+  closeNavigation();
   void nextTick(() => window.scrollTo({ top: 0, left: 0, behavior: "instant" }));
   if (key === "sites") void loadSiteTraffic(true);
   if (key !== previousView && ["sites", "runtimes"].includes(key)) void refresh();
 };
+// Open only after the async manager has mounted for the same actor and view.
+watch([redisManager, view, pendingRedisOpen, () => canOpenView(accessPlan.value, "databases")] as const, ([manager, target, epoch, permitted]) => {
+  if (epoch === null) return;
+  if (!permitted || target !== "databases" || epoch !== accessEpoch) {
+    pendingRedisOpen.value = null;
+    return;
+  }
+  if (manager) {
+    pendingRedisOpen.value = null;
+    void manager.open();
+  }
+}, { flush: "post" });
 async function openSiteBackup(siteID = "") {
   go("backups");
   await nextTick();
@@ -1327,12 +1829,6 @@ function openSearch() {
   void nextTick(() => searchInput.value?.focus());
 }
 function onGlobalShortcut(event: KeyboardEvent) {
-  if (event.key === "Escape" && sidebar.value && narrowNavigation.value) {
-    event.preventDefault();
-    sidebar.value = false;
-    navigationButton.value?.focus();
-    return;
-  }
   if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k" && user.value) {
     event.preventDefault();
     openSearch();
@@ -1353,7 +1849,7 @@ function syncNavigationViewport() {
 }
 function toggleNavigation() {
   syncNavigationViewport();
-  if (narrowNavigation.value) sidebar.value = !sidebar.value;
+  if (narrowNavigation.value) { if (sidebar.value) closeNavigation(); else openNavigation(); }
   else setSidebarStyle(sidebarStyle.value === "compact" ? "default" : "compact");
 }
 function setDisplayDensity(value: "comfortable" | "compact") {
@@ -1389,7 +1885,7 @@ async function chooseSearchResult(result: GlobalSearchResult) {
     await nextTick();
     fileManager.value?.searchFor(result.value);
   } else if (result.target === "refresh") await manualRefresh();
-  else if (result.target === "create-site") createOpen.value = true;
+  else if (result.target === "create-site" && canManageSites.value) createOpen.value = true;
 }
 function submitSearch() {
   const first = searchResults.value[0];
@@ -1422,41 +1918,89 @@ async function readAllNotifications() {
     ElMessage.error((e as Error).message);
   }
 }
+const rabbitMQMigrationManifestSHA = computed(() => {
+  if (appRegistry.value.source.stale) return "";
+  const item = appRegistry.value.catalog.apps.find(entry =>
+    entry.id === "rabbitmq" && entry.target === "rabbitmq-440" && entry.version === "4.4.0-compat1");
+  return item?.sha256 || "";
+});
+
 async function api<T>(
   path: string,
   method = "GET",
   body?: unknown,
   idempotencyKey?: string,
+  signal?: AbortSignal,
 ): Promise<T> {
+  assertFrontendMutationCurrent(frontendReleaseStatus.value, method, path);
   const requestCSRF = csrf.value;
+  const requestEpoch = accessEpoch;
+  const wire = body === undefined ? undefined : JSON.stringify(body);
+  // Only signed-store install/update calls participate. No automatic POST retry
+  // and no key reuse for unrelated mutations or an explicitly supplied key.
+  const registryTicket = method === "POST" && !idempotencyKey && /^\/app-registry\/[a-z0-9-]{2,64}\/(install|update)$/.test(path)
+    ? registryRequestIdentity.begin(path, wire || "") : undefined;
   const r = await fetchPanelResponse(apiURL(path), {
     method,
     credentials: "same-origin",
     headers: {
       "Content-Type": "application/json",
       "X-CSRF-Token": csrf.value,
-      ...(method === "POST" ? { "Idempotency-Key": idempotencyKey || randomId() } : {}),
+      ...(method === "POST" ? { "Idempotency-Key": idempotencyKey || registryTicket?.key || randomId() } : {}),
     },
-    body: body === undefined ? undefined : JSON.stringify(body),
+    body: wire,
+    ...(signal ? { signal } : {}),
   });
-  if (!r.ok) {
-    if (
-      r.status === 401 &&
-      path !== "/login" &&
-      requestCSRF === csrf.value &&
-      !accountChanging.value
-    ) {
+  let data: T;
+  try { data = await readJSONResponse<T>(r); }
+  catch (failure) {
+    if (r.status === 401 && path !== "/login" && requestCSRF === csrf.value && requestEpoch === accessEpoch && !accountChanging.value) {
       user.value = ""; csrf.value = ""; accessPlan.value = null; clearAccessData();
     }
+    throw failure;
   }
-  return readJSONResponse<T>(r);
+  if (requestEpoch !== accessEpoch || requestCSRF !== csrf.value) throw new Error("账户会话已改变，未采用旧账户的任务结果");
+  if (registryTicket) {
+    if (r.status !== 202) throw new Error("安装响应未包含已接受的任务回执；已保留原请求，请核对原任务");
+    registryRequestIdentity.accepted(registryTicket, data);
+  }
+  return data;
 }
+const overviewReadGate = new EpochReadGate();
+
+async function refreshOverview() {
+    if (!user.value || accountChanging.value || view.value === "account" || !canReadPath(accessPlan.value, "/overview"))
+        return;
+    const epoch = accessEpoch, session = csrf.value;
+    const release = overviewReadGate.acquire(epoch);
+    if (!release)
+        return;
+    try {
+        const d = await permittedRead<Overview>("/overview");
+        if (!d)
+            return;
+        overview.value = d;
+        overviewReadError.value = "";
+        overviewReceivedAt.value = performance.now();
+        healthClock.value = { monotonic: performance.now(), wall: Date.now() };
+        samples.value = [
+            ...samples.value,
+            { cpu: resourcePercent(d.cpu_percent, d.cpu_available, true), memory: resourcePercent(d.memory_percent, d.memory_available), time: Date.now() },
+        ].slice(-36);
+    }
+    catch (e) {
+        if (epoch === accessEpoch && session === csrf.value)
+            overviewReadError.value = (e as Error).message;
+    }
+    finally {
+        release();
+    }
+}
+
 async function loadOverview() {
-  const data = await permittedRead<Overview>("/overview");
-  if (!data) return;
-  overview.value = data;
-  samples.value = [...samples.value, { cpu: data.cpu_percent, memory: data.memory_percent, time: Date.now() }].slice(-36);
+  await refreshOverview();
 }
+
 let refreshing = false;
 let fullRefreshQueued = false;
 let registryRefreshQueued = false;
@@ -1468,6 +2012,7 @@ async function refresh(forceRegistry = false, background = false) {
     (background && document.visibilityState === "hidden")
   )
     return;
+  void refreshOverview();
   if (refreshing) {
     if (!background) {
       fullRefreshQueued = true;
@@ -1478,13 +2023,13 @@ async function refresh(forceRegistry = false, background = false) {
   refreshing = true;
   const epoch = accessEpoch;
   const includeInventory = !background || inventoryRefreshGate.due(Date.now());
+  const registryTicket = includeInventory && canReadPath(accessPlan.value, "/app-registry") ? registryFreshness.begin(forceRegistry === true ? "check" : "poll") : undefined;
+  if (registryTicket?.kind === "check") registryChecking.value = true;
   const errors: string[] = [];
   const inventoryErrors: string[] = [];
   let inventoryFailed = false;
   try {
     await Promise.allSettled([
-      loadOverview()
-        .catch((e) => errors.push(e.message)),
       permittedRead<Site[]>("/sites")
         .then((d) => { if (d) sites.value = d; })
         .catch((e) => {
@@ -1498,8 +2043,11 @@ async function refresh(forceRegistry = false, background = false) {
       permittedRead<Job[]>("/jobs")
         .then(async (d) => {
           if (!d) return;
-          if (background && inventoryJobFinished(jobs.value, d)) fullRefreshQueued = true;
+          // A foreground refresh reads jobs and inventory concurrently too. Its
+          // inventory can predate a job that this same refresh sees complete.
+          if (inventoryJobFinished(jobs.value, d)) fullRefreshQueued = true;
           jobs.value = d;
+          registryRequestIdentity.terminalJobs(d);
           if (selectedJob.value) {
             const id = selectedJob.value.id;
             const found = d.find((x) => x.id === id);
@@ -1527,24 +2075,19 @@ async function refresh(forceRegistry = false, background = false) {
         .then((d) => {
           if (!d) return;
           runtimes.value = d;
-          for (const item of d.catalog) {
-            if (item.releases?.length && !item.releases.some(release => release.id === versions.value[item.family])) {
-              versions.value[item.family] = item.releases[0].id;
-            }
-          }
+          applyRuntimeChoices(d);
         })
         .catch((e) => { inventoryFailed = true; inventoryErrors.push(e.message); }),
       permittedRead<SoftwareApps>("/software")
         .then((d) => { if (d) softwareApps.value = d; })
         .catch((e) => { inventoryFailed = true; inventoryErrors.push(e.message); }),
       permittedRead<AppRegistry>(forceRegistry === true ? "/app-registry?refresh=1" : "/app-registry")
-        .then((d) => { if (d) appRegistry.value = d; })
+        .then((d) => { if (d && registryTicket) applyRegistryRead(registryTicket, d); })
         .catch((e) => {
           inventoryFailed = true;
           if (epoch !== accessEpoch) return;
-          appRegistry.value.source = { ...appRegistry.value.source, stale: true, error: e.message };
-          if (!appRegistry.value.catalog.apps.length) inventoryErrors.push(e.message);
-        })] : []),
+          if (registryTicket) failRegistryRead(registryTicket, e.message);
+        }).finally(() => { if (registryTicket && registryFreshness.isCurrentCheck(registryTicket)) registryChecking.value = false; })] : []),
     ]);
     if (epoch === accessEpoch) {
       if (includeInventory) {
@@ -1577,7 +2120,6 @@ async function login() {
       password: password.value,
       code: otpCode.value,
     });
-    resetLoginUpdateReminder(me.username);
     user.value = me.username;
     resetSiteTraffic();
     csrf.value = me.csrf;
@@ -1705,11 +2247,17 @@ async function config(s: Site) {
     loadingConfig.value = false;
   }
 }
+const buildLog = ref(""), buildLogOpen = ref(false);
+
 const buildLogViewer = ref<InstanceType<typeof BuildLogViewer>>();
 function showBuildLog(j: Job) {
   void buildLogViewer.value?.open({ id: j.id, kind: j.kind, title: jobTarget(j) });
 }
 async function retry(j: Job) {
+  if (!canRetryJob(j)) {
+    ElMessage.warning("该原任务不允许重发；保留原编号、错误与证据，请在对应应用中核对。");
+    return;
+  }
   try {
     await api(`/jobs/${j.id}/retry`, "POST", {});
     await refresh();
@@ -1722,15 +2270,24 @@ const siteBusy = (s: Site) =>
   jobs.value.some(
     (j) => j.site_id === s.id && ["queued", "running"].includes(j.state),
   );
-async function revealJob(id: string) {
-  const epoch = accessEpoch;
+async function revealJob(id: string, scopeCurrent: () => boolean = () => true) {
+  const epoch = accessEpoch, session = csrf.value;
+  const current = () => epoch === accessEpoch && session === csrf.value && !!user.value && scopeCurrent();
+  if (!current()) return;
   const list = await api<Job[]>("/jobs");
-  if (epoch !== accessEpoch) return;
-  jobs.value = list;
+  if (!current()) return;
   const found =
     list.find((j) => j.id === id) || (await api<Job>("/jobs/" + id));
-  if (epoch !== accessEpoch) return;
+  if (!current()) return;
+  const completed = inventoryJobFinished(jobs.value, list) || !["queued", "running"].includes(found.state);
+  jobs.value = list;
   openJob(found);
+  if (completed) {
+    // A short install may finish before its drawer first reads the job.
+    // Refresh here before polling loses the active-to-terminal transition.
+    inventoryRefreshGate.reset();
+    void refresh();
+  }
 }
 function openJob(j: Job) {
   siteRecoveryRequired.value = false;
@@ -1756,6 +2313,7 @@ onMounted(async () => {
   setTheme(localStorage.getItem("panel-theme") === "dark" ? "dark" : "light");
   setSidebarStyle(localStorage.getItem("panel-sidebar-style") === "compact" ? "compact" : "default");
   setDisplayDensity(localStorage.getItem("panel-display-density") === "compact" ? "compact" : "comfortable");
+  void frontendReleaseWatch.check();
   window.addEventListener("keydown", onGlobalShortcut);
   window.addEventListener("resize", syncNavigationViewport);
   window.addEventListener("pointerdown", onSessionActivity);
@@ -1779,9 +2337,10 @@ onMounted(async () => {
   } finally {
     ready.value = true;
   }
-  timer = setInterval(() => { void refresh(false, true); }, 5000);
+  timer = setInterval(() => { healthClock.value = {monotonic:performance.now(),wall:Date.now()}; void frontendReleaseWatch.check(); void refresh(false, true); }, 5000);
 });
 onUnmounted(() => {
+  frontendReleaseWatch.dispose(); appModuleScopeDisposed = true; appModuleLoader.dispose();
   clearInterval(timer);
   window.removeEventListener("keydown", onGlobalShortcut);
   window.removeEventListener("resize", syncNavigationViewport);
@@ -1822,11 +2381,15 @@ onUnmounted(() => {
     </div>
     <div class="auth-box">
       <div class="small-kicker">WORKSPACE ACCESS</div>
+      <el-alert v-if="frontendReleaseStatus.kind === 'updated'" title="面板界面已有新版" type="warning" :closable="false" role="status" data-testid="frontend-release-notice">
+        <p>刷新后继续登录。已提交的后台任务不会取消或重发。</p>
+        <el-button type="primary" @click="reloadFrontend">加载新版界面</el-button>
+      </el-alert>
       <h2>{{ initialized ? "登录工作台" : "初始化工作台" }}</h2>
       <p class="muted">
         {{
           initialized
-            ? "输入管理员账户，继续管理服务器。"
+            ? "输入面板账户，继续管理服务器。"
             : "使用本机初始化令牌创建第一个管理员。"
         }}
       </p>
@@ -1890,8 +2453,9 @@ onUnmounted(() => {
     </div>
   </div>
   <div v-else class="app-shell" :class="{ 'sidebar-compact': sidebarStyle === 'compact', 'density-compact': displayDensity === 'compact', 'files-page': view === 'files', 'terminal-view': view === 'terminal' }">
-    <div v-if="sidebar" class="sidebar-scrim" @click="sidebar = false"></div>
-    <aside id="panel-navigation" :class="['sidebar', { open: sidebar }]" :inert="narrowNavigation && !sidebar">
+    <div v-if="sidebar && navigationIsMobile" class="sidebar-scrim" aria-hidden="true" @click="closeNavigation"></div>
+    <aside id="panel-navigation" ref="sidebarElement" :class="['sidebar', { open: sidebar }]" :inert="sidebarInert" tabindex="-1" aria-label="主导航">
+      <button class="sidebar-close" type="button" aria-label="关闭导航" @click="closeNavigation">关闭导航 <span aria-hidden="true">×</span></button>
       <div class="wordmark">
         <span class="brand-mark"
           ><PanelIcon name="brand" /></span
@@ -1907,7 +2471,7 @@ onUnmounted(() => {
           <strong>Panel Dev</strong
           ><small
             ><span class="live-dot"></span
-            >{{ error ? "连接异常" : "本地开发环境" }}</small
+            >{{ healthState.label }}</small
           >
         </div>
         <span class="mini-tag">01</span>
@@ -1949,11 +2513,11 @@ onUnmounted(() => {
         </button>
       </div>
     </aside>
-    <main class="main">
+    <main class="main" :inert="backgroundInert">
       <header class="topbar">
         <div class="topbar-left">
           <button
-            ref="navigationButton"
+            ref="menuButtonElement"
             type="button"
             class="mobile-menu"
             :aria-label="navigationExpanded ? '收起导航' : '展开导航'"
@@ -1969,7 +2533,7 @@ onUnmounted(() => {
           </div>
           <span :class="['health-badge', healthState.kind]"
             ><span class="live-dot"></span>{{ healthState.label }}</span
-          ><span v-if="canReadPath(accessPlan, '/overview')" class="uptime-text">运行时间：{{ uptime }}</span>
+          ><span v-if="canReadPath(accessPlan, '/overview')" class="uptime-text" :title="`${sampleIsCurrent ? '运行时间：' : '最近记录的运行时间：'}${overview ? uptime : '等待核对'}`">{{ sampleIsCurrent ? "运行时间：" : "最近记录的运行时间：" }}{{ overview ? uptime : "等待核对" }}</span>
         </div>
         <div class="topbar-right">
           <button class="global-search" type="button" aria-label="全局搜索" @click="openSearch">
@@ -2032,6 +2596,10 @@ onUnmounted(() => {
         </div>
       </el-dialog>
       <div class="page-content">
+      <el-alert v-if="frontendReleaseStatus.kind === 'updated'" title="面板已升级，请刷新界面" type="warning" :closable="false" role="status" data-testid="frontend-release-notice" style="margin-bottom: 16px">
+          <p>此页面仍运行旧版代码。已提交的后台任务继续执行；刷新只重新加载界面，不会自动重发操作。</p>
+          <el-button type="primary" @click="reloadFrontend">加载新版界面</el-button>
+        </el-alert>
         <div
           :class="[
             'page-heading',
@@ -2077,7 +2645,7 @@ onUnmounted(() => {
           </div>
           <el-button v-else-if="view === 'security'" type="primary" :icon="FullScreen" @click="securityManager?.scanNow()">立即扫描</el-button>
           <el-button
-            v-else-if="view === 'overview'"
+            v-else-if="view === 'overview' && canManageSites"
             type="primary"
             :icon="Plus"
             @click="createOpen = true"
@@ -2124,16 +2692,14 @@ onUnmounted(() => {
         <template v-if="view === 'overview'">
           <div class="summary-strip">
             <div>
-              <span class="server-status"
+              <span :class="['server-status', healthState.kind]"
                 ><span class="live-dot"></span
-                >{{
-                  overview?.nginx_active ? "服务器在线" : "正在读取状态"
-                }}</span
+                >{{ healthState.label }}</span
               ><span class="strip-separator"></span
               ><span>{{ overview?.hostname || "panel-dev" }}</span
               ><span class="subtle">{{ overview?.os || "正在读取系统信息" }}</span>
             </div>
-            <small>已运行 {{ uptime }}</small>
+            <small>{{ sampleIsCurrent ? "已运行" : "最近记录已运行" }} {{ overview ? uptime : "等待核对" }}</small>
           </div>
           <div class="metric-grid">
             <article class="metric">
@@ -2141,16 +2707,17 @@ onUnmounted(() => {
                 <span>CPU 使用率</span><el-icon><Odometer /></el-icon>
               </div>
               <div class="metric-number">
-                {{ percent(overview?.cpu_percent) }}<span>%</span>
+                {{ percent(overviewMetric('cpu_percent')) }}<span v-if="overviewMetric('cpu_percent')!==null">%</span>
               </div>
               <el-progress
-                :percentage="Number(percent(overview?.cpu_percent))"
+                v-if="overviewMetric('cpu_percent')!==null"
+                :percentage="overviewMetric('cpu_percent')!"
                 :show-text="false"
                 :stroke-width="5"
                 color="#0f766e"
               />
               <div class="metric-footer">
-                {{ overview?.cpu_cores || "—" }} 核处理器 <span>实时采样</span>
+                {{ overview?.cpu_cores || "—" }} 核处理器 <span>{{ sampleIsCurrent ? "新鲜采样" : overview ? "最近结果 · 待核对" : "等待采样" }}</span>
               </div>
             </article>
             <article class="metric">
@@ -2158,17 +2725,18 @@ onUnmounted(() => {
                 <span>内存使用</span><el-icon><Box /></el-icon>
               </div>
               <div class="metric-number">
-                {{ percent(overview?.memory_percent) }}<span>%</span>
+                {{ percent(overviewMetric('memory_percent')) }}<span v-if="overviewMetric('memory_percent')!==null">%</span>
               </div>
               <el-progress
-                :percentage="Number(percent(overview?.memory_percent))"
+                v-if="overviewMetric('memory_percent')!==null"
+                :percentage="overviewMetric('memory_percent')!"
                 :show-text="false"
                 :stroke-width="5"
                 color="#7e9b78"
               />
               <div class="metric-footer">
-                {{ bytes(overview?.memory_used) }}
-                <span>/ {{ bytes(overview?.memory_total) }}</span>
+                {{ overview ? bytes(overview.memory_used) : "—" }}
+                <span>/ {{ overview ? bytes(overview.memory_total) : "—" }}</span>
               </div>
             </article>
             <article class="metric">
@@ -2176,17 +2744,18 @@ onUnmounted(() => {
                 <span>磁盘使用</span><el-icon><Document /></el-icon>
               </div>
               <div class="metric-number">
-                {{ percent(overview?.disk_percent) }}<span>%</span>
+                {{ percent(overviewMetric('disk_percent')) }}<span v-if="overviewMetric('disk_percent')!==null">%</span>
               </div>
               <el-progress
-                :percentage="Number(percent(overview?.disk_percent))"
+                v-if="overviewMetric('disk_percent')!==null"
+                :percentage="overviewMetric('disk_percent')!"
                 :show-text="false"
                 :stroke-width="5"
                 color="#c49a61"
               />
               <div class="metric-footer">
-                {{ bytes(overview?.disk_used) }}
-                <span>/ {{ bytes(overview?.disk_total) }}</span>
+                {{ overview ? bytes(overview.disk_used) : "—" }}
+                <span>/ {{ overview ? bytes(overview.disk_total) : "—" }}</span>
               </div>
             </article>
             <article class="metric website-metric">
@@ -2200,7 +2769,7 @@ onUnmounted(() => {
                 <span class="live-dot"></span
                 >{{ runningSiteCount }} 个运行中<span v-if="unknownSiteCount"> · {{ unknownSiteCount }} 个待检查</span>
               </div>
-              <button class="text-link metric-footer" @click="go('sites')">
+              <button v-if="canOpenView(accessPlan, 'sites')" class="text-link metric-footer" @click="go('sites')">
                 查看全部网站 <el-icon><ArrowRight /></el-icon>
               </button>
             </article>
@@ -2210,7 +2779,7 @@ onUnmounted(() => {
               <div class="card-heading">
                 <div>
                   <h2>资源趋势</h2>
-                  <p>当前会话 · 每 5 秒采样</p>
+                  <p>当前会话 · 每 5 秒尝试采样，仅记录成功结果</p>
                 </div>
                 <div class="legend">
                   <span><i class="cpu-line"></i>CPU</span
@@ -2238,15 +2807,17 @@ onUnmounted(() => {
                     stroke-dasharray="4 4"
                   />
                   <polyline
-                    v-if="samples.length > 1"
-                    :points="series('memory')"
+                    v-for="(points,index) in series('memory')"
+                    :key="'memory-' + index"
+                    :points="points"
                     fill="none"
                     stroke="#8ca681"
                     stroke-width="2"
                   />
                   <polyline
-                    v-if="samples.length > 1"
-                    :points="series('cpu')"
+                    v-for="(points,index) in series('cpu')"
+                    :key="'cpu-' + index"
+                    :points="points"
                     fill="none"
                     stroke="#0f766e"
                     stroke-width="2.5"
@@ -2307,12 +2878,12 @@ onUnmounted(() => {
                   <strong>{{ bytes(overview?.network_tx) }}</strong></span
                 >
               </div>
-              <button class="text-link" @click="go('runtimes')">
+              <button v-if="canOpenView(accessPlan, 'runtimes')" class="text-link" @click="go('runtimes')">
                 管理运行环境 <el-icon><ArrowRight /></el-icon>
               </button>
             </section>
           </div>
-          <section class="panel-card recent-jobs">
+          <section v-if="canOpenView(accessPlan, 'jobs')" class="panel-card recent-jobs">
             <div class="card-heading">
               <div>
                 <h2>
@@ -2355,7 +2926,7 @@ onUnmounted(() => {
           </section>
         </template>
         <template v-if="view === 'sites'">
-          <WebsiteWorkspace :sites="sites" v-model:selected="selectedSiteIDs" :busy="siteBusy" :api="api"
+          <WebsiteWorkspace :key="securityWorkspaceEpoch" :access="accessPlan" :sites="sites" v-model:selected="selectedSiteIDs" :busy="siteBusy" :api="api"
             :nginx="runtimes.installed.find(r => r.id === runtimes.active_nginx)?.version || runtimes.installed.find(r => r.family === 'nginx')?.version || ''"
             :traffic="siteTodayBytes" :state="siteRuntimeLabel" :state-class="siteRuntimeClass" :tls="siteTLSState"
             @create="createOpen = true" @refresh="refresh(); loadSiteTraffic(true)" @settings="openSiteSettings"
@@ -2381,6 +2952,7 @@ onUnmounted(() => {
           </div>
           </el-dialog>
         </template>
+        <ApacheRuntimeManager ref="apacheRuntimeManager" :api="api" :on-job="revealJob" :on-install="() => { const app=appRegistry.catalog.apps.find(row=>row.id==='apache'); if(app) void installRegistryApp(app); }"/>
         <template v-if="view === 'runtimes'">
           <NginxManager ref="nginxManager" :api="api" :installed="runtimes.installed" :active-nginx="runtimes.active_nginx" :busy="runtimeBusy" @activate="activateNginx" @waf="prepareNginxWaf" @references="lifecycleManager?.inspect($event)" @sites="go('sites')" />
           <PHPExtensionManager
@@ -2418,12 +2990,15 @@ onUnmounted(() => {
                 </div>
                 <el-button v-if="!registrySecurityReady" @click="loadRegistrySecurityRequests">重新读取安全软件原请求</el-button>
               </section>
-              <div v-if="appRegistry.catalog.apps.length && !showReferenceRuntimeCards" class="app-registry-source">
+              <div v-if="appRegistry.catalog.apps.length" class="app-registry-source">
                 <span>云栈官方 GitHub 应用仓库</span>
                 <el-tag size="small" :type="appRegistry.source.stale ? 'warning' : 'success'">{{ appRegistry.source.stale ? '已验签缓存' : 'Ed25519 已验签' }}</el-tag>
-                <small>{{ appRegistry.catalog.apps.length }} 个应用 · {{ registryUpdates }} 项可更新或核对 · 清单已核对 {{ registryVerifiedPackages }}/{{ appRegistry.catalog.apps.length }}</small>
+                <small>{{ appRegistry.catalog.apps.length }} 个应用 · {{ registryUpdates }} 项可更新或核对 · 清单已核对 {{ registryVerifiedPackages }}/{{ appRegistry.catalog.apps.length }} · 安装或更新时核对应用包</small>
                 <small v-if="appRegistry.host">{{ appRegistry.host.platform || '未支持的系统' }} / {{ appRegistry.host.architecture }}</small>
-                <small v-if="appRegistry.source.fetched_at">目录检查：{{ formatPanelDateTime(appRegistry.source.fetched_at) }}</small>
+                <small v-if="registryLastCheck">最近成功核对：{{ formatPanelDateTime(registryLastCheck.checked_at) }}</small>
+                <small v-else-if="appRegistry.source.checked_at || appRegistry.source.fetched_at">{{ appRegistry.source.stale ? '最近检查' : '已验签缓存时间' }}：{{ formatPanelDateTime(appRegistry.source.checked_at || appRegistry.source.fetched_at || '') }}</small>
+                <small v-if="!appRegistry.source.stale && registryLastCheck?.resolved_commit">最近成功定位提交：{{ registryLastCheck.resolved_commit.slice(0, 12) }}</small>
+                <small v-if="appRegistry.source.stale && appRegistry.source.retry_at">服务端退避至：{{ formatPanelDateTime(appRegistry.source.retry_at) }}；到期后仍须重新检查</small>
                 <el-button size="small" :loading="registryChecking" @click="checkRegistryUpdates">检查更新</el-button>
               </div>
               <el-alert v-if="appRegistry.source.stale && !showReferenceRuntimeCards" type="warning" :closable="false" :title="appRegistry.catalog.apps.length ? '未能确认仓库最新版本，当前显示已验签缓存' : '无法连接应用仓库，尚未加载签名目录'" :description="appRegistry.source.error" />
@@ -2431,29 +3006,48 @@ onUnmounted(() => {
                 <el-alert type="warning" :closable="false" title="仓库目录尚未加载：当前仅提供本机已审核的应用管理与安装，尚未确认在线版本。" />
                 <el-button size="small" :loading="registryChecking" @click="checkRegistryUpdates">重新加载仓库</el-button>
               </div>
+              <section v-if="registryPending.length" class="registry-pending" aria-label="待确认应用请求">
+                <el-alert type="warning" :closable="false" title="以下应用已有待确认请求。相同配置再次提交会找回原任务，不会重新安装；不同配置请先核对原任务。" />
+                <div v-for="pending in registryPending" :key="pending.key">
+                  <span>{{ appRegistry.catalog.apps.find(app => app.id === pending.app)?.name || pending.app }} · {{ pending.action === 'install' ? '安装' : '更新' }} v{{ pending.version }}</span>
+                  <small>{{ pending.job ? `原任务 ${pending.job}` : '尚未收到任务回执，不代表没有提交' }}</small>
+                  <el-button size="small" :loading="registryReviewing.includes(pending.key)" @click="reviewRegistryRequest(pending)">核对原任务</el-button>
+                  <el-button v-if="!pending.job" size="small" :disabled="registryReviewing.includes(pending.key)" @click="closeUnsubmittedRegistryRequest(pending)">安全关闭未入队请求</el-button>
+                </div>
+              </section>
+              <el-alert v-if="phpExposure.installed.length || phpExposure.sites" type="error" :closable="false" show-icon title="PHP 紧急安全更新 · CVE-2026-109618 / CVE-2026-109619" data-testid="php-security-exposure">
+                当前已安装 {{ phpExposure.installed.length }} 个受影响的历史 PHP 版本，当前可见网站中 {{ phpExposure.sites }} 个仍绑定受影响版本。请安装对应官方补丁、逐站切换并验证；新版本安装成功不代表旧网站已修复。旧版本、网站配置和回退文件不会自动删除。
+              </el-alert>
               <div class="runtime-grid" :class="{ 'reference-runtime-grid': showReferenceRuntimeCards }">
                 <article v-for="app in filteredRegistryApps" :key="'registry-' + app.id" class="panel-card runtime-card registry-runtime-card">
                   <div class="runtime-card-head">
                     <SoftwareLogo :family="app.id.startsWith('php-') ? 'php' : app.id" />
-                    <div class="runtime-product"><h2 :title="'仓库名称：' + app.name">{{ registryName(app) }}</h2><span>v{{ app.version }} · {{ app.category === 'deployment' ? '部署软件' : '专业功能' }}</span></div>
+                    <div class="runtime-product"><h2 :title="'仓库名称：' + app.name">{{ registryName(app) }}</h2><span>{{ app.provider === 'runtime' ? '安装包修订 ' : 'v' }}{{ app.version }} · {{ app.category === 'deployment' ? '部署软件' : '专业功能' }}</span></div>
                     <el-tag
                       disable-transitions
                       :type="securityRecoveryBlocked(app.target) ? 'warning' : registryStatus(app.id)?.installed ? (registryStatus(app.id)?.healthy ? 'success' : 'warning') : app.stage === 'ready' ? 'info' : app.stage === 'integration' ? 'warning' : 'info'"
                       size="small"
                     >{{ securityRecoveryBlocked(app.target) ? securityRecoveryLabel(app.target) : registryStatus(app.id)?.state_known === false ? '状态待核对' : registryStatus(app.id)?.installed ? (registryStatus(app.id)?.healthy ? '已安装' : '待核对') : registryStatus(app.id)?.supported === false && app.stage === 'ready' ? registryUnavailableLabel(registryStatus(app.id)) : app.stage === 'ready' ? '可安装' : app.stage === 'integration' ? '接入中' : '实现中' }}</el-tag>
                   </div>
-                  <div v-if="registryStatus(app.id)?.installed" class="registry-version-line"><span>{{ registryInstalledVersionLabel(registryStatus(app.id), app.version) }}</span><el-tag v-if="registryStatus(app.id)?.update_available" size="small" type="warning">{{ registryStatus(app.id)?.waf_package_review ? '应用包待登记' : '有新版' }}</el-tag></div>
+                  <div v-if="registryStatus(app.id)?.installed" class="registry-version-line"><span>{{ registryStatus(app.id)?.installed_runtime_version || registryStatus(app.id)?.installed_package_version || registryStatus(app.id)?.waf_package_review ? registryInstalledVersionLabel(registryStatus(app.id), app.version) : registryVersionLabel(app.provider, app.version, registryStatus(app.id)) }}</span><el-tag v-if="registryStatus(app.id)?.update_available" size="small" type="warning">{{ registryUpdateBadge(registryStatus(app.id)) }}</el-tag></div>
                   <p>{{ app.summary }}</p>
                   <div class="runtime-card-tags"><span v-for="tag in app.capabilities.slice(0, 3)" :key="tag">{{ tag }}</span></div>
                   <div class="registry-card-actions">
                   <el-button
+                    v-if="app.target === 'intrusion-prevention' && registryStatus(app.id)?.state_known === false"
+                    class="runtime-install-button"
+                    @click="openRegistryApp(app)"
+                  >查看防入侵状态</el-button>
+                  <el-button
+                    v-else
                     class="runtime-install-button"
                     :type="app.stage === 'ready' ? 'primary' : 'default'"
                     :disabled="(signedRegistrySecurityApp(app) && !registrySecurityReady) || (pendingRegistrySecurity(app.target) && !registryStatus(app.id)?.installed) || securityRecoveryBlocked(app.target) || app.stage !== 'ready' || registryStatus(app.id)?.state_known === false || (!registryStatus(app.id)?.installed && registryStatus(app.id)?.supported === false) || registryInstalling.includes(app.id)"
                     @click="installRegistryApp(app)"
                   >{{ pendingRegistrySecurity(app.target) && !registryStatus(app.id)?.installed ? '等待原请求' : securityRecoveryBlocked(app.target) ? '等待恢复核对' : registryStatus(app.id)?.state_known === false ? '状态待核对' : registryInstalling.includes(app.id) ? '验签与提交中' : registryStatus(app.id)?.installed ? '打开管理' : registryStatus(app.id)?.supported === false && app.stage === 'ready' ? registryUnavailableLabel(registryStatus(app.id)) : app.stage === 'ready' ? '安装' : app.stage === 'integration' ? '接入中' : '实现中' }}</el-button>
+                  <el-button v-if="app.id === 'memcached'" @click="openMemcachedHistory(app)">实例与更新记录</el-button>
                   <el-button v-if="hasSecurityRecovery(app.target)" size="small" @click="openRegistryRecovery(app)">恢复记录</el-button>
-                  <el-button v-if="registryStatus(app.id)?.update_available" class="registry-update-button" type="warning" :disabled="(signedRegistrySecurityApp(app) && !registrySecurityReady) || pendingRegistrySecurity(app.target) || securityRecoveryBlocked(app.target) || registryInstalling.includes(app.id) || appRegistry.source.stale || ['package-incompatible','package-unverified'].includes(registryStatus(app.id)?.update_kind || '')" @click="registryStatus(app.id)?.update_supported ? updateRegistryApp(app) : (registryStatus(app.id)?.update_kind === 'compose-review' ? openRegistryApp(app) : ElMessage.warning(registryStatus(app.id)?.update_detail || '请先升级面板'))">{{ registryUpdateLabel(registryStatus(app.id)) }}</el-button>
+                  <el-button v-if="registryStatus(app.id)?.update_available" class="registry-update-button" type="warning" :disabled="(signedRegistrySecurityApp(app) && !registrySecurityReady) || pendingRegistrySecurity(app.target) || securityRecoveryBlocked(app.target) || registryInstalling.includes(app.id) || appRegistry.source.stale || ['package-incompatible','package-unverified'].includes(registryStatus(app.id)?.update_kind || '')" @click="registryStatus(app.id)?.update_supported ? updateRegistryApp(app) : (registryManualUpdateReview(registryStatus(app.id)) ? openRegistryApp(app) : ElMessage.warning(registryStatus(app.id)?.update_detail || '请先升级面板'))">{{ registryUpdateActionLabel(registryStatus(app.id)) }}</el-button>
                   </div>
                   <div class="runtime-note">
                     {{ app.provider === 'runtime' ? '受审核运行时' : app.provider === 'compose' ? '受限 Compose 应用' : '面板内置功能 · 仓库清单声明' }} · {{ app.risk === 'eol' ? '已停止维护，仅限隔离兼容迁移' : app.risk === 'privileged' ? '涉及系统权限' : 'SHA-256 固定包' }}<br />
@@ -2477,7 +3071,7 @@ onUnmounted(() => {
                         :id="'version-' + rt.family"
                         :aria-label="rt.name + ' 版本'"
                       >
-                        <template v-if="rt.releases"><el-option v-for="v in rt.releases" :key="v.id" :value="v.id" :label="v.version">{{ v.version }}<template v-if="runtimeInstallLabel(v.id) || runtimeInstalled(v.id)"> · {{ runtimeCardStatus(v.id, true).label }}</template> · {{ { security: '安全维护', active: '常规维护', stable: 'Stable', mainline: 'Mainline', eol: '维护已结束 · 兼容迁移', lts: 'LTS', maintenance: '维护版本' }[v.channel] || v.channel }}</el-option></template>
+                        <template v-if="rt.releases"><el-option v-for="v in rt.releases" :key="v.id" :value="v.id" :label="v.version" :disabled="!runtimeInstalled(v.id) && !runtimeInstallable(v.id)" :data-php-security="rt.family==='php' ? phpSecurityFor(rt.releases,v.id)?.status : undefined">{{ v.version }}<template v-if="runtimeInstallLabel(v.id) || runtimeInstalled(v.id)"> · {{ runtimeCardStatus(v.id, true).label }}</template> · {{ { security: '安全维护', active: '常规维护', stable: 'Stable', mainline: 'Mainline', eol: '维护已结束 · 兼容迁移', lts: 'LTS', maintenance: '维护版本' }[v.channel] || v.channel }}</el-option></template>
                         <template v-else><el-option v-for="v in rt.versions" :key="v" :value="v" :label="v" /></template>
                       </el-select>
                     </div>
@@ -2604,14 +3198,14 @@ onUnmounted(() => {
                   <div class="runtime-card-head">
                     <SoftwareLogo :family="app.family" />
                     <div class="runtime-product"><h2>{{ app.name }}</h2><span>v{{ app.version }} · {{ app.source }}</span></div>
-                    <el-tag disable-transitions :type="securityRecoveryBlocked(app.id) ? 'warning' : softwareStatus(app.id)?.installed ? (softwareStatus(app.id)?.healthy ? 'success' : 'warning') : 'info'" size="small">{{ securityRecoveryBlocked(app.id) ? securityRecoveryLabel(app.id) : softwareStatus(app.id)?.installed ? (softwareStatus(app.id)?.healthy ? '已安装' : '待核对') : '可安装' }}</el-tag>
+                    <el-tag disable-transitions :type="securityRecoveryBlocked(app.id) ? 'warning' : softwareStatus(app.id)?.installed ? (softwareStatus(app.id)?.healthy ? 'success' : 'warning') : 'info'" size="small">{{ softwareState(app.id) === 'unknown' ? '状态待核对' : securityRecoveryBlocked(app.id) ? securityRecoveryLabel(app.id) : softwareStatus(app.id)?.installed ? (softwareStatus(app.id)?.healthy ? '已安装' : '待核对') : '可安装' }}</el-tag>
                   </div>
                   <p>{{ app.description }}</p>
                   <div class="runtime-card-tags"><span v-for="tag in runtimeCardTags[app.family] || app.capabilities.slice(0, 3)" :key="tag">{{ tag }}</span></div>
                   <div class="runtime-card-actions">
                     <el-button v-if="softwareStatus(app.id)?.installed" @click="openSoftwareApp(app)">设置</el-button>
                     <el-button v-if="hasSecurityRecovery(app.id)" @click="openSoftwareApp(app)">恢复记录</el-button>
-                    <el-button type="primary" :disabled="(isSecuritySoftware(app.id) && !registrySecurityReady) || (pendingRegistrySecurity(app.id) && !softwareStatus(app.id)?.installed) || runtimeBusy(app.id) || securityRecoveryBlocked(app.id)" @click="softwareStatus(app.id)?.installed ? openSoftwareApp(app) : installSoftwareApp(app)">{{ pendingRegistrySecurity(app.id) && !softwareStatus(app.id)?.installed ? '等待原请求' : securityRecoveryBlocked(app.id) ? '等待恢复核对' : runtimeBusy(app.id) ? '执行中' : softwareStatus(app.id)?.installed ? '打开管理' : '安装' }}</el-button>
+                    <el-button type="primary" :disabled="(isSecuritySoftware(app.id) && !registrySecurityReady) || (pendingRegistrySecurity(app.id) && !softwareStatus(app.id)?.installed) || runtimeBusy(app.id) || securityRecoveryBlocked(app.id)" @click="softwareStatus(app.id)?.installed ? openSoftwareApp(app) : installSoftwareApp(app)">{{ softwareState(app.id) === 'unknown' ? '核对状态' : pendingRegistrySecurity(app.id) && !softwareStatus(app.id)?.installed ? '等待原请求' : securityRecoveryBlocked(app.id) ? '等待恢复核对' : runtimeBusy(app.id) ? '执行中' : softwareStatus(app.id)?.installed ? '打开管理' : '安装' }}</el-button>
                   </div>
                 </article>
                 <article v-for="app in filteredBuiltInApps" :key="app.id" class="panel-card runtime-card built-in-runtime-card">
@@ -2738,16 +3332,21 @@ onUnmounted(() => {
               </section>
             </aside>
           </div>
-          <DockerManager ref="dockerManager" :api="api" />
-          <AppModuleManager ref="appModuleManager" :api="api" :on-job="lifecycleJob" :on-install="queueSoftwareInstall" :registry="appRegistry" :access="accessPlan" />
+          <DockerManager ref="dockerManager" :api="api" :csrf="csrf" :access="accessPlan"
+            :rabbitMQTargetSHA="rabbitMQMigrationManifestSHA"
+            :canMigrateRabbitMQ="memcachedFullAdmin" @rabbitmq-changed="refresh()" />
+          <MemcachedAppUpdate v-if="memcachedActor && canReadPath(accessPlan, '/app-registry')" :key="securityWorkspaceEpoch" ref="memcachedAppUpdate" :api="api" :actor="memcachedActor" @changed="refresh()" />
+          <MemcachedHistory v-if="memcachedActor && canReadPath(accessPlan, '/app-registry')" :key="securityWorkspaceEpoch" ref="memcachedHistory" :api="api" :actor="memcachedActor" />
+          <MemcachedUnixManager v-if="memcachedActor && canReadPath(accessPlan, '/app-registry')" :key="securityWorkspaceEpoch" ref="memcachedUnixManager" :api="api" :actor="memcachedActor" :sites="sites" :full-admin="memcachedFullAdmin" @changed="refresh()" @legacy="memcachedHistory?.open((registryStatus('memcached')?.instances||[]).filter(v=>v.version!=='1.6.45-compat4'))" />
+          
           <el-dialog v-model="versionManagerOpen" :title="`${versionManagerRuntime?.name || '软件'} · 版本管理`" width="500px">
             <p class="runtime-version-help">精确版本独立安装并存；安装后可在对应网站或数据库设置中切换，现有绑定保持不变。</p>
             <el-select v-model="versionManagerSelection" style="width: 100%" aria-label="选择另一软件版本" placeholder="当前目录中没有待安装版本">
-              <el-option v-for="item in versionManagerRuntime?.releases || []" :key="item.id" :value="item.id" :label="`${item.version} · ${runtimeInstallLabel(item.id) || (runtimeInstalled(item.id) ? '已安装' : item.channel)}`" :disabled="runtimeInstalled(item.id) || runtimeBusy(item.id)" />
+              <el-option v-for="item in versionManagerRuntime?.releases || []" :key="item.id" :value="item.id" :label="`${item.version} · ${runtimeInstallLabel(item.id) || (runtimeInstalled(item.id) ? '已安装' : item.channel)}`" :disabled="runtimeInstalled(item.id) || !runtimeInstallable(item.id) || runtimeBusy(item.id)" />
             </el-select>
             <template #footer><el-button @click="versionManagerOpen = false">关闭</el-button><el-button type="primary" :disabled="runtimeInstallBlocked || !versionManagerSelection || !versionManagerAvailable.some(item => item.id === versionManagerSelection)" @click="installSelectedVersion">安装所选版本</el-button></template>
           </el-dialog>
-          <RedisManager
+          <RedisManager :csrf="csrf" :access="accessPlan"
             ref="redisManager"
             :api="api"
             :installed="runtimes.installed"
@@ -2904,6 +3503,7 @@ onUnmounted(() => {
           @showjobs="go('jobs')"
           @showsoftware="go('runtimes')"
           :waf-status="softwareApps.status.find(item=>item.id==='nginx-waf')"
+          :can-bind-load-balance="canOpenAppModule(accessPlan, 'load-balance')"
           :api="api"
           :on-job="revealJob"
         />
@@ -2936,7 +3536,7 @@ onUnmounted(() => {
           :open-redis="(id?: string, db?: number) => redisManager?.open(id, db)"
           @showjobs="go('jobs')"
         />
-        <RedisManager
+        <RedisManager :csrf="csrf" :access="accessPlan"
           v-if="view === 'databases'"
           ref="redisManager"
           :api="api"
@@ -3010,13 +3610,14 @@ onUnmounted(() => {
           </nav>
           <template v-if="settingsTab === 'basic'">
             <div class="settings-main-grid">
+              <div v-if="canOpenAppModule(accessPlan, 'user-manager')" class="settings-app-toolbar"><el-button @click="openAppModule('user-manager')">账户与授权管理</el-button></div>
               <PanelAccessManager
                 ref="panelAccessManager"
                 :api="api"
                 :theme="theme"
                 :sidebar-style="sidebarStyle"
                 :display-density="displayDensity"
-                :on-session="(value) => { user = value.username; csrf = value.csrf; }"
+                :on-session="replaceAccountSession"
                 :on-busy="(value) => (accountChanging = value)"
                 @tab="(value) => (settingsTab = value)"
                 @theme="setTheme"
@@ -3031,7 +3632,7 @@ onUnmounted(() => {
                   </div>
                   <dl>
                     <dt>面板版本</dt>
-                    <dd id="panel-update-settings-target"></dd>
+                    <dd><PanelUpdateManager :api="api" :version="panelVersion" /></dd>
                     <dt>操作系统</dt>
                     <dd>{{ overview?.os || "—" }}</dd>
                     <dt>内核版本</dt>
@@ -3081,12 +3682,7 @@ onUnmounted(() => {
             v-else-if="settingsTab === 'account'"
             ref="accountManager"
             :api="api"
-            :on-session="
-              (value) => {
-                user = value.username;
-                csrf = value.csrf;
-              }
-            "
+            :on-session="replaceAccountSession"
             :on-busy="(value) => (accountChanging = value)"
           />
           <SecurityManager
@@ -3128,7 +3724,7 @@ onUnmounted(() => {
           @edit-ssh-ban-policy="openSSHBanPolicy"
           @navigate="go"
         />
-        <SecurityAppManager ref="softwareManager" :api="api" :on-job="lifecycleJob" :on-install="queueSoftwareInstall" />
+        <SecurityAppManager v-if="securityWorkspaceScope" :key="securityWorkspaceEpoch" ref="softwareManager" :api="securityWorkspaceScope.api" :actor="securityWorkspaceScope.actor" :on-job="securityWorkspaceScope.job" :on-install="securityWorkspaceScope.install" />
         <TerminalManager
           v-if="view === 'terminal'"
           ref="terminalManager"
@@ -3142,12 +3738,7 @@ onUnmounted(() => {
           ref="accountManager"
           v-if="view === 'account'"
           :api="api"
-          :on-session="
-            (value) => {
-              user = value.username;
-              csrf = value.csrf;
-            }
-          "
+          :on-session="replaceAccountSession"
           :on-busy="(value) => (accountChanging = value)"
         />
         <section v-if="view === 'jobs'" class="panel-card list-card jobs-card">
@@ -3189,7 +3780,7 @@ onUnmounted(() => {
                 ><el-button link type="primary" @click="openJob(row)"
                   >详情</el-button
                 ><el-button
-                  v-if="row.kind !== 'restore_archive' && !row.whole_instance_restore && ['failed', 'needs_attention'].includes(row.state)"
+                  v-if="row.kind !== 'restore_archive' && !row.whole_instance_restore && canRetryJob(row)"
                   link
                   type="warning"
                   @click="retry(row)"
@@ -3236,13 +3827,21 @@ onUnmounted(() => {
             ></el-table
           >
         </section>
+        <component :is="appModuleComponent" v-if="appModuleComponent" ref="appModuleManager" :api="appModuleAPI" :on-job="appModuleJob" :on-install="appModuleInstall" :registry="appRegistry" :access="accessPlan" @php-site-settings="openSiteSettings($event, 'php')" />
+        <el-dialog :model-value="appModuleLoading || !!appModuleLoadError" title="加载应用管理界面" width="min(520px, 94vw)" :close-on-click-modal="false" @close="cancelAppModuleLoad">
+          <p v-if="appModuleLoading" role="status">正在加载 {{appModuleLoadTarget}} 的实际管理界面，请稍候。此步骤不会安装应用或修改配置。</p>
+          <el-alert v-if="appModuleLoadError" :title="appModuleLoadError" type="error" :closable="false"/>
+          <p v-if="appModuleReloadRequired" role="note">浏览器可能保留失败的模块记录，需要刷新面板后重新打开应用。刷新会清除当前页面未保存的内容，不会自动重试已提交的任务。</p>
+          <template #footer><el-button @click="cancelAppModuleLoad">{{appModuleLoading ? '取消界面加载' : '关闭加载提示'}}</el-button><el-button v-if="appModuleLoadError && appModuleReloadRequired" type="primary" @click="reloadAppModuleWorkspace">刷新面板</el-button><el-button v-else-if="appModuleLoadError" type="primary" @click="openAppModule(appModuleLoadTarget)">重试打开界面</el-button></template>
+        </el-dialog>
+        <footer class="page-footer">
+          <span>自有面板 · 本地开发版</span
+          ><span>数据来自实际 Linux 服务 <span class="live-dot"></span></span>
+        </footer>
       </div>
     </main>
-    <PanelUpdateManager v-if="ready && user && csrf && accessPlan?.role === 'admin' && canOpenView(accessPlan, 'panel-access')"
-      :key="user + ':' + csrf" :api="api" :version="panelVersion" :actor="user" auto-check
-      :hide-controls="view !== 'panel-access' || settingsTab !== 'basic'"
-      :controls-target="view === 'panel-access' && settingsTab === 'basic' ? '#panel-update-settings-target' : undefined" />
     <el-dialog
+      v-if="canManageSites"
       v-model="createOpen"
       title="添加站点"
       width="640px"
@@ -3338,12 +3937,15 @@ onUnmounted(() => {
           先验证候选 PHP 进程，再检查 Nginx 配置与实际访问。成功后同步该站点的
           CLI 绑定；失败保留原版本。
         </p>
+        <p v-if="phpPreview" data-testid="php-switch-preview-mode">{{ phpPreview.preserves_custom_config ? "仅替换 PHP 绑定与受管健康检查，保留其余网站配置。" : "该操作将重新生成网站配置，请核对下方预览。" }}</p>
+        <details v-if="phpPreview" data-testid="php-switch-config-preview"><summary>查看当前配置与切换后配置</summary><p>当前配置</p><pre style="max-height:220px;overflow:auto;white-space:pre-wrap">{{ phpPreview.current }}</pre><p>切换后配置</p><pre style="max-height:220px;overflow:auto;white-space:pre-wrap">{{ phpPreview.candidate }}</pre></details>
         <p v-if="pendingPHPSwitch && !submittingPHP" class="muted" role="status">
           原提交结果待确认。再次提交会使用同一请求，已创建的任务会直接返回。
         </p>
         <p v-else-if="phpSwitchBlockReason && !submittingPHP" class="muted" role="status">{{ phpSwitchBlockReason }}</p>
         <div class="dialog-actions">
           <el-button :disabled="submittingPHP" @click="phpOpen = false">{{ pendingPHPSwitch ? "关闭" : "取消" }}</el-button
+          ><el-button :disabled="submittingPHP || !!pendingPHPSwitch || !!phpSwitchBlockReason" @click="previewPHP">预览配置</el-button
           ><el-button type="primary" :disabled="!pendingPHPSwitch && !!phpSwitchBlockReason" :loading="submittingPHP" @click="switchPHP"
             >{{ pendingPHPSwitch ? "再次提交原请求" : "验证并切换" }}</el-button
           >
@@ -3353,7 +3955,7 @@ onUnmounted(() => {
     <el-drawer v-model="jobOpen" title="任务详情" size="520px"
       ><template v-if="selectedJob"
         ><div class="job-detail-heading">
-          <h2>{{ jobNames[selectedJob.kind] }}</h2>
+          <h2>{{ jobNames[selectedJob.kind] || "原任务" }}</h2>
           <el-tag disable-transitions :type="statusType(selectedJob.state)">{{
             label(selectedJob.state)
           }}</el-tag>
@@ -3390,16 +3992,10 @@ onUnmounted(() => {
             color="#0f766e"
             >{{ step.message }}</el-timeline-item
           ><el-timeline-item v-if="!selectedJob.steps.length" type="info">{{
-            selectedJob.state === "running"
-              ? "执行服务正在处理，结果会自动更新。"
-              : ['failed', 'needs_attention'].includes(selectedJob.state)
-                ? "此任务没有执行步骤记录，请查看上方错误信息。"
-                : selectedJob.state === 'succeeded'
-                  ? "任务已完成，没有附加步骤记录。"
-              : "任务已持久化，等待执行。"
+            emptyJobSteps(selectedJob)
           }}</el-timeline-item></el-timeline
         ><el-button
-          v-if="selectedJob.kind !== 'restore_archive' && !selectedJob.whole_instance_restore && !siteRecoveryRequired && ['failed', 'needs_attention'].includes(selectedJob.state)"
+          v-if="selectedJob.kind !== 'restore_archive' && !selectedJob.whole_instance_restore && !siteRecoveryRequired && canRetryJob(selectedJob)"
           type="primary"
           @click="retry(selectedJob)"
           >核对已有资源并重试</el-button

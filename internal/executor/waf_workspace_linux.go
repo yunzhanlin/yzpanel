@@ -97,9 +97,15 @@ func (s *Service) prepareWAFSettings(raw map[string]any, install bool) (core.WAF
 		}
 	}
 	old, oldErr := s.readSoftwareManifest("nginx-waf")
+	if oldErr != nil && !errors.Is(oldErr, os.ErrNotExist) {
+		return cfg, oldErr
+	}
+	if !install && oldErr != nil {
+		return cfg, errors.New("Nginx WAF 原安装记录缺失，未配置或隐式安装")
+	}
 	if !install && oldErr == nil {
 		if wafSharedRulesVersion(core.WAFVersion) && old.Version != core.WAFVersion {
-			return cfg, errors.New("请先在防火墙管理页更新 Nginx 防火墙；普通配置保存不能代替版本更新")
+			return cfg, errors.New("请先通过应用商店或防火墙管理页更新 Nginx 防火墙；普通配置保存不能代替版本更新")
 		}
 		previous, e := core.DecodeWAFConfig(old.Settings)
 		if e != nil {
@@ -232,6 +238,8 @@ func (s *Service) backupWAFConfiguration() (string, error) {
 }
 
 func (s *Service) wafWorkspaceRoutes(m *http.ServeMux) {
+	s.wafConfigurationInspectionRoutes(m)
+	s.wafBackupInventoryRoutes(m)
 	s.wafEngineRoutes(m)
 	s.wafBodyReportRoutes(m)
 	m.HandleFunc("GET /v1/software/nginx-waf/config", func(w http.ResponseWriter, r *http.Request) {
@@ -242,6 +250,10 @@ func (s *Service) wafWorkspaceRoutes(m *http.ServeMux) {
 		defer s.mu.Unlock()
 		v := core.DefaultWAFConfig()
 		manifest, e := s.readSoftwareManifest("nginx-waf")
+		if e != nil && !errors.Is(e, os.ErrNotExist) {
+			respond(w, 409, map[string]any{"error": "Nginx WAF 原安装身份无法核对", "state_unknown": true})
+			return
+		}
 		if e == nil {
 			v, e = core.DecodeWAFConfig(manifest.Settings)
 			if e != nil {
@@ -259,7 +271,11 @@ func (s *Service) wafWorkspaceRoutes(m *http.ServeMux) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		_, e := s.readSoftwareManifest("nginx-waf")
-		v, e := s.prepareWAFSettings(raw, e != nil)
+		if e != nil && !errors.Is(e, os.ErrNotExist) {
+			respond(w, 409, map[string]any{"error": "Nginx WAF 原安装身份无法核对", "state_unknown": true})
+			return
+		}
+		v, e := s.prepareWAFSettings(raw, errors.Is(e, os.ErrNotExist))
 		if e != nil {
 			respond(w, 409, map[string]string{"error": e.Error()})
 			return

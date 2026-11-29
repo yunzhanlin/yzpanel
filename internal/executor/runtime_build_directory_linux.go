@@ -22,13 +22,13 @@ func prepareRuntimeBuildBase(id string) (string, error) {
 	if err != nil || uid <= 0 {
 		return "", errors.New("独立构建账户无效")
 	}
-	return prepareRuntimeBuildDirectory("/var/cache/panel-build", id, uint32(uid))
+	return prepareLegacyRuntimeBuildDirectory("/var/cache/panel-build", id, uint32(uid))
 }
 
 // Old installers recursively chowned this cache to panel-build. On an explicit
 // retry, adopt only this exact task directory after the global build lock;
 // never recursively change old source files, logs or compiler work trees.
-func prepareRuntimeBuildDirectory(parent, id string, legacyUID uint32) (string, error) {
+func prepareLegacyRuntimeBuildDirectory(parent, id string, legacyUID uint32) (string, error) {
 	if !core.ValidID(id) || legacyUID == uint32(os.Geteuid()) {
 		return "", errors.New("构建缓存任务或旧账户无效")
 	}

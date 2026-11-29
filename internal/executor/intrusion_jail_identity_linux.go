@@ -25,6 +25,17 @@ func intrusionJournalJailName(plan intrusionJournalPlan) (string, error) {
 }
 
 func intrusionManifestJailName(manifest softwareManifest) (string, error) {
+	// Retained signed Format1 manifests keep the original fixed filename.
+	// Current Format2 plans still seal one explicit known filename separately.
+	if intrusionManagedVersion(manifest.Version) {
+		if len(manifest.Previous) == 0 {
+			return intrusionLegacyJailFile, nil
+		}
+		if len(manifest.Previous) == 1 && intrusionFixedJailName(manifest.Previous["jail_file"]) {
+			return manifest.Previous["jail_file"], nil
+		}
+		return "", errors.New("原签名入侵防护清单 Jail 身份不完整")
+	}
 	switch manifest.Version {
 	case "1.0", "1.0.0":
 		if len(manifest.Previous) == 0 {

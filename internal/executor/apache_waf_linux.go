@@ -14,7 +14,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
 	"strings"
 	"syscall"
 	"time"
@@ -32,11 +31,28 @@ func (s *Service) apacheWAFSource() (string, map[string][]string, error) {
 	return string(data), bindings, err
 }
 func (s *Service) apacheWAFSettings(raw map[string]any, install bool) (core.WAFConfig, error) {
+	return s.apacheWAFSettingsForApply(raw, install, false)
+}
+
+// A known 2.1 installation must remain readable while the signed app-store
+// update is pending. This only decodes its retained settings: it performs no
+// write, revision increase, reload, version promotion, or healthy-status claim.
+// Preview and ordinary configure keep their separate legacy write refusal.
+func (s *Service) apacheWAFReadSettings() (core.WAFConfig, error) {
+	if record, err := s.moduleInstalledRecord("apache-waf"); err == nil && apacheNativeRecord(record) {
+		return s.apacheNativeSettings(nil, false, false)
+	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return core.WAFConfig{}, err
+	}
+	return s.apacheWAFSettingsForApply(nil, true, true)
+}
+func (s *Service) apacheWAFSettingsForApply(raw map[string]any, install, upgrading bool) (core.WAFConfig, error) {
 	cfg, err := core.DecodeApacheWAFConfig(raw)
 	if err != nil {
 		return cfg, err
 	}
 	var current struct {
+		Version  string         `json:"version"`
 		Settings map[string]any `json:"settings"`
 	}
 	err = moduleRead(filepath.Join(s.moduleDir("apache-waf"), "installed.json"), &current)
@@ -50,9 +66,27 @@ func (s *Service) apacheWAFSettings(raw map[string]any, install bool) (core.WAFC
 		}
 		if len(raw) == 0 {
 			cfg = previous
-		} else if !install && cfg.Policy.Revision != previous.Policy.Revision {
-			return cfg, errors.New("Apache WAF 配置已变化，请刷新后重新保存")
+		} else {
+			if _, present := raw["trusted_proxy"]; !present {
+				cfg.TrustedProxy = previous.TrustedProxy
+			}
+			if _, advanced := raw["policy"]; !advanced {
+				if _, explicit := raw["trusted_proxy"]; explicit {
+					return cfg, errors.New("Apache 可信代理策略需要完整 policy 和当前修订号")
+				}
+				profile, rate := cfg.Profile, cfg.Rate
+				cfg = previous
+				cfg.Profile, cfg.Rate = profile, rate
+			} else if !install && cfg.Policy.Revision != previous.Policy.Revision {
+				return cfg, errors.New("Apache WAF 配置已变化，请刷新后重新保存")
+			}
 		}
+		if cfg.TrustedProxy != nil && current.Version != core.ApacheWAFVersion && !(upgrading && (current.Version == "2.1.0" || current.Version == "2.2.0")) {
+			return cfg, errors.New("可信代理策略需要先通过应用商店升级 Apache WAF，不以面板版本冒充应用已升级")
+		}
+	}
+	if _, explicit := raw["trusted_proxy"]; explicit && raw["policy"] == nil {
+		return cfg, errors.New("Apache 可信代理策略需要完整 policy 和当前修订号")
 	}
 	return cfg, nil
 }
@@ -91,14 +125,37 @@ func (s *Service) apacheWAFReplay(raw map[string]any) bool {
 	return err == nil && string(actual) == rules
 }
 
-func (s *Service) applyApacheWAF(ctx context.Context, raw map[string]any, install bool, add func(string)) error {
-	if s.apacheWAFReplay(raw) {
-		add("Apache WAF 配置和修订号已提交，核对文件后确认幂等重放")
-		return nil
+func (s *Service) applyApacheWAF(ctx context.Context, raw map[string]any, install, upgrading bool, add func(string)) error {
+	if err := s.sharedWebMutationGuard(); err != nil {
+		return err
 	}
-	cfg, err := s.apacheWAFSettings(raw, install)
+	txs := s.apacheWAFTransactionService()
+	lock, err := txs.lockWAFConfiguration()
 	if err != nil {
 		return err
+	}
+	defer lock.Close()
+	if err = txs.recoverApacheWAFBeforeMutation(ctx); err != nil {
+		return err
+	}
+	if replay, err := s.confirmApacheWAFReplay(ctx, raw); replay || err != nil {
+		if err != nil {
+			return err
+		}
+		add("Apache WAF 配置和修订号已提交，全部受管站点挂载、规则及实际加载指纹核对后确认幂等重放")
+		return nil
+	}
+	cfg, err := s.apacheWAFSettingsForApply(raw, install, upgrading)
+	if err != nil {
+		return err
+	}
+	if !install && !upgrading {
+		var installed struct {
+			Version string `json:"version"`
+		}
+		if err := moduleRead(filepath.Join(s.moduleDir("apache-waf"), "installed.json"), &installed); err != nil || installed.Version != core.ApacheWAFVersion {
+			return errors.New("先通过应用商店执行 Apache WAF 签名升级；保存配置不能隐式切换应用版本")
+		}
 	}
 	source, bindings, err := s.apacheWAFSource()
 	if err != nil {
@@ -116,62 +173,53 @@ func (s *Service) applyApacheWAF(ctx context.Context, raw map[string]any, instal
 	if err != nil {
 		return err
 	}
-	dir := s.moduleDir("apache-waf")
-	paths := []string{s.Config.ApacheSiteConfig, filepath.Join(dir, "rules.conf"), filepath.Join(dir, "installed.json")}
+	modulePath := filepath.Join(release.Prefix(), "modules/mod_remoteip.so")
+	source, err = prepareApacheWAFTrustedProxySource(source, cfg.TrustedProxy, modulePath)
+	if err != nil {
+		return err
+	}
+	if cfg.TrustedProxy != nil && cfg.TrustedProxy.Enabled {
+		if err = verifyApacheWAFRemoteIPModule(modulePath); err != nil {
+			return err
+		}
+	}
+	paths := txs.apacheWAFConfigurationPaths()
 	backups := []fileBackup{}
 	for _, path := range paths {
-		backup, err := backupFile(path)
+		backup, err := txs.apacheWAFStableBackup(path)
 		if err != nil {
 			return err
 		}
 		backups = append(backups, backup)
 	}
-	base := filepath.Join(dir, "config-backups")
-	if err = os.MkdirAll(base, 0700); err != nil {
-		return err
-	}
-	if err = ordinary(base, true); err != nil {
-		return err
-	}
-	entries, err := os.ReadDir(base)
-	if err != nil {
-		return err
-	}
-	if len(entries) >= 100 {
-		return errors.New("Apache WAF 配置备份达到 100 份，请先归档备份再保存")
-	}
-	backupDir := filepath.Join(base, core.ID())
-	if err = os.Mkdir(backupDir, 0700); err != nil {
-		return err
-	}
-	index := []map[string]any{}
-	for i, backup := range backups {
-		name := fmt.Sprintf("%d.conf", i)
-		if backup.existed {
-			if err = atomicWrite(filepath.Join(backupDir, name), backup.data, 0600); err != nil {
+	installedAt := core.Now()
+	if backups[2].existed {
+		var previous struct {
+			ID          string         `json:"id"`
+			Version     string         `json:"version"`
+			InstalledAt string         `json:"installed_at"`
+			Settings    map[string]any `json:"settings"`
+		}
+		if err = json.Unmarshal(backups[2].data, &previous); err != nil || previous.ID != "apache-waf" {
+			return errors.New("Apache 安装记录身份异常，未开始修改")
+		}
+		if previous.Version != core.ApacheWAFVersion && !upgrading {
+			return errors.New("先通过应用商店执行 Apache WAF 签名升级")
+		}
+		if previous.Version != core.ApacheWAFVersion {
+			if err = s.verifyApacheWAFLegacyUpgrade(ctx, core.SoftwareAppStatus{Installed: true, Version: previous.Version, Settings: previous.Settings}); err != nil {
 				return err
 			}
+		} else if err = s.verifyApacheWAFHealth(ctx, previous.Version, previous.Settings); err != nil {
+			return err
 		}
-		index = append(index, map[string]any{"source": backup.path, "file": name, "existed": backup.existed, "mode": backup.mode})
+		if previous.InstalledAt != "" {
+			installedAt = previous.InstalledAt
+		}
 	}
-	if err = moduleWrite(filepath.Join(backupDir, "index.json"), map[string]any{"created_at": core.Now(), "files": index}); err != nil {
-		return err
-	}
-	add("已保存可恢复的 Apache 配置、规则与版本记录备份")
-	rollback := func(cause error) error {
-		if err := restoreFiles(backups); err != nil {
-			return fmt.Errorf("Apache WAF 操作失败且配置回滚失败，备份保存在 %s：%w", backupDir, err)
-		}
-		rollbackCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		if _, err := s.Config.Run(rollbackCtx, release.CLI(), "-t", "-f", s.Config.ApacheSiteConfig); err != nil {
-			return errors.New("Apache WAF 旧配置已还原，但原生校验失败，请核对备份")
-		}
-		if _, err := s.Config.Run(rollbackCtx, "/usr/bin/systemctl", "reload", "panel-apache"); err != nil {
-			return errors.New("Apache WAF 旧配置已还原，但服务重载失败，请核对服务")
-		}
-		return cause
-	}
+	// The owner-aware journal below already persists all three complete old
+	// and next files before mutation. Keep old config-backups untouched, but
+	// do not create a second unmaintainable backup namespace in version 2.3.
 	updated := regexp.MustCompile(`(?ms)^<VirtualHost[^>]+>.*?</VirtualHost>`).ReplaceAllStringFunc(source, func(block string) string {
 		id := regexp.MustCompile(`panel-([a-f0-9]{32})\.access\.log combined`).FindStringSubmatch(block)
 		if len(id) == 2 && !strings.Contains(block, "PANEL_AW_SITE="+id[1]) {
@@ -182,61 +230,25 @@ func (s *Service) applyApacheWAF(ctx context.Context, raw map[string]any, instal
 		}
 		return strings.Replace(block, "\n", "\n  "+apacheWAFInclude, 1)
 	})
-	if err = atomicWrite(paths[0], []byte(updated), 0644); err != nil {
-		return rollback(err)
+	manifest := map[string]any{"id": "apache-waf", "version": core.ApacheWAFVersion, "settings": core.WAFSettings(cfg), "installed_at": installedAt, "updated_at": core.Now()}
+	plan, err := txs.planApacheWAFTransaction(backups, updated, rules, manifest, false)
+	if err != nil {
+		return err
 	}
-	if err = atomicWrite(paths[1], []byte(rules), 0644); err != nil {
-		return rollback(err)
-	}
-	if _, err = s.Config.Run(ctx, release.CLI(), "-t", "-f", s.Config.ApacheSiteConfig); err != nil {
-		return rollback(err)
-	}
-	if _, err = s.Config.Run(ctx, "/usr/bin/systemctl", "reload", "panel-apache"); err != nil {
-		return rollback(err)
-	}
-	keys := make([]string, 0, len(bindings))
-	for id := range bindings {
-		keys = append(keys, id)
-	}
-	sort.Strings(keys)
-	client := &http.Client{Timeout: 2 * time.Second, Transport: &http.Transport{Proxy: nil}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	defer client.CloseIdleConnections()
-	verified := false
-	for i := 0; i < 8; i++ {
-		req, _ := http.NewRequestWithContext(ctx, "HEAD", "http://127.0.0.1:19080/__yunzhan_waf_probe", nil)
-		req.Host = bindings[keys[0]][0]
-		response, err := client.Do(req)
-		if err == nil {
-			verified = response.Header.Get("X-Panel-Apache-WAF") == apacheWAFProbe(cfg)
-			response.Body.Close()
+	if err = txs.applyApacheWAFPlanned(ctx, plan, func(bounded context.Context) error {
+		domain, e := apacheWAFConfigurationFilesMatch(updated, cfg, modulePath, paths[1])
+		if e != nil {
+			return e
 		}
-		if verified {
-			break
-		}
-		select {
-		case <-ctx.Done():
-			return rollback(ctx.Err())
-		case <-time.After(250 * time.Millisecond):
-		}
-	}
-	if !verified {
-		return rollback(errors.New("Apache 重载后未读到新配置指纹，已恢复旧配置"))
-	}
-	installedAt := core.Now()
-	var previous map[string]any
-	if moduleRead(paths[2], &previous) == nil {
-		if at, ok := previous["installed_at"].(string); ok {
-			installedAt = at
-		}
-	}
-	if err = moduleWrite(paths[2], map[string]any{"id": "apache-waf", "version": core.ApacheWAFVersion, "settings": core.WAFSettings(cfg), "installed_at": installedAt, "updated_at": core.Now()}); err != nil {
-		return rollback(err)
+		return apacheWAFWaitLoadedVersion(bounded, cfg, domain, core.ApacheWAFVersion)
+	}, add); err != nil {
+		return err
 	}
 	add("Apache 原生校验、平滑重载和回环配置指纹核对通过；保留网站、日志和配置历史")
 	return nil
 }
 
-func (s *Service) readApacheWAFEvents() (core.WAFEventsPage, error) {
+func (s *Service) readApacheWAFLegacyEvents() (core.WAFEventsPage, error) {
 	page := core.WAFEventsPage{Events: []core.WAFEvent{}}
 	f, err := os.OpenFile(s.systemPath("/var/log/apache2/panel-waf.events.log"), os.O_RDONLY|syscall.O_NOFOLLOW, 0)
 	if errors.Is(err, os.ErrNotExist) {
@@ -282,6 +294,13 @@ func (s *Service) readApacheWAFEvents() (core.WAFEventsPage, error) {
 			page.HasMore = true
 			continue
 		}
+		if event.Reason == "cc" {
+			if event.Action == "block" && event.Status == 429 {
+				event.Rate = "REJECTED"
+			} else if event.Action == "observe" {
+				event.Rate = "REJECTED_DRY_RUN"
+			}
+		}
 		event.Time = time.Unix(event.Epoch, 0).UTC().Format(time.RFC3339)
 		page.Events = append(page.Events, event.WAFEvent)
 		if len(page.Events) == 5000 {
@@ -293,6 +312,9 @@ func (s *Service) readApacheWAFEvents() (core.WAFEventsPage, error) {
 }
 
 func (s *Service) apacheWAFWorkspaceRoutes(m *http.ServeMux) {
+	s.apacheBodyEngineRoutes(m)
+	s.apacheBodyReportRoutes(m)
+	s.apacheWAFHistoryRoutes(m)
 	m.HandleFunc("GET /v1/software/apache-waf/config", func(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -301,7 +323,11 @@ func (s *Service) apacheWAFWorkspaceRoutes(m *http.ServeMux) {
 			respond(w, 409, map[string]string{"error": err.Error()})
 			return
 		}
-		respond(w, 200, map[string]any{"settings": cfg, "defaults": core.DefaultApacheWAFConfig(), "status": s.appModuleStatus(r.Context(), "apache-waf"), "implementation_version": core.ApacheWAFVersion})
+		version := core.ApacheWAFVersion
+		if record, e := s.moduleInstalledRecord("apache-waf"); e == nil && apacheNativeRecord(record) {
+			version = record["version"].(string)
+		}
+		respond(w, 200, map[string]any{"settings": cfg, "defaults": core.DefaultApacheWAFConfig(), "status": s.appModuleStatus(r.Context(), "apache-waf"), "implementation_version": version})
 	})
 	m.HandleFunc("POST /v1/software/apache-waf/preview", func(w http.ResponseWriter, r *http.Request) {
 		var raw map[string]any
@@ -310,6 +336,18 @@ func (s *Service) apacheWAFWorkspaceRoutes(m *http.ServeMux) {
 		}
 		s.mu.Lock()
 		defer s.mu.Unlock()
+		if record, e := s.moduleInstalledRecord("apache-waf"); e == nil && apacheNativeRecord(record) {
+			out, err := s.apacheNativePreview(r.Context(), raw)
+			if err != nil {
+				respond(w, 409, map[string]string{"error": err.Error()})
+				return
+			}
+			respond(w, 200, out)
+			return
+		} else if e != nil && !errors.Is(e, os.ErrNotExist) {
+			respond(w, 409, map[string]string{"error": e.Error()})
+			return
+		}
 		cfg, err := s.apacheWAFSettings(raw, !s.moduleInstalled("apache-waf"))
 		if err == nil {
 			var bindings map[string][]string
@@ -339,3 +377,37 @@ func (s *Service) apacheWAFWorkspaceRoutes(m *http.ServeMux) {
 	})
 }
 
+func (s *Service) confirmApacheWAFReplay(ctx context.Context, raw map[string]any) (bool, error) {
+	if !s.apacheWAFReplay(raw) {
+		return false, nil
+	}
+	var current struct {
+		Version  string         `json:"version"`
+		Settings map[string]any `json:"settings"`
+	}
+	if err := moduleRead(filepath.Join(s.moduleDir("apache-waf"), "installed.json"), &current); err != nil {
+		return true, fmt.Errorf("Apache WAF 重放无法核实安装记录: %w", err)
+	}
+	if err := s.verifyApacheWAFHealth(ctx, current.Version, current.Settings); err != nil {
+		return true, fmt.Errorf("Apache WAF 重放未确认实际防护，未重新写入或重载: %w", err)
+	}
+	return true, nil
+}
+func verifyApacheWAFRemoteIPModule(path string) error {
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
+		return errors.New("Apache 模块路径须为固定规范绝对路径")
+	}
+	for current := path; ; current = filepath.Dir(current) {
+		st, err := os.Lstat(current)
+		if err != nil || st.Mode()&os.ModeSymlink != 0 || st.Mode().Perm()&0022 != 0 || st.Mode()&(os.ModeSetuid|os.ModeSetgid) != 0 {
+			return errors.New("Apache remoteip 模块缺失或路径权限异常；不会自动重编译或启用代理信任")
+		}
+		owner, ok := st.Sys().(*syscall.Stat_t)
+		if !ok || owner.Uid != 0 || current == path && (!st.Mode().IsRegular() || owner.Nlink != 1) || current != path && !st.IsDir() {
+			return errors.New("Apache remoteip 模块和目录须由 root 独占管理，拒绝异常类型和硬链接")
+		}
+		if current == "/" {
+			return nil
+		}
+	}
+}

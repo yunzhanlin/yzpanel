@@ -114,12 +114,23 @@ func (a *Server) intrusionRecoveryRoutes(m *http.ServeMux) {
 			fail(w, 400, "防入侵恢复请求过大或不完整")
 			return
 		}
-		settings, err := decodeIntrusionRecoveryBody(raw)
+		var settings map[string]any
+		actorBound := wafInventoryJSONShape(raw, []string{"actor_id", "settings"})
+		if actorBound {
+			settings, err = decodeIntrusionActorBody(raw, u.ID, "recover")
+		} else {
+			settings, err = decodeIntrusionRecoveryBody(raw)
+		}
 		if err != nil {
 			fail(w, 400, err.Error())
 			return
 		}
-		job, err := a.Store.QueueSoftwareAction("intrusion-prevention", "recover", settings, r.Header.Get("Idempotency-Key"), u.Username)
+		var job string
+		if actorBound {
+			job, err = a.Store.queueIntrusionRequest("recover", settings, r.Header.Get("Idempotency-Key"), u)
+		} else {
+			job, err = a.Store.QueueSoftwareAction("intrusion-prevention", "recover", settings, r.Header.Get("Idempotency-Key"), u.Username)
+		}
 		if err != nil {
 			fail(w, 409, err.Error())
 			return

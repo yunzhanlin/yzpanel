@@ -40,7 +40,7 @@ test('store keeps installed management available while showing package constrain
   const s=readFileSync(new URL('../web/src/App.vue',import.meta.url),'utf8');
   assert.match(s,/!registryStatus\(app\.id\)\?\.installed && registryStatus\(app\.id\)\?\.supported === false/);
   assert.match(s,/registryUnavailableLabel\(registryStatus\(app\.id\)\)/);
-  assert.match(s,/registryUpdateLabel\(registryStatus\(app\.id\)\)/);
+  assert.match(s,/registryUpdateActionLabel\(registryStatus\(app\.id\)\)/);
   assert.match(s,/registryModuleName\(app, softwareApps\.value\.catalog\)/);
   assert.match(s,/清单已核对/);
   assert.doesNotMatch(s,/仅安装或更新时拉取应用包/);

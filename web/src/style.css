@@ -3348,6 +3348,14 @@ html.dark .el-table td.el-table__cell { border-color: #354357; }
 .store-main .runtime-product span { font-size: 14px; }
 .store-main .panel-runtime-card .runtime-product { flex: 1; }
 .store-main .runtime-panel-version { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.store-main .runtime-product {
+  grid-template-columns: minmax(0, 1fr);
+}
+.store-main .runtime-product > span {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
 .store-main .runtime-card p {
   min-height: 45px;
   margin: 9px 0 2px;
@@ -4000,3 +4008,39 @@ html.dark .website-settings-dialog.el-dialog .website-current-config { backgroun
 .website-settings-dialog .website-subtabs > .el-tabs__header .el-tabs__nav-wrap::after { display:block; }
 .website-settings-dialog .website-subtabs > .el-tabs__header .el-tabs__active-bar { display:block; background:#20a53a; }
 @media(max-width:600px){.website-settings-dialog .website-control-form .el-form-item__label{width:84px!important}.website-settings-dialog .website-control-form .el-form-item__content{margin-left:0!important;min-width:0}.website-settings-dialog .website-control-form .el-input,.website-settings-dialog .website-control-form .el-select,.website-settings-dialog .website-control-form .el-textarea{width:100%}.website-settings-dialog .website-control-form .el-input-number{width:140px;max-width:100%}}
+
+/* Scoped controls restored for original-request review and accessible navigation. */
+
+.sidebar-close { display: none; }
+
+.mobile-menu:focus-visible, .sidebar-close:focus-visible, .sidebar nav button:focus-visible {
+  outline: 3px solid #11b96a;
+  outline-offset: -3px;
+}
+
+  .sidebar-close {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex: 0 0 44px;
+    min-height: 44px;
+    margin: 6px 12px 0;
+    padding: 0 10px;
+    color: #fff;
+    border: 1px solid #91a5b5;
+    border-radius: 6px;
+  }
+
+  .sidebar-close span { font-size: 24px; }
+
+.registry-pending { margin-bottom: 16px; }
+
+.registry-pending > div:not(.el-alert) { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; padding: 10px 12px; border: 1px solid var(--border, #dce4ef); border-top: 0; font-size: 13px; }
+
+.registry-pending small { color: var(--muted, #7586a1); overflow-wrap: anywhere; }
+
+.registry-pending .el-button { margin-left: auto; }
+
+/* Keep the close control inside the mobile drawer only. */
+.sidebar-close {display:none;}
+@media(max-width:640px) { .sidebar-close {display:flex;align-items:center;justify-content:space-between;width:100%;padding:12px;background:transparent;border:0;color:inherit;} }

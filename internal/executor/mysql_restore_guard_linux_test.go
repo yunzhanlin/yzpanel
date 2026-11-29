@@ -18,7 +18,7 @@ func restoreGuardFixtureWithRuntime(t *testing.T, rt *core.DatabaseRestoreRuntim
 	if os.Geteuid() != 0 {
 		t.Skip("root-owned Linux recovery guard required")
 	}
-	base := t.TempDir()
+	base := privateFixtureDir(t)
 	if e := os.Chmod(base, 0700); e != nil {
 		t.Fatal(e)
 	}
@@ -173,7 +173,7 @@ func TestDatabaseRestoreBackupRetentionLockKeepsActiveReaders(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Skip("root-private Linux backup use lock required")
 	}
-	base := t.TempDir()
+	base := privateFixtureDir(t)
 	if e := os.Chmod(base, 0700); e != nil {
 		t.Fatal(e)
 	}
