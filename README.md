@@ -4,7 +4,7 @@
 
 **开发预览版 · Debian 12。** 提供 AMD64（x86_64）和 ARM64（aarch64）安装包。Debian 13/14 兼容性和完整生产验收仍在进行。
 
-[使用手册](docs/handbook/README.md) · [快速安装](#快速安装) · [功能一览](#功能一览) · [在线更新](#在线更新) · [版本下载](https://github.com/yunzhanlin/yzpanel/releases)
+[使用手册](docs/handbook/README.md) · [快速安装](#快速安装) · [功能一览](#功能一览) · [在线更新](#在线更新) · [许可与二次开发](#许可与二次开发) · [版本下载](https://github.com/yunzhanlin/yzpanel/releases)
 
 ## 快速安装
 
@@ -129,4 +129,14 @@ bash packaging/build-release.sh 0.1.0-dev.731-m808 amd64
 
 欢迎提交[问题反馈](https://github.com/yunzhanlin/yzpanel/issues)。请附上面板版本、系统版本和复现步骤，并遮盖账号、凭据和面板入口。
 
-项目采用 [Apache-2.0](LICENSE)。第三方依赖许可见[第三方声明](THIRD_PARTY_NOTICES.txt)。
+## 许可与二次开发
+
+**现行许可**。云栈面板（yzpanel）当前按 [Apache-2.0](LICENSE) 发布，已发布版本继续适用随该版本附带的许可证。项目官方不提供商业二次开发支持。欢迎衍生版本在登录后的面板底部显著保留可点击的原项目链接。第三方组件按各自许可证提供，详见[第三方声明](THIRD_PARTY_NOTICES.txt)。
+
+**未来版本拟采用的源码公开条款**。下列条款仅在相应版本随附的正式许可证明确采用时生效。
+
+- 个人和企业可以自行部署官方原版用于自身服务器管理，允许非商业二次开发和分享。
+- 对外发布、交付或提供访问的二次开发版，须在登录后的面板底部显著保留可点击的 [原项目 GitHub 链接](https://github.com/yunzhanlin/yzpanel)。建议显示为「基于云栈面板（yzpanel）二次开发 · 项目主页」。
+- 未经项目权利人书面授权，不得销售二次开发版，或将其用于收费交付、捆绑销售、收费托管及有偿提供面板服务。
+
+具体权利和义务以对应版本的 `LICENSE` 为准。
