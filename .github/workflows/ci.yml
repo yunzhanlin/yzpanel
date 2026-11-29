@@ -67,3 +67,16 @@ jobs:
           assert required <= passed, 'Missing Root Redis migration cases'
           assert not any(row.get('Action') in {'fail', 'skip'} for row in rows), 'Failed or skipped Root Redis case'
           PYTHON
+      - name: Fixed FTP compiler boundary fixtures and exact historical source witness
+        run: |
+          set -euo pipefail
+          node --test scripts/test-integrated-baseline.mjs
+          sudo "$(command -v go)" test -json ./internal/executor -run '^TestFTPRuntimeCompiler(AcceptsOnlyItsExactDirectSystemService|BlocksUpgradeWhileRunningQueuedOrFailed)$' -count=1 -timeout=90s | tee "$RUNNER_TEMP/ftp-compiler-boundary.jsonl"
+          python3 - "$RUNNER_TEMP/ftp-compiler-boundary.jsonl" <<'PYTHON'
+          import json, pathlib, sys
+          rows = [json.loads(line) for line in pathlib.Path(sys.argv[1]).read_text().splitlines() if line.strip()]
+          passed = {row.get('Test') for row in rows if row.get('Action') == 'pass'}
+          required = {'TestFTPRuntimeCompilerAcceptsOnlyItsExactDirectSystemService', 'TestFTPRuntimeCompilerBlocksUpgradeWhileRunningQueuedOrFailed'}
+          assert required <= passed, 'Missing exact FTP compiler boundary cases'
+          assert not any(row.get('Action') in {'fail', 'skip'} for row in rows), 'Failed or skipped FTP compiler boundary case'
+          PYTHON
