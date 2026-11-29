@@ -32,9 +32,9 @@ jobs:
           go test -timeout=30m "${selected[@]}"
       - name: Compile all Linux executor tests and vet all packages
         run: go test -c -o /tmp/yzpanel-executor.test ./internal/executor && go vet ./...
-      - run: node --test scripts/test-store-updates.mjs scripts/test-frontend-release.mjs
       - run: npm ci && npm run build
         working-directory: web
+      - run: node --test scripts/test-store-updates.mjs scripts/test-frontend-release.mjs
       - name: Actual Redis workspace action lifecycle
         run: node --test scripts/test-redis-aof-replay.mjs scripts/test-redis-scope.mjs scripts/test-redis-credentials.mjs
       - run: go test ./internal/executor -run "^TestPanelUpdate" -count=1
