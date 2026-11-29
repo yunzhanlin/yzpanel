@@ -137,8 +137,9 @@ class Fresh:
         allowed = self.file_names(self.release(r), r['platform']) | {'/etc/panel-release'}
         if r['files'] and set(r['files']) != allowed:
             raise ValueError('invalid first install configuration paths')
-        for item in r['files'].values():
-            if set(item) != {'before','after','mode','gid'} or item['mode'] not in (0o600,0o640,0o644) or not isinstance(item['gid'],int) or item['gid'] < 0:
+        for name, item in r['files'].items():
+            modes = (0o755,) if name == '/usr/local/sbin/yzpanel-update' else (0o600,0o640,0o644)
+            if set(item) != {'before','after','mode','gid'} or item['mode'] not in modes or not isinstance(item['gid'],int) or item['gid'] < 0:
                 raise ValueError('invalid first install file payload')
             for key in ('before','after'):
                 if item[key] is not None:
@@ -199,6 +200,7 @@ class Fresh:
     def preflight(self, source, platform):
         module(source/"waf-state-directory.py", "fresh_waf_state").prepare(self.g.root, False)
         module(source/"waf-build-directories.py", "fresh_waf_build").prepare(self.g.root, False)
+        module(source/"native-build-directories.py", "fresh_native_build").prepare(self.g.root, False)
         if self.g.mysql_recovery_policy_source(source) is not None: self.g.mysql_recovery_policy_host()
         for name in self.file_names(source, platform) | {'/opt/panel/current','/etc/panel-release','/etc/panel','/var/lib/panel',
                 '/var/lib/panel-executor','/var/lib/panel-tasks','/srv/panel','/etc/systemd/system/nginx.service'}:
@@ -491,6 +493,12 @@ table inet panel {
             item=r['files'][name];actual=self.optional(self.g.path(name))
             if actual!=base64.b64decode(item['after']): raise ValueError('first install validation file changed: '+name)
         self.switch(r)
+        # Prepare the same fixed native sandbox mounts as the ordinary updater,
+        # after original config validation and before any daemon starts. This
+        # also repairs a missing prerequisite on the original resumed phase;
+        # existing foreign ownership, modes, ACLs or links remain a refusal.
+        source = self.release(r)
+        module(source/'native-build-directories.py','fresh_native_build').prepare(self.g.root,True)
         self.own_marker(self.g.staging_env,STAGING)
         self.g.remove_marker(self.g.writing,r['nonce'].encode())
         self.unmask(r)

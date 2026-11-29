@@ -61,6 +61,44 @@ class FreshTests(unittest.TestCase):
   with mock.patch.object(f,'module',side_effect=load),mock.patch.object(f,'Fresh',return_value=fresh),mock.patch.object(f.os,'geteuid',return_value=0),mock.patch.object(f.os,'getsid',return_value=os.getpid()),mock.patch.object(f.sys,'argv',argv),contextlib.redirect_stdout(io.StringIO()):f.main()
   self.assertEqual(events,['preflight-under-release','execute-under-both','guidance'])
   with guard.recovery_lease():pass
+ def executable_updater_receipt(self):
+  (self.source/'install-updater.py').write_text('# owned fixture\n');r=copy.deepcopy(self.r);r['phase']='validating'
+  r['files']={name:{'before':None,'after':base64.b64encode(b'owned').decode(),'mode':0o755 if name=='/usr/local/sbin/yzpanel-update' else 0o644,'gid':os.getgid()} for name in self.fresh.file_names(self.source,'debian-12')|{'/etc/panel-release'}}
+  return r
+ def test_original_resume_accepts_fixed_updater_executable_without_changing_its_receipt(self):
+  r=self.executable_updater_receipt();self.fresh.save(r);before=self.fresh.record.read_bytes();self.assertEqual(self.fresh.load(),r);self.assertEqual(self.fresh.record.read_bytes(),before)
+ def test_original_resume_rejects_executable_configuration_and_wrong_updater_mode(self):
+  r=self.executable_updater_receipt()
+  for name,mode in (('/etc/nginx/nginx.conf',0o755),('/etc/systemd/system/panel.service',0o755),('/usr/local/sbin/yzpanel-update',0o644)):
+   with self.subTest(name=name,mode=mode):
+    changed=copy.deepcopy(r);changed['files'][name]['mode']=mode;self.fresh.save(changed);before=self.fresh.record.read_bytes()
+    with self.assertRaisesRegex(ValueError,'file payload'):self.fresh.load()
+    self.assertEqual(self.fresh.record.read_bytes(),before)
+ def test_first_preflight_checks_native_directories_read_only_before_host_work(self):
+  calls=[]
+  def load(path,name):
+   def prepare(root,create):
+    calls.append((path.name,root,create))
+    if path.name=='native-build-directories.py':raise ValueError('owned native preflight sentinel')
+   return types.SimpleNamespace(prepare=prepare)
+  with mock.patch.object(f,'module',side_effect=load),self.assertRaisesRegex(ValueError,'owned native preflight sentinel'):self.fresh.preflight(self.source,'debian-12')
+  self.assertEqual(calls,[(n,self.guard.root,False) for n in ('waf-state-directory.py','waf-build-directories.py','native-build-directories.py')]);self.assertEqual(self.calls,[]);self.assertFalse(self.guard.writing.exists())
+ def test_first_validate_prepares_fixed_native_mounts_after_config_validation_before_services(self):
+  for kind in ('success','foreign-config','foreign-native'):
+   with self.subTest(kind=kind):
+    r=copy.deepcopy(self.r);r['files']={'/etc/panel-release':{'before':None,'after':base64.b64encode(b'owned').decode(),'mode':0o644,'gid':0}};events=[]
+    def load(path,name):
+     self.assertEqual(path,self.source/'native-build-directories.py')
+     def prepare(root,create):
+      self.assertEqual(root,self.guard.root);self.assertIs(create,True);events.append('native')
+      if kind=='foreign-native':raise ValueError('foreign native directory')
+     return types.SimpleNamespace(prepare=prepare)
+    with mock.patch.object(f,'module',side_effect=load),mock.patch.object(f,'run',return_value=types.SimpleNamespace(returncode=0,stdout='')),mock.patch.object(self.fresh,'optional',return_value=b'foreign' if kind=='foreign-config' else b'owned'),mock.patch.object(self.fresh,'switch',side_effect=lambda r:events.append('switch')),mock.patch.object(self.fresh,'own_marker',side_effect=lambda *a:events.append('marker')),mock.patch.object(self.guard,'remove_marker'),mock.patch.object(self.fresh,'unmask'),mock.patch.object(self.guard,'checked',side_effect=lambda *a:events.append('service')),mock.patch.object(self.guard,'runner',return_value=types.SimpleNamespace(returncode=1)),mock.patch.object(self.fresh,'health'),mock.patch.object(self.fresh,'save'):
+     if kind=='success':self.fresh.validate(r);self.assertLess(events.index('native'),events.index('marker'));self.assertLess(events.index('native'),events.index('service'));self.assertEqual(r['phase'],'published')
+     else:
+      with self.assertRaises(ValueError):self.fresh.validate(r)
+      self.assertNotIn('marker',events);self.assertNotIn('service',events)
+      if kind=='foreign-config':self.assertNotIn('native',events)
  def test_ordinary_helper_import_does_not_pollute_immutable_release_without_parent_bytecode_flags(self):
   import subprocess
   work=self.root/'bytecode-proof';work.mkdir();fresh=work/'fresh.py';fresh.write_bytes(pathlib.Path(f.__file__).read_bytes());helper=work/'owned_helper.py';helper.write_text('value = 729\n')
