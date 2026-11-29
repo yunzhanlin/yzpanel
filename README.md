@@ -11,13 +11,11 @@
 准备一台干净的 Debian 12（AMD64 或 ARM64）服务器，使用有 `sudo` 权限的账号执行：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/yunzhanlin/yzpanel/main/install.sh -o yzpanel-install.sh && sudo bash yzpanel-install.sh
-```
-
-只有 `wget` 的服务器可以使用：
-
-```bash
-wget -O yzpanel-install.sh https://raw.githubusercontent.com/yunzhanlin/yzpanel/main/install.sh && sudo bash yzpanel-install.sh
+if command -v curl >/dev/null 2>&1; then
+  curl -fsSL https://raw.githubusercontent.com/yunzhanlin/yzpanel/main/install.sh -o yzpanel-install.sh
+else
+  wget -O yzpanel-install.sh https://raw.githubusercontent.com/yunzhanlin/yzpanel/main/install.sh
+fi && sudo bash yzpanel-install.sh
 ```
 
 1. 确认安装并填写服务器 IPv4。安装器从 GitHub 下载并验证签名，再选择面板端口。
@@ -102,17 +100,17 @@ printf '%s  %s\n' '020caff21d9d7af7d4f14539b0a858fced9ce57087aa3dfc73ac49e882dda
 
 | 提交 | 中文说明 |
 | --- | --- |
-| [4b4d6f3](https://github.com/yunzhanlin/yzpanel/commit/4b4d6f3b8afaecf15adaefdfda383d0630bca4b0) | 更新项目说明 |
-| [9abfbb4](https://github.com/yunzhanlin/yzpanel/commit/9abfbb4903ac5727cddf9d95ca23f00c588a0cbb) | 管理员登录后提示面板新版本 |
-| [c24cad4](https://github.com/yunzhanlin/yzpanel/commit/c24cad43d15d0da7d5c43f1840048f206f80c3fb) | 会话撤销遇到更新锁时保留已受理的更新结果 |
-| [cc0b01f](https://github.com/yunzhanlin/yzpanel/commit/cc0b01f40e46bb682518f72b4c7d74a2510b0b78) | 新增 `yz` 交互式面板管理工具箱 |
-| [8a8c07a](https://github.com/yunzhanlin/yzpanel/commit/8a8c07a70592bbf7fbd72b585b295e59368589a0) | 运行任务期间暂停网页更新，连接中断后保留已受理的提交 |
-| [ca92a5b](https://github.com/yunzhanlin/yzpanel/commit/ca92a5bd449fdc671913e166c8578657631772f2) | 保护现有网站环境，隐藏非交互安装的初始凭据 |
-| [8570edb](https://github.com/yunzhanlin/yzpanel/commit/8570edb52dbb8fd30eb536f8c0d2dd7501f6743c) | 新增管理员网页更新和带验签的一键安装 |
-| [92ed99c](https://github.com/yunzhanlin/yzpanel/commit/92ed99cf07b81072ca7ef7ca06a1387c02226a5b) | 记录交叉构建和特权环境测试的验收范围 |
-| [abe7794](https://github.com/yunzhanlin/yzpanel/commit/abe7794390f70c3f83b049b01af015a0c31db75e) | 分开执行常规 CI 检查和特权执行器验收 |
-| [62e3076](https://github.com/yunzhanlin/yzpanel/commit/62e307612a39b8505f0862da4b2ed92e7edc4028) | 统一构建检查中的 Node.js 调用方式 |
-| [dbb3b0c](https://github.com/yunzhanlin/yzpanel/commit/dbb3b0c3a4c1839001ff1167e0fe360ee888bc2c) | 发布云栈面板预览版与带签名的 GitHub 面板更新功能 |
+| [c970233](https://github.com/yunzhanlin/yzpanel/commit/c970233590289533dd4a9766deaaf2357553c82f) | 更新项目说明 |
+| [c1e669c](https://github.com/yunzhanlin/yzpanel/commit/c1e669ce2c8f01b2d4082a6c65bca48847d289af) | 管理员登录后提示面板新版本 |
+| [4a4f3bc](https://github.com/yunzhanlin/yzpanel/commit/4a4f3bc8e84757582015c461b8c279b91ae6927e) | 会话撤销遇到更新锁时保留已受理的更新结果 |
+| [62c7844](https://github.com/yunzhanlin/yzpanel/commit/62c7844dc161bb98874c649ede27e757e9eb11a3) | 新增 `yz` 交互式面板管理工具箱 |
+| [38d4192](https://github.com/yunzhanlin/yzpanel/commit/38d4192de06bb3d7ec483ccc82c80a147bcae605) | 运行任务期间暂停网页更新，连接中断后保留已受理的提交 |
+| [583e495](https://github.com/yunzhanlin/yzpanel/commit/583e4954676ab86c0442daeb623ca0fc9a814650) | 保护现有网站环境，隐藏非交互安装的初始凭据 |
+| [1105bc1](https://github.com/yunzhanlin/yzpanel/commit/1105bc1887accaf8f0a2b9d555268a389df97a88) | 新增管理员网页更新和带验签的一键安装 |
+| [156f32f](https://github.com/yunzhanlin/yzpanel/commit/156f32f101f1db781623388ec0766ecb082f0e9e) | 记录交叉构建和特权环境测试的验收范围 |
+| [96f7a2a](https://github.com/yunzhanlin/yzpanel/commit/96f7a2a17df155a4d90dd50ef33ab6316c27e4d9) | 分开执行常规 CI 检查和特权执行器验收 |
+| [72102d6](https://github.com/yunzhanlin/yzpanel/commit/72102d66c86823b6f1e8bf18588c03ca0b7e3298) | 统一构建检查中的 Node.js 调用方式 |
+| [967c1a5](https://github.com/yunzhanlin/yzpanel/commit/967c1a5575e923d76e156bc3144f7df6e9bf3e95) | 发布云栈面板预览版与带签名的 GitHub 面板更新功能 |
 
 </details>
 
