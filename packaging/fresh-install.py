@@ -22,6 +22,10 @@ import time
 import urllib.request
 import uuid
 
+# Helpers execute from a checksum-bound release, including forward recovery.
+# Importing them must never add unindexed bytecode to that immutable payload.
+sys.dont_write_bytecode = True
+
 RESUME_SERVICE = b'''[Unit]
 Description=Resume an interrupted first panel installation
 After=network-online.target

@@ -61,6 +61,13 @@ class FreshTests(unittest.TestCase):
   with mock.patch.object(f,'module',side_effect=load),mock.patch.object(f,'Fresh',return_value=fresh),mock.patch.object(f.os,'geteuid',return_value=0),mock.patch.object(f.os,'getsid',return_value=os.getpid()),mock.patch.object(f.sys,'argv',argv),contextlib.redirect_stdout(io.StringIO()):f.main()
   self.assertEqual(events,['preflight-under-release','execute-under-both','guidance'])
   with guard.recovery_lease():pass
+ def test_ordinary_helper_import_does_not_pollute_immutable_release_without_parent_bytecode_flags(self):
+  import subprocess
+  work=self.root/'bytecode-proof';work.mkdir();fresh=work/'fresh.py';fresh.write_bytes(pathlib.Path(f.__file__).read_bytes());helper=work/'owned_helper.py';helper.write_text('value = 729\n')
+  code="import runpy,sys,pathlib,importlib.util,shutil;r=pathlib.Path(sys.argv[1]).parent;sys.dont_write_bytecode=False;s=importlib.util.spec_from_file_location('owned_before',sys.argv[2]);m=importlib.util.module_from_spec(s);s.loader.exec_module(m);assert list(r.rglob('__pycache__/*')),'unprotected fixture did not produce bytecode';shutil.rmtree(r/'__pycache__');n=runpy.run_path(sys.argv[1],run_name='fresh_bytecode_probe');assert sys.dont_write_bytecode,'fresh helper did not disable bytecode';m=n['module'](pathlib.Path(sys.argv[2]),'owned_helper_probe');assert m.value==729;assert not list(r.rglob('__pycache__')),'signed payload was polluted'"
+  env={k:v for k,v in os.environ.items() if k not in ('PYTHONDONTWRITEBYTECODE','PYTHONPYCACHEPREFIX')}
+  result=subprocess.run([sys.executable,'-I','-c',code,str(fresh),str(helper)],env=env,capture_output=True,text=True,timeout=20)
+  self.assertEqual(result.returncode,0,result.stdout+result.stderr);self.assertEqual(sorted(p.name for p in work.iterdir()),['fresh.py','owned_helper.py'])
  def test_real_release_unit_inventory_accepted_before_any_host_write(self):
   import shutil
   dev=pathlib.Path(__file__).resolve().parents[1]/'dev'

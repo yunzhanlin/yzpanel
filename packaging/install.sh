@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
+# Keep every Python helper read-only with respect to the signed payload.
+export PYTHONDONTWRITEBYTECODE=1
 # The caller may use a restrictive root umask. Public executable and web
 # directories must remain traversable by the unprivileged panel service.
 # Credentials and private state below are created with explicit restrictive modes.
