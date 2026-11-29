@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "version": "0.1.0-dev.732-c808candidate10",
+  "version": "0.1.0-dev.732-m808",
   "inputs_sha256": "c87dbc849191361657744cae60dd17d2d1099198a678d9432148a9af8937c655",
   "source_files": {
     "cmd/executor/cli_arguments.go": "cbf93bb9dca4ebe8386bd4cdad2dff3dfb62c71633f79e5cd11c997e63233238",
@@ -4398,21 +4398,30 @@
   },
   "programmes": {
     "arm64": {
-      "archive": "panel-0.1.0-dev.732-c808candidate10-linux-arm64.tar.gz",
-      "sha256": "1681f9e5e9fae544e2b7f7eb10b366b6b925a44d5fd79b50aa98b2d4f5a7d57d",
-      "bytes": 31693202,
+      "archive": "panel-0.1.0-dev.732-m808-linux-arm64.tar.gz",
+      "sha256": "19d15e41b8eaeea33d5b0e8917cc01bedceceaba1c80a7a92669670f26b160e5",
+      "bytes": 31691076,
       "inputs_sha256": "c87dbc849191361657744cae60dd17d2d1099198a678d9432148a9af8937c655",
       "build_exit": 0
     },
     "amd64": {
-      "archive": "panel-0.1.0-dev.732-c808candidate10-linux-amd64.tar.gz",
-      "sha256": "441dcde10a8187eb44cdbb77c6ec95ea98a7f9bd9b7909b1c6cde13398af489c",
-      "bytes": 33843705,
+      "archive": "panel-0.1.0-dev.732-m808-linux-amd64.tar.gz",
+      "sha256": "f13701c9108a80a821f20dc30a4069fcdf15c4e05dc76728baa9c36ccce1cb7c",
+      "bytes": 33842758,
       "inputs_sha256": "c87dbc849191361657744cae60dd17d2d1099198a678d9432148a9af8937c655",
       "build_exit": 0
     }
   },
-  "private_candidate_qualification_only": true,
+  "private_candidate_qualification_only": false,
   "published_stable_release": false,
-  "native_apps_in_scope": false
+  "native_apps_in_scope": false,
+  "source_archive": {
+    "name": "panel-0.1.0-dev.732-m808-source.tar.gz",
+    "sha256": "049eae55ac1369551d17718810a16c29013e903e02386b9000a33cf458c7fad1",
+    "bytes": 14117517,
+    "source_files": 4392,
+    "inputs_sha256": "c87dbc849191361657744cae60dd17d2d1099198a678d9432148a9af8937c655"
+  },
+  "application_catalogue_channel": "stable",
+  "prepared_not_published": true
 }
