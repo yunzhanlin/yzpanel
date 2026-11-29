@@ -523,7 +523,7 @@ func moduleSoftwareCatalog() []SoftwareAppCatalogItem {
 		case "pure-ftpd":
 			version = appcatalog.FTPConfinedBuildVersion
 		case "nfs-manager":
-			version = NFSPrivateClientAppVersion
+			version = NFSFixedServiceAppVersion
 		case "network-threat-detection":
 			version = appcatalog.NetworkIDSIndependentArchiveVersion
 		case "pm2-manager":

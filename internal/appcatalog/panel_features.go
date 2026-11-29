@@ -81,7 +81,7 @@ func panelFeatureAvailable(feature string) bool {
 	if feature == RedisAOFReplayFeature {
 		return redisAOFProgrammeFeature(feature)
 	}
-	if feature == NetworkIDSDurableStopFeature || feature == NetworkIDSIndependentArchiveFeature || feature == NFSSiteArchivePreflightFeature {
+	if feature == NetworkIDSDurableStopFeature || feature == NetworkIDSIndependentArchiveFeature || feature == NFSSiteArchivePreflightFeature || feature == NFSFixedServiceFeature {
 		return runtime.GOOS == "linux" && (runtime.GOARCH == "amd64" || runtime.GOARCH == "arm64")
 	}
 	if feature == IntrusionDebian12Feature || feature == DailyReportScheduleFeature || feature == DailyReportOutboundWorkspaceFeature || feature == FTPTransferHistoryFeature || feature == FTPConfinedBuildFeature || feature == DockerMetricsFeature || feature == PHPProcessPolicyFeature || feature == SiteDiagnosisFeature || feature == SiteDiagnosisApacheFeature || feature == UserAccessOverviewFeature ||
@@ -128,6 +128,9 @@ func validatePanelRequirements(manifest Manifest, available func(string) bool) e
 		return err
 	}
 	if handled, err := validatePM2ConfigurationArchiveRequirement(manifest, available); handled {
+		return err
+	}
+	if handled, err := validateNFSFixedServiceRequirement(manifest, available); handled {
 		return err
 	}
 	if handled, err := validateNFSSiteArchivePreflightRequirement(manifest, available); handled {

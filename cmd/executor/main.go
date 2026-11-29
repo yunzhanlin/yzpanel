@@ -143,6 +143,8 @@ func main() {
 	ftpRuntimeBuild := flag.Bool("build-ftp-runtime", false, "build only the fixed private FTP runtime in its dedicated compiler service")
 	flag.Bool("serve-ftp", false, "serve the installed FTP runtime with its private validated configuration")
 	flag.Bool("recover-ftp", false, "recover the installed FTP service original transactions")
+	flag.Bool("serve-nfs-server", false, "serve only installed isolated NFS exports using the fixed systemd entry")
+	flag.Bool("recover-nfs-server", false, "recover only installed NFS server configuration using the fixed systemd entry")
 	lbStreamInstallJob := flag.String("load-balance-stream-install-job", "", "run the original fixed signed TCP UDP installation parent")
 	lbStreamAccountJob := flag.String("load-balance-stream-account-job", "", "run the original fixed TCP UDP account dependency unit")
 	idsRuleFeed := flag.String("install-network-ids-rulefeed", "", "install signed passive rule data for a fixed verified job, without activation")
@@ -186,6 +188,33 @@ func main() {
 	factoryCheckRequested := false
 	if err := validateExecutorCLIArguments(flag.CommandLine, os.Args[1:]); err != nil {
 		log.Fatal(err)
+	}
+	nfsServiceEntry := false
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name == "serve-nfs-server" || f.Name == "recover-nfs-server" {
+			nfsServiceEntry = true
+		}
+	})
+	if nfsServiceEntry {
+		recovery, err := validateNFSServiceArguments(os.Args[1:])
+		if err != nil {
+			log.Fatal(err)
+		}
+		if os.Geteuid() != 0 {
+			log.Fatal("NFS service requires root")
+		}
+		if err := upgradeguard.CheckStartup(); err != nil {
+			log.Fatal(err)
+		}
+		if recovery {
+			err = executor.RecoverNFSServer()
+		} else {
+			err = executor.ServeNFSServer()
+		}
+		if err != nil {
+			log.Fatal(err)
+		}
+		return
 	}
 	ftpServiceEntry := false
 	flag.Visit(func(f *flag.Flag) {

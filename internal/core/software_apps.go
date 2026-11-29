@@ -140,9 +140,10 @@ const DiskAnalysisAppVersion = "1.4.1"
 const HardeningAppVersion = "1.1.0"
 const IntrusionAppVersion = appcatalog.IntrusionDebian12Version
 const NFSPrivateClientAppVersion = appcatalog.NFSSiteArchivePreflightVersion
+const NFSFixedServiceAppVersion = appcatalog.NFSFixedServiceVersion
 
 func NFSPrivateClientVersionSupported(version string) bool {
-	return version == "1.3.1" || version == NFSPrivateClientAppVersion
+	return version == "1.3.1" || version == NFSPrivateClientAppVersion || version == NFSFixedServiceAppVersion
 }
 
 const NetworkIDSMaintainedEngineAppVersion = "1.3.2"
