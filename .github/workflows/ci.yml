@@ -83,7 +83,7 @@ jobs:
       - name: Fixed NFS service entries, preserved FTP commands and all delivered unit selectors
         run: |
           set -euo pipefail
-          python3 -B -m unittest packaging/test_executor_unit_entries.py
+          python3 -I -B -m unittest discover -s packaging -p test_executor_unit_entries.py -v
           sudo "$(command -v go)" test -json ./cmd/executor -run '^Test(NFSService|FTPService|FTPRuntimeBuildEntry)' -count=1 -timeout=90s | tee "$RUNNER_TEMP/nfs-fixed-entry.jsonl"
           python3 - "$RUNNER_TEMP/nfs-fixed-entry.jsonl" <<'PYTHON'
           import json, pathlib, sys
