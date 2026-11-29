@@ -90,6 +90,12 @@ func applyRegistryRuntimeStatus(status *AppRegistryStatus, app appcatalog.Catalo
 	status.VersionSource = "upstream-runtime"
 	status.VersionKnown, status.Healthy = true, true
 	status.TargetRuntimeInstalled = exact
+	// A newer catalogue target does not erase the receipt of the selected,
+	// actually installed runtime. This is display provenance only; update
+	// admission still requires the current signed target and its own receipt.
+	if !exact && family != "docker" {
+		applyRegistryPreviousRuntimeReceipt(status, app, rows, receipts, family, selected)
+	}
 	if !reviewed {
 		if validAnnouncement {
 			comparison, comparable := appcatalog.CompareVersions(selected, announced)
@@ -138,6 +144,39 @@ func applyRegistryRuntimeStatus(status *AppRegistryStatus, app appcatalog.Catalo
 	status.UpdateAvailable = comparable && comparison < 0
 	if status.UpdateAvailable && exact && dockerMetricsPackage(app) {
 		status.UpdateKind = "docker-metrics-review"
+	}
+}
+
+// Read the receipt only for the runtime whose upstream version is displayed.
+// Never borrow another family, PHP branch, installed version or target's receipt.
+func applyRegistryPreviousRuntimeReceipt(status *AppRegistryStatus, app appcatalog.CatalogItem, rows []registryInstalledRuntime, receipts map[string]registryReceipt, family, selected string) {
+	var installed *registryReceipt
+	for _, row := range rows {
+		if row.Status != "installed" || row.Family != family || row.Version != selected {
+			continue
+		}
+		receipt, exists := receipts[app.ID+":"+row.ID]
+		if !exists {
+			continue
+		}
+		digest, err := hex.DecodeString(receipt.SHA256)
+		base, _, _ := strings.Cut(receipt.Version, "-")
+		if receipt.AppID != app.ID || receipt.Scope != row.ID || receipt.Target != row.ID ||
+			!appcatalog.ValidVersion(receipt.Version) || base != row.Version ||
+			err != nil || len(digest) != 32 || hex.EncodeToString(digest) != receipt.SHA256 ||
+			receipt.Version == app.Version && receipt.SHA256 != app.SHA256 {
+			status.RuntimeUpdateIssue = "原运行时的应用包记录与实际程序不一致，请核对原安装任务"
+			return
+		}
+		if installed != nil && (installed.Version != receipt.Version || installed.SHA256 != receipt.SHA256) {
+			status.RuntimeUpdateIssue = "相同程序版本的应用包记录存在冲突，请在版本管理中核对原安装任务"
+			return
+		}
+		copy := receipt
+		installed = &copy
+	}
+	if installed != nil {
+		status.InstalledPackageVersion = installed.Version
 	}
 }
 

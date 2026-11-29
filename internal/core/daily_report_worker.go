@@ -74,7 +74,7 @@ func (a *Server) dailyWorkerTick(parent context.Context, at time.Time) {
 	local := at.In(time.FixedZone("Asia/Shanghai", 8*3600))
 	var schedule dailyReportSchedule
 	var revision *int64
-	if status.Version == appcatalog.DailyReportScheduleVersion {
+	if appcatalog.DailyReportScheduleSupported(status.Version) {
 		var err error
 		schedule, err = readDailyReportSchedule(ctx, a.Store.DB)
 		location, locationErr := schedule.location()

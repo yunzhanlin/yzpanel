@@ -29,6 +29,10 @@ interface KeyInfo { db: number; name: string; kind: string; ttl_seconds: number;
 interface KeyPreview { db: number; name: string; kind: string; total: number; sampled: boolean; truncated: boolean; items: { name: string; value: string }[] }
 const props = defineProps<{ api: API; installed: Runtime[]; csrf: string; access: { role: string; menu_ids: string[]; site_ids?: string[] } | null }>();
 const emit = defineEmits<{ changed: [] }>();
+const viewportQuery = typeof window !== "undefined" && typeof window.matchMedia === "function" ? window.matchMedia("(max-width: 640px)") : undefined;
+const compactViewport = ref(viewportQuery?.matches ?? false);
+const updateCompactViewport = () => { compactViewport.value = viewportQuery?.matches ?? false; };
+viewportQuery?.addEventListener("change", updateCompactViewport);
 const drawer = ref(false),
   loading = ref(false),
   createOpen = ref(false),
@@ -207,6 +211,7 @@ watch(drawer, visible => { if (!visible) resetManager(); }, { flush: "sync" });
 watch(() => [keysOpen.value, keysInstance.value?.id, keysDB.value], () => { if (!resetting) resetKeys(); }, { flush: "sync" });
 watch(logsOpen, visible => { if (!visible) { logSequence++; logs.value = ""; } }, { flush: "sync" });
 onBeforeUnmount(() => {
+  viewportQuery?.removeEventListener("change", updateCompactViewport);
   managerAlive = false; resetManager();
   if (typeof window !== "undefined") window.removeEventListener("pagehide", clearCredentials);
   if (typeof document !== "undefined") document.removeEventListener("visibilitychange", concealCredentialsOnVisibility);
@@ -617,7 +622,7 @@ defineExpose({ open, refresh });
   <el-drawer
     v-model="drawer"
     title="Redis 实例管理"
-    size="900px"
+    size="min(900px, 100vw)"
     class="redis-drawer"
     @open="refresh"
   >
@@ -692,7 +697,7 @@ defineExpose({ open, refresh });
           ></template
         ></el-table-column
       >
-      <el-table-column label="操作" min-width="350" fixed="right"
+      <el-table-column label="操作" min-width="350" :fixed="compactViewport ? undefined : 'right'"
         ><template #default="{ row }"
           ><el-button
             link
@@ -723,7 +728,7 @@ defineExpose({ open, refresh });
       >
     </div>
   </el-drawer>
-  <el-dialog v-model="credentialsOpen" :title="`${credentialsName || 'Redis'} · 应用连接凭据`" width="540px" destroy-on-close>
+  <el-dialog v-model="credentialsOpen" :title="`${credentialsName || 'Redis'} · 应用连接凭据`" width="min(540px, 96vw)" destroy-on-close>
     <el-alert title="仅返回应用账号，不能执行管理类或危险命令。密码 60 秒后、关闭窗口、切换账号或隐藏页面时清空。" type="info" :closable="false" />
     <el-form v-if="credentials" label-position="top" autocomplete="off">
       <el-form-item label="本机地址"><el-input :model-value="`${credentials.host}:${credentials.port}`" readonly /></el-form-item>
@@ -732,7 +737,7 @@ defineExpose({ open, refresh });
     </el-form>
     <template #footer><el-button @click="clearCredentials">关闭并清空</el-button></template>
   </el-dialog>
-  <el-dialog v-model="keysOpen" :title="`${keysInstance?.name || 'Redis'} · db${keysDB} 键浏览`" width="740px" class="redis-keys-dialog">
+  <el-dialog v-model="keysOpen" :title="`${keysInstance?.name || 'Redis'} · db${keysDB} 键浏览`" width="min(740px, 96vw)" class="redis-keys-dialog">
     <p class="redis-key-note">SCAN 每批最多请求 50 个键。文本字符串和哈希字段可按需读取、编辑（最多 4 KiB）；列表、有序集合、哈希和集合可查看最多 20 项。删除单键需要输入完整键名确认。</p>
     <div class="redis-key-toolbar">
       <el-select v-model="keysDB" aria-label="Redis 逻辑库" @change="loadKeys(false)"><el-option v-for="index in 16" :key="index - 1" :value="index - 1" :label="`db${index - 1}`" /></el-select>
@@ -762,7 +767,7 @@ defineExpose({ open, refresh });
     </div>
     <div class="redis-key-footer"><small v-if="keysOmitted">{{ keysOmitted }} 个二进制或超长键名未显示</small><el-button :disabled="keysCursor === '0' || keysList.length >= 500" :loading="keysLoading" @click="loadKeys(true)">下一批</el-button></div>
   </el-dialog>
-  <el-dialog v-model="createOpen" title="创建 Redis 实例" width="520px">
+  <el-dialog v-model="createOpen" title="创建 Redis 实例" width="min(520px, 96vw)">
     <el-form label-position="top">
       <el-form-item label="实例名称"
         ><el-input
@@ -782,12 +787,14 @@ defineExpose({ open, refresh });
         <el-form-item label="本机端口"
           ><el-input-number
             v-model="form.port"
+            aria-label="Redis 监听端口"
             :min="16379"
             :max="16999"
             controls-position="right" /></el-form-item
         ><el-form-item label="最大内存（MB）"
           ><el-input-number
             v-model="form.max_memory_mb"
+            aria-label="Redis 最大内存（MB）"
             :min="32"
             :max="16384"
             :step="32"
@@ -833,7 +840,7 @@ defineExpose({ open, refresh });
         type="primary" @click="persistenceConfirm = true">创建 RDB 快照</el-button>
     </template>
   </el-dialog>
-  <el-dialog v-model="logsOpen" title="Redis 服务日志" width="760px">
+  <el-dialog v-model="logsOpen" title="Redis 服务日志" width="min(760px, 96vw)">
     <pre class="redis-logs">{{ logs || "暂无日志" }}</pre>
     <template #footer
       ><el-button :icon="Tickets" @click="logsOpen = false"

@@ -414,7 +414,7 @@ func (a *Server) appModuleRoutes(m *http.ServeMux) {
 			out, err = a.manageAppUserRequest(ctx, u, action, in, r.Header.Get("Idempotency-Key"))
 		} else if id == "platform-ops" {
 			out, err = a.platformOperation(ctx, u, action, in)
-		} else if id == "daily-report" && action == "run" && module.Status.Version == appcatalog.DailyReportScheduleVersion {
+		} else if id == "daily-report" && action == "run" && appcatalog.DailyReportScheduleSupported(module.Status.Version) {
 			out, err = a.configuredDailyReportNow(ctx, time.Now())
 		} else if id == "daily-report" {
 			out, err = a.dailyReportOperation(ctx, action, in)
@@ -507,7 +507,7 @@ func moduleSoftwareCatalog() []SoftwareAppCatalogItem {
 				version = appcatalog.FilesSyncUnpublishedRetentionVersion
 			}
 		case "daily-report":
-			version = appcatalog.DailyReportScheduleVersion
+			version = appcatalog.DailyReportOutboundWorkspaceVersion
 		case "mobile-pwa":
 			version = MobileWebAppVersion
 		case "php-code-security":

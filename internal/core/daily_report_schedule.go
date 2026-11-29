@@ -132,7 +132,7 @@ func (a *Server) dailyReportScheduleRoutes(m *http.ServeMux) {
 			Status SoftwareAppStatus `json:"status"`
 		}
 		if err := a.Executor.Call(r.Context(), http.MethodGet, "/v1/app-modules/daily-report", nil, &module); err != nil ||
-			!knownInstalledAppModule("daily-report", module.Status) || module.Status.Version != appcatalog.DailyReportScheduleVersion {
+			!knownInstalledAppModule("daily-report", module.Status) || !appcatalog.DailyReportScheduleSupported(module.Status.Version) {
 			fail(w, http.StatusConflict, "请先签名安装或更新支持日报生成时间的应用")
 			return false
 		}

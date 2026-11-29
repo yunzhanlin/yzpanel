@@ -169,7 +169,7 @@ func ValidateSoftwareUpdate(id, version string) error {
 		}
 	}
 	if id == "daily-report" {
-		if comparison, valid := appcatalog.CompareVersions(version, appcatalog.DailyReportScheduleVersion); !valid || comparison >= 0 && version != appcatalog.DailyReportScheduleVersion {
+		if comparison, valid := appcatalog.CompareVersions(version, appcatalog.DailyReportScheduleVersion); !valid || comparison >= 0 && !appcatalog.DailyReportScheduleSupported(version) {
 			return errors.New("日报生成时间仅支持已实现的完整版本")
 		}
 	}
@@ -449,7 +449,7 @@ func (s *Store) queueSoftwareActionIntegrated(id, action string, settings map[st
 	if id == "website-analytics" && analyticsPeriodComparisonSupported(version) && (action == "install" || action == "update") && bind == nil && signed == nil {
 		return "", errors.New("网站分析须通过签名应用商店安装或更新")
 	}
-	if id == "daily-report" && version == appcatalog.DailyReportScheduleVersion && (action == "install" || action == "update") && bind == nil && signed == nil {
+	if id == "daily-report" && appcatalog.DailyReportScheduleSupported(version) && (action == "install" || action == "update") && bind == nil && signed == nil {
 		return "", errors.New("日报生成时间版须通过签名应用商店安装或更新")
 	}
 	if id == "pure-ftpd" && appcatalog.FTPTransferHistorySupported(version) && (action == "install" || action == "update") && bind == nil && signed == nil {

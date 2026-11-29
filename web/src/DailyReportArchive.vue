@@ -41,7 +41,10 @@ function download(){
  const a=document.createElement('a');a.href=url;a.download='daily-report-'+selected.value.day+'.json';a.click();
  window.setTimeout(()=>URL.revokeObjectURL(url),1000);
 }
-watch(()=>[props.active,props.enabled],()=>{reset();},{flush:'sync'});
+watch(()=>[props.active,props.enabled],()=>{
+ reset();
+ if(props.active&&props.enabled)load(0);
+},{flush:'sync',immediate:true});
 onBeforeUnmount(reset);
 </script>
 <template>

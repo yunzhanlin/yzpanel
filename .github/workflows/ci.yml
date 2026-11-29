@@ -35,6 +35,11 @@ jobs:
       - run: npm ci && npm run build
         working-directory: web
       - run: node --test scripts/test-store-updates.mjs scripts/test-frontend-release.mjs
+      - name: Actual Daily outbound workspace and historical receipt display
+        run: |
+          set -euo pipefail
+          node --test scripts/test-outbound-workspace.mjs
+          go test ./internal/core -run '^(TestRegistryNewRuntimeTargetRetainsActualPreviousPackageReceipt|TestRegistryPreviousReceiptMustBindSelectedActualRuntime)$' -count=1
       - name: Actual Redis workspace action lifecycle
         run: node --test scripts/test-redis-aof-replay.mjs scripts/test-redis-scope.mjs scripts/test-redis-credentials.mjs
       - run: go test ./internal/executor -run "^TestPanelUpdate" -count=1

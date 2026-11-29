@@ -117,6 +117,7 @@ const ScheduleManager = defineAsyncComponent(() => import("./ScheduleManager.vue
 const BackupManager = defineAsyncComponent(() => import("./BackupManager.vue")) as typeof import("./BackupManager.vue")["default"];
 const PanelAccessManager = defineAsyncComponent(() => import("./PanelAccessManager.vue")) as typeof import("./PanelAccessManager.vue")["default"];
 const NotificationManager = defineAsyncComponent(() => import("./NotificationManager.vue")) as typeof import("./NotificationManager.vue")["default"];
+const OutboundNotifications = defineAsyncComponent(() => import("./OutboundNotifications.vue")) as typeof import("./OutboundNotifications.vue")["default"];
 const SecurityManager = defineAsyncComponent(() => import("./SecurityManager.vue")) as typeof import("./SecurityManager.vue")["default"];
 const TerminalManager = defineAsyncComponent(() => import("./TerminalManager.vue")) as typeof import("./TerminalManager.vue")["default"];
 const SystemToolsManager = defineAsyncComponent(() => import("./SystemToolsManager.vue")) as typeof import("./SystemToolsManager.vue")["default"];
@@ -410,6 +411,18 @@ const username = ref("admin"),
 const { isMobile: navigationIsMobile, sidebarElement, menuButtonElement, sidebarInert, backgroundInert, openNavigation, closeNavigation } = useMobileNavigation(sidebar);
 
 const settingsTab = ref("basic");
+const canConfigureOutbound = computed(() => validAccessPlan(accessPlan.value) && accessPlan.value.role === "admin" && canOpenView(accessPlan.value, "panel-access"));
+const outboundNotificationsAPI = computed(() => {
+  const epoch = accessEpoch, session = csrf.value, account = user.value;
+  return scopeWorkspaceAPI(api, () => epoch === accessEpoch && session === csrf.value && !!session &&
+    user.value === account && !!account && !accountChanging.value && canConfigureOutbound.value &&
+    view.value === "panel-access" && settingsTab.value === "notice");
+});
+function openOutboundSettings() {
+  if (!user.value || accountChanging.value || !canConfigureOutbound.value) return;
+  go("panel-access");
+  settingsTab.value = "notice";
+}
 const theme = ref<"light" | "dark">("light");
 const sidebarStyle = ref<"default" | "compact">("default");
 const narrowNavigation = ref(window.matchMedia("(max-width: 640px)").matches);
@@ -3693,12 +3706,14 @@ onUnmounted(() => {
             @edit-ssh-ban-policy="openSSHBanPolicy"
             @navigate="go"
           />
-          <NotificationManager
-            v-else-if="settingsTab === 'notice'"
-            ref="notificationManager"
-            :api="api"
-            @updated="refresh"
-          />
+          <template v-else-if="settingsTab === 'notice'">
+            <OutboundNotifications v-if="canConfigureOutbound" :key="csrf" :api="outboundNotificationsAPI" />
+            <NotificationManager
+              ref="notificationManager"
+              :api="api"
+              @updated="refresh"
+            />
+          </template>
           <section v-else class="panel-card settings-placeholder theme-settings-card">
             <div class="settings-card-title">
               <el-icon><Brush /></el-icon>
@@ -3827,7 +3842,7 @@ onUnmounted(() => {
             ></el-table
           >
         </section>
-        <component :is="appModuleComponent" v-if="appModuleComponent" ref="appModuleManager" :api="appModuleAPI" :on-job="appModuleJob" :on-install="appModuleInstall" :registry="appRegistry" :access="accessPlan" @php-site-settings="openSiteSettings($event, 'php')" />
+        <component :is="appModuleComponent" v-if="appModuleComponent" ref="appModuleManager" :api="appModuleAPI" :on-job="appModuleJob" :on-install="appModuleInstall" :registry="appRegistry" :access="accessPlan" @php-site-settings="openSiteSettings($event, 'php')" @outbound-settings="openOutboundSettings" />
         <el-dialog :model-value="appModuleLoading || !!appModuleLoadError" title="加载应用管理界面" width="min(520px, 94vw)" :close-on-click-modal="false" @close="cancelAppModuleLoad">
           <p v-if="appModuleLoading" role="status">正在加载 {{appModuleLoadTarget}} 的实际管理界面，请稍候。此步骤不会安装应用或修改配置。</p>
           <el-alert v-if="appModuleLoadError" :title="appModuleLoadError" type="error" :closable="false"/>

@@ -25,7 +25,7 @@ import {remotePreviewMatches, remoteSyncPreview} from "./remoteSyncPreview";
 import {siteDiagnosisBatch} from "./siteDiagnosisBatch";
 import {remoteBackupBody,remoteBackupFields} from "./remoteSyncBackups";
 import {remoteBackupArchiveActions,remoteBackupArchiveBody,remoteBackupArchiveFields} from "./remoteBackupArchive";
-import { canOpenAppModule, canReadPath, type AccessPlan } from "./menuPermissions";
+import { canOpenAppModule, canOpenView, canReadPath, validAccessPlan, type AccessPlan } from "./menuPermissions";
 import {PlatformHealthSnapshot} from './platformHealthSnapshot';
 import {platformFleetView} from './platformHealthView';
 import { initialModuleInspection } from "./moduleInitialInspection";
@@ -80,7 +80,13 @@ interface Versions {
   source: { stale: boolean; fetched_at?: string; error?: string };
 }
 const props = defineProps<{ api: API; onJob: (id: string) => Promise<void>; onInstall: (id: string, settings?: Record<string, unknown>) => Promise<string>; registry?: Versions; access?: AccessPlan | null }>();
-const emit = defineEmits<{ phpSiteSettings: [id: string] }>();
+const emit = defineEmits<{ phpSiteSettings: [id: string]; outboundSettings: [] }>();
+const outboundSettingsAvailable = computed(() => validAccessPlan(props.access) && props.access.role === "admin" && canOpenView(props.access, "panel-access"));
+function openOutboundSettings() {
+  if (!visible.value || definition.value?.id !== "daily-report" || !outboundSettingsAvailable.value) return;
+  visible.value = false;
+  emit("outboundSettings");
+}
 const geoActor = computed(() => (props.access as (AccessPlan & { user_id?: string }) | null)?.user_id || "");
 const activeTab = ref("manage"), localVersions = ref<Versions>();
 const versions = computed(() => localVersions.value || props.registry);
@@ -1340,6 +1346,11 @@ defineExpose({ show });
         <WafWorkspace v-else-if="definition.id === 'apache-waf'" :api="api" :actor="geoActor" engine="apache-waf" :on-install="onInstall" />
         <el-tabs v-else v-model="activeTab" class="module-manager-tabs" @tab-change="tabChanged">
         <el-alert v-if="definition.id==='daily-report'" :title="dailyWorkerNotice.message" :type="dailyWorkerNotice.observed?'info':'warning'" :closable="false" class="daily-worker-status" />
+        <div v-if="definition.id==='daily-report'" class="daily-outbound-settings">
+          <p>日报生成后，可通过邮件或 Webhook 接收摘要；发送结果在推送通道的发送记录中查看。</p>
+          <el-button v-if="outboundSettingsAvailable" @click="openOutboundSettings">配置日报推送</el-button>
+          <p v-else>请由拥有面板设置权限的管理员配置推送通道。</p>
+        </div>
         <el-tab-pane label="概览" name="overview">
         <p v-if="guidance">{{ guidance.description }}</p>
         <ol v-if="guidance" class="module-workflow">
@@ -1386,7 +1397,7 @@ defineExpose({ show });
           :enabled="installed && !installedUnknown" />
         <DailyReportSchedule v-else-if="definition.id === 'daily-report' && section.id === 'schedule'"
           :key="'daily-schedule/' + geoActor" :api="api" :active="visible && activeTab === 'schedule'"
-          :enabled="installed && !installedUnknown && installedVersion === '1.4.1'" />
+          :enabled="installed && !installedUnknown && ['1.4.1', '1.4.2'].includes(installedVersion)" />
         <FTPTransferHistory v-else-if="definition.id === 'pure-ftpd' && section.id === 'transfers'"
           :key="'ftp-transfers/' + geoActor" :api="api" :sites="sites" :active="visible && activeTab === 'transfers'"
           :enabled="installed && !installedUnknown && ['1.0.54-compat7', '1.0.54-compat8'].includes(installedVersion)" />
