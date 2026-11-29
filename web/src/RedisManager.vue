@@ -75,6 +75,7 @@ interface RedisPersistence {
   aof_rewrite_running: boolean;
   aof_rewrite_scheduled: boolean;
   aof_write_status: "ok" | "err";
+  aof_replay_safe?: boolean;
 }
 const persistenceInstance = ref<Instance | null>(null);
 const persistence = ref<RedisPersistence | null>(null);
@@ -105,6 +106,7 @@ function openPersistence(item: Instance) {
 async function updatePersistence(create = false) {
   const item = persistenceInstance.value;
   if (!item || persistenceBusy.value || !canManagePersistence() || !persistenceOpen.value) return;
+  if (create && persistence.value?.aof_replay_safe !== true) return;
   const token = managerToken(), sequence = ++persistenceSequence;
   const current = () => managerCurrent(token) && persistenceOpen.value && sequence === persistenceSequence;
   const endpoint = `/redis/instances/${item.id}/persistence`;
@@ -129,6 +131,29 @@ async function updatePersistence(create = false) {
       persistence.value = null;
       persistenceError.value = error instanceof Error ? error.message : "读取 Redis 持久化状态失败";
     }
+  } finally {
+    if (current()) persistenceBusy.value = false;
+  }
+}
+async function repairAOFReplay() {
+  const item = persistenceInstance.value;
+  if (!item || persistenceBusy.value || persistence.value?.aof_replay_safe !== false || !canManagePersistence() || !persistenceOpen.value) return;
+  const token = managerToken(), sequence = ++persistenceSequence;
+  const current = () => managerCurrent(token) && persistenceOpen.value && sequence === persistenceSequence;
+  persistenceBusy.value = true;
+  persistenceError.value = "";
+  persistenceConfirm.value = false;
+  persistenceNotice.value = "正在重启并应用修复。连接会短暂中断；请求结果未确认时请先刷新状态。";
+  try {
+    await props.api(`/redis/instances/${item.id}/restart`, "POST", {});
+    if (!current()) return;
+    await refresh();
+    if (!current()) return;
+    persistenceBusy.value = false;
+    await updatePersistence();
+    if (managerCurrent(token)) emit("changed");
+  } catch (error) {
+    if (current()) persistenceError.value = error instanceof Error ? error.message : "修复结果待核对，请刷新状态";
   } finally {
     if (current()) persistenceBusy.value = false;
   }
@@ -786,22 +811,25 @@ defineExpose({ open, refresh });
     width="min(560px, 96vw)" destroy-on-close>
     <el-alert v-if="persistenceError" :title="persistenceError" type="error" :closable="false" />
     <p v-if="persistenceNotice" role="status">{{ persistenceNotice }}</p>
+    <el-alert v-if="persistence?.aof_replay_safe === false" title="此实例需要修复 AOF 事务恢复兼容性。重启时会保留原配置、凭据和数据，再应用修复。" type="warning" :closable="false" />
     <el-descriptions v-if="persistence" :column="1" border>
       <el-descriptions-item label="RDB 最近保存">{{ persistence.last_snapshot ? new Date(persistence.last_snapshot * 1000).toLocaleString()  : "本次启动后暂无保存时间" }}</el-descriptions-item>
       <el-descriptions-item label="RDB 当前状态">{{ persistence.snapshot_running ? "正在保存" : persistence.snapshot_status === "err" ? "最近保存失败" : persistence.snapshot_duration_seconds >= 0 ? "最近保存正常" : "空闲" }}</el-descriptions-item>
       <el-descriptions-item label="待快照变更">{{ persistence.changes_since_last_save }}</el-descriptions-item>
       <el-descriptions-item label="AOF 写入">{{ !persistence.aof_enabled ? "未启用" : persistence.aof_write_status === "ok" ? "正常" : "失败" }}</el-descriptions-item>
+      <el-descriptions-item label="AOF 事务恢复">{{ persistence.aof_replay_safe === true ? "兼容检查通过" : persistence.aof_replay_safe === false ? "需要重启修复" : "尚未核验" }}</el-descriptions-item>
       <el-descriptions-item v-if="persistence.aof_enabled" label="AOF 重写">{{ persistence.aof_rewrite_running ? "进行中" : persistence.aof_rewrite_scheduled ? "已排队" : "空闲" }}</el-descriptions-item>
     </el-descriptions>
     <el-alert v-if="persistenceConfirm" title="Redis 将在后台创建 RDB 快照。数据量较大时可能增加内存和磁盘负载。" :closable="false" type="warning" />
     <template #footer>
       <el-button @click="persistenceOpen = false">关闭</el-button>
       <el-button :loading="persistenceBusy" @click="updatePersistence()">刷新状态</el-button>
+      <el-button v-if="persistence?.aof_replay_safe === false" :loading="persistenceBusy" type="warning" @click="repairAOFReplay()">重启并应用修复</el-button>
       <template v-if="persistenceConfirm">
         <el-button @click="persistenceConfirm = false">取消</el-button>
         <el-button :disabled="persistenceBusy" type="primary" @click="updatePersistence(true)">确认创建</el-button>
       </template>
-      <el-button v-else :disabled="persistenceBusy || !persistence || persistence.snapshot_running || persistence.aof_rewrite_running || persistence.aof_rewrite_scheduled"
+      <el-button v-else :disabled="persistenceBusy || !persistence || persistence.aof_replay_safe !== true || persistence.snapshot_running || persistence.aof_rewrite_running || persistence.aof_rewrite_scheduled"
         type="primary" @click="persistenceConfirm = true">创建 RDB 快照</el-button>
     </template>
   </el-dialog>

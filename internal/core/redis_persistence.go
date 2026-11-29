@@ -13,6 +13,7 @@ type RedisPersistence struct {
 	AOFRewriteRunning    bool   `json:"aof_rewrite_running"`
 	AOFRewriteScheduled  bool   `json:"aof_rewrite_scheduled"`
 	AOFWriteStatus       string `json:"aof_write_status"`
+	AOFReplaySafe        *bool  `json:"aof_replay_safe,omitempty"`
 }
 
 func (a *Server) redisPersistenceRoutes(m *http.ServeMux) {

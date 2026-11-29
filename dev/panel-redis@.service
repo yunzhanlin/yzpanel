@@ -6,6 +6,10 @@ After=network.target
 Type=simple
 User=root
 Group=panel-redis
+# This fixed Root-only pre-start helper retains an independent private copy
+# before changing only an exact old generated ACL configuration. The serving
+# process below retains its read-only configuration mount and drops all caps.
+ExecStartPre=+/opt/panel/bin/panel-executor --prepare-redis-aof %i
 ExecStart=/opt/panel/bin/panel-executor --serve-redis %i
 RuntimeDirectory=panel-redis-%i
 RuntimeDirectoryMode=0770

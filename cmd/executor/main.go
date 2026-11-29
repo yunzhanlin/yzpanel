@@ -135,6 +135,7 @@ func main() {
 	rabbitMQReconcile := flag.String("rabbitmq-reconcile", "", "reconcile the original RabbitMQ migration")
 	recoverCompose := flag.Bool("recover-compose", false, "clean interrupted Docker Compose operations")
 	redisServe := flag.String("serve-redis", "", "serve one managed Redis instance")
+	redisAOFPrepare := flag.String("prepare-redis-aof", "", "prepare only the exact managed Redis AOF compatibility configuration")
 	mariadbServe := flag.String("serve-mariadb", "", "serve one managed MariaDB instance")
 	mariadbInit := flag.String("init-mariadb", "", "initialize one managed MariaDB data directory")
 	nodeServe := flag.String("serve-node", "", "serve one managed Node.js application")
@@ -1277,6 +1278,18 @@ func main() {
 	if *recoverCompose {
 		if e := executor.RecoverComposeJobs(); e != nil {
 			log.Fatal(e)
+		}
+		return
+	}
+	if *redisAOFPrepare != "" {
+		if os.Geteuid() != 0 || flag.NFlag() != 1 || len(os.Args) != 3 || os.Args[1] != "--prepare-redis-aof" {
+			log.Fatal("Redis AOF preparation requires Root and one exact instance selector")
+		}
+		if err := upgradeguard.CheckStartup(); err != nil {
+			log.Fatal(err)
+		}
+		if err := executor.PrepareRedisAOF(*redisAOFPrepare); err != nil {
+			log.Fatal(err)
 		}
 		return
 	}

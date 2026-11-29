@@ -47,7 +47,7 @@ func TestRedisACLSecretClosedIdentityAndHashOnlyConfig(t *testing.T) {
 		}
 	}
 	config := redisInstanceConfig(instance, secret)
-	if strings.Contains(config, secret.AdminPassword) || strings.Contains(config, secret.AppPassword) || !strings.Contains(config, "user default reset off\n") || !strings.Contains(config, "-@admin -@dangerous\n") || strings.Count(config, "user ") != 3 {
+	if strings.Contains(config, secret.AdminPassword) || strings.Contains(config, secret.AppPassword) || !strings.Contains(config, "user default reset off ~* &* +@all\n") || strings.Contains(config, "nopass") || !strings.Contains(config, "-@admin -@dangerous\n") || strings.Count(config, "user ") != 3 {
 		t.Fatal("unsafe ACL configuration")
 	}
 	public, _ := json.Marshal(instance)

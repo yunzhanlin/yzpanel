@@ -71,7 +71,16 @@ func redisPersistenceRoutes(m *http.ServeMux) {
 				respond(w, http.StatusConflict, map[string]string{"error": "持久化操作需要当前 ACL 认证的受管 Redis 实例"})
 				return
 			}
+			replayErr := validateRedisServingAuth(instance)
+			if replayErr != nil && !errors.Is(replayErr, errRedisAOFReplayUpgrade) {
+				respond(w, http.StatusConflict, map[string]string{"error": replayErr.Error()})
+				return
+			}
 			if method == http.MethodPost {
+				if replayErr != nil {
+					respond(w, http.StatusConflict, map[string]string{"error": replayErr.Error()})
+					return
+				}
 				var input struct {
 					ConfirmID string `json:"confirm_id"`
 				}
@@ -97,6 +106,8 @@ func redisPersistenceRoutes(m *http.ServeMux) {
 			if err == nil {
 				out, parseErr := parseRedisPersistence(id, info)
 				if parseErr == nil {
+					safe := replayErr == nil
+					out.AOFReplaySafe = &safe
 					respond(w, http.StatusOK, out)
 					return
 				}

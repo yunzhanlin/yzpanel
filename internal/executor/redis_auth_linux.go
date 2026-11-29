@@ -70,7 +70,11 @@ func redisAuthConfig(s redisAuthSecret) string {
 	// https://redis.io/docs/latest/operate/oss_and_stack/management/security/acl/
 	// Application credentials cannot perform administration/dangerous operations.
 	// Logical DBs are NOT tenant boundaries; the app owns this complete instance.
-	return fmt.Sprintf("user default reset off\nuser panel-admin reset on #%x ~* &* +@all\nuser app-%s reset on #%x ~* &* +@read +@write +@connection +@transaction +@pubsub +@scripting -@admin -@dangerous\n", admin, s.ID[:12], app)
+	// Redis 8.2 AOF MULTI/EXEC replay uses the disabled default user's
+	// command permissions (upstream redis/redis#14545). Keep this user
+	// disabled, with reset credentials and no nopass flag, while allowing
+	// the internal loader to restore previously authorized transactions.
+	return fmt.Sprintf("user default reset off ~* &* +@all\nuser panel-admin reset on #%x ~* &* +@all\nuser app-%s reset on #%x ~* &* +@read +@write +@connection +@transaction +@pubsub +@scripting -@admin -@dangerous\n", admin, s.ID[:12], app)
 }
 
 func redisInstanceConfig(instance core.RedisInstance, secret redisAuthSecret) string {
@@ -115,7 +119,11 @@ func validateRedisServingAuth(instance core.RedisInstance) error {
 	if !nOK || !lOK || meta.Uid != next.Uid || meta.Gid != next.Gid || meta.Mode != next.Mode || meta.Ctim != next.Ctim || next.Nlink != 1 || *next != *last {
 		return errors.New("Redis ACL 配置元数据变化")
 	}
-	if !bytes.Equal(raw, []byte(redisInstanceConfig(instance, secret))) {
+	currentConfig := redisInstanceConfig(instance, secret)
+	if !bytes.Equal(raw, []byte(currentConfig)) {
+		if bytes.Equal(raw, []byte(redisLegacyAOFConfig(currentConfig))) {
+			return errRedisAOFReplayUpgrade
+		}
 		return errors.New("Redis ACL 配置与实例凭据不一致，拒绝免密启动")
 	}
 	return nil

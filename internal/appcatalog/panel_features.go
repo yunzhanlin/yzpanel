@@ -78,6 +78,9 @@ const TaskOpenSSHInventoryFeature = "task-openssh-inventory-v1"
 const TaskOpenSSHInventoryVersion = "1.3.2"
 
 func panelFeatureAvailable(feature string) bool {
+	if feature == RedisAOFReplayFeature {
+		return redisAOFProgrammeFeature(feature)
+	}
 	if feature == NetworkIDSDurableStopFeature || feature == NetworkIDSIndependentArchiveFeature || feature == NFSSiteArchivePreflightFeature {
 		return runtime.GOOS == "linux" && (runtime.GOARCH == "amd64" || runtime.GOARCH == "arm64")
 	}
@@ -118,7 +121,12 @@ func panelFeatureAvailable(feature string) bool {
 }
 
 func validatePanelRequirements(manifest Manifest, available func(string) bool) error {
- if handled,err:=validateMainlineSharedWAFRequirement(manifest,available);handled{return err}
+	if handled, err := validateRedisAOFRequirement(manifest, available); handled {
+		return err
+	}
+	if handled, err := validateMainlineSharedWAFRequirement(manifest, available); handled {
+		return err
+	}
 	if handled, err := validatePM2ConfigurationArchiveRequirement(manifest, available); handled {
 		return err
 	}

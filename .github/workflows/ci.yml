@@ -19,12 +19,24 @@ jobs:
           cache: npm
           cache-dependency-path: web/package-lock.json
       - name: Core and portable Linux unit tests
-        run: go list ./... | grep -v '^local/panel/internal/executor$' | xargs go test
+        run: |
+          set -euo pipefail
+          go list ./... > "$RUNNER_TEMP/yzpanel-packages.txt"
+          mapfile -t packages < "$RUNNER_TEMP/yzpanel-packages.txt"
+          test "${#packages[@]}" -gt 0
+          selected=()
+          for package in "${packages[@]}"; do
+            [[ "$package" == local/panel/internal/executor ]] || selected+=("$package")
+          done
+          test "${#selected[@]}" -gt 0
+          go test -timeout=30m "${selected[@]}"
       - name: Compile all Linux executor tests and vet all packages
         run: go test -c -o /tmp/yzpanel-executor.test ./internal/executor && go vet ./...
       - run: node --test scripts/test-store-updates.mjs scripts/test-frontend-release.mjs
       - run: npm ci && npm run build
         working-directory: web
+      - name: Actual Redis workspace action lifecycle
+        run: node --test scripts/test-redis-aof-replay.mjs scripts/test-redis-scope.mjs scripts/test-redis-credentials.mjs
       - run: go test ./internal/executor -run "^TestPanelUpdate" -count=1
       - name: Complete current installer and updater regressions
         run: |
@@ -38,3 +50,15 @@ jobs:
           PYTHON
       - name: Root directory preservation and refusal boundaries
         run: sudo python3 -I -B -m unittest discover -s packaging -p test_native_build_directories.py -v
+      - name: Actual Root Redis configuration and privilege boundary fixtures
+        run: |
+          set -euo pipefail
+          sudo "$(command -v go)" test -json ./internal/executor -run '^(TestRedisAOFMigration.*|TestRedisACLSecretClosedIdentityAndHashOnlyConfig|TestRedisPrivilege.*)$' -count=1 -timeout=90s | tee "$RUNNER_TEMP/redis-aof-root.jsonl"
+          python3 - "$RUNNER_TEMP/redis-aof-root.jsonl" <<'PYTHON'
+          import json, pathlib, sys
+          rows = [json.loads(line) for line in pathlib.Path(sys.argv[1]).read_text().splitlines() if line.strip()]
+          passed = {row.get('Test') for row in rows if row.get('Action') == 'pass'}
+          required = {'TestRedisAOFMigrationRetainsIndependentPrivateCopyAndStableNoop', 'TestRedisAOFMigrationRefusesForeignSourcesWithoutPublication', 'TestRedisAOFMigrationRefusesForeignPrivateEvidence', 'TestRedisAOFMigrationConcurrentStartsRetainOneOriginal'}
+          assert required <= passed, 'Missing Root Redis migration cases'
+          assert not any(row.get('Action') in {'fail', 'skip'} for row in rows), 'Failed or skipped Root Redis case'
+          PYTHON
