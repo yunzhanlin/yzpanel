@@ -370,7 +370,9 @@ class DevelopmentUpgrade(production.Upgrade):
         if not self.nginx_pid.isascii() or not self.nginx_pid.isdigit():
             raise ValueError('unverifiable gateway identity')
         self.run_command('/usr/sbin/nginx', '-t')
-        self.native_prerequisites()
+        for helper in ('waf-state-directory.py', 'native-build-directories.py'):
+            self.file(self.release/helper, mode=0o644, limit=128*1024)
+            self.run_command('/usr/bin/python3', str(self.release/helper), 'check', '--root', str(self.root))
         self.run_command(str(self.release/'bin/panel-executor'), '--check-apache-body-cache-upgrade', timeout=10)
         code_size = sum(value[2] for tree in self.old_trees.values() for value in tree.values() if value[0] == 'file')
         for path, required in ((self.base, size+code_size), (self.backup_path.parent, size+code_size+database_info.st_size*2), (self.database.parent, database_info.st_size)):
