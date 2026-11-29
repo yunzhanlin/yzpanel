@@ -78,6 +78,9 @@ const TaskOpenSSHInventoryFeature = "task-openssh-inventory-v1"
 const TaskOpenSSHInventoryVersion = "1.3.2"
 
 func panelFeatureAvailable(feature string) bool {
+	if feature == FTPAccountWorkspaceFeature {
+		return runtime.GOOS == "linux" && (runtime.GOARCH == "amd64" || runtime.GOARCH == "arm64")
+	}
 	if feature == RedisAOFReplayFeature {
 		return redisAOFProgrammeFeature(feature)
 	}

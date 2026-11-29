@@ -9,10 +9,13 @@ const FTPConfinedBuildVersion = "1.0.54-compat9"
 const FTPConfinedBuildFeature = "pure-ftpd-confined-build-v1"
 
 func FTPTransferHistorySupported(version string) bool {
-	return version == FTPTransferHistoryVersion || version == FTPFileQuotaVersion || version == FTPConfinedBuildVersion
+	return version == FTPTransferHistoryVersion || version == FTPFileQuotaVersion || version == FTPConfinedBuildVersion || version == FTPAccountWorkspaceVersion
 }
 
 func validateFTPTransferHistoryRequirement(m Manifest, available func(string) bool) (bool, error) {
+	if handled, err := validateFTPAccountWorkspaceRequirement(m, available); handled {
+		return true, err
+	}
 	confined := m.Version == FTPConfinedBuildVersion && m.ID == "pure-ftpd"
 	for _, feature := range m.RequiredPanelFeatures {
 		confined = confined || feature == FTPConfinedBuildFeature

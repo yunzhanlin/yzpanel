@@ -47,6 +47,23 @@ class ExecutorUnitEntryTests(unittest.TestCase):
             self.assertLess(entry.index('os.Geteuid() != 0'), entry.index(call))
             self.assertLess(entry.index('upgradeguard.CheckStartup()'), entry.index(call))
 
+    def test_client_orders_after_own_server_without_starting_system_rpc(self):
+        text = (ROOT / 'dev/panel-nfs@.service').read_text()
+        directives = {}
+        for line in text.splitlines():
+            if line.startswith('#'):
+                continue
+            key, separator, value = line.partition('=')
+            if separator:
+                directives.setdefault(key, set()).update(value.split())
+        self.assertIn('panel-nfs-server.service', directives.get('After', set()))
+        for key in ['After', 'Before', 'Wants', 'Requires']:
+            self.assertNotIn('nfs-server.service', directives.get(key, set()))
+            self.assertNotIn('rpcbind.service', directives.get(key, set()))
+        for key in ['Wants', 'Requires']:
+            self.assertNotIn('panel-nfs-server.service', directives.get(key, set()))
+        self.assertIn('network-online.target', directives['Wants'])
+
 
 if __name__ == '__main__':
     unittest.main()

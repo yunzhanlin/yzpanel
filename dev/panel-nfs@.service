@@ -1,7 +1,10 @@
 [Unit]
 Description=CloudStack NFS mount %i
 Wants=network-online.target
-After=network-online.target nfs-server.service
+# When a panel export service is enabled on this host, start it before local
+# clients and stop clients before it. Remote-only clients do not pull in any
+# NFS server or alter the administrator's system RPC service.
+After=network-online.target panel-nfs-server.service
 [Service]
 Type=oneshot
 RemainAfterExit=yes

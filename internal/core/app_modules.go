@@ -521,7 +521,7 @@ func moduleSoftwareCatalog() []SoftwareAppCatalogItem {
 		case "website-analytics":
 			version = appcatalog.AnalyticsSessionActivityVersion
 		case "pure-ftpd":
-			version = appcatalog.FTPConfinedBuildVersion
+			version = appcatalog.FTPAccountWorkspaceVersion
 		case "nfs-manager":
 			version = NFSFixedServiceAppVersion
 		case "network-threat-detection":
