@@ -355,7 +355,15 @@ func (s *Service) probeNFSServer(ctx context.Context, v nfsServerConfig) error {
 			}
 		}
 		if last == nil {
-			return nil
+			// Ganesha can answer NULL after rejecting an individual export.
+			// Bind its configuration diagnostics to this exact invocation.
+			last = s.verifyNFSNativeConfiguration(ctx)
+			if last == nil {
+				return nil
+			}
+			if !errors.Is(last, errNFSInitializationNotObserved) {
+				return last
+			}
 		}
 		select {
 		case <-ctx.Done():
@@ -490,6 +498,11 @@ func (s *Service) moduleNFSServer(ctx context.Context, action string, in core.Ap
 		}
 		if err := s.validateNFSExportPaths(v); err != nil {
 			out["export_error"] = err.Error()
+		}
+		if s.Config.SystemRoot == "/" && out["service_active"] == true {
+			if err := s.verifyNFSNativeConfiguration(ctx); err != nil {
+				out["export_error"] = err.Error()
+			}
 		}
 		return out, nil
 	}
@@ -639,13 +652,23 @@ func renderNFSServer(v nfsServerConfig, plugins string) (string, error) {
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "NFS_CORE_PARAM { Bind_addr = %s; NFS_Port = %d; Protocols = 4; Enable_UDP = false; Enable_NLM = false; Enable_RQUOTA = false; Plugins_Dir = \"%s\"; RPC_Max_Connections = 128; RPC_Ioq_ThrdMax = 32; Dbus_Name_Prefix = cloudstack; }\nNFS_KRB5 { Active_krb5 = false; }\n", v.BindAddress, v.Port, plugins)
-	b.WriteString("NFSv4 { Only_Numeric_Owners = true; Allow_Numeric_Owners = true; RecoveryBackend = fs; RecoveryRoot = /var/lib/panel-executor/nfs-server-recovery; Lease_Lifetime = 30; Grace_Period = 30; Max_Client_Ids = 128; Minor_Versions = 1,2; }\nMDCACHE { Entries_HWMark = 4096; }\nLOG { Default_Log_Level = WARN; }\n")
+	b.WriteString("NFSv4 { Only_Numeric_Owners = true; Allow_Numeric_Owners = true; RecoveryBackend = fs; RecoveryRoot = /var/lib/panel-executor/nfs-server-recovery; Lease_Lifetime = 30; Grace_Period = 30; Max_Client_Ids = 128; Minor_Versions = 1,2; }\nMDCACHE { Entries_HWMark = 4096; }\nLOG { Default_Log_Level = WARN; COMPONENTS { INIT = EVENT; } }\n")
 	for _, e := range v.Exports {
+		clients := make([]string, 0, len(e.Clients))
+		for _, client := range e.Clients {
+			// Ganesha 4.3's lexer only accepts one or two CIDR digits.
+			// A /128 host is exactly the same address without its mask. Keep
+			// the original stored policy; only normalize the native grammar.
+			if prefix, err := netip.ParsePrefix(client); err == nil && prefix.Addr().Is6() && prefix.Bits() == 128 {
+				client = prefix.Addr().String()
+			}
+			clients = append(clients, client)
+		}
 		access := "RO"
 		if !e.ReadOnly {
 			access = "RW"
 		}
-		fmt.Fprintf(&b, "EXPORT { Export_Id = %d; Path = \"%s/exports/%s\"; Pseudo = /%s; Access_Type = None; Squash = all_squash; Anonymous_uid = %d; Anonymous_gid = %d; SecType = sys; Protocols = 4; Transports = TCP; PrivilegedPort = true; MaxRead = 1048576; MaxWrite = 1048576; CLIENT { Clients = %s; Access_Type = %s; } FSAL { Name = VFS; } }\n", e.ExportID, nfsServerRun, e.ID, e.ID, e.UID, e.GID, strings.Join(e.Clients, ", "), access)
+		fmt.Fprintf(&b, "EXPORT { Export_Id = %d; Path = \"%s/exports/%s\"; Pseudo = /%s; Access_Type = None; Squash = all_squash; Anonymous_uid = %d; Anonymous_gid = %d; SecType = sys; Protocols = 4; Transports = TCP; PrivilegedPort = true; MaxRead = 1048576; MaxWrite = 1048576; CLIENT { Clients = %s; Access_Type = %s; } FSAL { Name = VFS; } }\n", e.ExportID, nfsServerRun, e.ID, e.ID, e.UID, e.GID, strings.Join(clients, ", "), access)
 	}
 	return b.String(), nil
 }

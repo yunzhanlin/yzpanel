@@ -506,6 +506,9 @@ func (s *Service) appModuleLifecycleVersion(ctx context.Context, id, action stri
 		if e := os.MkdirAll(s.systemPath("/var/lib/panel-executor/nfs-server-recovery"), 0700); e != nil {
 			return e
 		}
+		if e := s.prepareNFSNativeAppUpdate(ctx, selectedVersion); e != nil {
+			return e
+		}
 	case "apache-waf":
 		if action == "install" && core.ApacheWAFNativeVersion(selectedVersion) {
 			return s.applyApacheNativeWAFVersion(ctx, settings, true, false, selectedVersion, add)
