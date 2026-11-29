@@ -208,7 +208,7 @@ func installPrivateFTPRuntime(ctx context.Context) error {
 	if s.validateFTPRuntime() == nil {
 		return ensureFTPRuntimeNotices(filepath.Join(appNativeRoot, "pure-ftpd", ftpRuntimeVersion))
 	}
-	if _, err := RunCommand(ctx, "/usr/bin/systemctl", "start", "panel-ftp-runtime-build.service"); err != nil {
+	if _, err := RunCommandWithTimeout(ctx, 8*time.Minute, "/usr/bin/systemctl", "start", "panel-ftp-runtime-build.service"); err != nil {
 		return fmt.Errorf("固定 FTP 构建服务未完成，保留原错误及构建证据: %w", err)
 	}
 	return s.validateFTPRuntime()

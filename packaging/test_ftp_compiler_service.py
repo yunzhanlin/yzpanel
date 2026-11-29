@@ -43,6 +43,10 @@ class FTPCompilerServiceTests(unittest.TestCase):
         source = (ROOT/'internal/executor/app_ftp_runtime_linux.go').read_text()
         entry = source.split('func installPrivateFTPRuntime(ctx context.Context) error {', 1)[1].split('\n}\n', 1)[0]
         self.assertIn('"/usr/bin/systemctl", "start", "panel-ftp-runtime-build.service"', entry)
+        # A source build may legitimately outlive the generic 20-second command
+        # deadline. The parent dependency context and fixed worker still bound it.
+        self.assertIn('RunCommandWithTimeout(ctx, 8*time.Minute, "/usr/bin/systemctl", "start", "panel-ftp-runtime-build.service")', entry)
+        self.assertNotIn('RunCommand(ctx,', entry)
         self.assertNotIn('buildCommand(', entry)
         self.assertNotIn('installPrivateFTPRuntime(ctx)', entry)
         self.assertIn('return s.validateFTPRuntime()', entry)
