@@ -35,6 +35,8 @@ jobs:
       - run: npm ci && npm run build
         working-directory: web
       - run: node --test scripts/test-store-updates.mjs scripts/test-frontend-release.mjs
+      - name: FTP account selection preserves the requested operation
+        run: node --test scripts/test-ftp-account-selection.mjs scripts/test-nfs-report-scope.mjs
       - name: Actual Daily outbound workspace and historical receipt display
         run: |
           set -euo pipefail
