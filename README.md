@@ -4,7 +4,7 @@
 
 **开发预览版 · Debian 12。** 提供 AMD64（x86_64）和 ARM64（aarch64）安装包。Debian 13/14 兼容性和完整生产验收仍在进行。
 
-[快速安装](#快速安装) · [功能一览](#功能一览) · [在线更新](#在线更新) · [命令行工具箱](#命令行工具箱) · [版本下载](https://github.com/yunzhanlin/yzpanel/releases)
+[使用手册](docs/handbook/README.md) · [快速安装](#快速安装) · [功能一览](#功能一览) · [在线更新](#在线更新) · [版本下载](https://github.com/yunzhanlin/yzpanel/releases)
 
 ## 快速安装
 
@@ -58,7 +58,7 @@ printf '%s  %s\n' '020caff21d9d7af7d4f14539b0a858fced9ce57087aa3dfc73ac49e882dda
 
 ## 在线更新
 
-管理员登录后，面板会检查[版本发布页](https://github.com/yunzhanlin/yzpanel/releases)。发现新版本时可选择 **立即更新**、**忽略此版本** 或 **稍后更新**。忽略只屏蔽所选版本，稍后更新会在下次登录时再次提示。
+面板从[版本发布页](https://github.com/yunzhanlin/yzpanel/releases)获取更新。具备登录提醒的版本发现新版时，可选择 **立即更新**、**忽略此版本** 或 **稍后更新**。731 版可按下面的路径手动检查。
 
 也可以打开 **面板设置 → 基本设置 → 系统信息 → 面板版本**，点击 **检查更新 → 一键在线更新**。面板在安装前验证签名和 SHA-256，页面会显示更新进度。
 
@@ -66,7 +66,9 @@ printf '%s  %s\n' '020caff21d9d7af7d4f14539b0a858fced9ce57087aa3dfc73ac49e882dda
 
 ## 命令行工具箱
 
-在服务器运行 `sudo yz` 打开菜单，也可直接使用功能编号。常用命令如下。
+已安装 `yz` 工具箱的版本可运行 `sudo yz` 打开菜单。731 首次安装提供 `yzpanel-update`，具体操作见[面板设置与在线更新](docs/handbook/panel-settings.md)。
+
+`yz` 常用命令如下。
 
 | 命令 | 功能 |
 | --- | --- |
