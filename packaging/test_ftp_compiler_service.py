@@ -25,7 +25,8 @@ class FTPCompilerServiceTests(unittest.TestCase):
         for name in ['NoNewPrivileges', 'ProtectControlGroups', 'ProtectHome', 'RestrictNamespaces']:
             self.assertEqual(service[name], 'true')
         self.assertEqual(service['ProtectSystem'], 'strict')
-        self.assertEqual(service['ReadWritePaths'].split(), ['/var/cache/panel-runtime-build', '/opt/panel/app-modules'])
+        self.assertEqual(service['ReadWritePaths'].split(), ['/var/cache/panel-runtime-build', '/opt/panel/app-modules', '/var/lib/panel-executor/build.lock'])
+        self.assertNotIn('/var/lib/panel-executor', service['ReadWritePaths'].split())
         self.assertNotIn('Delegate=', raw)
         self.assertNotIn('ExecStartPre=', raw)
 
