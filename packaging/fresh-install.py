@@ -158,8 +158,13 @@ class Fresh:
         if (source/'install-updater.py').is_file():
             names |= {'/etc/panel/release-signing.pub','/usr/local/sbin/yzpanel-update'}
         for f in (source / 'systemd').iterdir():
-            if not re.fullmatch(r'panel(?:-[a-z0-9@-]+)?\.(service|timer)', f.name):
+            # This one signed Apache cache namespace mount is already part of
+            # the normal release/upgrade inventory. No arbitrary mount name,
+            # directory, symlink or nonregular unit becomes installable here.
+            if not (re.fullmatch(r'panel(?:-[a-z0-9@-]+)?\.(service|timer)', f.name)
+                    or f.name == r'var-cache-panel\x2dapache\x2dbody.mount'):
                 raise ValueError('invalid first install managed unit')
+            self.g.ordinary(f)
             names.add('/etc/systemd/system/' + f.name)
         if self.g.mysql_recovery_policy_source(source) is not None:
             names.add('/etc/systemd/system/panel-mysql-restore-recovery-.service.d/10-namespace.conf')

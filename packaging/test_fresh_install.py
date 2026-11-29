@@ -61,6 +61,32 @@ class FreshTests(unittest.TestCase):
   with mock.patch.object(f,'module',side_effect=load),mock.patch.object(f,'Fresh',return_value=fresh),mock.patch.object(f.os,'geteuid',return_value=0),mock.patch.object(f.os,'getsid',return_value=os.getpid()),mock.patch.object(f.sys,'argv',argv),contextlib.redirect_stdout(io.StringIO()):f.main()
   self.assertEqual(events,['preflight-under-release','execute-under-both','guidance'])
   with guard.recovery_lease():pass
+ def test_real_release_unit_inventory_accepted_before_any_host_write(self):
+  import shutil
+  dev=pathlib.Path(__file__).resolve().parents[1]/'dev'
+  actual=[p for p in dev.iterdir() if p.suffix in ('.service','.timer','.mount') and not p.name.startswith('panel-pebble')]
+  self.assertTrue(actual);self.assertIn('panel.service',{p.name for p in actual})
+  for p in actual:shutil.copy2(p,self.source/'systemd'/p.name)
+  before=list(self.calls);names=self.fresh.file_names(self.source,'debian-12')
+  self.assertTrue({'/etc/systemd/system/'+p.name for p in actual}<=names);self.assertEqual(self.calls,before)
+  self.assertFalse(self.guard.path('/etc/panel-release').exists())
+  for p in actual:self.assertEqual(p.read_bytes(),(self.source/'systemd'/p.name).read_bytes())
+ def test_first_install_accepts_only_exact_signed_apache_cache_mount_name(self):
+  name=r'var-cache-panel\x2dapache\x2dbody.mount';p=self.source/'systemd'/name;p.write_text('[Mount]\nWhat=tmpfs\n')
+  self.assertIn('/etc/systemd/system/'+name,self.fresh.file_names(self.source,'debian-12'))
+  self.assertEqual(p.read_text(),'[Mount]\nWhat=tmpfs\n')
+ def test_first_install_rejects_foreign_or_linked_unit_before_host_mutation(self):
+  for name,kind in ((r'var-cache-panel\x2dapache\x2dbody2.mount','file'),('foreign.mount','file'),('panel-unreviewed.mount','file'),(r'var-cache-panel\x2dapache\x2dbody.mount','link'),(r'var-cache-panel\x2dapache\x2dbody.mount','dir'),('panel-extra.service','link'),('panel-extra.service','dir')):
+   with self.subTest(name=name,kind=kind):
+    p=self.source/'systemd'/name
+    if kind=='file':p.write_text('foreign')
+    elif kind=='link':p.symlink_to(self.source/'systemd/panel.service')
+    else:p.mkdir()
+    before=list(self.calls)
+    with self.assertRaises(ValueError):self.fresh.file_names(self.source,'debian-12')
+    self.assertEqual(self.calls,before);self.assertFalse(self.guard.path('/etc/panel-release').exists())
+    if kind=='dir':p.rmdir()
+    else:p.unlink()
  def test_ssh_ports_preserve_all_distinct_custom_ports(self):
   self.assertEqual(f.ssh_listen_ports('port 2883\nport 22\nport 2882\nport 2882\n'),'22,2882,2883')
  def test_ssh_ports_reject_invalid_or_empty_instead_of_fallback(self):
