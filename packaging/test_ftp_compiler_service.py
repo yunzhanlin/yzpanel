@@ -55,6 +55,35 @@ class FTPCompilerServiceTests(unittest.TestCase):
         self.assertIn('path != "/system.slice/panel-ftp-runtime-build.service"', worker)
         self.assertIn('8*time.Minute', worker.replace(' ', ''))
 
+class FTPDaemonDeliveryTests(unittest.TestCase):
+    def test_fixed_daemon_uses_validated_private_runtime_entry(self):
+        parser = configparser.ConfigParser(interpolation=None, strict=True)
+        parser.read_string((ROOT/'dev/panel-pure-ftpd.service').read_text())
+        self.assertEqual(parser['Service']['User'], 'root')
+        self.assertEqual(parser['Service']['ExecStart'], '/opt/panel/bin/panel-executor --serve-ftp')
+        self.assertEqual(parser['Unit']['Requires'], 'panel-pure-ftpd-recover.service')
+        self.assertIn('panel-pure-ftpd-recover.service', parser['Unit']['After'].split())
+        self.assertEqual(parser['Service']['NoNewPrivileges'], 'true')
+        self.assertEqual(parser['Service']['ProtectSystem'], 'strict')
+        self.assertEqual(parser['Service']['RuntimeDirectory'], 'pure-ftpd')
+        self.assertEqual(parser['Service']['RuntimeDirectoryMode'], '0700')
+        self.assertEqual(parser['Service']['ReadWritePaths'].split(), ['/srv/panel/sites', '/run/pure-ftpd'])
+
+    def test_exact_existing_recovery_entry_is_wired_before_daemon(self):
+        parser = configparser.ConfigParser(interpolation=None, strict=True)
+        parser.read_string((ROOT/'dev/panel-pure-ftpd-recover.service').read_text())
+        self.assertEqual(parser['Service']['ExecStart'], '/opt/panel/bin/panel-executor --recover-ftp')
+        self.assertEqual(parser['Service']['RemainAfterExit'], 'yes')
+        self.assertEqual(parser['Unit']['Before'], 'panel-pure-ftpd.service')
+        main = (ROOT/'cmd/executor/main.go').read_text()
+        self.assertIn('validateFTPServiceArguments(os.Args[1:])', main)
+        self.assertIn('executor.ServePureFTP()', main)
+        self.assertIn('executor.RecoverPureFTP()', main)
+        entry = main.split('if ftpServiceEntry {', 1)[1].split('\n\tftpBuildEntry :=', 1)[0]
+        self.assertLess(entry.index('validateFTPServiceArguments('), entry.index('executor.ServePureFTP()'))
+        self.assertLess(entry.index('upgradeguard.CheckStartup()'), entry.index('executor.ServePureFTP()'))
+        self.assertIn('os.Geteuid() != 0', entry)
+
 
 if __name__ == '__main__':
     unittest.main()
