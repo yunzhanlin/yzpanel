@@ -4,6 +4,7 @@ export interface SoftwareStateRecord {
   enabled: boolean;
   healthy: boolean;
   state_unknown?: boolean;
+  version?: string;
 }
 
 export type SoftwareInstallState = "unknown" | "installed" | "absent";
@@ -20,4 +21,15 @@ export function softwareInstallState(status?: SoftwareStateRecord | null): Softw
       typeof status.healthy !== "boolean" || (status.state_unknown !== undefined && status.state_unknown !== false) ||
       (!status.installed && status.healthy)) return "unknown";
   return status.installed ? "installed" : "absent";
+}
+
+// A locally compiled handler version is not an installed application receipt
+// or a version fetched from the signed repository.
+export function localSoftwareVersionLabel(app: { version: string }, status?: SoftwareStateRecord | null): string {
+  const state = softwareInstallState(status);
+  if (state === "installed") {
+    const version = typeof status?.version === "string" ? status.version.trim() : "";
+    return version ? `本机已安装 v${version}` : "本机已安装 · 版本待核对";
+  }
+  return state === "absent" ? `本机处理器 v${app.version}` : "本机安装状态待核对";
 }

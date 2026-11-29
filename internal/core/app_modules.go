@@ -533,7 +533,13 @@ func moduleSoftwareCatalog() []SoftwareAppCatalogItem {
 		case "apache-waf":
 			version = ApacheWAFVersion
 		}
-		out = append(out, SoftwareAppCatalogItem{ID: d.ID, Family: "module", Name: d.Name, Category: "professional", Version: version, Description: d.Name, Source: "云栈应用仓库", Capabilities: d.Actions, Defaults: map[string]any{}})
+		capabilities := []string{}
+		for _, section := range ModuleWorkspace(d.ID) {
+			if section.Label != "" {
+				capabilities = append(capabilities, section.Label)
+			}
+		}
+		out = append(out, SoftwareAppCatalogItem{ID: d.ID, Family: "module", Name: d.Name, Category: "professional", Version: version, Description: ModuleGuidance(d.ID).Description, Source: "面板本机固定处理器", Capabilities: capabilities, Defaults: map[string]any{}})
 	}
 	return out
 }

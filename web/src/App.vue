@@ -47,7 +47,7 @@ import { confirmPhpMyAdminInstall, type PhpMyAdminServer } from "./phpMyAdminIns
 import { useMobileNavigation } from "./mobileNavigation";
 import { phpSecurityFor, phpSecurityExposure, type PHPReleaseSafety } from "./phpSecurity";
 import { parsePHPSwitchPreview, samePHPSwitchContext, type PHPSwitchContext, type PHPSwitchPreview } from "./phpSwitchPreview";
-import { softwareInstallState, uniqueSoftwareStatus } from "./softwareState";
+import { softwareInstallState, uniqueSoftwareStatus, localSoftwareVersionLabel } from "./softwareState";
 import { reconcileRuntimeChoices } from "./runtimeSelection";
 import type { SecurityAppCatalogItem, SecurityAppStatus } from "./SecurityAppManager.vue";
 import PanelIcon from "./PanelIcon.vue";
@@ -3209,8 +3209,8 @@ onUnmounted(() => {
                 </article>
                 <article v-for="app in filteredSoftwareApps" :key="app.id" class="panel-card runtime-card security-runtime-card">
                   <div class="runtime-card-head">
-                    <SoftwareLogo :family="app.family" />
-                    <div class="runtime-product"><h2>{{ app.name }}</h2><span>v{{ app.version }} · {{ app.source }}</span></div>
+                    <SoftwareLogo :family="app.family === 'module' ? app.id : app.family" />
+                    <div class="runtime-product"><h2>{{ app.name }}</h2><span>{{ localSoftwareVersionLabel(app, softwareStatus(app.id)) }} · {{ app.source }}</span></div>
                     <el-tag disable-transitions :type="securityRecoveryBlocked(app.id) ? 'warning' : softwareStatus(app.id)?.installed ? (softwareStatus(app.id)?.healthy ? 'success' : 'warning') : 'info'" size="small">{{ softwareState(app.id) === 'unknown' ? '状态待核对' : securityRecoveryBlocked(app.id) ? securityRecoveryLabel(app.id) : softwareStatus(app.id)?.installed ? (softwareStatus(app.id)?.healthy ? '已安装' : '待核对') : '可安装' }}</el-tag>
                   </div>
                   <p>{{ app.description }}</p>
