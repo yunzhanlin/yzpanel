@@ -1,9 +1,11 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {readFileSync} from 'node:fs';import {createHash} from 'node:crypto';
 import {reverseIntegration} from './integration-baseline.mjs';
+import {beforeLocalStoreApp} from './local-store-baseline.mjs';
 const record=JSON.parse(readFileSync(new URL('./integration-baseline-hunks.json',import.meta.url),'utf8'));
 const sha=s=>createHash('sha256').update(s).digest('hex');
 for(const [file,plan] of Object.entries(record.files))test('exact integrated source reverse preserves prior full pin and rejects altered hunks: '+file,()=>{
- const current=readFileSync(new URL('../'+file,import.meta.url),'utf8');
+ const observed=readFileSync(new URL('../'+file,import.meta.url),'utf8');
+ const current=file==='web/src/App.vue'?beforeLocalStoreApp(observed):observed;
  assert.equal(sha(current),plan.combined_sha256);
  const historical=reverseIntegration(file,current);assert.equal(sha(historical),plan.historical_sha256);
  assert.equal(reverseIntegration(file,current+'\n// UNREVIEWED_EXTRA'),historical+'\n// UNREVIEWED_EXTRA');
