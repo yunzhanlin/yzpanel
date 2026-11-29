@@ -687,8 +687,21 @@
     },
     "internal/executor/program_upgrade_queues_linux.go": {
       "historical_sha256": "9ec1c94c04f5bbee5c0034e8de128924d1a953cc3e0456c68dbb3524fff03b1b",
-      "combined_sha256": "9ec1c94c04f5bbee5c0034e8de128924d1a953cc3e0456c68dbb3524fff03b1b",
-      "hunks": []
+      "combined_sha256": "b2efb338dbe267660e572e63683b1a77668d082150d94dd887bcaff145ab9988",
+      "hunks": [
+        {
+          "historical": "var programQueueRecoveryUnits =",
+          "combined": "var programQueueCompilerUnits = []string{\"panel-ftp-runtime-build.service\"}\nvar programQueueRecoveryUnits ="
+        },
+        {
+          "historical": "\tfor _, unit := range programQueueRecoveryUnits {",
+          "combined": "\tfor _, unit := range append(append([]string{}, programQueueRecoveryUnits...), programQueueCompilerUnits...) {"
+        },
+        {
+          "historical": "\targs = append(args, programQueueRecoveryUnits...)",
+          "combined": "\targs = append(args, programQueueRecoveryUnits...)\n\targs = append(args, programQueueCompilerUnits...)"
+        }
+      ]
     },
     "dev/panel-install@.service": {
       "historical_sha256": "bf2432e1084dce9629be620dfab2ed47995c9bbfa86a70285990f4d6fb1cd947",

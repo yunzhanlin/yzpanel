@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {createHash} from 'node:crypto';
 const bytes=readFileSync(new URL('./integration-baseline-hunks.json',import.meta.url));
-assert.equal(createHash('sha256').update(bytes).digest('hex'),"9d9c5814b1270c6593f4fc360c0e2bc35eab62ecc124d6f9599a6886bec6afca");
+assert.equal(createHash('sha256').update(bytes).digest('hex'),"6aa2288fc12332e83062418a9fb8df4f5db4a1a54fd76e9a4d4071e3f0199ff7");
 const data=JSON.parse(bytes);assert.equal(data.format,1);
 export function reverseIntegration(file,text) {
  // Historical tests spell the same immutable Node executable as an absolute
