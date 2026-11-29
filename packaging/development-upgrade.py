@@ -352,7 +352,7 @@ class DevelopmentUpgrade(production.Upgrade):
         if self.exists(self.backup_path):
             raise ValueError('retained development backup exists; select a new release')
         self.units = sorted((self.release/'systemd').iterdir())
-        if not self.units or len(self.units) > 64:
+        if not self.units or len(self.units) > production.MAX_RELEASE_UNITS:
             raise ValueError('invalid development unit inventory')
         self.original_units = {}
         for source in self.units:

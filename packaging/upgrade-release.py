@@ -44,6 +44,9 @@ QUEUES = ('jobs', 'runtime_jobs', 'mysql_jobs', 'acme_orders')
 # Legacy + Apache each retain 5 s; ordinary L4 gets 90 s plus child exit margin.
 ORDINARY_QUEUE_TIMEOUT_SECONDS = 105
 NATIVE_PREREQUISITES = ('waf-state-directory.py', 'native-build-directories.py')
+# Shared by production, development and crash recovery; a release now ships
+# more than 64 independently checked units. Keep a finite inventory budget.
+MAX_RELEASE_UNITS = 128
 VERSION = re.compile(r'[0-9]+\.[0-9]+\.[0-9]+([.-][a-z0-9]+)*\Z')
 UNIT = re.compile(r'(?:panel-[a-z0-9@.-]+|panel|var-cache-panel\\x2dapache\\x2dbody)\.(?:service|timer|mount)\Z')
 
@@ -1197,7 +1200,7 @@ class Upgrade:
         if self.exists(self.backup_path):
             raise ValueError('retained production backup exists; select a new release')
         self.units = sorted((self.release/'systemd').iterdir())
-        if not self.units or len(self.units) > 64:
+        if not self.units or len(self.units) > MAX_RELEASE_UNITS:
             raise ValueError('upgrade unit inventory invalid')
         for source in self.units:
             if not UNIT.fullmatch(source.name):
@@ -2047,7 +2050,7 @@ class Upgrade:
         self.recover_layout_plan(plan,arch)
         units = plan['original_units']
         self.units = sorted((self.release/'systemd').iterdir())
-        if (not isinstance(units,dict) or not units or len(units)>64
+        if (not isinstance(units,dict) or not units or len(units)>MAX_RELEASE_UNITS
                 or set(units)!={path.name for path in self.units} or any(not UNIT.fullmatch(name) for name in units)):
             raise ValueError('recovery units are not the complete fixed candidate inventory')
         for name,value in units.items():

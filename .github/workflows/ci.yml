@@ -80,3 +80,13 @@ jobs:
           assert required <= passed, 'Missing exact FTP compiler boundary cases'
           assert not any(row.get('Action') in {'fail', 'skip'} for row in rows), 'Failed or skipped FTP compiler boundary case'
           PYTHON
+      - name: Root complete delivered unit inventory and interrupted recovery
+        run: |
+          sudo python3 -I -B - <<'PYTHON'
+          import sys, unittest
+          suite = unittest.defaultTestLoader.discover('packaging', pattern='test_release_unit_inventory.py')
+          assert suite.countTestCases() == 4, 'Missing complete inventory regression cases'
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          assert result.testsRun == 4 and not result.skipped, 'Root inventory cases must actually execute'
+          sys.exit(not result.wasSuccessful())
+          PYTHON
