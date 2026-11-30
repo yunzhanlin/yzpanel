@@ -531,6 +531,7 @@ const analytics = computed(() =>
   ["website-analytics", "website-statistics-v2"].includes(props.id),
 );
 function reportLabel(key:string):string {
+  if (props.id === 'pm2-manager' && key === 'memory_mb') return '单进程内存重启阈值';
   if (props.id === 'file-monitor' && key === 'site_id') return '网站';
   if(props.id==='disk-analysis'&&key==='total_bytes')return '逻辑大小（按路径累计）';
   if(props.id==='disk-analysis'&&key==='directories')return '目录逻辑大小（含硬链接路径）';
@@ -613,6 +614,12 @@ const info = computed(() =>
 );
 function format(key: string, value: unknown, row?:Record<string,unknown>): string {
   if(props.id==='site-diagnosis' && key==='check' && typeof value==='string') return siteDiagnosisCheckLabels[value] || '未知检查项';
+  if (props.id === 'pm2-manager' && key === 'memory_mb') {
+    return typeof value === 'number' && Number.isFinite(value) && value > 0 ? String(value) + ' MiB' : '—';
+  }
+  if (props.id === 'pm2-manager' && key === 'configuration_state' && value == null && props.report.configuration_not_inspected === true) {
+    return '本次未检查';
+  }
 	if(props.id==='pm2-manager'&&['state','configuration_state'].includes(key))return ({active:'运行中',inactive:'已停止',failed:'运行失败',unknown:'无法核对',needs_attention:'更新未确认，需核对恢复',committed:'配置已持久提交',rolled_back:'更新失败，已恢复旧配置',recovered_stopped:'已恢复旧配置并停止',cancelled_before_publication:'未发布配置，原请求已取消'} as Record<string,string>)[String(value)]||'未知状态';
   if(props.id==='disk-analysis'){const notice=diskValueNotice(props.report,key,value);if(notice)return notice;}
   if(props.id==='disk-analysis'&&key==='allocation_basis')return value==='st_blocks_512_inode_deduplicated'?'Linux 已分配块，按本次扫描范围内 inode 去重':'未知计算方式';

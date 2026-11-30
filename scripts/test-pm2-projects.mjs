@@ -65,3 +65,25 @@ test('actual component retains a verified stop receipt while refreshing by GET, 
   else assert.equal(bindings.reportStateUnknown.value,true,'live observation must not repair an unknown stored report');
  }
 });
+
+test('PM2 report uses the configuration unit and distinguishes unread configuration from an unknown result', () => {
+  const source = readFileSync(new URL('../web/src/AppModuleReport.vue', import.meta.url), 'utf8');
+  const start = source.indexOf('function format(');
+  const end = source.indexOf('function rows(', start);
+  assert(start > 0 && end > start);
+  const sourceCode = ts.transpileModule(source.slice(start, end), {
+    compilerOptions: {target: ts.ScriptTarget.ES2022},
+  }).outputText;
+  const props = {id: 'pm2-manager', report: {configuration_not_inspected: true}};
+  const format = new Function('props', sourceCode + ';return format;')(props);
+  assert.equal(format('memory_mb', 256), '256 MiB');
+  assert.equal(format('memory_mb', undefined), '—');
+  assert.equal(format('memory_mb', Infinity), '—');
+  assert.equal(format('memory_bytes', 256), '256 B');
+  assert.equal(format('state', 'active'), '运行中');
+  assert.equal(format('configuration_state', undefined), '本次未检查');
+  assert.equal(format('configuration_state', 'needs_attention'), '更新未确认，需核对恢复');
+  assert.equal(format('configuration_state', 'unknown'), '无法核对');
+  props.report.configuration_not_inspected = false;
+  assert.equal(format('configuration_state', undefined), '未知状态');
+});
