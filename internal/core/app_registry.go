@@ -22,6 +22,7 @@ type AppRegistryStatus struct {
 	Healthy                 bool                      `json:"healthy"`
 	Detail                  string                    `json:"detail"`
 	Supported               bool                      `json:"supported"`
+	ComposeReady            *bool                     `json:"compose_ready,omitempty"`
 	CompatibilityDetail     string                    `json:"compatibility_detail,omitempty"`
 	InstalledVersion        string                    `json:"installed_version,omitempty"`
 	VersionSource           string                    `json:"version_source,omitempty"`
@@ -183,7 +184,8 @@ func (a *Server) appRegistryStatuses(ctx context.Context, catalog appcatalog.Cat
 	compose := map[string]bool{}
 	composeHealthy := map[string]bool{}
 	var projects struct {
-		Projects []struct {
+		ComposeReady *bool `json:"compose_ready"`
+		Projects     []struct {
 			ID              string   `json:"id"`
 			TemplateID      string   `json:"template_id"`
 			TemplateProfile string   `json:"template_profile,omitempty"`
@@ -294,6 +296,9 @@ func (a *Server) appRegistryStatuses(ctx context.Context, catalog appcatalog.Cat
 			}
 		case "compose":
 			status.StateKnown = composeErr == nil
+			if composeErr == nil {
+				status.ComposeReady = projects.ComposeReady
+			}
 			status.Installed = compose[app.Target]
 			status.Healthy = composeHealthy[app.Target]
 			previousComposeInstalled := false
