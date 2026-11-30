@@ -59,7 +59,7 @@ func runtimeVersionOutputMatches(r runtimecatalog.Release, raw string) bool {
 	case "apache":
 		return len(fields) >= 3 && fields[0] == "Server" && fields[1] == "version:" && fields[2] == "Apache/"+r.Version
 	case "mysql":
-		return len(fields) >= 4 && (fields[0] == "mysql" || fields[0] == r.CLI()) && fields[1] == "Ver" && fields[2] == r.Version && fields[3] == "for"
+		return len(fields) >= 4 && (fields[0] == "mysql" || fields[0] == r.CLI()) && fields[1] == "Ver" && fields[2] == runtimecatalog.MySQLReportedVersion(r.Version) && fields[3] == "for"
 	case "mariadb":
 		if len(fields) < 4 || fields[0] != "mariadb" && fields[0] != r.CLI() {
 			return false

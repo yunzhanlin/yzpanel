@@ -257,3 +257,19 @@ func TestRuntimeVersionProcessPHPDefaultConfigurationSemanticsRemainUnchanged(t 
 		t.Fatal("default PHP configuration probe was changed", err)
 	}
 }
+
+func TestMySQLNovemberPatchRetainsOracleReportedVersion(t *testing.T) {
+	release, ok := runtimecatalog.Find("mysql-8.4.13.1")
+	if !ok {
+		t.Fatal("expected current MySQL patch in catalogue")
+	}
+	const output = "mysql  Ver 8.4.13 for Linux on aarch64 (MySQL Community Server - GPL)"
+	if !runtimeVersionOutputMatches(release, output) {
+		t.Fatal("rejected the version actually reported by the signed package")
+	}
+	for _, other := range []string{"8.4.13.1", "8.4.13.10", "8.4.12", "8.4.13-other"} {
+		if runtimeVersionOutputMatches(release, strings.Replace(output, "8.4.13", other, 1)) {
+			t.Fatalf("accepted unrelated output version %s", other)
+		}
+	}
+}

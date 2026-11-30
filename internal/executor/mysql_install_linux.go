@@ -260,10 +260,18 @@ func installMySQL(ctx context.Context, r runtimecatalog.Release, id string, add 
 		return e
 	}
 	for _, binary := range []string{"mysqld", "mysql", "mysqldump"} {
-		c := exec.CommandContext(ctx, temp+"/bin/"+binary, "--no-defaults", "--version")
+		program := temp + "/bin/" + binary
+		if r.Version == runtimecatalog.MySQLNovemberPatchVersion {
+			if _, err := verifiedRuntimeProgramSHA(r, program); err != nil {
+				return fmt.Errorf("MySQL %s 发布补丁程序核对失败: %w", binary, err)
+			}
+		}
+		c := exec.CommandContext(ctx, program, "--no-defaults", "--version")
 		c.Env = []string{"PATH=/usr/bin:/bin", "LANG=C", "LD_LIBRARY_PATH=" + temp + "/lib/private:" + temp + "/lib"}
 		out, er := c.CombinedOutput()
-		if er != nil || !strings.Contains(string(out), r.Version) {
+		fields := strings.Fields(string(out))
+		if er != nil || len(fields) < 4 || (fields[0] != binary && fields[0] != program) ||
+			fields[1] != "Ver" || fields[2] != runtimecatalog.MySQLReportedVersion(r.Version) || fields[3] != "for" {
 			return fmt.Errorf("MySQL %s 版本/共享库核验失败: %s", binary, string(out))
 		}
 	}

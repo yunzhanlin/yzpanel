@@ -60,7 +60,7 @@ func mysqlMaintenanceAdminCommandAt(ctx context.Context, base, id, program strin
 		return errors.New("原管理员凭据未就绪或已退役，未启动客户端")
 	}
 	release, ok := runtimecatalog.Find(r.Operation.Server.ReleaseID)
-	if !ok || release.Family != "mysql" || release.Version != r.Target.Endpoint.Version {
+	if !ok || release.Family != "mysql" || runtimecatalog.MySQLReportedVersion(release.Version) != r.Target.Endpoint.Version {
 		return errors.New("维护客户端精确版本不符")
 	}
 	path, want := release.CLI(), r.Target.ClientSHA
@@ -217,7 +217,7 @@ func prepareManagedMySQLMaintenanceAdminAt(ctx context.Context, base string, op 
 	seed.Target.Endpoint.Socket = mysqlSocket(op.Server.ID)
 	bootstrap := mysqlMaintenanceManagedBootstrapQuery(seed)
 	ep, e := observeMySQLMaintenanceEndpoint(ctx, bootstrap)
-	if e != nil || ep.Actor != "root@localhost" || ep.Version != release.Version || ep.DataDir != mysqlDir(op.Server.ID)+"/data/" || ep.Socket != mysqlSocket(op.Server.ID) || ep.Port != op.Server.Port {
+	if e != nil || ep.Actor != "root@localhost" || ep.Version != runtimecatalog.MySQLReportedVersion(release.Version) || ep.DataDir != mysqlDir(op.Server.ID)+"/data/" || ep.Socket != mysqlSocket(op.Server.ID) || ep.Port != op.Server.Port {
 		return mysqlMaintenanceAdminRecord{}, errors.New("受管原root未绑定精确版本/目录/端口/socket")
 	}
 	return prepareMySQLMaintenanceAdminSourceAt(ctx, base, op, consent, mysqlMaintenanceAdminTarget{Endpoint: ep, ClientSHA: clientSHA, DumpSHA: dumpSHA}, seed.BootstrapConfigSHA, bootstrap)

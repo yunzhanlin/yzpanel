@@ -12,6 +12,7 @@ import (
 	"local/panel/internal/runtimecatalog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 )
@@ -52,6 +53,14 @@ func runtimeVerificationPaths(r runtimecatalog.Release, extension string) (strin
 }
 
 func verifiedRuntimeFileSHA(path string) (string, error) {
+	return verifiedRuntimeFileSHAWithExactSize(path, 0)
+}
+
+func verifiedRuntimeFileSHAWithExactSize(path string, exactSize int64) (string, error) {
+	maximum := int64(256 << 20)
+	if exactSize > 0 {
+		maximum = exactSize
+	}
 	for dir := filepath.Dir(path); ; dir = filepath.Dir(dir) {
 		if err := ownedRuntimePath(dir, true); err != nil {
 			return "", err
@@ -70,11 +79,11 @@ func verifiedRuntimeFileSHA(path string) (string, error) {
 		return "", err
 	}
 	identity, ok := before.Sys().(*syscall.Stat_t)
-	if !ok || !before.Mode().IsRegular() || identity.Uid != 0 || identity.Nlink != 1 || before.Mode().Perm()&0022 != 0 || before.Size() < 1 || before.Size() > 256<<20 {
+	if !ok || !before.Mode().IsRegular() || identity.Uid != 0 || identity.Nlink != 1 || before.Mode().Perm()&0022 != 0 || before.Size() < 1 || before.Size() > maximum || (exactSize > 0 && before.Size() != exactSize) {
 		return "", errors.New("成功对账程序身份、权限、链接或大小异常")
 	}
 	h := sha256.New()
-	n, err := io.Copy(h, io.LimitReader(f, (256<<20)+1))
+	n, err := io.Copy(h, io.LimitReader(f, maximum+1))
 	if err != nil {
 		return "", err
 	}
@@ -84,6 +93,21 @@ func verifiedRuntimeFileSHA(path string) (string, error) {
 		return "", errors.New("成功对账文件在读取期间变化")
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func verifiedRuntimeProgramSHA(r runtimecatalog.Release, path string) (string, error) {
+	if r.Family != "mysql" || r.Version != runtimecatalog.MySQLNovemberPatchVersion || filepath.Base(path) == ".panel-runtime.json" {
+		return verifiedRuntimeFileSHA(path)
+	}
+	pinned := runtimecatalog.MySQLNovemberPatchProgram(runtime.GOARCH, filepath.Base(path))
+	if pinned.Bytes == 0 || pinned.SHA256 == "" {
+		return "", errors.New("MySQL 安全补丁程序身份不在签名清单中")
+	}
+	sha, err := verifiedRuntimeFileSHAWithExactSize(path, pinned.Bytes)
+	if err != nil || sha != pinned.SHA256 {
+		return "", errors.New("MySQL 安全补丁程序大小或摘要与签名清单不符")
+	}
+	return sha, nil
 }
 
 func verifyExistingNativeRuntime(ctx context.Context, r runtimecatalog.Release, extension string) (*runtimeCompletedVerification, error) {
@@ -96,7 +120,7 @@ func verifyExistingNativeRuntime(ctx context.Context, r runtimecatalog.Release, 
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		sum, err := verifiedRuntimeFileSHA(path)
+		sum, err := verifiedRuntimeProgramSHA(r, path)
 		if err != nil {
 			return nil, err
 		}
@@ -130,7 +154,7 @@ func verifyExistingNativeRuntime(ctx context.Context, r runtimecatalog.Release, 
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		sum, err := verifiedRuntimeFileSHA(path)
+		sum, err := verifiedRuntimeProgramSHA(r, path)
 		if err != nil || sum != want {
 			return nil, errors.New("成功对账期间实际程序或清单发生变化")
 		}

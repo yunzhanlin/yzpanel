@@ -142,7 +142,7 @@ func verifyRuntimeVersion(ctx context.Context, r runtimecatalog.Release) error {
 		return e
 	}
 	version := strings.TrimSpace(out.String())
-	if (r.Family == "php" && version != r.Version) || (r.Family == "nginx" && !nginxVersionAndFlagsMatch(version, r.Version, nginxConfigureFlags(r))) || (r.Family == "apache" && !strings.Contains(version, "Apache/"+r.Version)) || ((r.Family == "mysql" || r.Family == "mariadb") && !strings.Contains(version, r.Version)) || (r.Family == "docker" && !runtimeVersionOutputMatches(r, version)) || (r.Family == "redis" && !strings.Contains(version, "v="+r.Version)) || (r.Family == "node" && version != "v"+r.Version) {
+	if (r.Family == "php" && version != r.Version) || (r.Family == "nginx" && !nginxVersionAndFlagsMatch(version, r.Version, nginxConfigureFlags(r))) || (r.Family == "apache" && !strings.Contains(version, "Apache/"+r.Version)) || (r.Family == "mysql" && !runtimeVersionOutputMatches(r, version)) || (r.Family == "mariadb" && !strings.Contains(version, r.Version)) || (r.Family == "docker" && !runtimeVersionOutputMatches(r, version)) || (r.Family == "redis" && !strings.Contains(version, "v="+r.Version)) || (r.Family == "node" && version != "v"+r.Version) {
 		return errors.New("实际程序版本与精确版本目录不匹配")
 	}
 	return nil

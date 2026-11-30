@@ -188,7 +188,7 @@ func waitMySQL(ctx context.Context, s core.DatabaseServer) error {
 		out, e := mysqlQuery(ctx, s, "SELECT @@version,@@port,@@datadir,@@socket;\n")
 		if e == nil {
 			fields := strings.Split(out, "\t")
-			if len(fields) != 4 || fields[0] != r.Version || fields[2] != mysqlDir(s.ID)+"/data/" || fields[3] != mysqlSocket(s.ID) {
+			if len(fields) != 4 || fields[0] != runtimecatalog.MySQLReportedVersion(r.Version) || fields[2] != mysqlDir(s.ID)+"/data/" || fields[3] != mysqlSocket(s.ID) {
 				return errors.New("实际 MySQL 版本、目录或 socket 不匹配")
 			}
 			m, er := readMySQL(s.ID)
