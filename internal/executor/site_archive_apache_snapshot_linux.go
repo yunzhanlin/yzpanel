@@ -20,8 +20,14 @@ import (
 // Both configurations have reserved inode identities before publication. An
 // atomic exchange leaves the original inode in the private staging directory,
 // including when the executor exits between the exchange and its next write.
+const (
+	apacheArchiveHistoricalFormat = 1
+	apacheArchivePublishedFormat  = 2
+)
+
 type archiveApacheSnapshot struct {
 	Format            int                 `json:"format"`
+	RemoteIP          bool                `json:"remote_ip,omitempty"`
 	ReleaseID         string              `json:"release_id"`
 	Original          []byte              `json:"original"`
 	Candidate         []byte              `json:"candidate"`
@@ -50,7 +56,7 @@ func (t *siteArchiveTransition) apacheStageFile() string {
 
 // Ordinary apply can order vhosts differently after editing one site. Compare
 // the complete header and exact site blocks without treating their order as
-// content. The first deny-only default is routing policy, so preserve it.
+// content. The first vhost sets fallback routing, so preserve it.
 func canonicalArchiveApacheConfig(content string) string {
 	parts := strings.Split(content, "<VirtualHost 127.0.0.1:19080>\n")
 	if len(parts) < 2 {
@@ -60,7 +66,7 @@ func canonicalArchiveApacheConfig(content string) string {
 	return strings.Join(parts, "<VirtualHost 127.0.0.1:19080>\n")
 }
 
-func archiveApacheConfigurations(in core.ApplyRequest, r runtimecatalog.Release, sitesDir string) (string, int, string, int, error) {
+func archiveApacheConfigurations(in core.ApplyRequest, r runtimecatalog.Release, sitesDir string, format int, remoteIP bool, original []byte) (string, int, string, int, error) {
 	restore := in.Operation == "restore_archive"
 	if in.Operation != "archive" && !restore || !core.ValidID(in.AttemptID) || !core.ValidID(in.JobID) || !core.ValidID(in.Site.ID) || in.Site.Settings.WebServer != "apache" || !restore && len(in.Sites) == 0 || len(in.Sites) > 1024 {
 		return "", 0, "", 0, errors.New("Apache 归档必须冻结完整同伴网站和原操作身份")
@@ -125,11 +131,34 @@ func archiveApacheConfigurations(in core.ApplyRequest, r runtimecatalog.Release,
 		oldSites = peers
 		peers = append(append([]core.Site{}, peers...), target)
 	}
-	old, oldCount, e := renderApacheSitesWithRoot(r, oldSites, sitesDir, logicalRoot)
+	render := renderApacheSitesWithRoot
+	if format == apacheArchivePublishedFormat {
+		// Preserve the running order of surviving vhosts, including the
+		// first (fallback) vhost. The full rendered blocks still need to
+		// match the frozen site's identities and settings below.
+		order := map[string]int{}
+		for _, line := range strings.Split(string(original), "\n") {
+			if id, ok := strings.CutPrefix(line, `  SetEnvIfExpr "true" PANEL_AW_SITE=`); ok && core.ValidID(id) && order[id] == 0 {
+				order[id] = len(order) + 1
+			}
+		}
+		position := func(site core.Site) int {
+			if pos := order[site.ID]; pos != 0 {
+				return pos
+			}
+			return len(order) + 1
+		}
+		sort.SliceStable(oldSites, func(i, j int) bool { return position(oldSites[i]) < position(oldSites[j]) })
+		sort.SliceStable(peers, func(i, j int) bool { return position(peers[i]) < position(peers[j]) })
+		render = func(r runtimecatalog.Release, sites []core.Site, dir string, root func(core.Site, string) (string, error)) (string, int, error) {
+			return renderApachePublishedSites(r, sites, dir, remoteIP, root)
+		}
+	}
+	old, oldCount, e := render(r, oldSites, sitesDir, logicalRoot)
 	if e != nil {
 		return "", 0, "", 0, e
 	}
-	next, count, e := renderApacheSitesWithRoot(r, peers, sitesDir, logicalRoot)
+	next, count, e := render(r, peers, sitesDir, logicalRoot)
 	return old, oldCount, next, count, e
 }
 
@@ -142,18 +171,14 @@ func (t *siteArchiveTransition) prepareApacheSnapshotIntent(ctx context.Context,
 	if !found || canonical != r || r.Family != "apache" {
 		return errors.New("Apache 归档运行时不在精确审核目录中")
 	}
-	oldExpected, oldCount, candidate, count, e := archiveApacheConfigurations(t.record.Request, r, t.s.Config.SitesDir)
-	if e != nil {
-		return e
-	}
-	if e = t.checkApacheDirectories(); e != nil {
+	if e := t.checkApacheDirectories(); e != nil {
 		return e
 	}
 	path := t.s.Config.ApacheSiteConfig
-	if e = archiveOwnedDirectoryAncestors(filepath.Dir(path)); e != nil {
+	if e := archiveOwnedDirectoryAncestors(filepath.Dir(path)); e != nil {
 		return e
 	}
-	if e = ownedRuntimePath(path, false); e != nil {
+	if e := ownedRuntimePath(path, false); e != nil {
 		return e
 	}
 	id, e := archiveIdentity(path, false)
@@ -161,6 +186,11 @@ func (t *siteArchiveTransition) prepareApacheSnapshotIntent(ctx context.Context,
 		return e
 	}
 	old, e := workerSnapshotBytes(path, false)
+	if e != nil {
+		return e
+	}
+	remoteIP := apachePublishedRemoteIP(r)
+	oldExpected, oldCount, candidate, count, e := archiveApacheConfigurations(t.record.Request, r, t.s.Config.SitesDir, apacheArchivePublishedFormat, remoteIP, old.Data)
 	if e != nil {
 		return e
 	}
@@ -172,9 +202,7 @@ func (t *siteArchiveTransition) prepareApacheSnapshotIntent(ctx context.Context,
 	if e != nil {
 		return e
 	}
-	// With no active sites ordinary apply intentionally retains the last
-	// config but stops Apache. Preserve that inactive owner's exact bytes.
-	if oldCount > 0 && canonicalArchiveApacheConfig(string(old.Data)) != canonicalArchiveApacheConfig(oldExpected) || oldCount == 0 && active {
+	if !t.apacheSnapshotOriginalMatches(r, apacheArchivePublishedFormat, old.Data, oldExpected, oldCount, active) {
 		return errors.New("当前 Apache 配置或活动状态与完整冻结网站不匹配")
 	}
 	st, e := os.Lstat(path)
@@ -231,7 +259,7 @@ func (t *siteArchiveTransition) prepareApacheSnapshotIntent(ctx context.Context,
 	if e != nil {
 		return e
 	}
-	t.record.Apache = &archiveApacheSnapshot{Format: 1, ReleaseID: r.ID, Original: old.Data, Candidate: []byte(candidate), OriginalIdentity: id, CandidateIdentity: candidateID, StageIdentity: stageID, Mode: uint32(mode), OriginalCount: oldCount, CandidateCount: count, Active: active, Enabled: enabled}
+	t.record.Apache = &archiveApacheSnapshot{Format: apacheArchivePublishedFormat, RemoteIP: remoteIP, ReleaseID: r.ID, Original: old.Data, Candidate: []byte(candidate), OriginalIdentity: id, CandidateIdentity: candidateID, StageIdentity: stageID, Mode: uint32(mode), OriginalCount: oldCount, CandidateCount: count, Active: active, Enabled: enabled}
 	if t.record.Request.Operation == "restore_archive" && count > 0 {
 		t.record.Apache.RestoreActive, t.record.Apache.RestoreEnabled = active, enabled
 		if oldCount == 0 {
@@ -246,7 +274,7 @@ func (t *siteArchiveTransition) validApacheSnapshot() bool {
 	if t.record.Request.Site.Settings.WebServer != "apache" {
 		return v == nil
 	}
-	if v == nil || v.Format != 1 || v.StageIdentity.Inode == 0 || v.StageIdentity.Device != v.OriginalIdentity.Device || v.OriginalIdentity.Inode == 0 || v.CandidateIdentity.Inode == 0 || v.OriginalIdentity == v.CandidateIdentity || v.OriginalIdentity.Device != v.CandidateIdentity.Device || len(v.Original) == 0 || len(v.Original) > 1024*1024 || len(v.Candidate) == 0 || len(v.Candidate) > 1024*1024 || v.Mode&0222 != 0200 || v.Mode&0111 != 0 || v.Mode&^uint32(0777) != 0 {
+	if v == nil || !v.knownFormat() || v.StageIdentity.Inode == 0 || v.StageIdentity.Device != v.OriginalIdentity.Device || v.OriginalIdentity.Inode == 0 || v.CandidateIdentity.Inode == 0 || v.OriginalIdentity == v.CandidateIdentity || v.OriginalIdentity.Device != v.CandidateIdentity.Device || len(v.Original) == 0 || len(v.Original) > 1024*1024 || len(v.Candidate) == 0 || len(v.Candidate) > 1024*1024 || v.Mode&0222 != 0200 || v.Mode&0111 != 0 || v.Mode&^uint32(0777) != 0 {
 		return false
 	}
 	if t.record.Request.Operation != "restore_archive" && (v.RestoreActive || v.RestoreEnabled) || t.record.Request.Operation == "restore_archive" && (v.CandidateCount == 0 && (v.RestoreActive || v.RestoreEnabled) || v.OriginalCount > 0 && (v.RestoreActive != v.Active || v.RestoreEnabled != v.Enabled)) {
@@ -256,8 +284,31 @@ func (t *siteArchiveTransition) validApacheSnapshot() bool {
 	if !found || r.Family != "apache" {
 		return false
 	}
-	old, oldCount, next, count, e := archiveApacheConfigurations(t.record.Request, r, t.s.Config.SitesDir)
-	return e == nil && oldCount == v.OriginalCount && count == v.CandidateCount && bytes.Equal([]byte(next), v.Candidate) && (oldCount == 0 && !v.Active || canonicalArchiveApacheConfig(old) == canonicalArchiveApacheConfig(string(v.Original)))
+	old, oldCount, next, count, e := archiveApacheConfigurations(t.record.Request, r, t.s.Config.SitesDir, v.Format, v.RemoteIP, v.Original)
+	return e == nil && oldCount == v.OriginalCount && count == v.CandidateCount &&
+		bytes.Equal([]byte(next), v.Candidate) && t.apacheSnapshotOriginalMatches(r, v.Format, v.Original, old, oldCount, v.Active)
+}
+
+func (v archiveApacheSnapshot) knownFormat() bool {
+	return v.Format == apacheArchivePublishedFormat || v.Format == apacheArchiveHistoricalFormat && !v.RemoteIP
+}
+
+func (t *siteArchiveTransition) apacheSnapshotOriginalMatches(r runtimecatalog.Release, format int, original []byte, expected string, count int, active bool) bool {
+	// The ordinary site lifecycle retains the previous bytes after stopping the last vhost.
+	if count == 0 {
+		return !active
+	}
+	current := canonicalArchiveApacheConfig(string(original))
+	if current == canonicalArchiveApacheConfig(expected) {
+		return true
+	}
+	if format != apacheArchivePublishedFormat {
+		return false
+	}
+	// A format-1 archive or restore may have left this exact historical
+	// rendering live. Keep those bytes as the rollback image.
+	historical, oldCount, _, _, err := archiveApacheConfigurations(t.record.Request, r, t.s.Config.SitesDir, apacheArchiveHistoricalFormat, false, nil)
+	return err == nil && oldCount == count && current == canonicalArchiveApacheConfig(historical)
 }
 
 func archiveApacheSnapshotShape(v siteArchiveRecord) bool {
@@ -265,7 +316,7 @@ func archiveApacheSnapshotShape(v siteArchiveRecord) bool {
 		return v.Apache == nil && v.ApacheCleanup == ""
 	}
 	a := v.Apache
-	if v.Request.Site.Settings.WebServer != "apache" || a == nil || a.Format != 1 || a.RestoreActive || a.RestoreEnabled || a.StageIdentity.Inode == 0 || a.StageIdentity.Device != a.OriginalIdentity.Device || len(v.Request.Sites) == 0 || len(v.Request.Sites) > 1024 || a.OriginalIdentity.Inode == 0 || a.CandidateIdentity.Inode == 0 || a.OriginalIdentity == a.CandidateIdentity || a.OriginalIdentity.Device != a.CandidateIdentity.Device || len(a.Original) == 0 || len(a.Original) > 1024*1024 || len(a.Candidate) == 0 || len(a.Candidate) > 1024*1024 || a.Mode&0222 != 0200 || a.Mode&0111 != 0 || a.Mode&^uint32(0777) != 0 || a.OriginalCount < 0 || a.CandidateCount < 0 || a.OriginalCount-a.CandidateCount < 0 || a.OriginalCount-a.CandidateCount > 1 {
+	if v.Request.Site.Settings.WebServer != "apache" || a == nil || !a.knownFormat() || a.RestoreActive || a.RestoreEnabled || a.StageIdentity.Inode == 0 || a.StageIdentity.Device != a.OriginalIdentity.Device || len(v.Request.Sites) == 0 || len(v.Request.Sites) > 1024 || a.OriginalIdentity.Inode == 0 || a.CandidateIdentity.Inode == 0 || a.OriginalIdentity == a.CandidateIdentity || a.OriginalIdentity.Device != a.CandidateIdentity.Device || len(a.Original) == 0 || len(a.Original) > 1024*1024 || len(a.Candidate) == 0 || len(a.Candidate) > 1024*1024 || a.Mode&0222 != 0200 || a.Mode&0111 != 0 || a.Mode&^uint32(0777) != 0 || a.OriginalCount < 0 || a.CandidateCount < 0 || a.OriginalCount-a.CandidateCount < 0 || a.OriginalCount-a.CandidateCount > 1 {
 		return false
 	}
 	if v.ApacheCleanup != "" && (v.ApacheCleanup != "removing" && v.ApacheCleanup != "removed" || v.Phase != "committed" && v.Phase != "restored") {

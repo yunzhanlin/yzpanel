@@ -22,7 +22,7 @@ func TestApacheArchiveSnapshotRejectsUnsupportedFormat(t *testing.T) {
 	if err := json.Unmarshal(b, &fields); err != nil {
 		t.Fatal(err)
 	}
-	fields["format"] = 2
+	fields["format"] = apacheArchivePublishedFormat + 1
 	b, _ = json.Marshal(fields)
 	if err := json.Unmarshal(b, tr.record.Apache); err != nil {
 		t.Fatal(err)

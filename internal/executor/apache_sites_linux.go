@@ -53,8 +53,18 @@ func renderApacheSites(sites []core.Site, sitesDir string) (string, int, error) 
 		}
 		return "", 0, nil
 	}
+	return renderApachePublishedSites(r, sites, sitesDir, apachePublishedRemoteIP(r), websiteRoot)
+}
+
+func apachePublishedRemoteIP(r runtimecatalog.Release) bool {
+	return ordinary(filepath.Join(r.Prefix(), "modules/mod_remoteip.so"), false) == nil
+}
+
+// Site changes and archive transactions render the same shared service.
+// Recovery checks ownership at the archive location before reusing the logical root.
+func renderApachePublishedSites(r runtimecatalog.Release, sites []core.Site, sitesDir string, remoteIP bool, resolveRoot func(core.Site, string) (string, error)) (string, int, error) {
 	modules := []string{"mpm_event", "authz_core", "authz_host", "unixd", "log_config", "mime", "dir", "env", "setenvif", "headers", "rewrite", "proxy", "proxy_fcgi"}
-	if ordinary(filepath.Join(r.Prefix(), "modules/mod_remoteip.so"), false) == nil {
+	if remoteIP {
 		modules = append(modules, "remoteip")
 	}
 	var out strings.Builder
@@ -73,11 +83,11 @@ func renderApacheSites(sites []core.Site, sitesDir string) (string, int, error) 
 		if site.Status == "stopped" || settings.WebServer != "apache" {
 			continue
 		}
-		if e = core.ValidateSiteSettings(settings, site.Domain, site.PHPVersionID); e != nil {
-			return "", 0, e
+		if err := core.ValidateSiteSettings(settings, site.Domain, site.PHPVersionID); err != nil {
+			return "", 0, err
 		}
 		public := filepath.Join(sitesDir, site.ID, "public")
-		root, er := websiteRoot(site, public)
+		root, er := resolveRoot(site, public)
 		if er != nil {
 			return "", 0, er
 		}
