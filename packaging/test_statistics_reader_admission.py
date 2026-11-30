@@ -241,8 +241,14 @@ class StatisticsReaderAdmissionTests(unittest.TestCase):
     def test_direct_mutation_guard_is_not_the_readonly_admission_protocol(self):
         self.assertNotEqual(upgrade.Upgrade.queue_check, upgrade.Upgrade.preflight_queue_check)
         source = pathlib.Path(__file__).with_name('upgrade-release.py').read_text()
-        self.assertIn('self.stop_timer()\n        self.queue_check()', source)
-        self.assertNotIn('self.stop_timer()\n        self.preflight_queue_check()', source)
+        live = source.split('    def run(self):', 1)[1].split('    def rollback(self):', 1)[0]
+        timer = live.index('self.stop_timer()')
+        recovery = live.index('self.wait_original_database_recovery()', timer)
+        reacquired = live.index('self.validate_geodata_lease()', recovery)
+        strict = live.index('self.queue_check()', reacquired)
+        preparation = live.index('self.native_prerequisites(create=True)', strict)
+        self.assertTrue(timer < recovery < reacquired < strict < preparation)
+        self.assertNotIn('self.preflight_queue_check()', live[timer:preparation])
 
 
 @unittest.skipUnless(sys.platform.startswith('linux') and os.geteuid() == 0,

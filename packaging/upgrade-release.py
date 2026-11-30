@@ -40,6 +40,8 @@ STARTUP_SOCKETS = {
     PROGRAMS[2]: ('/run/panel-executor/control.sock', 0o660),
 }
 TIMER = 'panel-mysql-overwrite-recovery.timer'
+RECOVERY_SERVICE = 'panel-mysql-overwrite-recovery.service'
+RUNTIME_RECOVERY_WAIT_SECONDS = 15
 QUEUES = ('jobs', 'runtime_jobs', 'mysql_jobs', 'acme_orders')
 # Legacy + Apache each retain 5 s; ordinary L4 gets 90 s plus child exit margin.
 ORDINARY_QUEUE_TIMEOUT_SECONDS = 105
@@ -709,7 +711,7 @@ class Upgrade:
                 os.close(descriptor)
         return values
 
-    def retain_candidate_plan(self):
+    def retain_candidate_plan(self, *, before_seal=None):
         """Retain a verified, fsynced complete candidate before live mutations.
 
         Explicit recover/recover-check reconstructs bounded transactions from
@@ -770,6 +772,10 @@ class Upgrade:
         if content(candidate) != content(original) or self.code_inventory(self.release) != original:
             raise ValueError('retained candidate is not the complete original verified payload')
         self.run_command(str(destination/'verify-release.sh'),str(destination))
+        if self.layout == 'production':
+            self.previous_inventory = self.code_inventory(pathlib.Path(self.previous))
+        if before_seal is not None:
+            before_seal()
         if len(self.locks) != 2:
             raise ValueError('durable plan requires both exact held transaction leases')
         leases = []
@@ -789,7 +795,6 @@ class Upgrade:
                 'original_units':{name:self.file_snapshot(*value) if value is not None else None for name,value in self.original_units.items()},
                 'original_marker':self.managed_file_original(self.marker)}
         if self.layout=='production':
-            self.previous_inventory = self.code_inventory(pathlib.Path(self.previous))
             plan.update(previous=self.previous,original_pointer=self.original_pointer,previous_inventory=self.previous_inventory)
         else:
             plan.update(original_trees=self.original_tree_identities)
@@ -1226,7 +1231,7 @@ class Upgrade:
         self.run_command('/usr/sbin/nginx', '-t')
         self.start_guard()
 
-    def lock(self, path, create=False):
+    def lock(self, path, create=False, *, wait=0):
         self.parents(path)
         flags = os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK
         if create and not self.exists(path):
@@ -1239,7 +1244,18 @@ class Upgrade:
             allowed_modes = (0o600, 0o644) if create else (0o600,)
             if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != 0 or stat.S_IMODE(info.st_mode) not in allowed_modes:
                 raise ValueError('unsafe production upgrade lock')
-            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            deadline = time.monotonic() + wait
+            while True:
+                try:
+                    fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if time.monotonic() >= deadline:
+                        raise
+                    time.sleep(0.1)
+            named = path.lstat()
+            if (named.st_dev, named.st_ino) != (info.st_dev, info.st_ino):
+                raise ValueError('production upgrade lock changed while waiting')
             # Earlier installers created the trusted release lock with 0644.
             # Upgrade that exact locked descriptor, never truncate or follow it.
             if create:
@@ -1572,6 +1588,23 @@ class Upgrade:
         self.run_command('/usr/bin/systemctl','stop',TIMER)
         if self.state(TIMER)['ActiveState']!='inactive':
             raise RuntimeError('database timer did not stop')
+
+    def wait_original_database_recovery(self):
+        deadline = time.monotonic() + RUNTIME_RECOVERY_WAIT_SECONDS
+        while True:
+            try:
+                self.state(RECOVERY_SERVICE, require_recovery_idle=True)
+                return
+            except ServiceStateFailure as error:
+                observed = error.public_metadata
+                properties = observed['properties']
+                if (not observed['fields_complete'] or properties['LoadState'] != 'loaded'
+                        or properties['ActiveState'] != 'activating'
+                        or properties['SubState'] not in ('start-pre', 'start', 'start-post')
+                        or properties['UnitFileState'] not in ('static', 'enabled', 'disabled', 'indirect', 'enabled-runtime')
+                        or time.monotonic() >= deadline):
+                    raise
+                time.sleep(0.1)
 
     def verify_original_activity(self):
         for unit in PROGRAMS+(TIMER,'nginx.service'):
@@ -2342,8 +2375,12 @@ class Upgrade:
         # read is not permission to mutate programs; the unchanged complete
         # queue guard runs again under both leases after timer suspension.
         self.preflight()
-        self.lock(self.path('/var/lib/panel-executor/runtime-lifecycle.lock'))
-        self.acquire_geodata_lease()
+        runtime_lock = self.path('/var/lib/panel-executor/runtime-lifecycle.lock')
+
+        def seal_runtime_leases():
+            self.lock(runtime_lock, wait=RUNTIME_RECOVERY_WAIT_SECONDS)
+            self.acquire_geodata_lease()
+
         self.backup = self.backup_path
         self.backup.mkdir(mode=0o700)
         self.sync_directory(self.backup.parent)
@@ -2353,7 +2390,11 @@ class Upgrade:
             if value is not None:
                 self.atomic(self.backup/'units'/name, value[0], 0o600)
         self.atomic(self.backup/'panel-release', self.marker_bytes, 0o600)
-        self.retain_candidate_plan()
+        # Copy and verify both code trees while periodic recovery can still
+        # run. The durable plan itself continues to require both exact leases.
+        self.retain_candidate_plan(before_seal=seal_runtime_leases)
+        runtime_identity = os.fstat(self.locks[-1])
+        self.release_runtime()
         self.defer_timer()
         self.journal('prepared')
         # Independent immutable interlock remains installed on rollback. It
@@ -2362,10 +2403,15 @@ class Upgrade:
         self.start_guard(install=True)
         # Keep the independent startup interlock before EVERY service action.
         # The owned recovery plan and timer declaration are already durable.
-        # Prevent new periodic recovery from waiting on our runtime lease
-        # during native preparation and stage verification. Never stop the
-        # recovery SERVICE, reset failures or retry/bypass a refused queue.
+        # Stop only the timer while the original service can take its lease
+        # and finish. A failed original service still refuses the upgrade.
         self.stop_timer()
+        self.wait_original_database_recovery()
+        self.lock(runtime_lock, wait=RUNTIME_RECOVERY_WAIT_SECONDS)
+        held = os.fstat(self.locks[-1])
+        if (held.st_dev, held.st_ino) != (runtime_identity.st_dev, runtime_identity.st_ino):
+            raise ValueError('runtime lease identity changed after suspending the timer')
+        self.validate_geodata_lease()
         self.queue_check()
         self.native_prerequisites(create=True)
         stage = self.destination.with_name(self.version+'.tmp')
@@ -2441,6 +2487,7 @@ class Upgrade:
                 for unit in PROGRAMS+('nginx.service',):
                     if self.state(unit)['ActiveState']!=self.states[unit]['ActiveState']:
                         raise ValueError('pre-maintenance failure cannot restart changed programs')
+                self.release_runtime()
                 self.restore_timer()
             return
         if not self.changed:

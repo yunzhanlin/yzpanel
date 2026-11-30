@@ -452,7 +452,19 @@ class UpgradeTransactionTests(unittest.TestCase):
     def test_timer_suspension_is_durable_and_precedes_preparation_with_full_queues_still_checked(self):
         with self.fixture() as (transaction, runner, root):
             original = transaction.native_prerequisites
+            original_stop = transaction.stop_timer
             observed = []
+            def stop_with_original_worker_lease():
+                self.assertEqual(len(transaction.locks), 1)
+                self.assertTrue((transaction.backup/'recovery-plan.json').is_file())
+                transaction.validate_timer_declaration(json.loads((transaction.backup/'timer-deferred.json').read_bytes()))
+                path = root/'var/lib/panel-executor/runtime-lifecycle.lock'
+                with path.open('rb') as original_recovery:
+                    upgrade.fcntl.flock(original_recovery, upgrade.fcntl.LOCK_SH | upgrade.fcntl.LOCK_NB)
+                    original_stop()
+                observed.append('timer stopped while original recovery could finish')
+            transaction.stop_timer = stop_with_original_worker_lease
+
             def inspect(*, create=False):
                 if create:
                     self.assertEqual(len(transaction.locks), 2)
@@ -465,7 +477,7 @@ class UpgradeTransactionTests(unittest.TestCase):
                 return original(create=create)
             transaction.native_prerequisites = inspect
             transaction.run()
-            self.assertEqual(observed, [True])
+            self.assertEqual(observed, ['timer stopped while original recovery could finish', True])
             self.assertEqual(runner.native_queue_calls, 6)
             self.assertFalse(any(call[1:] == ('stop', 'panel-mysql-overwrite-recovery.service') for call in runner.calls))
 
