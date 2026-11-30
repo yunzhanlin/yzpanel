@@ -100,7 +100,7 @@ test('producer changes are precisely reversible and final held-byte rehash is ma
  assert.equal(install.split(field).length,2);assert.equal(install.split(seal).length,2);
  assert.equal(sha(install),'103a96d8e164515ffb8c950ca12ce54048c3ac422cf666bd1a5655fd4ce50f51');
  assert.equal(sha(install.replace(field,'').replace(seal,'')),'8b1613ff3f7fa0d926383d6847ba987071bb9dd2bbd06871c94c29602bc48c82');
- for(const v of ['prefix != r.Prefix()+".pending-"+id','runtimecatalog.RuntimeInstallAdmission(r)','os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC','make([]byte, 32<<10)','total > 256<<20','f.file.Seek(0, io.SeekStart)','got != want','!tree.bytesCurrent(ctx)','filepath.Join(prefix, "sbin/php-fpm"), "-n", "-v"'])assert(leaf.includes(v),v);
+ for(const v of ['nativeRuntimeAttempt(ctx, id)','runtimePHPPublicationStagingMatches(r, attempt, prefix)','prefix == r.Prefix()+".pending-"+attempt.JobID+"-"+attempt.ID','attempt.ReleaseID == r.ID','attempt.ExtensionID == ""','attempt.SourceSHA == r.SHA256','runtimecatalog.RuntimeInstallAdmission(r)','os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC','make([]byte, 32<<10)','total > 256<<20','f.file.Seek(0, io.SeekStart)','got != want','!tree.bytesCurrent(ctx)','filepath.Join(prefix, "sbin/php-fpm"), "-n", "-v"'])assert(leaf.includes(v),v);
  assert(!/context\.WithTimeout|context\.WithoutCancel|time\.Sleep/.test(leaf));
  const native=read('internal/executor/runtime_php_publication_linux_test.go'),whole=read('internal/executor/program_upgrade_runtime_successor_linux_test.go');
  for(const v of ['"file-bytes"','"file-replace-same-bytes"','"manifest-replace"','"publisher-replace"','if w.final()'])assert(native.includes(v),v);
