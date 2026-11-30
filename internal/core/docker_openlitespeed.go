@@ -7,13 +7,41 @@ import (
 )
 
 const (
-	OpenLiteSpeedLegacyTemplate = "openlitespeed"
-	OpenLiteSpeed194Template    = "openlitespeed-194"
-	openLiteSpeed194AppVersion  = "1.9.4-compat2"
+	OpenLiteSpeedLegacyTemplate       = "openlitespeed"
+	OpenLiteSpeed194Template          = "openlitespeed-194"
+	OpenLiteSpeed194PHP8337Template   = "openlitespeed-194-php8337"
+	openLiteSpeed194AppVersion        = "1.9.4-compat2"
+	openLiteSpeed194PHP8337AppVersion = "1.9.4-compat3"
 )
 
 func IsOpenLiteSpeedTemplate(template string) bool {
-	return template == OpenLiteSpeedLegacyTemplate || template == OpenLiteSpeed194Template
+	return template == OpenLiteSpeedLegacyTemplate || IsOpenLiteSpeed194Template(template)
+}
+
+func IsOpenLiteSpeed194Template(template string) bool {
+	return template == OpenLiteSpeed194Template || template == OpenLiteSpeed194PHP8337Template
+}
+
+func openLiteSpeedTemplateImage(template string) string {
+	switch template {
+	case OpenLiteSpeedLegacyTemplate:
+		return dockerOpenLiteSpeedImage
+	case OpenLiteSpeed194Template:
+		return dockerOpenLiteSpeed194Image
+	case OpenLiteSpeed194PHP8337Template:
+		return dockerOpenLiteSpeed194PHP8337Image
+	}
+	return ""
+}
+
+func openLiteSpeedTemplateAppVersion(template string) string {
+	switch template {
+	case OpenLiteSpeed194Template:
+		return openLiteSpeed194AppVersion
+	case OpenLiteSpeed194PHP8337Template:
+		return openLiteSpeed194PHP8337AppVersion
+	}
+	return ""
 }
 
 // Docker must leave a new admin volume empty so the image's default password
@@ -88,9 +116,9 @@ func openLiteSpeedComposeCommand(bootstrap string) string {
 }
 
 func openLiteSpeedCompose(template string, port int, password string) string {
-	image, bootstrap := dockerOpenLiteSpeedImage, openLiteSpeedBootstrap
-	if template == OpenLiteSpeed194Template {
-		image, bootstrap = dockerOpenLiteSpeed194Image, openLiteSpeed194Bootstrap
+	image, bootstrap := openLiteSpeedTemplateImage(template), openLiteSpeedBootstrap
+	if IsOpenLiteSpeed194Template(template) {
+		bootstrap = openLiteSpeed194Bootstrap
 	}
 	return fmt.Sprintf(`services:
   openlitespeed:
@@ -121,9 +149,9 @@ volumes:
 
 // The executor uses the reviewed file, including the two loopback bindings,
 // before giving a new project access to the WebAdmin provisioning command.
-func OpenLiteSpeed194ComposeMatches(source string, port int, password string) bool {
-	return port >= 1024 && port < 65535 && len(password) == 64 && ValidID(password[:32]) &&
-		ValidID(password[32:]) && source == openLiteSpeedCompose(OpenLiteSpeed194Template, port, password)
+func OpenLiteSpeed194ComposeMatches(template, source string, port int, password string) bool {
+	return IsOpenLiteSpeed194Template(template) && port >= 1024 && port < 65535 && len(password) == 64 && ValidID(password[:32]) &&
+		ValidID(password[32:]) && source == openLiteSpeedCompose(template, port, password)
 }
 
 // UpgradeOpenLiteSpeedAdminCompose changes only the known older bootstrap and

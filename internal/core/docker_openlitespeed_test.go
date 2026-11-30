@@ -93,7 +93,7 @@ func TestOpenLiteSpeedTemplatePreventsDockerCopyUpOfFactoryCredentials(t *testin
 func TestOpenLiteSpeed194TemplateRestrictsThePatchedWebAdmin(t *testing.T) {
 	password := strings.Repeat("a", 64)
 	source := openLiteSpeedCompose(OpenLiteSpeed194Template, 18890, password)
-	if !OpenLiteSpeed194ComposeMatches(source, 18890, password) {
+	if !OpenLiteSpeed194ComposeMatches(OpenLiteSpeed194Template, source, 18890, password) {
 		t.Fatal("reviewed OpenLiteSpeed template rejected")
 	}
 	for _, changed := range []string{
@@ -101,7 +101,7 @@ func TestOpenLiteSpeed194TemplateRestrictsThePatchedWebAdmin(t *testing.T) {
 		strings.Replace(source, "127.0.0.1:18891:7080", "0.0.0.0:18891:7080", 1),
 		strings.Replace(source, openLiteSpeedComposeCommand(openLiteSpeed194Bootstrap), openLiteSpeedComposeCommand(openLiteSpeedBootstrap), 1),
 	} {
-		if OpenLiteSpeed194ComposeMatches(changed, 18890, password) {
+		if OpenLiteSpeed194ComposeMatches(OpenLiteSpeed194Template, changed, 18890, password) {
 			t.Fatal("an unreviewed WebAdmin image, binding or bootstrap was accepted")
 		}
 	}
@@ -133,5 +133,19 @@ func TestOpenLiteSpeedAdminComposeUpgradeKeepsOriginalImagePortsAndCredential(t 
 		OpenLiteSpeedAdminCommandVersion(dockerOpenLiteSpeedImage, []string{openLiteSpeedBootstrap}) != 2 ||
 		OpenLiteSpeedAdminCommandVersion(dockerOpenLiteSpeedImage, []string{openLiteSpeedBootstrap, "foreign"}) != 0 {
 		t.Fatal("OpenLiteSpeed runtime bootstrap revisions are ambiguous")
+	}
+}
+
+func TestOpenLiteSpeed194PHP8337KeepsPrivateWebAdminAndItsFixedImage(t *testing.T) {
+	password := strings.Repeat("a", 64)
+	prior := openLiteSpeedCompose(OpenLiteSpeed194Template, 18890, password)
+	current := openLiteSpeedCompose(OpenLiteSpeed194PHP8337Template, 18896, password)
+	want := strings.NewReplacer(dockerOpenLiteSpeed194Image, dockerOpenLiteSpeed194PHP8337Image,
+		"127.0.0.1:18890:8088", "127.0.0.1:18896:8088", "127.0.0.1:18891:7080", "127.0.0.1:18897:7080").Replace(prior)
+	if current != want || !OpenLiteSpeed194ComposeMatches(OpenLiteSpeed194PHP8337Template, current, 18896, password) {
+		t.Fatal("security rebuild changed the reviewed volume or WebAdmin configuration")
+	}
+	if OpenLiteSpeed194ComposeMatches(OpenLiteSpeed194Template, current, 18896, password) {
+		t.Fatal("earlier template accepted a different image")
 	}
 }

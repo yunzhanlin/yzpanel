@@ -90,7 +90,7 @@ func dockerTemplateOnArchitecture(id string, port int, arch string) (string, err
 			return "", errors.New("双端口应用的起始端口不能为 65535")
 		}
 		return rabbitMQCompose(id, port, Token()), nil
-	case OpenLiteSpeedLegacyTemplate, OpenLiteSpeed194Template:
+	case OpenLiteSpeedLegacyTemplate, OpenLiteSpeed194Template, OpenLiteSpeed194PHP8337Template:
 		if port == 65535 {
 			return "", errors.New("双端口应用的起始端口不能为 65535")
 		}
@@ -397,6 +397,7 @@ func (a *Server) dockerRoutes(m *http.ServeMux) {
 			{"id": "wordpress-blog", "name": "WordPress 博客", "image": "wordpress:7.1.2-php8.3-apache + mariadb:11.8.9", "description": "独立 PHP 8.3 + MariaDB，持久卷保存网站与数据", "container_port": 80},
 			{"id": RabbitMQ440Template, "name": "RabbitMQ", "image": "rabbitmq:4.4.0-management-alpine", "description": "认证消息队列与管理后台，持久数据卷", "container_port": 15672},
 			{"id": OpenLiteSpeed194Template, "name": "OpenLiteSpeed 1.9.4", "image": dockerOpenLiteSpeed194Image, "description": "独立网站与回环 HTTPS 管理后台，随机管理员密码", "container_port": 8088},
+			{"id": OpenLiteSpeed194PHP8337Template, "name": "OpenLiteSpeed 1.9.4（PHP 8.3.37）", "image": dockerOpenLiteSpeed194PHP8337Image, "description": "独立网站与回环 WebAdmin HTTPS 入口", "container_port": 8088},
 		}
 		if err := MongoDBKernelCompatibility(MongoDB8038Template); err != nil {
 			for _, template := range templates {

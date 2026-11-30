@@ -116,7 +116,7 @@ function isRabbitMQTemplate(value?: string): boolean {
   return value === "rabbitmq" || value === "rabbitmq-440";
 }
 
-type CredentialTemplate = keyof typeof credentialTemplates | "openlitespeed-194" | "rabbitmq-440" | "mongodb-8038" | "elasticsearch-snapshot";
+type CredentialTemplate = keyof typeof credentialTemplates | "openlitespeed-194" | "openlitespeed-194-php8337" | "rabbitmq-440" | "mongodb-8038" | "elasticsearch-snapshot";
 interface CredentialDetails {
   projectName: string;
   template: CredentialTemplate;
@@ -132,7 +132,7 @@ const credentialsError = ref("");
 const passwordVisible = ref(false);
 
 function isCredentialTemplate(value?: string): value is CredentialTemplate {
-  return value === "openlitespeed-194" || value === "rabbitmq-440" || value === "mongodb-8038" || value === "elasticsearch-snapshot" || (value !== undefined && Object.hasOwn(credentialTemplates, value));
+  return value === "openlitespeed-194" || value === "openlitespeed-194-php8337" || value === "rabbitmq-440" || value === "mongodb-8038" || value === "elasticsearch-snapshot" || (value !== undefined && Object.hasOwn(credentialTemplates, value));
 }
 
 function readCredentials(item: DockerProject, value: unknown): CredentialDetails {
@@ -141,7 +141,7 @@ function readCredentials(item: DockerProject, value: unknown): CredentialDetails
     throw new Error("无法核对项目凭据");
   }
   const response = value as Record<string, unknown>;
-  const credentialTemplate = template === "openlitespeed-194" ? "openlitespeed" :
+  const credentialTemplate = (template === "openlitespeed-194" || template === "openlitespeed-194-php8337") ? "openlitespeed" :
     template === "rabbitmq-440" ? "rabbitmq" : template === "mongodb-8038" ? "mongodb" :
     template === "elasticsearch-snapshot" ? "elasticsearch" : template;
   const definition = credentialTemplates[credentialTemplate];

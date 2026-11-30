@@ -245,7 +245,7 @@ func (a *Server) appRegistryStatuses(ctx context.Context, catalog appcatalog.Cat
 		phpRelease, finalLegacyPHP := findFinalLegacyPHPRelease(app.Target)
 		finalLegacyPHP = finalLegacyPHP && app.ID == phpRelease.appID && app.Version == phpRelease.appVersion
 		phpMyAdminUpgrade := app.ID == "phpmyadmin" && app.Version == phpMyAdminTemplateAppVersion(app.Target)
-		openLiteSpeedUpgrade := app.ID == "openlitespeed" && app.Target == OpenLiteSpeed194Template && app.Version == openLiteSpeed194AppVersion
+		openLiteSpeedUpgrade := app.ID == "openlitespeed" && app.Version == openLiteSpeedTemplateAppVersion(app.Target)
 		rabbitMQUpgrade := app.ID == "rabbitmq" && app.Target == RabbitMQ440Template && app.Version == rabbitMQ440AppVersion
 		mongoDBUpgrade := app.ID == "mongodb" && app.Target == MongoDB8038Template && app.Version == mongoDB8038AppVersion
 		elasticUpgrade := app.ID == "elasticsearch" && app.Target == ElasticsearchSnapshotTemplate && app.Version == elasticsearchSnapshotAppVersion
@@ -259,6 +259,9 @@ func (a *Server) appRegistryStatuses(ctx context.Context, catalog appcatalog.Cat
 			}
 		} else if openLiteSpeedUpgrade {
 			previousComposeTargets = []string{OpenLiteSpeedLegacyTemplate}
+			if app.Target == OpenLiteSpeed194PHP8337Template {
+				previousComposeTargets = append(previousComposeTargets, OpenLiteSpeed194Template)
+			}
 		} else if rabbitMQUpgrade {
 			previousComposeTargets = []string{RabbitMQLegacyTemplate}
 		} else if mongoDBUpgrade {
@@ -467,7 +470,7 @@ func registryImageVersion(app appcatalog.CatalogItem, images []string) string {
 	if app.ID == "mongodb" && len(images) == 1 && images[0] == dockerMongoDBImage {
 		return "8.0.32"
 	}
-	if app.ID == "openlitespeed" && app.Target == OpenLiteSpeed194Template && len(images) == 1 && images[0] == dockerOpenLiteSpeed194Image {
+	if app.ID == "openlitespeed" && IsOpenLiteSpeed194Template(app.Target) && len(images) == 1 && images[0] == openLiteSpeedTemplateImage(app.Target) {
 		return "1.9.4"
 	}
 	for _, release := range finalLegacyPHPReleases {
@@ -695,7 +698,7 @@ func (a *Server) installRegistryApp(w http.ResponseWriter, r *http.Request, u id
 					"php-legacy-71-stretch-compat3":    18089,
 					"php-legacy-72-buster-compat3":     18090,
 					"php-legacy-73-buster-compat3":     18091,
-					OpenLiteSpeedLegacyTemplate:        18888, OpenLiteSpeed194Template: 18890,
+					OpenLiteSpeedLegacyTemplate:        18888, OpenLiteSpeed194Template: 18890, OpenLiteSpeed194PHP8337Template: 18896,
 				}[manifest.Delivery.Target]
 				if in.HostPort == 0 {
 					in.HostPort = 18080

@@ -446,9 +446,9 @@ func RunComposeJob(id string) (ret error) {
 				return errors.New("RabbitMQ 4.4 安装要求使用固定镜像和模板")
 			}
 		}
-		if op.TemplateID == core.OpenLiteSpeed194Template {
+		if core.IsOpenLiteSpeed194Template(op.TemplateID) {
 			password := config.Services[core.OpenLiteSpeedLegacyTemplate].Environment["CLOUDSTACK_ADMIN_PASSWORD"]
-			if !core.OpenLiteSpeed194ComposeMatches(op.Compose, metadata.HostPort, password) {
+			if !core.OpenLiteSpeed194ComposeMatches(op.TemplateID, op.Compose, metadata.HostPort, password) {
 				return errors.New("OpenLiteSpeed 1.9.4 安装要求使用固定镜像和模板")
 			}
 		}
