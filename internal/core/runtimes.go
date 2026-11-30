@@ -79,6 +79,13 @@ func (s *Store) recordInstallation(r runtimecatalog.Release, arch string, commit
 		return e
 	}
 	defer tx.Rollback()
+	if e = recordRuntimeInstallation(tx, r, arch, committed); e != nil {
+		return e
+	}
+	return tx.Commit()
+}
+
+func recordRuntimeInstallation(tx *sql.Tx, r runtimecatalog.Release, arch string, committed bool) error {
 	verification := "sha256:" + r.SHA256
 	if r.Family == "docker" {
 		platform := runtimecatalog.HostPlatform()
@@ -91,15 +98,12 @@ func (s *Store) recordInstallation(r runtimecatalog.Release, arch string, commit
 		}
 		verification = "debian-package:" + strings.Join(spec.Packages, ";")
 	}
-	_, e = tx.Exec(`INSERT INTO runtime_versions(id,family,version,channel,source_url,verification) VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET verification=excluded.verification`, r.ID, r.Family, r.Version, r.Channel, r.URL, verification)
+	_, e := tx.Exec(`INSERT INTO runtime_versions(id,family,version,channel,source_url,verification) VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET verification=excluded.verification`, r.ID, r.Family, r.Version, r.Channel, r.URL, verification)
 	if e != nil {
 		return e
 	}
 	_, e = tx.Exec(`INSERT INTO runtime_installations(id,version_id,binary_path,architecture,detected_at) VALUES(?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET detected_at=excluded.detected_at,status=CASE WHEN ? THEN 'installed' ELSE runtime_installations.status END`, r.ID, r.ID, r.CLI(), arch, Now(), committed)
-	if e != nil {
-		return e
-	}
-	return tx.Commit()
+	return e
 }
 func (s *Store) QueueInstall(release, key, actor string) (string, error) {
 	return s.queueInstallBound(release, key, actor, nil)

@@ -77,7 +77,26 @@ func runtimeRoutes(m *http.ServeMux) {
 			respond(w, status, map[string]string{"error": "安装状态不可核实，未修改原记录: " + e.Error()})
 			return
 		}
-		respond(w, 200, map[string]any{"job_id": st.JobID, "release_id": st.ReleaseID, "attempt_id": st.AttemptID, "state": st.State, "error": st.Error, "steps": st.Steps, "architecture": runtime.GOARCH})
+		out := map[string]any{"job_id": st.JobID, "release_id": st.ReleaseID, "attempt_id": st.AttemptID, "state": st.State, "error": st.Error, "steps": st.Steps, "architecture": runtime.GOARCH}
+		if attempt := r.URL.Query().Get("verify_php_attempt"); attempt != "" {
+			release, known := runtimecatalog.Find(st.ReleaseID)
+			if !core.ValidID(attempt) || attempt != st.AttemptID || !known ||
+				release.Family != "php" || st.ExtensionID != "" || st.State != "succeeded" || st.Error != "" {
+				respond(w, 409, map[string]string{"error": "原 PHP 安装尚无匹配的成功回执"})
+				return
+			}
+			if _, err := verifyExistingNativeRuntime(r.Context(), release, ""); err != nil {
+				respond(w, 503, map[string]string{"error": "原 PHP 安装二进制复核未通过"})
+				return
+			}
+			latest, err := readRuntimeInstallStatus(r.Context(), id, RunCommand)
+			if err != nil || latest.AttemptID != st.AttemptID || latest.ReleaseID != st.ReleaseID || latest.State != "succeeded" || latest.ExtensionID != "" || latest.Error != "" {
+				respond(w, 409, map[string]string{"error": "PHP 安装回执在复核期间发生变化"})
+				return
+			}
+			out["verified_installation"] = true
+		}
+		respond(w, 200, out)
 	})
 }
 

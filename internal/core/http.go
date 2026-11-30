@@ -204,6 +204,11 @@ func NewServer(s *Store, c Config) (*Server, error) {
 				}
 			}
 		}
+		if s.reconcilePHPInstallReceipt(r.Context(), a.Executor, j) {
+			if fresh, readErr := s.Job(j.ID); readErr == nil {
+				j = fresh
+			}
+		}
 		send(w, 200, j)
 	}))
 	m.HandleFunc("GET /api/jobs/{id}/log", a.authorize(func(w http.ResponseWriter, r *http.Request, u identity) {

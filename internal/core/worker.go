@@ -724,7 +724,7 @@ func runRuntimeJob(ctx context.Context, s *Store, e *ExecutorClient, j Job) {
 					}
 				}
 				// Missing or malformed evidence does not prove the build failed.
-				_ = s.finishRuntime(j, "无法核对原安装回执，构建结果待检查: "+err.Error(), st.Steps, true)
+				_ = s.finishRuntime(j, nativeInstallObservationError+err.Error(), st.Steps, true)
 				return
 			}
 			unobservedSince = time.Time{}
