@@ -51,7 +51,8 @@ func (s *Service) validateWAFPassiveGuard(g nginxGuard) error {
 		return errors.New("WAF 软件更新缺少精确清单图像")
 	}
 	instance, exists := files[s.wafCountryInstancePath()]
-	if after.Version == core.WAFCountryDataVersion && (!exists || validateWAFCountryGuardFile(before.Version, after.Version, instance) != nil) {
+	missingHistoricalInstance := !exists && wafGuardPreCountryInstance(g, before.Version, after.Version)
+	if after.Version == core.WAFCountryDataVersion && !missingHistoricalInstance && (!exists || validateWAFCountryGuardFile(before.Version, after.Version, instance) != nil) {
 		return errors.New("WAF 元数据任务遗漏或改变地域安装实例")
 	}
 	cfg, err := core.DecodeWAFConfig(before.Settings)
@@ -72,7 +73,7 @@ func (s *Service) validateWAFPassiveGuard(g nginxGuard) error {
 	}
 	engineID := ""
 	if active > 0 {
-		if cfg.Body == nil || cfg.Body.EngineJobID != w.OldEngine.JobID || wafBuildRecordContract(w.OldEngine) != nil || !sameNginxWAFEngine(w.OldEngine, w.NewEngine) || w.OldEngine.NginxBinary != nginxGuardReleaseBinary(g.OldID) || w.OldEngine.NginxReleaseID != "" && w.OldEngine.NginxReleaseID != g.OldID {
+		if cfg.Body == nil || cfg.Body.EngineJobID != w.OldEngine.JobID || wafGuardBuildRecordContract(g.State, w.OldEngine) != nil || !sameNginxWAFEngine(w.OldEngine, w.NewEngine) || w.OldEngine.NginxBinary != nginxGuardReleaseBinary(g.OldID) || w.OldEngine.NginxReleaseID != "" && w.OldEngine.NginxReleaseID != g.OldID {
 			return errors.New("WAF 无操作回执的原生引擎不符")
 		}
 		engineID = cfg.Body.EngineJobID
@@ -100,14 +101,14 @@ func (s *Service) validateWAFPassiveGuard(g nginxGuard) error {
 		if err != nil {
 			return err
 		}
-		expected[s.systemPath(wafNativeMetadataPath)], expected[s.systemPath(wafSharedBodyPath)] = metadata, shared
+		expected[s.systemPath(wafNativeMetadataPath)], expected[s.systemPath(wafSharedBodyPath)] = metadata, wafClosedHistoryBodyText(g.State, w.OldEngine, shared)
 		for _, site := range cfg.Body.Sites {
 			if policy, on := core.WAFEffectiveBodyPolicy(cfg, site.SiteID); on {
 				text, err := wafBodyPolicyFileVersion(policy, site.SiteID, engineID, before.Version)
 				if err != nil {
 					return err
 				}
-				expected[s.systemPath("/etc/panel/waf/body.d/"+site.SiteID+".conf")] = text
+				expected[s.systemPath("/etc/panel/waf/body.d/"+site.SiteID+".conf")] = wafClosedHistoryBodyText(g.State, w.OldEngine, text)
 				if c, exists := files[filepath.Join(s.Config.ConfDir, site.SiteID+".conf")]; !exists || !c.OldExists {
 					return errors.New("WAF 无操作回执遗漏原生网站")
 				}

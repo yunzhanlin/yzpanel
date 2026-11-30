@@ -74,7 +74,7 @@ func (s *Service) validateNginxWAFGuard(g nginxGuard) error {
 		if i == 1 {
 			id = g.NewID
 		}
-		if err := wafBuildRecordContract(engine); err != nil {
+		if err := wafGuardBuildRecordContract(g.State, engine); err != nil {
 			return err
 		}
 		if engine.NginxBinary != nginxGuardReleaseBinary(id) || engine.NginxReleaseID != "" && engine.NginxReleaseID != id {
@@ -148,7 +148,8 @@ func (s *Service) validateNginxWAFGuard(g nginxGuard) error {
 	if after.Version != core.WAFCountryDataVersion && exists {
 		return errors.New("旧版联合切换不能携带地域实例写入")
 	}
-	if after.Version == core.WAFCountryDataVersion && (!exists || validateWAFCountryGuardFile(before.Version, after.Version, instance) != nil) {
+	missingHistoricalInstance := !exists && wafGuardPreCountryInstance(g, before.Version, after.Version)
+	if after.Version == core.WAFCountryDataVersion && !missingHistoricalInstance && (!exists || validateWAFCountryGuardFile(before.Version, after.Version, instance) != nil) {
 		return errors.New("联合切换遗漏或改变地域安装实例")
 	}
 	active := 0
@@ -163,7 +164,7 @@ func (s *Service) validateNginxWAFGuard(g nginxGuard) error {
 		c, exists := changes[path]
 		oldRules, e := wafBodyPolicyFileVersion(policy, site.SiteID, w.OldEngine.JobID, before.Version)
 		newRules, f := wafBodyPolicyFileVersion(policy, site.SiteID, w.NewEngine.JobID, after.Version)
-		if !exists || e != nil || f != nil || !c.OldExists || !c.NextExists || c.OldMode != 0640 || c.NextMode != 0640 || string(c.OldData) != oldRules || string(c.NextData) != newRules {
+		if !exists || e != nil || f != nil || !c.OldExists || !c.NextExists || c.OldMode != 0640 || c.NextMode != 0640 || string(c.OldData) != wafClosedHistoryBodyText(g.State, w.OldEngine, oldRules) || string(c.NextData) != wafClosedHistoryBodyText(g.State, w.NewEngine, newRules) {
 			return errors.New("联合恢复遗漏或改变网站原有请求体策略")
 		}
 		if siteConfig, exists := changes[filepath.Join(s.Config.ConfDir, site.SiteID+".conf")]; !exists || !siteConfig.OldExists || !siteConfig.NextExists {
@@ -176,7 +177,7 @@ func (s *Service) validateNginxWAFGuard(g nginxGuard) error {
 		c, exists := changes[path]
 		a, e := wafSharedBodyPolicyFile(w.OldEngine.JobID)
 		b, f := wafSharedBodyPolicyFile(w.NewEngine.JobID)
-		if !exists || e != nil || f != nil || !c.OldExists || !c.NextExists || c.OldMode != 0640 || c.NextMode != 0640 || string(c.OldData) != a || string(c.NextData) != b {
+		if !exists || e != nil || f != nil || !c.OldExists || !c.NextExists || c.OldMode != 0640 || c.NextMode != 0640 || string(c.OldData) != wafClosedHistoryBodyText(g.State, w.OldEngine, a) || string(c.NextData) != wafClosedHistoryBodyText(g.State, w.NewEngine, b) {
 			return errors.New("联合恢复遗漏或改变共享请求体基础规则")
 		}
 		allowedChanges[path] = true

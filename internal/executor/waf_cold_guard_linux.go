@@ -22,7 +22,7 @@ func (s *Service) validateWAFColdGuard(g nginxGuard) error {
 	if w.SoftwareJobID != "" && (!core.ValidID(w.SoftwareJobID) || w.SoftwareJobID == g.JobID) {
 		return errors.New("WAF 软件任务与迁移尝试身份不符")
 	}
-	if err := wafBuildRecordContract(w.OldEngine); err != nil {
+	if err := wafGuardBuildRecordContract(g.State, w.OldEngine); err != nil {
 		return err
 	}
 	if !sameNginxWAFEngine(w.OldEngine, w.NewEngine) || w.OldEngine.NginxBinary != nginxGuardReleaseBinary(g.OldID) || w.OldEngine.NginxReleaseID != "" && w.OldEngine.NginxReleaseID != g.OldID {

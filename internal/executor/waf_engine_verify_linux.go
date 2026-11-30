@@ -25,7 +25,21 @@ func nativeWAFService() *Service {
 }
 
 func wafBuildRecordContract(record wafEngineBuildRecord) error {
-	if record.Format != 1 || !core.ValidID(record.JobID) || record.State != "ready" || record.Error != "" || !record.ABIValidated || record.ProductionUsed || record.Architecture != runtime.GOARCH || record.Engine != wafBodyEngineVersion || record.Connector != wafBodyConnectorVersion || record.CRS != wafBodyCRSVersion || record.Prefix != filepath.Join(wafNativeEngines, record.JobID) {
+	return wafBuildRecordContractForRelease(record, wafBodyEngineVersion, wafEngineSources(), wafEngineAssetPins())
+}
+
+// Old, closed guards are evidence. A current release must still parse their
+// original cohort, but only the current cohort can validate a pending guard or
+// an engine that a caller intends to load.
+func wafGuardBuildRecordContract(state string, record wafEngineBuildRecord) error {
+	if isClosedWAFEngineYZ2(state, record) {
+		return wafBuildRecordContractForRelease(record, wafEngineYZ2Version, wafEngineYZ2Sources(), wafEngineYZ2AssetPins())
+	}
+	return wafBuildRecordContract(record)
+}
+
+func wafBuildRecordContractForRelease(record wafEngineBuildRecord, engine string, sources []wafEngineSource, assets map[string]string) error {
+	if record.Format != 1 || !core.ValidID(record.JobID) || record.State != "ready" || record.Error != "" || !record.ABIValidated || record.ProductionUsed || record.Architecture != runtime.GOARCH || record.Engine != engine || record.Connector != wafBodyConnectorVersion || record.CRS != wafBodyCRSVersion || record.Prefix != filepath.Join(wafNativeEngines, record.JobID) {
 		return errors.New("WAF 引擎记录未完成、架构不匹配或发布身份异常")
 	}
 	nginxSource, ok := wafNginxBuildSource(record.NginxVersion)
@@ -61,8 +75,8 @@ func wafBuildRecordContract(record wafEngineBuildRecord) error {
 			return errors.New("WAF 引擎完整摘要缺失或格式异常")
 		}
 	}
-	sources := append(wafEngineSources(), nginxSource)
-	if len(record.SourceSHA) != len(sources) || len(record.AssetSHA) != len(wafEngineAssetPins()) {
+	sources = append(sources, nginxSource)
+	if len(record.SourceSHA) != len(sources) || len(record.AssetSHA) != len(assets) {
 		return errors.New("WAF 引擎来源或许可资源清单不完整")
 	}
 	for _, source := range sources {
@@ -70,7 +84,7 @@ func wafBuildRecordContract(record wafEngineBuildRecord) error {
 			return errors.New("WAF 原始源码摘要不是本发布审核版本")
 		}
 	}
-	for name, sha := range wafEngineAssetPins() {
+	for name, sha := range assets {
 		if record.AssetSHA[name] != sha {
 			return errors.New("WAF 补丁、许可或变更通知摘要不匹配")
 		}
