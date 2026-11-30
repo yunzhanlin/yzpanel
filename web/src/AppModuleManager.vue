@@ -43,6 +43,7 @@ import PlatformMaintenance from './PlatformMaintenance.vue';
 import HostDiskWorkspace from './HostDiskWorkspace.vue';
 import { hostDiskSupportedVersion } from './hostDisk';
 import LoadBalanceStreamWorkspace from './LoadBalanceStreamWorkspace.vue';
+import { streamVersion } from './loadBalanceStream';
 import IntegrityKernelWorkspace from './IntegrityKernelWorkspace.vue';
 import RemoteIndependentBackups from './RemoteIndependentBackups.vue';
 import UserAccessOverview from './UserAccessOverview.vue';
@@ -1359,6 +1360,13 @@ defineExpose({ show });
           <span>实际操作、状态和报告来自服务器，不使用演示数据。</span>
         </p>
         <el-alert v-if="installedUnknown" title="安装记录的身份、权限或内容无法核对，不能据此认定未安装；暂停安装、配置和卸载，保留原记录，请先核对。" type="warning" :closable="false" />
+        <el-alert
+          v-else-if="definition.id === 'load-balance' && versionApp?.version === streamVersion && installedVersion !== streamVersion"
+          title="TCP/UDP 安装或升级依赖"
+          description="从软件商店安装云栈 Nginx 1.30.6 或 1.31.5（含 stream 模块），完成后再安装或升级负载均衡。并存安装无需切换现有网站入口。"
+          type="info"
+          :closable="false"
+        />
         <el-alert v-else-if="!installed" title="先安装并验证模块依赖，再执行下面的实际操作；此处参数属于当前应用，不使用其他软件的设置模板。" type="info" :closable="false" />
         <el-alert v-if="reportStateUnknown && !installedUnknown" title="原报告的身份、权限或内容无法核对；保留原文件，未展示为正常结果或没有报告。请先核对原记录；只读历史查询不会自动修复或覆盖报告。" type="warning" :closable="false" />
         <template v-if="definition.id==='pm2-manager'">
