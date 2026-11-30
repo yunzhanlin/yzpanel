@@ -150,7 +150,7 @@ func TestNFSNativeAppUpdatePreservesIdleStateAndUnfinishedEvidence(t *testing.T)
 	}
 	path := filepath.Join(s.moduleDir("nfs-manager"), "server.json")
 	current, _ := os.ReadFile(path)
-	if !reflect.DeepEqual(current, original) || s.nfsPending() || len(calls) != 1 || calls[0] != "/usr/bin/systemctl is-active "+nfsServerUnit {
+	if !reflect.DeepEqual(current, original) || s.nfsPending() || len(calls) != 1 || calls[0] != "/usr/bin/systemctl show "+nfsServerUnit+" --property=ActiveState --value" {
 		t.Fatal("idle update mutated configuration or started service", calls)
 	}
 	pending := filepath.Join(s.moduleDir("nfs-manager"), "pending-server.json")

@@ -127,7 +127,7 @@ func nfsNativeConfigurationJournal(raw, invocation string) error {
 // active server through its existing recovery transaction. An idle server is
 // never started, and pending work must not be overwritten by an app update.
 func (s *Service) prepareNFSNativeAppUpdate(ctx context.Context, version string) error {
-	if version != core.NFSFixedServiceAppVersion {
+	if version != core.NFSFixedServiceAppVersion && version != core.NFSNativeStoreUpdateAppVersion {
 		return nil
 	}
 	lock, err := s.lockNFSServer()
@@ -138,8 +138,16 @@ func (s *Service) prepareNFSNativeAppUpdate(ctx context.Context, version string)
 	if s.nfsPending() {
 		return errors.New("NFS 有待恢复配置，未提交应用更新")
 	}
-	if !s.nfsActive(ctx) {
+	state, err := s.Config.Run(ctx, "/usr/bin/systemctl", "show", nfsServerUnit, "--property=ActiveState", "--value")
+	if err != nil {
+		return fmt.Errorf("无法核对 NFS 服务状态，未提交应用更新：%w", err)
+	}
+	switch strings.TrimSpace(state) {
+	case "inactive":
 		return nil
+	case "active":
+	default:
+		return errors.New("NFS 服务未处于运行或停止状态，请核对原服务后再更新")
 	}
 	cfg, err := s.nfsServerConfig()
 	if err != nil {

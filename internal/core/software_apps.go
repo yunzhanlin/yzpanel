@@ -141,9 +141,10 @@ const HardeningAppVersion = "1.1.0"
 const IntrusionAppVersion = appcatalog.IntrusionDebian12Version
 const NFSPrivateClientAppVersion = appcatalog.NFSSiteArchivePreflightVersion
 const NFSFixedServiceAppVersion = appcatalog.NFSFixedServiceVersion
+const NFSNativeStoreUpdateAppVersion = appcatalog.NFSNativeStoreUpdateVersion
 
 func NFSPrivateClientVersionSupported(version string) bool {
-	return version == "1.3.1" || version == NFSPrivateClientAppVersion || version == NFSFixedServiceAppVersion
+	return version == "1.3.1" || version == NFSPrivateClientAppVersion || version == NFSFixedServiceAppVersion || version == NFSNativeStoreUpdateAppVersion
 }
 
 const NetworkIDSMaintainedEngineAppVersion = "1.3.2"
@@ -261,7 +262,7 @@ func ValidateSoftwareUpdate(id, version string) error {
 	if id == "nfs-manager" {
 		base, _, _ := strings.Cut(version, "-")
 		if cmp, valid := appcatalog.CompareVersions(base, "1.3.0"); valid && cmp >= 0 && version != "1.3.0" && !NFSPrivateClientVersionSupported(version) {
-			return errors.New("NFS 仅支持固定完整1.3.2及保留的1.3.1、1.3.0，拒绝别名及未审核版本")
+			return errors.New("NFS 仅支持已实现的完整版本 1.3.0–1.3.4，拒绝别名及未审核版本")
 		}
 	}
 	if id == "website-analytics" {

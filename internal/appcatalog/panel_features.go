@@ -78,7 +78,7 @@ const TaskOpenSSHInventoryFeature = "task-openssh-inventory-v1"
 const TaskOpenSSHInventoryVersion = "1.3.2"
 
 func panelFeatureAvailable(feature string) bool {
-	if feature == NFSNativeConfigurationFeature {
+	if feature == NFSNativeConfigurationFeature || feature == NFSNativeStoreUpdateFeature {
 		return runtime.GOOS == "linux" && (runtime.GOARCH == "amd64" || runtime.GOARCH == "arm64")
 	}
 	if feature == FTPAccountWorkspaceFeature {
@@ -134,6 +134,9 @@ func validatePanelRequirements(manifest Manifest, available func(string) bool) e
 		return err
 	}
 	if handled, err := validatePM2ConfigurationArchiveRequirement(manifest, available); handled {
+		return err
+	}
+	if handled, err := validateNFSNativeStoreUpdateRequirement(manifest, available); handled {
 		return err
 	}
 	if handled, err := validateNFSNativeConfigurationRequirement(manifest, available); handled {

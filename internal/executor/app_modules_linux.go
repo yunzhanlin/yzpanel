@@ -506,8 +506,10 @@ func (s *Service) appModuleLifecycleVersion(ctx context.Context, id, action stri
 		if e := os.MkdirAll(s.systemPath("/var/lib/panel-executor/nfs-server-recovery"), 0700); e != nil {
 			return e
 		}
-		if e := s.prepareNFSNativeAppUpdate(ctx, selectedVersion); e != nil {
-			return e
+		if action == "install" {
+			if err := s.prepareNFSNativeAppUpdate(ctx, selectedVersion); err != nil {
+				return err
+			}
 		}
 	case "apache-waf":
 		if action == "install" && core.ApacheWAFNativeVersion(selectedVersion) {
@@ -698,6 +700,11 @@ func (s *Service) updateSoftware(ctx context.Context, id, version string, add fu
 		if id == "nfs-manager" && core.NFSPrivateClientVersionSupported(version) {
 			if !s.nfsPrivateClientReady() {
 				return errors.New("NFS 独立客户端未完整准备，保留原应用版本和服务")
+			}
+			if cmp > 0 && version == core.NFSNativeStoreUpdateAppVersion {
+				if err := s.prepareNFSNativeAppUpdate(ctx, version); err != nil {
+					return err
+				}
 			}
 			add("独立挂载工具和完整许可证校验通过；保留共享、挂载、原运行时和系统 RPC 服务")
 		}
