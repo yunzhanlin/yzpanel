@@ -101,6 +101,11 @@ func TestIntegrityRealtimeActualWriteRenamePermissionsAndDynamicDirectory(t *tes
 		fixtureWrite(t, svc, site, path, "original")
 	}
 	public := filepath.Join(svc.Config.SitesDir, site, "public")
+	// Fix the starting mode regardless of the runner's umask.
+	modeFile := filepath.Join(public, "mode.txt")
+	if err := os.Chmod(modeFile, 0644); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.MkdirAll(filepath.Join(public, "cache", "ignored"), 0755); err != nil {
 		t.Fatal(err)
 	}
@@ -119,7 +124,7 @@ func TestIntegrityRealtimeActualWriteRenamePermissionsAndDynamicDirectory(t *tes
 		t.Fatal(err)
 	}
 	realtimeChange(t, svc, "file-monitor", site, "atomic.txt", "modified", core.Hash("atomic-content"))
-	if err := os.Chmod(filepath.Join(public, "mode.txt"), 0600); err != nil {
+	if err := os.Chmod(modeFile, 0600); err != nil {
 		t.Fatal(err)
 	}
 	realtimeChange(t, svc, "file-monitor", site, "mode.txt", "permission", "")
