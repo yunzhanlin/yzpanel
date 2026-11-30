@@ -125,10 +125,10 @@ func TestRegistryRuntimeUnknownProgramOrBranchCannotGrantReview(t *testing.T) {
 
 func TestRegistryRuntimeDockerAutoUsesActualPlatformTargetNotPackageMajor(t *testing.T) {
 	app := appcatalog.CatalogItem{ID: "docker-manager", Target: "docker-auto", Version: appcatalog.DockerMetricsVersion, Provider: "runtime", ManageRoute: "docker", SHA256: strings.Repeat("a", 64)}
-	row := registryInstalledRuntime{ID: "docker-debian-26.1.5", Family: "docker", Version: "26.1.5", Status: "installed"}
+	row := registryInstalledRuntime{ID: "docker-ce-29.10.1-trixie", Family: "docker", Version: "29.10.1", Status: "installed"}
 	state := AppRegistryStatus{StateKnown: true}
 	applyRegistryRuntimeStatus(&state, app, []registryInstalledRuntime{row}, nil, "debian-13")
-	if !state.UpdateAvailable || state.UpdateKind != "docker-metrics-review" || state.InstalledVersion != "26.1.5" {
+	if !state.UpdateAvailable || state.UpdateKind != "docker-metrics-review" || state.InstalledVersion != "29.10.1" {
 		t.Fatal("opaque Docker package revision compared with engine version", state)
 	}
 	record := registryReceipt{AppID: app.ID, Scope: row.ID, Target: "docker-auto", Version: app.Version, SHA256: app.SHA256}

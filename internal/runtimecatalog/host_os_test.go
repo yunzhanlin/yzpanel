@@ -25,7 +25,7 @@ func TestDebianHostReleaseAndDockerAvailability(t *testing.T) {
 	if got := DockerReleaseOn("12"); len(got) != 1 || got[0].ID != "docker-ce-29.10.1-bookworm" {
 		t.Fatalf("Debian 12 Docker release mismatch on %s: %+v", runtime.GOARCH, got)
 	}
-	if got := DockerReleaseOn("13"); len(got) != 1 || got[0].ID != "docker-debian-26.1.5" {
+	if got := DockerReleaseOn("13"); len(got) != 1 || got[0].ID != "docker-ce-29.10.1-trixie" {
 		t.Fatalf("Debian 13 Docker release mismatch: %+v", got)
 	}
 	if DebianNginxPackageURL("12") != "https://packages.debian.org/bookworm/nginx" {
@@ -34,15 +34,19 @@ func TestDebianHostReleaseAndDockerAvailability(t *testing.T) {
 }
 
 func TestDockerInstallSpecsUseExactDistributionDaemonVersions(t *testing.T) {
-	for major, expected := range map[string]string{"12": "29.10.1", "13": "26.1.5+dfsg1"} {
+	for major, codename := range map[string]string{"12": "bookworm", "13": "trixie"} {
 		spec, ok := DockerSpecOn(major)
-		if !ok || spec.EngineVersion != expected || spec.ComposeVersion == "" || len(spec.Packages) < 3 {
+		suffix := "~debian." + major + "~" + codename
+		if !ok || !spec.ExternalRepo || spec.EngineVersion != "29.10.1" || spec.ComposeVersion != "5.8.1" || len(spec.Packages) != 5 || spec.Packages[0] != "docker-ce=5:29.10.1-1"+suffix || spec.Packages[4] != "docker-compose-plugin=5.8.1-1"+suffix {
 			t.Fatalf("incorrect exact Docker install spec on Debian %s: %+v", major, spec)
 		}
 	}
-	spec, _ := DockerSpecOn("13")
-	if spec.ComposeVersion != DockerComposePackageVersion {
-		t.Fatal("Debian Compose daemon must report the reviewed package revision")
+	previous, ok := DockerObservedSpecOn("debian-13", "docker-debian-26.1.5")
+	if !ok || previous.ExternalRepo || previous.EngineVersion != "26.1.5+dfsg1" || previous.ComposeVersion != DockerComposePackageVersion {
+		t.Fatal("Debian 13 previous package could not be observed:", previous)
+	}
+	if _, ok := DockerObservedSpecOn("debian-12", "docker-debian-26.1.5"); ok {
+		t.Fatal("Debian 13 historical package was claimed by Debian 12")
 	}
 }
 
