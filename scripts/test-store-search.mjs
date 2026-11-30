@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import ts from '../web/node_modules/typescript/lib/typescript.js';
 const source=fs.readFileSync(new URL('../web/src/storeSearch.ts',import.meta.url),'utf8');
 const js=ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText;
-const {normalizeStoreSearch,sortStoreSearchResults}=await import('data:text/javascript;base64,'+Buffer.from(js).toString('base64'));
+const {normalizeStoreSearch,sortStoreSearchResults,storeAppAliases}=await import('data:text/javascript;base64,'+Buffer.from(js).toString('base64'));
 test('Chinese software names match regardless of spacing, case or full width',()=>{
   for(const [query,text] of [['PHP代码安全','PHP 代码安全'],[' ｐｈｐ　代码 安全 ','PHP 代码安全'],['N G I N X WAF','Nginx WAF'],['网站分析','Website Analytics 网站 分析']]) assert(normalizeStoreSearch(text).includes(normalizeStoreSearch(query)));
   assert(!normalizeStoreSearch('PHP 8.4').includes(normalizeStoreSearch('PHP 7.4')));
@@ -51,4 +51,15 @@ test('all four sources restrict relevance ordering to comprehensive sort and pre
   assert.equal((app.match(/storeSort.value === "recommended" \? sortStoreSearchResults/g)||[]).length,4);
   assert.equal((app.match(/storeSort.value === "name"/g)||[]).length,4);
   assert.equal((app.match(/storeSort.value === "installed"/g)||[]).length,3);
+});
+test('the Platform Ops card is ranked by its two Chinese search aliases',()=>{
+  const items=[{id:'other',name:'Operations'},{id:'platform-ops',name:'Platform Ops'}];
+  const original=JSON.stringify(items);
+  assert.deepEqual(storeAppAliases('other'),[]);
+  for(const query of ['平台运维','运维平台']) {
+    const matches=items.filter(app=>normalizeStoreSearch([app.name,...storeAppAliases(app.id)].join(' ')).includes(normalizeStoreSearch(query)));
+    assert.deepEqual(ids(matches),['platform-ops']);
+    assert.equal(sortStoreSearchResults(items,query,app=>[app.name,...storeAppAliases(app.id)])[0].id,'platform-ops');
+  }
+  assert.equal(JSON.stringify(items),original);
 });

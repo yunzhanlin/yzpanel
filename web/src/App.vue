@@ -42,7 +42,7 @@ import themeLightPreview from "./assets/panel-theme-light.jpg";
 import themeDarkPreview from "./assets/panel-theme-dark.jpg";
 import type AppModuleManager from "./AppModuleManager.vue";
 import { isSecuritySoftware, softwareManagerKind } from "./softwareRouting";
-import { normalizeStoreSearch, sortStoreSearchResults } from "./storeSearch";
+import { normalizeStoreSearch, sortStoreSearchResults, storeAppAliases } from "./storeSearch";
 import { confirmPhpMyAdminInstall, type PhpMyAdminServer } from "./phpMyAdminInstall";
 import { useMobileNavigation } from "./mobileNavigation";
 import { phpSecurityFor, phpSecurityExposure, type PHPReleaseSafety } from "./phpSecurity";
@@ -872,7 +872,7 @@ const filteredSoftwareApps = computed(() => {
     if (["deployment", "professional"].includes(storeCategory.value) && app.category !== storeCategory.value) return false;
     if (!["recommended", "all", "deployment", "professional"].includes(storeCategory.value) && !registryCategoryMap[storeCategory.value]?.includes(catalogID)) return false;
     const status = softwareStatus(app.id);
-    if (term && !normalizeStoreSearch(`${app.name} ${app.family} ${app.description} ${app.capabilities.join(" ")}`).includes(term)) return false;
+    if (term && !normalizeStoreSearch(`${app.name} ${app.family} ${storeAppAliases(catalogID).join(" ")} ${app.description} ${app.capabilities.join(" ")}`).includes(term)) return false;
     const state = softwareInstallState(status);
     if (storeStatus.value === "installed" && state !== "installed") return false;
     if (storeStatus.value === "installable" && state !== "absent") return false;
@@ -881,7 +881,7 @@ const filteredSoftwareApps = computed(() => {
   });
   if (storeSort.value === "name") items.sort((a, b) => a.name.localeCompare(b.name, "zh-CN"));
   if (storeSort.value === "installed") items.sort((a, b) => Number(softwareState(b.id) === "installed") - Number(softwareState(a.id) === "installed"));
-  return storeSort.value === "recommended" ? sortStoreSearchResults(items, term, app => [app.name, app.id, app.family]) : items;
+  return storeSort.value === "recommended" ? sortStoreSearchResults(items, term, app => [app.name, app.id, app.family, ...storeAppAliases(app.id)]) : items;
 });
 const registryStatus = (id: string) => appRegistry.value.status.find((item) => item.id === id);
 const registryName = (app: RegistryApp) => registryModuleName(app, softwareApps.value.catalog);
@@ -1003,7 +1003,7 @@ const filteredRegistryApps = computed(() => {
     if (["deployment", "professional"].includes(storeCategory.value) && app.category !== storeCategory.value) return false;
     if (!["recommended", "all", "deployment", "professional"].includes(storeCategory.value) && !registryCategoryMap[storeCategory.value]?.includes(app.id)) return false;
     const localName = softwareApps.value.catalog.find(item => item.id === app.target)?.name || "";
-    if (term && !normalizeStoreSearch(`${app.name} ${localName} ${app.id} ${app.summary} ${app.capabilities.join(" ")}`).includes(term)) return false;
+    if (term && !normalizeStoreSearch(`${app.name} ${localName} ${app.id} ${storeAppAliases(app.id).join(" ")} ${app.summary} ${app.capabilities.join(" ")}`).includes(term)) return false;
     const status = registryStatus(app.id);
     if (storeStatus.value === "installed" && !status?.installed) return false;
     if (storeStatus.value === "updates" && !status?.update_available) return false;
@@ -1014,7 +1014,7 @@ const filteredRegistryApps = computed(() => {
   if (storeSort.value === "name") items.sort((a, b) => registryName(a).localeCompare(registryName(b), "zh-CN"));
   if (storeSort.value === "installed") items.sort((a, b) => Number(Boolean(registryStatus(b.id)?.installed)) - Number(Boolean(registryStatus(a.id)?.installed)));
   return storeSort.value === "recommended" ? sortStoreSearchResults(items, term, app => [
-    app.name, app.id, softwareApps.value.catalog.find(item => item.id === app.target)?.name || "",
+    app.name, app.id, softwareApps.value.catalog.find(item => item.id === app.target)?.name || "", ...storeAppAliases(app.id),
   ]) : items;
 });
 function openRegistryApp(app: RegistryApp) {

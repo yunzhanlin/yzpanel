@@ -7,6 +7,14 @@ export function normalizeStoreSearch(value: string): string {
   return value.normalize("NFKC").toLowerCase().replace(/[\s_\p{Dash_Punctuation}]+/gu, "");
 }
 
+const appAliases: ReadonlyMap<string, readonly string[]> = new Map([
+  ['platform-ops', ['平台运维', '运维平台']],
+]);
+
+export function storeAppAliases(id: string): readonly string[] {
+  return appAliases.get(id) ?? [];
+}
+
 // Rank already-filtered presentation results, never catalog identities or API
 // parameters. Keep ties and empty queries in the publisher's original order.
 export function sortStoreSearchResults<T>(
