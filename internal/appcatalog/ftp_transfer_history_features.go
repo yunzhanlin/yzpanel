@@ -9,7 +9,7 @@ const FTPConfinedBuildVersion = "1.0.54-compat9"
 const FTPConfinedBuildFeature = "pure-ftpd-confined-build-v1"
 
 func FTPTransferHistorySupported(version string) bool {
-	return version == FTPTransferHistoryVersion || version == FTPFileQuotaVersion || version == FTPConfinedBuildVersion || version == FTPAccountWorkspaceVersion
+	return version == FTPTransferHistoryVersion || version == FTPFileQuotaVersion || version == FTPConfinedBuildVersion || version == FTPAccountWorkspaceVersion || version == FTPTransferWorkspaceVersion
 }
 
 func validateFTPTransferHistoryRequirement(m Manifest, available func(string) bool) (bool, error) {

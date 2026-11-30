@@ -45,3 +45,25 @@ test('selecting an FTP service inventory row opens the account page with the act
     assert.equal(h.activeTab.value,'account');assert.equal(h.form.value.username,'ownedftp');assert.equal(h.submissions(),0);
   }
 });
+
+test('the delivered FTP log tab follows the actual module detail without a second version list', () => {
+  const template = sfc.parse(readFileSync(new URL('../web/src/AppModuleManager.vue', import.meta.url),'utf8')).descriptor.template.content;
+  const binding = /<FTPTransferHistory\b[\s\S]*?:enabled="([^"]+)"/.exec(template)?.[1];
+  assert.ok(binding, 'Use the actual rendered log component binding');
+  const assignment = source.split('\n').find(line => line.includes('ftpTransferHistoryAvailable.value = id'));
+  assert.ok(assignment, 'Use the actual module detail assignment');
+  const bind = new Function('id', 'installed', 'page', 'ftpTransferHistoryAvailable', assignment);
+  const enabled = new Function('installed', 'installedUnknown', 'ftpTransferHistoryAvailable', 'return ' + binding);
+  for (const version of ['1.0.54-compat7', '1.0.54-compat9', '1.0.54-compat10', '1.0.54-compat11']) {
+    const available = {value:false};
+    const state = {value:true};
+    bind('pure-ftpd', state, {status:{version},ftp_transfer_history_available:true}, available);
+    assert.equal(enabled(true, false, available.value), true);
+    assert.equal(enabled(true, true, available.value), false);
+  }
+  for (const capability of [undefined, false, 'true']) {
+    const available = {value:true};
+    bind('pure-ftpd', {value:true}, {ftp_transfer_history_available:capability}, available);
+    assert.equal(enabled(true, false, available.value), false);
+  }
+});

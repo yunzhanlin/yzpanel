@@ -81,7 +81,7 @@ func panelFeatureAvailable(feature string) bool {
 	if feature == NFSNativeConfigurationFeature || feature == NFSNativeStoreUpdateFeature {
 		return runtime.GOOS == "linux" && (runtime.GOARCH == "amd64" || runtime.GOARCH == "arm64")
 	}
-	if feature == FTPAccountWorkspaceFeature {
+	if feature == FTPAccountWorkspaceFeature || feature == FTPTransferWorkspaceFeature {
 		return runtime.GOOS == "linux" && (runtime.GOARCH == "amd64" || runtime.GOARCH == "arm64")
 	}
 	if feature == RedisAOFReplayFeature {

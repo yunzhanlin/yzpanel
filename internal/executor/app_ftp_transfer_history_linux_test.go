@@ -3,7 +3,11 @@
 package executor
 
 import (
+	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -92,4 +96,47 @@ func transferMessage(t *testing.T, value string) json.RawMessage {
 		t.Fatal(err)
 	}
 	return b
+}
+
+func TestFTPTransferHistoryModulePageUsesInstalledVersion(t *testing.T) {
+	for _, condition := range []struct {
+		name     string
+		version  string
+		identity string
+		want     bool
+	}{
+		{"missing", "", "", false},
+		{"legacy", "1.0.54-compat6", "pure-ftpd", false},
+		{"published", "1.0.54-compat9", "pure-ftpd", true},
+		{"candidate", "1.0.54-compat10", "pure-ftpd", true},
+		{"new", "1.0.54-compat11", "pure-ftpd", true},
+		{"unreleased", "1.0.54-compat12", "pure-ftpd", false},
+		{"foreign record", "1.0.54-compat11", "other", false},
+	} {
+		t.Run(condition.name, func(t *testing.T) {
+			svc := New(Config{
+				SecurityDir: filepath.Join(t.TempDir(), "security"),
+				Run:         func(context.Context, string, ...string) (string, error) { return "inactive", nil },
+			})
+			if condition.version != "" {
+				marker := filepath.Join(svc.moduleDir("pure-ftpd"), "installed.json")
+				if err := moduleWrite(marker, map[string]any{"id": condition.identity, "version": condition.version}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			mux := http.NewServeMux()
+			svc.appModuleRoutes(mux)
+			page := httptest.NewRecorder()
+			mux.ServeHTTP(page, httptest.NewRequest(http.MethodGet, "/v1/app-modules/pure-ftpd", nil))
+			var result struct {
+				Available *bool `json:"ftp_transfer_history_available"`
+			}
+			if err := json.Unmarshal(page.Body.Bytes(), &result); err != nil {
+				t.Fatal(err)
+			}
+			if page.Code != http.StatusOK || result.Available == nil || *result.Available != condition.want {
+				t.Fatalf("unexpected module page %d: %s", page.Code, page.Body.String())
+			}
+		})
+	}
 }

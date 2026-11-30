@@ -208,6 +208,7 @@ const pm2ProjectOffset = ref(0);
 const userErrorAnchor = ref<HTMLElement>();
 const form = ref<Record<string, any>>({}),
   sites = ref<{ id: string; name: string; domain: string; php_version_id?: string }[]>([]);
+const ftpTransferHistoryAvailable = ref(false);
 const phpProtectionSite = ref("");
 const phpProtectionSites = computed(() => sites.value.filter(site => site.php_version_id));
 const phpProtectionAvailable = computed(() => installed.value && !installedUnknown.value &&
@@ -568,6 +569,7 @@ async function show(id: string) {
   dailyWorker.value = undefined;
   installed.value = false;
   installedVersion.value = '';
+  ftpTransferHistoryAvailable.value = false;
   installedInstance.value = '';
   installedUnknown.value = true;
   healthy.value = false;
@@ -590,6 +592,7 @@ async function show(id: string) {
       report: unknown;
       report_state_unknown?: boolean;
       daily_worker?: unknown;
+      ftp_transfer_history_available?: boolean;
       workspace: Section[];
     }>(`/app-modules/${id}`);
     if(openingGeneration!==idsAccessGeneration||!visible.value)return;
@@ -602,6 +605,7 @@ async function show(id: string) {
     installedUnknown.value = !page.status || page.status.id !== id || typeof page.status.installed !== 'boolean' || typeof page.status.healthy !== 'boolean' || page.status.state_unknown === true || page.status.state_unknown !== undefined && typeof page.status.state_unknown !== 'boolean';
     installed.value = !installedUnknown.value && page.status.installed === true;
     installedVersion.value = installed.value && typeof page.status.version==='string' ? page.status.version : '';
+    ftpTransferHistoryAvailable.value = id === 'pure-ftpd' && installed.value && page.ftp_transfer_history_available === true;
     installedInstance.value = installed.value && typeof page.status.installation_id==='string' && /^[a-f0-9]{32}$/.test(page.status.installation_id) ? page.status.installation_id : '';
     if(id==='disk-analysis' && hostDiskSupportedVersion(installedVersion.value)) activeTab.value='host-disk';
     healthy.value = installed.value && page.status.healthy === true;
@@ -1400,7 +1404,7 @@ defineExpose({ show });
           :enabled="installed && !installedUnknown && ['1.4.1', '1.4.2'].includes(installedVersion)" />
         <FTPTransferHistory v-else-if="definition.id === 'pure-ftpd' && section.id === 'transfers'"
           :key="'ftp-transfers/' + geoActor" :api="api" :sites="sites" :active="visible && activeTab === 'transfers'"
-          :enabled="installed && !installedUnknown && ['1.0.54-compat7', '1.0.54-compat8', '1.0.54-compat9'].includes(installedVersion)" />
+          :enabled="ftpTransferHistoryAvailable && installed && !installedUnknown" />
         <TaskHostInventory v-else-if="definition.id === 'task-manager' && section.id.startsWith('inventory-')"
           :key="section.id + '/' + geoActor" :api="api" :view="section.id.slice('inventory-'.length)"
           :active="visible && activeTab === section.id"

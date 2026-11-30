@@ -836,7 +836,11 @@ func (s *Service) appModuleRoutes(m *http.ServeMux) {
 				reportUnknown = !errors.Is(err, os.ErrNotExist)
 			}
 		}
-		respond(w, 200, map[string]any{"definition": d, "guidance": core.ModuleGuidance(id), "status": status, "report": report, "report_state_unknown": reportUnknown || status.StateUnknown})
+		page := map[string]any{"definition": d, "guidance": core.ModuleGuidance(id), "status": status, "report": report, "report_state_unknown": reportUnknown || status.StateUnknown}
+		if id == "pure-ftpd" {
+			page["ftp_transfer_history_available"] = status.Installed && !status.StateUnknown && appcatalog.FTPTransferHistorySupported(status.Version)
+		}
+		respond(w, 200, page)
 	})
 	m.HandleFunc("POST /v1/app-modules/{id}/{action}", func(w http.ResponseWriter, r *http.Request) {
 		id, action := r.PathValue("id"), r.PathValue("action")

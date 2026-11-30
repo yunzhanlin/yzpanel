@@ -54,3 +54,25 @@ func TestFTPAccountWorkspaceRequiresCompleteCompiledVersion(t *testing.T) {
 		t.Fatal("store cannot order compat9 to compat10", cmp, ok)
 	}
 }
+
+func TestFTPTransferWorkspaceRequiresServerCapability(t *testing.T) {
+	m := Manifest{ID: "pure-ftpd", Version: FTPTransferWorkspaceVersion,
+		Delivery:              Delivery{Provider: "panel-module", Target: "pure-ftpd", ManageRoute: "app-modules"},
+		Health:                Health{Probe: "panel-api", Target: "/api/app-modules/pure-ftpd"},
+		RequiredPanelFeatures: []string{FTPTransferHistoryFeature, FTPConfinedBuildFeature, FTPAccountWorkspaceFeature, FTPTransferWorkspaceFeature}}
+	all := func(string) bool { return true }
+	if err := validatePanelRequirements(m, all); err != nil {
+		t.Fatal("complete transfer workspace was rejected", err)
+	}
+	if err := validatePanelRequirements(m, func(feature string) bool { return feature != FTPTransferWorkspaceFeature }); err == nil {
+		t.Fatal("older panel admitted a package that needs the corrected workspace")
+	}
+	m.Version = FTPAccountWorkspaceVersion
+	if err := validatePanelRequirements(m, all); err == nil {
+		t.Fatal("older app admitted with a mismatched requirement list")
+	}
+	m.RequiredPanelFeatures = m.RequiredPanelFeatures[:3]
+	if err := validatePanelRequirements(m, all); err != nil {
+		t.Fatal("original candidate package was rejected", err)
+	}
+}
