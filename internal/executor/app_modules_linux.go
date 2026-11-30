@@ -848,7 +848,8 @@ func (s *Service) appModuleRoutes(m *http.ServeMux) {
 			respond(w, 400, map[string]string{"error": "未知操作"})
 			return
 		}
-		if moduleWritesSharedWeb(id, action) {
+		sharedWebWrite := moduleWritesSharedWeb(id, action)
+		if sharedWebWrite {
 			unlock, err := s.lockWebMutationContext(r.Context(), true)
 			if err != nil {
 				respond(w, 409, map[string]string{"error": err.Error()})
@@ -901,8 +902,14 @@ func (s *Service) appModuleRoutes(m *http.ServeMux) {
 		} else if !readJSON(w, r, &in) {
 			return
 		}
-		s.mu.Lock()
-		defer s.mu.Unlock()
+		// Shared web admission already owns the executor mutex.
+		if !sharedWebWrite {
+			if err := lockWebMutex(r.Context(), &s.mu); err != nil {
+				respond(w, 409, map[string]string{"error": err.Error()})
+				return
+			}
+			defer s.mu.Unlock()
+		}
 		// A lifecycle job can uninstall this module while the request waits
 		// for the executor mutex. Recheck inside the same critical section as
 		// the operation so a queued request cannot recreate orphan resources.
