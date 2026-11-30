@@ -378,7 +378,7 @@ func withElasticsearchSnapshotProject(ctx context.Context, id, submittedPassword
 	metadata, metadataInfo, err := dir.read("metadata.json", 16<<10)
 	var p composeMetadata
 	if err != nil || memcachedDaemonJSON(metadata) != nil || json.Unmarshal(metadata, &p) != nil || p.ID != id ||
-		p.Engine != "panel_"+id[:12] || p.TemplateID != core.ElasticsearchSnapshotTemplate || p.Services != 1 {
+		p.Engine != "panel_"+id[:12] || !core.IsElasticsearchSnapshotTemplate(p.TemplateID) || p.Services != 1 {
 		return errElasticsearchProject
 	}
 	data, info, err := dir.read("compose.yaml", 32<<10)
@@ -388,7 +388,7 @@ func withElasticsearchSnapshotProject(ctx context.Context, id, submittedPassword
 	source := string(data)
 	_, tail, found := strings.Cut(source, "\n      ELASTIC_PASSWORD: \"")
 	password, _, closed := strings.Cut(tail, "\"")
-	if !found || !closed || !core.ElasticsearchSnapshotComposeMatches(source, p.HostPort, password) {
+	if !found || !closed || !core.ElasticsearchSnapshotComposeMatches(p.TemplateID, source, p.HostPort, password) {
 		return errElasticsearchProject
 	}
 	_, imageTail, _ := strings.Cut(source, "\n    image: ")

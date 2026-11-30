@@ -116,7 +116,7 @@ function isRabbitMQTemplate(value?: string): boolean {
   return value === "rabbitmq" || value === "rabbitmq-440";
 }
 
-type CredentialTemplate = keyof typeof credentialTemplates | "openlitespeed-194" | "openlitespeed-194-php8337" | "rabbitmq-440" | "mongodb-8038" | "elasticsearch-snapshot";
+type CredentialTemplate = keyof typeof credentialTemplates | "openlitespeed-194" | "openlitespeed-194-php8337" | "rabbitmq-440" | "mongodb-8038" | "elasticsearch-snapshot" | "elasticsearch-957-snapshot";
 interface CredentialDetails {
   projectName: string;
   template: CredentialTemplate;
@@ -131,8 +131,12 @@ const credentialsLoading = ref(false);
 const credentialsError = ref("");
 const passwordVisible = ref(false);
 
+function isElasticsearchSnapshotTemplate(value?: string): value is "elasticsearch-snapshot" | "elasticsearch-957-snapshot" {
+  return value === "elasticsearch-snapshot" || value === "elasticsearch-957-snapshot";
+}
+
 function isCredentialTemplate(value?: string): value is CredentialTemplate {
-  return value === "openlitespeed-194" || value === "openlitespeed-194-php8337" || value === "rabbitmq-440" || value === "mongodb-8038" || value === "elasticsearch-snapshot" || (value !== undefined && Object.hasOwn(credentialTemplates, value));
+  return value === "openlitespeed-194" || value === "openlitespeed-194-php8337" || value === "rabbitmq-440" || value === "mongodb-8038" || isElasticsearchSnapshotTemplate(value) || (value !== undefined && Object.hasOwn(credentialTemplates, value));
 }
 
 function readCredentials(item: DockerProject, value: unknown): CredentialDetails {
@@ -143,7 +147,7 @@ function readCredentials(item: DockerProject, value: unknown): CredentialDetails
   const response = value as Record<string, unknown>;
   const credentialTemplate = (template === "openlitespeed-194" || template === "openlitespeed-194-php8337") ? "openlitespeed" :
     template === "rabbitmq-440" ? "rabbitmq" : template === "mongodb-8038" ? "mongodb" :
-    template === "elasticsearch-snapshot" ? "elasticsearch" : template;
+    isElasticsearchSnapshotTemplate(template) ? "elasticsearch" : template;
   const definition = credentialTemplates[credentialTemplate];
   const port = response.host_port;
   const fields = response.credentials;
@@ -315,7 +319,7 @@ function closeElasticSnapshots() {
 
 function openElasticSnapshots(item: DockerProject) {
   if (!contextCurrent(contextToken()) || props.canMigrateRabbitMQ !== true ||
-      item.template_id !== "elasticsearch-snapshot" || item.state !== "running" || !/^[a-f0-9]{32}$/.test(item.id)) return;
+      !isElasticsearchSnapshotTemplate(item.template_id) || item.state !== "running" || !/^[a-f0-9]{32}$/.test(item.id)) return;
   closeElasticSnapshots();
   elasticSnapshotProject.value = item;
 }
@@ -1410,8 +1414,8 @@ async function removeVolume(item: DockerVolume) {
             }}</small>
           </div>
           <div class="docker-actions">
-            <el-button v-if="isCredentialTemplate(item.template_id) && (!['elasticsearch', 'elasticsearch-snapshot'].includes(item.template_id) || item.initial_credentials)" link type="primary" :disabled="busy" @click="showCredentials(item)">访问凭据</el-button>
-            <el-button v-if="item.template_id === 'elasticsearch-snapshot' && canMigrateRabbitMQ" link type="primary"
+            <el-button v-if="isCredentialTemplate(item.template_id) && (!(item.template_id === 'elasticsearch' || isElasticsearchSnapshotTemplate(item.template_id)) || item.initial_credentials)" link type="primary" :disabled="busy" @click="showCredentials(item)">访问凭据</el-button>
+            <el-button v-if="isElasticsearchSnapshotTemplate(item.template_id) && canMigrateRabbitMQ" link type="primary"
               :disabled="busy || item.state !== 'running'" @click="openElasticSnapshots(item)">索引快照</el-button>
             <el-button v-if="isRabbitMQTemplate(item.template_id)" link type="primary" :disabled="busy || item.state !== 'running'"
               @click="openRabbitQueues(item)">查看队列</el-button>

@@ -458,9 +458,9 @@ func RunComposeJob(id string) (ret error) {
 				return errors.New("MongoDB 8.0.38 安装要求使用固定镜像和模板")
 			}
 		}
-		if op.TemplateID == core.ElasticsearchSnapshotTemplate {
+		if core.IsElasticsearchSnapshotTemplate(op.TemplateID) {
 			password := config.Services[core.ElasticsearchLegacyTemplate].Environment["ELASTIC_PASSWORD"]
-			if !core.ElasticsearchSnapshotComposeMatches(op.Compose, metadata.HostPort, password) {
+			if !core.ElasticsearchSnapshotComposeMatches(op.TemplateID, op.Compose, metadata.HostPort, password) {
 				return errors.New("Elasticsearch 快照安装要求使用固定镜像、回环地址和独立命名卷")
 			}
 		}

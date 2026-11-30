@@ -27,7 +27,7 @@ func TestElasticsearchSnapshotTemplateBindsFixedIndependentRepository(t *testing
 			t.Errorf("snapshot template missing %q", value)
 		}
 	}
-	if !ElasticsearchSnapshotComposeMatches(source, port, password) {
+	if !ElasticsearchSnapshotComposeMatches(ElasticsearchSnapshotTemplate, source, port, password) {
 		t.Fatal("the exact reviewed snapshot Compose recipe was refused")
 	}
 	for old, bad := range map[string]string{
@@ -36,7 +36,7 @@ func TestElasticsearchSnapshotTemplateBindsFixedIndependentRepository(t *testing
 		"127.0.0.1:19201:9200":                    "0.0.0.0:19201:9200",
 		dockerElasticsearchImage:                  "docker.elastic.co/elasticsearch/elasticsearch:9.1.4",
 	} {
-		if ElasticsearchSnapshotComposeMatches(strings.Replace(source, old, bad, 1), port, password) {
+		if ElasticsearchSnapshotComposeMatches(ElasticsearchSnapshotTemplate, strings.Replace(source, old, bad, 1), port, password) {
 			t.Errorf("snapshot template accepted modified %q", old)
 		}
 	}
@@ -82,5 +82,27 @@ func TestElasticsearchSnapshotRequestsRequireExactNamesAndNewTarget(t *testing.T
 	good.Password = "line\nbreak"
 	if good.Validate(true) == nil {
 		t.Fatal("credential escaped its configuration line")
+	}
+}
+
+func TestElasticsearch957KeepsDistinctSnapshotVolumesAndRecipe(t *testing.T) {
+	password := strings.Repeat("a", 64)
+	old := elasticsearchCompose(ElasticsearchSnapshotTemplate, 19201, password)
+	current := elasticsearchCompose(Elasticsearch957Template, 19202, password)
+	want := strings.NewReplacer(dockerElasticsearchImage, dockerElasticsearch957Image, "127.0.0.1:19201:9200", "127.0.0.1:19202:9200").Replace(old)
+	if current != want || !ElasticsearchSnapshotComposeMatches(Elasticsearch957Template, current, 19202, password) {
+		t.Fatal("new release changed the existing independent data and snapshot mounts")
+	}
+	if ElasticsearchSnapshotComposeMatches(ElasticsearchSnapshotTemplate, current, 19202, password) {
+		t.Fatal("previous release accepted a different fixed image")
+	}
+	manifest := appcatalog.Manifest{ID: "elasticsearch", Version: elasticsearch957AppVersion, Risk: "maintained",
+		Delivery: appcatalog.Delivery{Provider: "compose", Target: Elasticsearch957Template, ManageRoute: "docker", Image: dockerElasticsearch957Image}}
+	if err := validateRegistryComposeDelivery(manifest); err != nil {
+		t.Fatal(err)
+	}
+	manifest.Version = elasticsearchSnapshotAppVersion
+	if validateRegistryComposeDelivery(manifest) == nil {
+		t.Fatal("the new image accepted an earlier package version")
 	}
 }

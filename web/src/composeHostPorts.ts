@@ -18,6 +18,8 @@ export function composeHostPortSettings(template: string) {
       return { preferred: 19200, max: 65535, usesNextPort: false, detail: "" };
     case "elasticsearch-snapshot":
       return { preferred: 19201, max: 65535, usesNextPort: false, detail: "索引数据和快照分别保存到受管卷。" };
+    case "elasticsearch-957-snapshot":
+      return { preferred: 19202, max: 65535, usesNextPort: false, detail: "索引数据和快照分别保存到受管卷。" };
     case "phpmyadmin-523":
       return { preferred: 18081, max: 65535, usesNextPort: false, detail: "" };
     case "phpmyadmin-523-php8337":

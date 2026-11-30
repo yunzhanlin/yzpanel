@@ -19,6 +19,7 @@ const (
 	dockerMongoDBImage                 = "mongo:8.0@sha256:d0d926f94df099bff534b7ee5b5986458131a22489dfff8664509af0c1e2ca9c"
 	dockerMongoDB8038Image             = "mongo:8.0.38-noble@sha256:76a93cc399d05709baeea4e55385749657aa0085ad5b497c851380778eccea2c"
 	dockerElasticsearchImage           = "docker.elastic.co/elasticsearch/elasticsearch:9.1.4@sha256:62a245d92e8d14440e1e43a1b4f08d37aef316d82f198b4f878985948aa2d1d8"
+	dockerElasticsearch957Image        = "docker.elastic.co/elasticsearch/elasticsearch:9.5.7@sha256:8aa3b18f6a26880f4c2fa1ffb37a48213e201b0b6a1a47412c66b1f5d533de91"
 )
 
 type registryComposeIdentity struct {
@@ -38,8 +39,8 @@ func registryComposeTemplateIdentity(target string) (registryComposeIdentity, bo
 		return registryComposeIdentity{"phpmyadmin", phpMyAdminTemplateImage(target), "databases", ""}, true
 	case MongoDBLegacyTemplate, MongoDB8038Template:
 		return registryComposeIdentity{"mongodb", mongoDBTemplateImage(target), "docker", ""}, true
-	case ElasticsearchLegacyTemplate, ElasticsearchSnapshotTemplate:
-		return registryComposeIdentity{"elasticsearch", dockerElasticsearchImage, "docker", ""}, true
+	case ElasticsearchLegacyTemplate, ElasticsearchSnapshotTemplate, Elasticsearch957Template:
+		return registryComposeIdentity{"elasticsearch", elasticsearchTemplateImage(target), "docker", ""}, true
 	case "memcached-cache":
 		return registryComposeIdentity{"memcached", appcatalog.MemcachedDigestImage, "docker", ""}, true
 	}
@@ -75,7 +76,7 @@ func validateRegistryComposeDelivery(manifest appcatalog.Manifest) error {
 	if d.Target == MongoDB8038Template && manifest.Version != mongoDB8038AppVersion {
 		return errors.New("MongoDB 8.0.38 模板需要对应的签名应用版本")
 	}
-	if d.Target == ElasticsearchSnapshotTemplate && manifest.Version != elasticsearchSnapshotAppVersion {
+	if version := elasticsearchSnapshotTemplateVersion(d.Target); version != "" && manifest.Version != version {
 		return errors.New("Elasticsearch 快照模板需要对应的签名应用版本")
 	}
 	if d.Image != bound.image {

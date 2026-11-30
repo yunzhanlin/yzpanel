@@ -15,17 +15,40 @@ import (
 const (
 	ElasticsearchLegacyTemplate         = "elasticsearch"
 	ElasticsearchSnapshotTemplate       = "elasticsearch-snapshot"
+	Elasticsearch957Template            = "elasticsearch-957-snapshot"
 	elasticsearchSnapshotAppVersion     = "9.1.4-compat2"
+	elasticsearch957AppVersion          = "9.5.7-compat1"
 	ElasticsearchSnapshotRepositoryPath = "/usr/share/elasticsearch/logs/yunzhan-snapshots"
 )
 
 func IsElasticsearchTemplate(template string) bool {
-	return template == ElasticsearchLegacyTemplate || template == ElasticsearchSnapshotTemplate
+	return template == ElasticsearchLegacyTemplate || IsElasticsearchSnapshotTemplate(template)
+}
+
+func IsElasticsearchSnapshotTemplate(template string) bool {
+	return template == ElasticsearchSnapshotTemplate || template == Elasticsearch957Template
+}
+
+func elasticsearchTemplateImage(template string) string {
+	if template == Elasticsearch957Template {
+		return dockerElasticsearch957Image
+	}
+	return dockerElasticsearchImage
+}
+
+func elasticsearchSnapshotTemplateVersion(template string) string {
+	switch template {
+	case ElasticsearchSnapshotTemplate:
+		return elasticsearchSnapshotAppVersion
+	case Elasticsearch957Template:
+		return elasticsearch957AppVersion
+	}
+	return ""
 }
 
 func elasticsearchCompose(template string, port int, password string) string {
 	var repository, repositoryMount, repositoryVolume string
-	if template == ElasticsearchSnapshotTemplate {
+	if IsElasticsearchSnapshotTemplate(template) {
 		repository = "\n      path.repo: " + ElasticsearchSnapshotRepositoryPath
 		repositoryMount = "\n      - snapshots:/usr/share/elasticsearch/logs"
 		repositoryVolume = "\n  snapshots: {}"
@@ -56,12 +79,12 @@ func elasticsearchCompose(template string, port int, password string) string {
       start_period: 15m
 volumes:
   data: {}%s
-`, dockerElasticsearchImage, password, repository, port, repositoryMount, repositoryVolume)
+`, elasticsearchTemplateImage(template), password, repository, port, repositoryMount, repositoryVolume)
 }
 
-func ElasticsearchSnapshotComposeMatches(source string, port int, password string) bool {
-	return port >= 1024 && port <= 65535 && len(password) == 64 && ValidID(password[:32]) && ValidID(password[32:]) &&
-		elasticsearchCompose(ElasticsearchSnapshotTemplate, port, password) == source
+func ElasticsearchSnapshotComposeMatches(template, source string, port int, password string) bool {
+	return IsElasticsearchSnapshotTemplate(template) && port >= 1024 && port <= 65535 && len(password) == 64 && ValidID(password[:32]) && ValidID(password[32:]) &&
+		elasticsearchCompose(template, port, password) == source
 }
 
 type ElasticsearchSnapshotRequest struct {

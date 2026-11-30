@@ -248,7 +248,7 @@ func (a *Server) appRegistryStatuses(ctx context.Context, catalog appcatalog.Cat
 		openLiteSpeedUpgrade := app.ID == "openlitespeed" && app.Version == openLiteSpeedTemplateAppVersion(app.Target)
 		rabbitMQUpgrade := app.ID == "rabbitmq" && app.Target == RabbitMQ440Template && app.Version == rabbitMQ440AppVersion
 		mongoDBUpgrade := app.ID == "mongodb" && app.Target == MongoDB8038Template && app.Version == mongoDB8038AppVersion
-		elasticUpgrade := app.ID == "elasticsearch" && app.Target == ElasticsearchSnapshotTemplate && app.Version == elasticsearchSnapshotAppVersion
+		elasticUpgrade := app.ID == "elasticsearch" && app.Version == elasticsearchSnapshotTemplateVersion(app.Target)
 		var previousComposeTargets []string
 		if finalLegacyPHP {
 			previousComposeTargets = previousLegacyPHPTemplates(phpRelease)
@@ -268,6 +268,9 @@ func (a *Server) appRegistryStatuses(ctx context.Context, catalog appcatalog.Cat
 			previousComposeTargets = []string{MongoDBLegacyTemplate}
 		} else if elasticUpgrade {
 			previousComposeTargets = []string{ElasticsearchLegacyTemplate}
+			if app.Target == Elasticsearch957Template {
+				previousComposeTargets = append(previousComposeTargets, ElasticsearchSnapshotTemplate)
+			}
 		}
 		if app.Stage != "ready" {
 			status.Detail = map[string]string{"integration": "正在接入安装器", "design": "功能实现中"}[app.Stage]
@@ -687,7 +690,7 @@ func (a *Server) installRegistryApp(w http.ResponseWriter, r *http.Request, u id
 		} else {
 			if in.HostPort == 0 {
 				in.HostPort = map[string]int{
-					"memcached-cache": 21211, MongoDBLegacyTemplate: 27017, MongoDB8038Template: 27017, ElasticsearchLegacyTemplate: 19200, ElasticsearchSnapshotTemplate: 19201, RabbitMQLegacyTemplate: 15672, RabbitMQ440Template: 15672,
+					"memcached-cache": 21211, MongoDBLegacyTemplate: 27017, MongoDB8038Template: 27017, ElasticsearchLegacyTemplate: 19200, ElasticsearchSnapshotTemplate: 19201, Elasticsearch957Template: 19202, RabbitMQLegacyTemplate: 15672, RabbitMQ440Template: 15672,
 					PhpMyAdminLegacyTemplate: 18080, PhpMyAdmin523Template: 18081, PhpMyAdmin523PHP8337Template: 18092,
 					legacyPHP81BookwormCompat2Template: 18082, legacyPHP80BullseyeCompat2Template: 18083,
 					legacyPHP74BullseyeCompat3Template: 18084,

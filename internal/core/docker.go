@@ -122,7 +122,7 @@ volumes:
 		return PhpMyAdminCompose(id, port, "", "")
 	case MongoDBLegacyTemplate, MongoDB8038Template:
 		return mongoDBCompose(id, port, Token()), nil
-	case ElasticsearchLegacyTemplate, ElasticsearchSnapshotTemplate:
+	case ElasticsearchLegacyTemplate, ElasticsearchSnapshotTemplate, Elasticsearch957Template:
 		return elasticsearchCompose(id, port, Token()), nil
 	case "node-service":
 		return "services:\n  app:\n    image: node:24.21.0-alpine\n    restart: unless-stopped\n    command: [\"node\", \"-e\", \"require('http').createServer((q,s)=>s.end('Node.js managed by YunZhan')).listen(3000)\"]\n    ports:\n      - \"127.0.0.1:" + strconv.Itoa(port) + ":3000\"\n", nil
@@ -393,6 +393,7 @@ func (a *Server) dockerRoutes(m *http.ServeMux) {
 			{"id": PhpMyAdmin523PHP8337Template, "name": "phpMyAdmin 5.2.3（PHP 8.3.37）", "image": dockerPhpMyAdmin523PHP8337Image, "description": "固定官方摘要，只通过主机回环端口访问", "container_port": 80},
 			{"id": MongoDB8038Template, "name": "MongoDB 8.0.38", "image": dockerMongoDB8038Image, "description": "固定官方摘要，回环连接、认证与独立持久卷", "container_port": 27017},
 			{"id": ElasticsearchSnapshotTemplate, "name": "Elasticsearch 9.1.4", "image": dockerElasticsearchImage, "description": "回环端口、账号认证、持久数据与独立快照卷", "container_port": 9200},
+			{"id": Elasticsearch957Template, "name": "Elasticsearch 9.5.7", "image": dockerElasticsearch957Image, "description": "回环检索接口、账号认证和独立快照卷", "container_port": 9200},
 			{"id": "node-service", "name": "Node.js 服务", "image": "node:24.21.0-alpine", "description": "可直接访问的 Node.js HTTP 示例", "container_port": 3000},
 			{"id": "wordpress-blog", "name": "WordPress 博客", "image": "wordpress:7.1.2-php8.3-apache + mariadb:11.8.9", "description": "独立 PHP 8.3 + MariaDB，持久卷保存网站与数据", "container_port": 80},
 			{"id": RabbitMQ440Template, "name": "RabbitMQ", "image": "rabbitmq:4.4.0-management-alpine", "description": "认证消息队列与管理后台，持久数据卷", "container_port": 15672},
