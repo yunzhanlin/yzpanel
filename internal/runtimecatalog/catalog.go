@@ -54,6 +54,10 @@ var Apache = []Release{
 // package version. It is host software rather than a side-by-side runtime.
 var Docker = []Release{
 	{"docker-debian-26.1.5", "docker", "26.1.5", "26", "debian", "https://packages.debian.org/trixie/docker.io", "", "Debian 13 官方仓库软件包 · 固定包版本"},
+	{"docker-ce-29.10.1-bookworm", "docker", "29.10.1", "29", "official", "https://docs.docker.com/engine/install/debian/", "", "Docker 官方签名仓库 · Debian 12 固定包版本 · 2026-11-24 安全修订"},
+	{"docker-ce-29.10.1-jammy", "docker", "29.10.1", "29", "official", "https://docs.docker.com/engine/install/ubuntu/", "", "Docker 官方签名仓库 · Ubuntu 22.04 固定包版本 · 2026-11-24 安全修订"},
+	{"docker-ce-29.10.1-noble", "docker", "29.10.1", "29", "official", "https://docs.docker.com/engine/install/ubuntu/", "", "Docker 官方签名仓库 · Ubuntu 24.04 固定包版本 · 2026-11-24 安全修订"},
+	{"docker-ce-29.10.1-resolute", "docker", "29.10.1", "29", "official", "https://docs.docker.com/engine/install/ubuntu/", "", "Docker 官方签名仓库 · Ubuntu 26.04 固定包版本 · 2026-11-24 安全修订"},
 	{"docker-ce-29.8.2-bookworm", "docker", "29.8.2", "29", "official", "https://docs.docker.com/engine/install/debian/", "", "Docker 官方签名仓库 · Debian 12 固定包版本"},
 	{"docker-ce-29.8.2-jammy", "docker", "29.8.2", "29", "official", "https://docs.docker.com/engine/install/ubuntu/", "", "Docker 官方签名仓库 · Ubuntu 22.04 固定包版本"},
 	{"docker-ce-29.8.2-noble", "docker", "29.8.2", "29", "official", "https://docs.docker.com/engine/install/ubuntu/", "", "Docker 官方签名仓库 · Ubuntu 24.04 固定包版本"},
@@ -81,16 +85,7 @@ func DockerSpecOn(major string) (DockerInstallSpec, bool) {
 	major = strings.TrimPrefix(major, "debian-")
 	switch major {
 	case "12":
-		return DockerInstallSpec{
-			ReleaseID: "docker-ce-29.8.2-bookworm", EngineVersion: "29.8.2", ComposeVersion: "5.6.0", ExternalRepo: true, Distribution: "debian", Codename: "bookworm",
-			Packages: []string{
-				"docker-ce=5:29.8.2-1~debian.12~bookworm",
-				"docker-ce-cli=5:29.8.2-1~debian.12~bookworm",
-				"containerd.io=2.3.6-1~debian.12~bookworm",
-				"docker-buildx-plugin=0.37.1-1~debian.12~bookworm",
-				"docker-compose-plugin=5.6.0-1~debian.12~bookworm",
-			},
-		}, true
+		return dockerOfficialSpec("debian", "bookworm", "~debian.12~bookworm"), true
 	case "13":
 		return DockerInstallSpec{
 			ReleaseID: "docker-debian-26.1.5", EngineVersion: "26.1.5+dfsg1", ComposeVersion: "2.26.1-4",
@@ -104,19 +99,66 @@ func DockerSpecOn(major string) (DockerInstallSpec, bool) {
 		version := strings.TrimPrefix(major, "ubuntu-")
 		codename := map[string]string{"22.04": "jammy", "24.04": "noble", "26.04": "resolute"}[version]
 		suffix := "~ubuntu." + version + "~" + codename
-		return DockerInstallSpec{
-			ReleaseID: "docker-ce-29.8.2-" + codename, EngineVersion: "29.8.2", ComposeVersion: "5.6.0", ExternalRepo: true, Distribution: "ubuntu", Codename: codename,
-			Packages: []string{
-				"docker-ce=5:29.8.2-1" + suffix,
-				"docker-ce-cli=5:29.8.2-1" + suffix,
-				"containerd.io=2.3.6-1" + suffix,
-				"docker-buildx-plugin=0.37.1-1" + suffix,
-				"docker-compose-plugin=5.6.0-1" + suffix,
-			},
-		}, true
+		return dockerOfficialSpec("ubuntu", codename, suffix), true
 	default:
 		return DockerInstallSpec{}, false
 	}
+}
+
+// The current packages were verified in Docker's signed stable AMD64 and
+// ARM64 indexes for Debian bookworm and Ubuntu jammy, noble and resolute.
+func dockerOfficialSpec(distribution, codename, suffix string) DockerInstallSpec {
+	return dockerOfficialPackages(distribution, codename, suffix, "29.10.1", "2.4.2-4", "0.39.1", "5.8.1")
+}
+
+func dockerOfficialPackages(distribution, codename, suffix, engine, containerdPackage, buildx, compose string) DockerInstallSpec {
+	return DockerInstallSpec{
+		ReleaseID:      "docker-ce-" + engine + "-" + codename,
+		EngineVersion:  engine,
+		ComposeVersion: compose,
+		ExternalRepo:   true,
+		Distribution:   distribution,
+		Codename:       codename,
+		Packages: []string{
+			"docker-ce=5:" + engine + "-1" + suffix,
+			"docker-ce-cli=5:" + engine + "-1" + suffix,
+			"containerd.io=" + containerdPackage + suffix,
+			"docker-buildx-plugin=" + buildx + "-1" + suffix,
+			"docker-compose-plugin=" + compose + "-1" + suffix,
+		},
+	}
+}
+
+// DockerObservedSpecOn reads installation records written before the current
+// fixed package set. Only the current DockerSpecOn is admitted for a new job.
+func DockerObservedSpecOn(platform, releaseID string) (DockerInstallSpec, bool) {
+	current, ok := DockerSpecOn(platform)
+	if !ok || current.ReleaseID == releaseID {
+		return current, ok
+	}
+	if !current.ExternalRepo || releaseID != "docker-ce-29.8.2-"+current.Codename {
+		return DockerInstallSpec{}, false
+	}
+	_, suffix, found := strings.Cut(current.Packages[0], "-1")
+	if !found {
+		return DockerInstallSpec{}, false
+	}
+	return dockerOfficialPackages(current.Distribution, current.Codename, suffix, "29.8.2", "2.3.6-1", "0.37.1", "5.6.0"), true
+}
+
+// DockerEngineVersion recognizes an exact current or historical runtime.
+// DockerSpecOn controls new installation independently.
+func DockerEngineVersion(release Release) (string, bool) {
+	for _, candidate := range Docker {
+		if candidate.ID != release.ID || candidate.Family != release.Family || candidate.Version != release.Version {
+			continue
+		}
+		if candidate.ID == "docker-debian-26.1.5" {
+			return "26.1.5+dfsg1", true
+		}
+		return candidate.Version, true
+	}
+	return "", false
 }
 
 func All() []Release {

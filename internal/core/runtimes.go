@@ -81,9 +81,13 @@ func (s *Store) recordInstallation(r runtimecatalog.Release, arch string, commit
 	defer tx.Rollback()
 	verification := "sha256:" + r.SHA256
 	if r.Family == "docker" {
-		spec, ok := runtimecatalog.DockerSpecOn(runtimecatalog.HostPlatform())
-		if !ok || !runtimecatalog.DockerAvailableOn(runtimecatalog.HostPlatform()) || spec.ReleaseID != r.ID {
-			return errors.New("当前 Debian 版本尚未适配此 Docker 固定包")
+		platform := runtimecatalog.HostPlatform()
+		spec, ok := runtimecatalog.DockerSpecOn(platform)
+		if !committed {
+			spec, ok = runtimecatalog.DockerObservedSpecOn(platform, r.ID)
+		}
+		if !ok || !runtimecatalog.DockerAvailableOn(platform) || spec.ReleaseID != r.ID {
+			return errors.New("当前系统尚未适配此 Docker 固定包")
 		}
 		verification = "debian-package:" + strings.Join(spec.Packages, ";")
 	}

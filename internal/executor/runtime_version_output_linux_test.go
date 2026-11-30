@@ -32,6 +32,7 @@ func TestRuntimeVersionOutputExactTokensAndReviewedDockerSuffix(t *testing.T) {
 		{"node", "24.14.0", "node-24.14.0", "v24.14.0\n"},
 		{"docker", "26.1.5", "docker-debian-26.1.5", "26.1.5+dfsg1\n"},
 		{"docker", "29.8.2", "docker-ce-29.8.2-noble", "29.8.2\n"},
+		{"docker", "29.10.1", "docker-ce-29.10.1-bookworm", "29.10.1\n"},
 	} {
 		t.Run(tc.id+"/"+tc.version, func(t *testing.T) {
 			r := runtimecatalog.Release{ID: tc.id, Family: tc.family, Version: tc.version}

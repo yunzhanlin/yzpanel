@@ -81,14 +81,8 @@ func runtimeVersionOutputMatches(r runtimecatalog.Release, raw string) bool {
 		}
 		return versions == 1 && exact
 	case "docker":
-		// Debian's reviewed engine really reports +dfsg1; this is an exact
-		// per-release allowlist, not a general prefix/suffix exemption.
-		for _, platform := range []string{"12", "13", "ubuntu-22.04", "ubuntu-24.04", "ubuntu-26.04"} {
-			spec, ok := runtimecatalog.DockerSpecOn(platform)
-			if ok && spec.ReleaseID == r.ID {
-				return output == spec.EngineVersion
-			}
-		}
+		expected, ok := runtimecatalog.DockerEngineVersion(r)
+		return ok && output == expected
 	}
 	return false
 }
