@@ -70,7 +70,10 @@ test('publisher source contract retains every original assertion around the one 
     .replace(" const current=read('internal/executor/install_linux.go'),leaf=read('internal/executor/runtime_php_publication_linux.go'),tick=String.fromCharCode(96);\n const waiting='waitRuntimePHPWorkerMemory(ctx, release)';\n assert.equal(current.split(waiting).length,2);\n const install=current.replace(waiting,'admitRuntimePHPWorkerMemory(release)');", " const install=read('internal/executor/install_linux.go'),leaf=read('internal/executor/runtime_php_publication_linux.go'),tick=String.fromCharCode(96);");
   // The queue wrapper has its own exact baseline contract. This test protects
   // every assertion in the independent PHP producer contract, not L4 additions.
-  const begin = original.indexOf("test('producer changes"), end = original.indexOf("test('new observation");
+  const reviewedAttempt = '\'nativeRuntimeAttempt(ctx, id)\',\'runtimePHPPublicationStagingMatches(r, attempt, prefix)\',\'prefix == r.Prefix()+".pending-"+attempt.JobID+"-"+attempt.ID\',\'attempt.ReleaseID == r.ID\',\'attempt.ExtensionID == ""\',\'attempt.SourceSHA == r.SHA256\',';
+  assert.equal(original.split(reviewedAttempt).length, 2);
+  const baseline = original.replace(reviewedAttempt, '\'prefix != r.Prefix()+".pending-"+id\',');
+  const begin = baseline.indexOf("test('producer changes"), end = baseline.indexOf("test('new observation");
   assert(begin > 0 && end > begin);
-  assert.equal(sha(original.slice(begin, end)), '672a40e8fc410b42366868e56e69fe70ad3a4a9bed31da5c35000f79af1663f9');
+  assert.equal(sha(baseline.slice(begin, end)), '672a40e8fc410b42366868e56e69fe70ad3a4a9bed31da5c35000f79af1663f9');
 });
