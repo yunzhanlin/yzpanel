@@ -5,10 +5,12 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {createHash} from 'node:crypto';
 import {beforeLocalStoreApp} from './local-store-baseline.mjs';
+import {beforePHPNovemberRelease} from './php-november-baseline.mjs';
 const bytes=readFileSync(new URL('./integration-baseline-hunks.json',import.meta.url));
 assert.equal(createHash('sha256').update(bytes).digest('hex'),"6aa2288fc12332e83062418a9fb8df4f5db4a1a54fd76e9a4d4071e3f0199ff7");
 const data=JSON.parse(bytes);assert.equal(data.format,1);
 export function reverseIntegration(file,text) {
+ text=beforePHPNovemberRelease(file,text);
  if(file==='web/src/App.vue')text=beforeLocalStoreApp(text);
  // Historical tests spell the same immutable Node executable as an absolute
  // macOS path. Recognize that presentation only while the actual portable
