@@ -59,7 +59,7 @@ func (a *Server) loadBalanceStreamControlRoutes(m *http.ServeMux) {
 			// Independent of the browser connection; the durable CAS in the
 			// worker, not this goroutine, decides the single dispatch.
 			go func() {
-				work, done := context.WithTimeout(context.Background(), time.Duration(loadbalancestream.RuntimeDrainSeconds+180)*time.Second)
+				work, done := context.WithTimeout(context.Background(), LoadBalanceStreamControlPrepareTimeout+time.Duration(loadbalancestream.RuntimeDrainSeconds+180)*time.Second)
 				defer done()
 				runLoadBalanceStreamControl(work, a.Store, executor, op, true)
 				if work.Err() != nil {

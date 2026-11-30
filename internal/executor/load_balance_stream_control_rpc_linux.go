@@ -252,7 +252,17 @@ func (s *Service) loadBalanceStreamControlRoutes(m *http.ServeMux) {
 			respond(w, 400, map[string]string{"error": err.Error()})
 			return
 		}
-		result, err := s.submitLoadBalanceStreamControl(r.Context(), op)
+		// Preparing the original request revalidates the installed engine and
+		// prior generation before handoff. Give this endpoint its own bounded
+		// write window so a slow host does not lose its original receipt at 90s.
+		deadline := time.Now().Add(core.LoadBalanceStreamControlRPCTimeout - 5*time.Second)
+		if err := http.NewResponseController(w).SetWriteDeadline(deadline); err != nil && !errors.Is(err, http.ErrNotSupported) {
+			respond(w, 503, map[string]string{"error": "TCP/UDP 原变更响应时限不可核对，未开始准备"})
+			return
+		}
+		prepare, cancel := context.WithTimeout(r.Context(), core.LoadBalanceStreamControlPrepareTimeout)
+		defer cancel()
+		result, err := s.submitLoadBalanceStreamControl(prepare, op)
 		if err != nil {
 			respond(w, 409, map[string]any{"result": result, "error": err.Error()})
 			return

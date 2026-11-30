@@ -67,10 +67,16 @@ func (e *ExecutorClient) Call(ctx context.Context, method, path string, in, out 
 		client = &copy
 	}
 	streamInstallRPC := method == http.MethodPost && path == "/v1/load-balance-stream/install-jobs"
-	if countryRPC || streamInstallRPC {
+	streamControlRPC := method == http.MethodPost && path == "/v1/load-balance-stream/controls"
+	if countryRPC || streamInstallRPC || streamControlRPC {
 		guarded := *e.Client
-		if streamInstallRPC && guarded.Timeout == 90*time.Second {
-			guarded.Timeout = LoadBalanceStreamInstallRPCTimeout
+		if guarded.Timeout == 90*time.Second {
+			switch {
+			case streamInstallRPC:
+				guarded.Timeout = LoadBalanceStreamInstallRPCTimeout
+			case streamControlRPC:
+				guarded.Timeout = LoadBalanceStreamControlRPCTimeout
+			}
 		}
 		guarded.Jar = nil
 		guarded.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }

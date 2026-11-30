@@ -3,9 +3,11 @@ package core
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -139,5 +141,41 @@ func TestLoadBalanceStreamControlWorkerOnePOSTThenGETOnlyIncludingLostReply(t *t
 				t.Fatal("closed/unknown original was dispatched again")
 			}
 		})
+	}
+}
+
+func TestLoadBalanceStreamControlUsesScopedPreparationBudget(t *testing.T) {
+	client := NewExecutorClient("unused-test-socket")
+	var remaining time.Duration
+	var result json.RawMessage
+	client.Client.Transport = scheduleRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		deadline, ok := r.Context().Deadline()
+		if !ok {
+			t.Fatal("missing transport deadline")
+		}
+		remaining = time.Until(deadline)
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("{}"))}, nil
+	})
+	for _, item := range []struct {
+		method, path string
+		budget       time.Duration
+	}{
+		{http.MethodPost, "/v1/load-balance-stream/controls", LoadBalanceStreamControlRPCTimeout},
+		{http.MethodPost, "/v1/load-balance-stream/install-jobs", LoadBalanceStreamInstallRPCTimeout},
+		{http.MethodGet, "/v1/load-balance-stream/workspace", 90 * time.Second},
+		{http.MethodGet, "/v1/load-balance-stream/controls/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", 90 * time.Second},
+		{http.MethodPost, "/v1/load-balance-stream/controls/extra", 90 * time.Second},
+	} {
+		if err := client.Call(context.Background(), item.method, item.path, nil, &result); err != nil {
+			t.Fatal(err)
+		}
+		if remaining < item.budget-time.Second || remaining > item.budget || client.Client.Timeout != 90*time.Second {
+			t.Fatal("unexpected executor deadline or modified shared client", item, remaining, client.Client.Timeout)
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if err := client.Call(ctx, http.MethodPost, "/v1/load-balance-stream/controls", nil, &result); err != nil || remaining > time.Second {
+		t.Fatal("caller cancellation window was overridden", err, remaining)
 	}
 }

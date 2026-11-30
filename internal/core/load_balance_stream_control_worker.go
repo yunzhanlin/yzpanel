@@ -10,6 +10,11 @@ import (
 	"local/panel/internal/loadbalancestream"
 )
 
+const (
+	LoadBalanceStreamControlPrepareTimeout = 3 * time.Minute
+	LoadBalanceStreamControlRPCTimeout     = LoadBalanceStreamControlPrepareTimeout + 10*time.Second
+)
+
 // Only a true issued-before-send CAS can dispatch ONE POST. A retry/restart
 // observes the original request with GET; no generic application route, forced
 // completion, repeated signal or new request identifier is substituted.
