@@ -127,7 +127,7 @@ func TestRuntimeSourceDownloadCancelledBeforeOrBetweenRequests(t *testing.T) {
 }
 
 func TestPHPSourceResponseTimeoutRetriesOnlySamePinnedRequest(t *testing.T) {
-	r, _ := runtimecatalog.Find("php-8.2.35")
+	r, _ := runtimecatalog.Find("php-8.2.36")
 	timeout := sourceResponseTimeout{cause: errors.New("TLS handshake timeout")}
 	for _, tt := range []struct {
 		name      string
@@ -150,7 +150,7 @@ func TestPHPSourceResponseTimeoutRetriesOnlySamePinnedRequest(t *testing.T) {
 			calls := 0
 			err := downloadRuntimeSourceWith(ctx, r, "private-stage", func(_ context.Context, url, sha, dst string, limits sourceDownloadLimits) error {
 				calls++
-				if url != r.URL || sha != r.SHA256 || dst != "private-stage" || limits != (sourceDownloadLimits{8 * time.Minute, 45 * time.Second}) {
+				if url != r.URL || sha != r.SHA256 || dst != "private-stage" || limits != (sourceDownloadLimits{phpSecuritySourceBudget, 45 * time.Second}) {
 					t.Fatal("original download identity or limit changed")
 				}
 				if calls > 1 {
@@ -390,7 +390,7 @@ func TestRuntimeSourceDownloadBodyCapacityStillBounded(t *testing.T) {
 }
 
 func TestRuntimeSourceDownloadCurrentApacheBudgetDoesNotEscapeAdmission(t *testing.T) {
-	for _, r := range []runtimecatalog.Release{runtimecatalog.PHPReleases()[0], runtimecatalog.Nginx[0]} {
+	for _, r := range runtimecatalog.Nginx[:1] {
 		calls := 0
 		err := downloadRuntimeSourceWith(context.Background(), r, "fixed-source", func(_ context.Context, url, digest, dst string, l sourceDownloadLimits) error {
 			calls++

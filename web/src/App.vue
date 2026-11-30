@@ -3028,7 +3028,7 @@ onUnmounted(() => {
                   <el-button v-if="!pending.job" size="small" :disabled="registryReviewing.includes(pending.key)" @click="closeUnsubmittedRegistryRequest(pending)">安全关闭未入队请求</el-button>
                 </div>
               </section>
-              <el-alert v-if="phpExposure.installed.length || phpExposure.sites" type="error" :closable="false" show-icon title="PHP 紧急安全更新 · CVE-2026-109618 / CVE-2026-109619" data-testid="php-security-exposure">
+              <el-alert v-if="phpExposure.installed.length || phpExposure.sites" type="error" :closable="false" show-icon title="PHP 官方安全更新可用" data-testid="php-security-exposure">
                 当前已安装 {{ phpExposure.installed.length }} 个受影响的历史 PHP 版本，当前可见网站中 {{ phpExposure.sites }} 个仍绑定受影响版本。请安装对应官方补丁、逐站切换并验证；新版本安装成功不代表旧网站已修复。旧版本、网站配置和回退文件不会自动删除。
               </el-alert>
               <div class="runtime-grid" :class="{ 'reference-runtime-grid': showReferenceRuntimeCards }">

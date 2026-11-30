@@ -54,7 +54,7 @@ func TestPHPSecurityNewAffectedInstallsAndBundlesFailWithoutMutation(t *testing.
 		t.Run(release.ID, func(t *testing.T) {
 			s := testStore(t)
 			before := phpSecurityRows(t, s)
-			if _, e := s.QueueInstall(release.ID, ID(), "admin"); e == nil || !strings.Contains(e.Error(), "CVE-2026-109618") {
+			if _, e := s.QueueInstall(release.ID, ID(), "admin"); e == nil || !strings.Contains(e.Error(), "2026-11-19") {
 				t.Fatal(e)
 			}
 			if _, e := s.QueueInstallBundle([]string{runtimecatalog.Nginx[0].ID, release.ID}, ID(), "admin"); e == nil {
@@ -123,7 +123,11 @@ func TestPHPSecurityExistingAffectedInstallationCanBeReviewedWithoutSiteMigratio
 }
 func TestPHPSecurityPatchedQueueUsesSeparateExactIdentities(t *testing.T) {
 	s := testStore(t)
-	for _, r := range runtimecatalog.PHPSecurity20261021 {
+	for _, choice := range runtimecatalog.PHPReleaseChoices() {
+		if !choice.InstallationAllowed {
+			continue
+		}
+		r := choice.Release
 		key := ID()
 		id, e := s.QueueInstall(r.ID, key, "admin")
 		if e != nil || id == "" {

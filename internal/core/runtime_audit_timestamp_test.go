@@ -140,7 +140,7 @@ func TestRuntimeAuditTimestampSurvivesSQLSecondBoundary(t *testing.T) {
 
 func TestRuntimeBundleAuditTimestampSurvivesSQLSecondBoundary(t *testing.T) {
 	s, boundary := runtimeStampBoundaryStore(t)
-	releases := []string{runtimecatalog.Nginx[0].ID, runtimecatalog.PHPSecurity20261021[0].ID}
+	releases := []string{runtimecatalog.Nginx[0].ID, runtimecatalog.PHP[0].ID}
 	key := ID()
 	out, err := s.QueueInstallBundle(releases, key, "private-fixture-admin")
 	if err != nil || len(out.JobIDs) != 2 {

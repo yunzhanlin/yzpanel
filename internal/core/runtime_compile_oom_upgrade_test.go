@@ -71,14 +71,29 @@ func TestRuntimeCompileOOMPhaseMustPrecedeInstallationAndPublication(t *testing.
 	}
 }
 
+func queueHistoricalPHPInstallFixture(t *testing.T, s *Store, release string) string {
+	t.Helper()
+	// Recreate the original queued record from an earlier programme.
+	// The superseded source must be readable without being buildable.
+	id, stamp := ID(), Now()
+	payload, err := newNativeInstallAttempt("{}", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB.Exec(`INSERT INTO runtime_jobs(id,target_id,kind,state,payload,idempotency_key,created_at,updated_at) VALUES(?,?,'install_runtime','queued',?,?,?,?)`, id, release, payload, ID(), stamp, stamp); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB.Exec(`INSERT INTO audit_logs(actor,action,target,result,created_at) VALUES('fixture-admin','runtime.install',?,'queued',?)`, release, stamp); err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
 func TestRuntimeCompileOOMCoreRequiresOriginalObservedUnpublishedFailure(t *testing.T) {
 	for _, mutation := range []string{"original", "running", "queued", "needs_attention", "succeeded", "wrong-kind", "wrong-target", "changed-error", "ordinary-error", "changed-steps", "changed-payload", "empty-key", "pending-retry", "other-active", "other-unknown", "installation", "instance", "site", "missing-audit", "duplicate-audit", "missing-result", "duplicate-result", "missing-job", "future", "reversed", "before-create", "after-finish", "invalid-time", "noncanonical-time", "cancelled", "invalid-id", "unreviewed-release"} {
 		t.Run(mutation, func(t *testing.T) {
 			s := testStore(t)
-			id, err := s.QueueInstall("php-8.2.35", ID(), "fixture-admin")
-			if err != nil {
-				t.Fatal(err)
-			}
+			id := queueHistoricalPHPInstallFixture(t, s, "php-8.2.35")
 			in := RuntimeCompileOOMInstallEvidence{JobID: id, ReleaseID: "php-8.2.35", Steps: compileOOMStepsFixture()}
 			if err := s.FinishRuntime(Job{ID: id, TargetID: in.ReleaseID, Kind: "install_runtime"}, RuntimeCompileOOMError, in.Steps); err != nil {
 				t.Fatal(err)

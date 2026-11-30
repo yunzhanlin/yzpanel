@@ -18,11 +18,11 @@ const RuntimePHPPublicationStep = "已核对 PHP CLI/FPM 精确版本并封存�
 // protocol is intentionally unchanged and remains independently strict.
 func RuntimePHPPublicationSteps(release string, steps []Step) bool {
 	r, found := runtimecatalog.Find(release)
-	if !found || r.Family != "php" || runtimecatalog.RuntimeInstallAdmission(r) != nil {
+	if !found || r.Family != "php" || !runtimecatalog.PHPCompilerWitnessRequired(r) {
 		return false
 	}
 	messages := []string{"核对固定版本目录，等待源码构建锁", "本次安装总时限 240 分钟；超时即失败，不发布未校验程序", "已从官方站点下载源码，并通过目录中固定的 SHA-256 校验"}
-	selected := release == "php-8.2.35" || release == "php-8.3.36"
+	selected := r.Series == "8.2" || r.Series == "8.3"
 	if selected {
 		messages = append(messages, "已逐字节核对 fileinfo 原始数据库；仅使用审核过的低内存构建表示，保留原文件、全部扩展及优化参数")
 	}

@@ -91,10 +91,7 @@ func runtimeSupersededCoreFixture(t *testing.T, arch string) (*Store, RuntimeSup
 	base := time.Now().UTC().Truncate(time.Second)
 	at := func(n int) string { return base.Add(time.Duration(n) * time.Second).Format(time.RFC3339) }
 	r, _ := runtimecatalog.Find("php-8.2.35")
-	old, err := s.QueueInstall(r.ID, ID(), "fixture-admin")
-	if err != nil {
-		t.Fatal(err)
-	}
+	old := queueHistoricalPHPInstallFixture(t, s, r.ID)
 	exec("UPDATE runtime_jobs SET created_at=? WHERE id=?", at(-30), old)
 	exec("UPDATE audit_logs SET created_at=? WHERE action='runtime.install'", at(-30))
 	oldSteps := compileOOMStepsFixture()
@@ -106,10 +103,7 @@ func runtimeSupersededCoreFixture(t *testing.T, arch string) (*Store, RuntimeSup
 	}
 	exec("UPDATE runtime_jobs SET updated_at=? WHERE id=?", at(-25), old)
 	exec("UPDATE audit_logs SET created_at=? WHERE result='failed' AND action='install_runtime'", at(-25))
-	id, err := s.QueueInstall(r.ID, ID(), "fixture-admin")
-	if err != nil {
-		t.Fatal(err)
-	}
+	id := queueHistoricalPHPInstallFixture(t, s, r.ID)
 	exec("UPDATE runtime_jobs SET created_at=? WHERE id=?", at(-20), id)
 	exec("UPDATE audit_logs SET created_at=? WHERE action='runtime.install' AND created_at<>?", at(-20), at(-30))
 	steps := publicationStepsFixture(r.ID, at(-10))

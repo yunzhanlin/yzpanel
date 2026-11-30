@@ -4,6 +4,7 @@ package runtimecatalog
 
 import (
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -18,7 +19,7 @@ type Release struct {
 	Source  string `json:"source"`
 }
 
-var PHP = []Release{
+var PHP = append(slices.Clone(phpSecurity20261119), []Release{
 	{"php-8.2.35", "php", "8.2.35", "8.2", "security", "https://www.php.net/distributions/php-8.2.35.tar.gz", "9db4204f0a2d1911277ae832185e07bb4c3b3559772753a70d2968ca346d6910", "PHP 官方源码 · 2026-10-21 官方 SHA-256 核对"},
 	{"php-8.3.36", "php", "8.3.36", "8.3", "security", "https://www.php.net/distributions/php-8.3.36.tar.gz", "c93f3441f87f6ab156bef4432db215d7e61ca2c0183bb3a2aa28d9886ab59f53", "PHP 官方源码 · 2026-10-21 官方 SHA-256 核对"},
 	{"php-8.4.27", "php", "8.4.27", "8.4", "active", "https://www.php.net/distributions/php-8.4.27.tar.gz", "5bafed9994c1a49796b25b5f61c22c9183bfe046b6acc7b363842d03c77f972f", "PHP 官方源码 · 2026-10-21 官方 SHA-256 核对"},
@@ -27,7 +28,7 @@ var PHP = []Release{
 	{"php-8.3.33", "php", "8.3.33", "8.3", "security", "https://www.php.net/distributions/php-8.3.33.tar.gz", "f43566da482abeb1614a512dabeda74967847ce8e176a977390d7a115e7812fd", "PHP 官方源码 · 2026-09-08 固定清单"},
 	{"php-8.4.25", "php", "8.4.25", "8.4", "active", "https://www.php.net/distributions/php-8.4.25.tar.gz", "5cde1da976b728fa09e6b549a4c8afcd0c180337028dacf34f73b11be50253db", "PHP 官方源码 · 2026-09-08 固定清单"},
 	{"php-8.5.10", "php", "8.5.10", "8.5", "active", "https://www.php.net/distributions/php-8.5.10.tar.gz", "f5c0ac99b85b3d677de475c2e4f509f9b4f54663f3ee5a84d6d9481a521d4100", "PHP 官方源码 · 2026-09-08 固定清单"},
-}
+}...)
 
 // These hashes were verified against the official detached PGP signatures.
 // New 1.30.6/1.31.8: D6786CE303D9A9022998DC6CC8464D549AF75C0A (pluknet.key).
@@ -119,7 +120,7 @@ func DockerSpecOn(major string) (DockerInstallSpec, bool) {
 }
 
 func All() []Release {
-	all := append([]Release{}, PHP...)
+	all := PHPReleases()
 	all = append(all, Nginx...)
 	all = append(all, Apache...)
 	all = append(all, Redis...)

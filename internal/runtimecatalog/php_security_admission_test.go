@@ -24,7 +24,7 @@ func TestPHPSecurityAdmissionKeepsHistoryButRejectsAffectedNewBuilds(t *testing.
 			t.Fatal("affected build admitted", r.ID)
 		}
 	}
-	for _, r := range PHPSecurity20261021 {
+	for _, r := range phpSecurity20261119 {
 		v := PHPReleaseSecurity(r)
 		if v.Status != "fixed-for-advisory" || v.FixedVersion != r.Version || RuntimeInstallAdmission(r) != nil {
 			t.Fatal(r.ID, v)
@@ -46,7 +46,7 @@ func TestPHPSecurityAdmissionKeepsHistoryButRejectsAffectedNewBuilds(t *testing.
 
 func TestPHPSecurityChoicesDoNotConflateOperationalHealthOrMigrateSites(t *testing.T) {
 	choices := PHPReleaseChoices()
-	if len(choices) != 8 {
+	if len(choices) != 12 {
 		t.Fatal(len(choices))
 	}
 	for i, row := range choices {
@@ -64,7 +64,7 @@ func TestPHPSecurityChoicesDoNotConflateOperationalHealthOrMigrateSites(t *testi
 		t.Fatal("unreviewed future source trusted")
 	}
 	choices[0].Security.CVEs[0] = "modified"
-	if PHPReleaseChoices()[0].Security.CVEs[0] != "CVE-2026-109618" {
+	if PHPReleaseChoices()[0].Security.CVEs[0] != "CVE-2026-129289" {
 		t.Fatal("mutable security response aliases")
 	}
 }

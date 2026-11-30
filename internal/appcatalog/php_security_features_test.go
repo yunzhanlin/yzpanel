@@ -141,3 +141,39 @@ func TestPHPSecurityAdmissionPreservesHistoricalSourcePackages(t *testing.T) {
 		}
 	}
 }
+
+func TestPHPSecurityNovemberRequiresExactNewSourceHandler(t *testing.T) {
+	for _, branch := range []struct{ id, version string }{
+		{"php-82", "8.2.36"}, {"php-83", "8.3.37"},
+		{"php-84", "8.4.28"}, {"php-85", "8.5.13"},
+	} {
+		t.Run(branch.id, func(t *testing.T) {
+			valid := Manifest{
+				ID: branch.id, Version: branch.version + "-compat1",
+				Delivery:              Delivery{Provider: "runtime", Target: "php-" + branch.version, ManageRoute: "runtimes"},
+				RequiredPanelFeatures: []string{PHPSecurity20261119Feature},
+			}
+			available := func(feature string) bool { return feature == PHPSecurity20261119Feature }
+			if err := validatePanelRequirements(valid, available); err != nil {
+				t.Fatal(err)
+			}
+			if err := validatePanelRequirements(valid, panelFeatureAvailable); err == nil || !strings.Contains(err.Error(), PHPSecurity20261119Feature) {
+				t.Fatal("the new rebuild handler must await native validation", err)
+			}
+			for _, mutate := range []func(*Manifest){
+				func(m *Manifest) { m.ID = "php-81" },
+				func(m *Manifest) { m.Delivery.Target = "php-8.4.27" },
+				func(m *Manifest) { m.Version = branch.version + "-compat2" },
+				func(m *Manifest) { m.RequiredPanelFeatures = nil },
+				func(m *Manifest) { m.RequiredPanelFeatures = []string{PHPSecurity20261021Feature} },
+				func(m *Manifest) { m.Delivery.ManageRoute = "sites" },
+			} {
+				invalid := valid
+				mutate(&invalid)
+				if err := validatePanelRequirements(invalid, available); err == nil {
+					t.Fatal("invalid package accepted", invalid)
+				}
+			}
+		})
+	}
+}

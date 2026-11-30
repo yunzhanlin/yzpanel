@@ -39,8 +39,11 @@ func TestRuntimeCompilerAuthorityAcceptsOnlyExactDirectAndTemplateServices(t *te
 }
 
 func TestRuntimeCompilerManifestDoesNotPromoteLegacyOrBorrowCompletion(t *testing.T) {
-	for _, version := range []string{"8.2.35", "8.3.36", "8.4.27", "8.5.12"} {
-		r := runtimecatalog.Release{ID: "php-" + version, Family: "php", Version: version}
+	for _, version := range []string{"8.2.35", "8.3.36", "8.4.27", "8.5.12", "8.2.36", "8.3.37", "8.4.28", "8.5.13"} {
+		r, ok := runtimecatalog.Find("php-" + version)
+		if !ok {
+			t.Fatal("official release identity missing", version)
+		}
 		if err := validateRuntimeCompilerCollection(r, nativeCompilerCollectionContract); err != nil {
 			t.Fatal(err)
 		}

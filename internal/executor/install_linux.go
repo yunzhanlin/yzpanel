@@ -782,6 +782,7 @@ type sourceDownloadLimits struct {
 }
 
 const apacheSourceArchiveBudget = 25 * time.Minute
+const phpSecuritySourceBudget = 38 * time.Minute
 
 func runtimeSourceTotalCeiling(url, digest string) time.Duration {
 	// This historical release remains pinned in installed manifests. Allow
@@ -790,6 +791,11 @@ func runtimeSourceTotalCeiling(url, digest string) time.Duration {
 	apache, ok := runtimecatalog.Find("apache-2.4.68")
 	if ok && url == runtimecatalog.SourceArchiveURL(apache) && digest == apache.SHA256 {
 		return apacheSourceArchiveBudget
+	}
+	for _, r := range runtimecatalog.PHPReleases() {
+		if r.URL == url && r.SHA256 == digest && runtimecatalog.RuntimeInstallAdmission(r) == nil {
+			return phpSecuritySourceBudget
+		}
 	}
 	return 20 * time.Minute
 }
@@ -814,6 +820,11 @@ func downloadRuntimeSourceWith(ctx context.Context, r runtimecatalog.Release, ds
 		// binds every field to the reviewed release. Keep the existing
 		// 45-second idle guard, digest, size bound and terminal failures.
 		limits.Total = 20 * time.Minute
+	}
+	if r.Family == "php" {
+		// Current exact PHP sources are up to 24 MiB. Allow continuous
+		// progress on slower hosts while retaining the 45-second idle guard.
+		limits.Total = runtimeSourceTotalCeiling(r.URL, r.SHA256)
 	}
 	err := download(ctx, r.URL, r.SHA256, dst, limits)
 	if cancelled := ctx.Err(); cancelled != nil {

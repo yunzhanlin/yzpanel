@@ -42,13 +42,11 @@ func validateRuntimeCompilerCollection(r runtimecatalog.Release, value string) e
 	if value != "" && (value != nativeCompilerCollectionContract || !compiled) {
 		return errors.New("运行时编译回收记录不是已审核协议或编译类型")
 	}
-	// These new security-package identities must not inherit an old or missing
-	// completion witness. Historical versions remain readable without promotion.
-	switch r.ID {
-	case "php-8.2.35", "php-8.3.36", "php-8.4.27", "php-8.5.12":
-		if r.Family != "php" || r.ID != "php-"+r.Version || value != nativeCompilerCollectionContract {
-			return errors.New("此 PHP 固定版本缺少完整原生编译子进程回收记录")
-		}
+	// Security-package identities require the compiler completion witness
+	// even after their source is superseded for new installations.
+	if known, ok := runtimecatalog.Find(r.ID); ok && runtimecatalog.PHPCompilerWitnessRequired(known) &&
+		(known != r || value != nativeCompilerCollectionContract) {
+		return errors.New("此 PHP 固定版本缺少完整原生编译子进程回收记录")
 	}
 	return nil
 }

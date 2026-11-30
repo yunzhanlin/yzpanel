@@ -19,7 +19,7 @@ const RuntimeCompileOOMError = "原生构建服务已退出（oom-kill）；原�
 // The original immutable ledger is independently fenced by the Root reader.
 func RuntimeCompileOOMSteps(release string, steps []Step) bool {
 	r, known := runtimecatalog.Find(release)
-	if !known || r.Family != "php" || runtimecatalog.RuntimeInstallAdmission(r) != nil || len(steps) < 5 || len(steps) > 6 {
+	if !known || r.Family != "php" || !runtimecatalog.PHPCompilerWitnessRequired(r) || len(steps) < 5 || len(steps) > 6 {
 		return false
 	}
 	want := []string{
