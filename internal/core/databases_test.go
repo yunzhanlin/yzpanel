@@ -9,7 +9,8 @@ import (
 func TestDatabaseInstanceIsolationAndRecovery(t *testing.T) {
 	s := testStore(t)
 	releases := runtimecatalog.MySQL()
-	if len(releases) < 3 || releases[0].ID != "mysql-8.4.13" ||
+	if len(releases) < 4 || releases[0].ID != "mysql-8.4.13.1" ||
+		!runtimecatalog.IsMySQL84MigrationTarget("mysql-8.4.13") ||
 		!runtimecatalog.IsMySQL84MigrationTarget("mysql-8.4.11") ||
 		runtimecatalog.IsMySQL84MigrationTarget("mysql-8.0.46") {
 		t.Fatal("expected the current MySQL 8.4 release and existing compatibility entries")
