@@ -531,6 +531,7 @@ const analytics = computed(() =>
   ["website-analytics", "website-statistics-v2"].includes(props.id),
 );
 function reportLabel(key:string):string {
+  if (props.id === 'file-monitor' && key === 'site_id') return '网站';
   if(props.id==='disk-analysis'&&key==='total_bytes')return '逻辑大小（按路径累计）';
   if(props.id==='disk-analysis'&&key==='directories')return '目录逻辑大小（含硬链接路径）';
   if(props.id==='disk-analysis'&&key==='extensions')return '扩展名逻辑大小（含硬链接路径）';
@@ -924,7 +925,7 @@ function mobileDownloadURL(item: unknown): string | undefined {
           v-for="column in columns(values, key)"
           :key="column"
           :prop="column"
-          :label="id === 'file-monitor' && key === 'policies' && column === 'site_id' ? '网站' : reportLabel(column)"
+          :label="reportLabel(column)"
           :sortable="
             [
               'cpu_percent',
