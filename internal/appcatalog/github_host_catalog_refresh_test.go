@@ -165,3 +165,78 @@ func TestOfficialHostCatalogSwitchPreservesCandidateCacheAndLoadsStable(t *testi
 		})
 	}
 }
+
+func TestCandidateHostCatalogSwitchPreservesStableCacheAndOwnFloor(t *testing.T) {
+	for _, alreadyCandidate := range []bool{false, true} {
+		name := "stable_legacy"
+		if alreadyCandidate {
+			name = "candidate_legacy"
+		}
+		t.Run(name, func(t *testing.T) {
+			client, key := githubCatalogFixture(t)
+			client.BaseURL = CandidateBaseURL
+			scope := CatalogScope{Platform: "debian-12", Architecture: "arm64"}
+			cache := t.TempDir()
+			legacy := filepath.Join(cache, "platforms", scope.Platform, scope.Architecture, "catalog-v1.bundle.json")
+			bundle := func(version, generated, digest string, candidate bool) string {
+				t.Helper()
+				raw := scopedGitHubBundle(t, key, nil, version, generated, digest)
+				if !candidate {
+					return raw
+				}
+				var signed catalogBundle
+				if err := json.Unmarshal([]byte(raw), &signed); err != nil {
+					t.Fatal(err)
+				}
+				signed.Catalog = strings.ReplaceAll(signed.Catalog, DefaultBaseURL+"/dist/apps/", CandidateBaseURL+"/dist/apps/")
+				signed.Signature = base64.StdEncoding.EncodeToString(ed25519.Sign(key, []byte(signed.Catalog)))
+				result, err := json.Marshal(signed)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return string(result)
+			}
+			old := bundle("2.1.0", "2026-10-10T11:00:00Z", strings.Repeat("a", 64), alreadyCandidate)
+			if err := atomicWrite(legacy, []byte(old), 0600); err != nil {
+				t.Fatal(err)
+			}
+			current := bundle("1.1.0", "2026-10-10T10:00:00Z", strings.Repeat("b", 64), true)
+			commit := strings.Repeat("b", 40)
+			rawBase := "raw.githubusercontent.com/yunzhanlin/yunzhan-apps/" + commit + "/candidate"
+			client.HTTP = &http.Client{Transport: githubCatalogTransport(func(r *http.Request) (*http.Response, error) {
+				switch r.URL.Host + r.URL.Path {
+				case "api.github.com/repos/yunzhanlin/yunzhan-apps/git/ref/heads/codex/app-candidate":
+					reference := strings.Replace(githubCatalogReference(commit), "refs/heads/main", "refs/heads/codex/app-candidate", 1)
+					return githubCatalogResponse(r, 200, reference), nil
+				case rawBase + scope.bundlePath():
+					return githubCatalogResponse(r, 404, ""), nil
+				case rawBase + "/signatures/catalog-v1.bundle.json":
+					return githubCatalogResponse(r, 200, current), nil
+				}
+				t.Fatalf("unexpected request %s", r.URL.String())
+				return nil, errors.New("unexpected request")
+			})}
+			result, info, err := client.RefreshCatalogForHost(t.Context(), cache, scope)
+			if err != nil || len(result.Apps) != 1 {
+				t.Fatal("missing verified catalogue", result, info, err)
+			}
+			if alreadyCandidate {
+				if !info.Stale || result.Apps[0].Version != "2.1.0" {
+					t.Fatal("existing candidate rollback floor was lost", result, info)
+				}
+			} else {
+				if info.Stale || result.Apps[0].Version != "1.1.0" {
+					t.Fatal("stable cache blocked the candidate channel", result, info)
+				}
+				active := filepath.Join(cache, "channels", "candidate", "platforms", scope.Platform, scope.Architecture)
+				if _, _, err := client.cachedHostCatalog(active, &scope); err != nil {
+					t.Fatal("candidate cache was not written to its own directory", err)
+				}
+			}
+			preserved, err := os.ReadFile(legacy)
+			if err != nil || string(preserved) != old {
+				t.Fatal("original legacy cache was modified", err)
+			}
+		})
+	}
+}

@@ -105,7 +105,10 @@ func (c *Client) cachedHostCatalogWithLegacy(active, legacy string, scope *Catal
 		return catalog, modified, err
 	}
 	catalog, modified, err = c.cachedHostCatalog(legacy, scope)
-	if err != nil && !errors.Is(err, os.ErrNotExist) && other != nil {
+	// A candidate client can also validate stable signatures to read prior
+	// install receipts. That compatibility must not assign a stable legacy
+	// catalogue to the candidate channel's rollback history.
+	if other != nil && !errors.Is(err, os.ErrNotExist) && (err != nil || c.BaseURL == CandidateBaseURL) {
 		if _, _, otherErr := other.cachedHostCatalog(legacy, scope); otherErr == nil {
 			return Catalog{}, time.Time{}, os.ErrNotExist
 		}
