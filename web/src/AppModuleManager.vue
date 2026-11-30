@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, reactive, ref, shallowRef, watch } from "vue";
-import { ElMessage } from "element-plus";
+import { ElMessage, ElMessageBox } from "element-plus";
 import AppModuleReport from "./AppModuleReport.vue";
 import MobileWebWorkspace from "./MobileWebWorkspace.vue";
 import FTPTransferHistory from "./FTPTransferHistory.vue";
@@ -864,6 +864,55 @@ async function executePlatformHealthRead() {
     if(platformReadRequest.value===request){platformReadRequest.value=undefined;busy.value=false;}
   }
 }
+async function changeFileMonitorPolicy(row: Record<string, any>) {
+  if (definition.value?.id !== 'file-monitor' || activeTab.value !== 'policies' || !visible.value ||
+      !installed.value || installedUnknown.value || busy.value || reportStateUnknown.value ||
+      !/^[0-9a-f]{32}$/.test(row.site_id) || !Number.isSafeInteger(row.revision) || row.revision < 1 ||
+      typeof row.enabled !== 'boolean' || !row.enabled && row.signature_verified !== true) return;
+  const current = report.value;
+  if (!Array.isArray(current?.policies) ||
+      !current.policies.some((policy: Record<string, unknown>) => policy.site_id === row.site_id &&
+        policy.revision === row.revision && policy.enabled === row.enabled)) return;
+  const generation = idsAccessGeneration;
+  const site = sites.value.find(site => site.id === row.site_id);
+  const siteName = site ? `${site.name} · ${site.domain}` : row.site_id;
+  const action = row.enabled ? 'pause' : 'resume';
+  const label = row.enabled ? '暂停监控' : '恢复监控';
+  const expectedEnabled = !row.enabled;
+  busy.value = true;
+  error.value = '';
+  let submitted = false;
+  try {
+    await ElMessageBox.confirm(`${label}「${siteName}」？基线、备份和历史将保留。`, label, {
+      confirmButtonText: label, cancelButtonText: '取消', type: 'warning',
+    });
+    if (generation !== idsAccessGeneration || !visible.value || activeTab.value !== 'policies' ||
+        definition.value?.id !== 'file-monitor' || current !== report.value || installedUnknown.value || !installed.value) return;
+    submitted = true;
+    const reply = await props.api<Record<string, any>>(`/app-modules/file-monitor/${action}`, 'POST', {
+      site_id: row.site_id, expected_revision: row.revision,
+    });
+    if (generation !== idsAccessGeneration || !visible.value || definition.value?.id !== 'file-monitor') return;
+    const result = reply?.result ?? reply;
+    if (result?.site_id !== row.site_id || result.revision !== row.revision + 1 || result.enabled !== expectedEnabled)
+      throw Error('策略变更回执与所选网站不符。请刷新监控策略核对。');
+    const refreshed = await props.api<Record<string, any>>('/app-modules/file-monitor/policies', 'POST', {});
+    if (generation !== idsAccessGeneration || !visible.value || definition.value?.id !== 'file-monitor') return;
+    const inventory = refreshed?.result ?? refreshed;
+    if (!Array.isArray(inventory?.policies) || !inventory.policies.some((policy: Record<string, unknown>) =>
+      policy.site_id === row.site_id && policy.revision === result.revision && policy.enabled === expectedEnabled))
+      throw Error('策略变更已收到回执，但最新状态无法核对。请刷新监控策略。');
+    setReport(refreshed);
+    ElMessage.success(`已${label} · ${siteName}`);
+  } catch (failure) {
+    if (submitted && generation === idsAccessGeneration && visible.value && definition.value?.id === 'file-monitor') {
+      reportStateUnknown.value = true;
+      error.value = failure instanceof Error ? failure.message : '未能核对策略变更结果，请刷新监控策略。';
+    }
+  } finally {
+    busy.value = false;
+  }
+}
 async function execute(action: string, ruleChoice?: IDSRuleProfile) {
   if (!definition.value || installedUnknown.value || busy.value || !canExecutePHP(action)) return;
   if(definition.value.id==='pm2-manager' && action==='configuration'){await readPM2Configurations();return;}
@@ -1678,7 +1727,7 @@ defineExpose({ show });
             v-for="action in section.actions.filter(action=>action!=='ids-rules')"
             :key="action"
             :disabled="
-              !installed || busy || !canExecutePHP(action) || (definition.id === 'user-manager' && userMutationBlocked(action)) || (definition.id==='platform-ops' && platformMutationNeedsRead(platformMutationObservation,action)) || (definition.id === 'network-threat-detection' && idsOperationPending && idsBackgroundActions.includes(action)) || (action === 'terminate' && !form.pid) || (definition.id === 'pure-ftpd' && ['account-limits','recount-quota'].includes(action) && report?.account_limits_ready === false)
+              !installed || busy || !canExecutePHP(action) || (definition.id === 'file-monitor' && reportStateUnknown && ['pause', 'resume'].includes(action)) || (definition.id === 'user-manager' && userMutationBlocked(action)) || (definition.id==='platform-ops' && platformMutationNeedsRead(platformMutationObservation,action)) || (definition.id === 'network-threat-detection' && idsOperationPending && idsBackgroundActions.includes(action)) || (action === 'terminate' && !form.pid) || (definition.id === 'pure-ftpd' && ['account-limits','recount-quota'].includes(action) && report?.account_limits_ready === false)
             "
             :type="
               [
@@ -1706,6 +1755,10 @@ defineExpose({ show });
           <RemoteSyncPreview v-if="section.id === 'remote-transfer' && syncPreview" :preview="syncPreview" :stale="syncPreviewStale || reportStateUnknown" />
           <UserAccessOverview v-else-if="definition.id === 'user-manager' && section.id === 'users'"
             :report="sectionReport(section.id)" :sites="sites" :busy="busy" @select="selected" />
+          <AppModuleReport v-else-if="definition.id === 'file-monitor' && section.id === 'policies'"
+            :id="definition.id" :report="sectionReport(section.id)!" :sites="sites"
+            :policy-controls="installed && !installedUnknown && !busy && !reportStateUnknown"
+            @select="selected" @change-policy="changeFileMonitorPolicy" />
           <AppModuleReport v-else :id="definition.id" :report="sectionReport(section.id)!" @select="selected" />
         </section>
         <p v-else-if="definition.id==='load-balance'" class="module-report-empty" role="status">此页面尚无对应操作的报告。请执行本页查询或操作；其他页面的缓存结果不会当作本页回执。</p>

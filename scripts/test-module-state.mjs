@@ -181,3 +181,70 @@ test('event time filters preserve local timezone, reject impossible dates and fa
   for(const [from,to] of [['2026-02-31T08:00',''],['2026-11-29T25:00',''],['invalid',''],['2026-11-29T08:00','2026-11-29T07:59:59']])assert.throws(()=>kernelView.kernelTimeRange(from,to));
  }finally{if(previous===undefined)delete process.env.TZ;else process.env.TZ=previous;}
 });
+
+test('file monitor policy row controls bind the exact site and revision through confirmation and readback', async () => {
+  const source = readFileSync(new URL('../web/src/AppModuleManager.vue', import.meta.url), 'utf8');
+  const fn = source.slice(source.indexOf('async function changeFileMonitorPolicy('), source.indexOf('\nasync function execute(action:'));
+  const js = ts.transpileModule(fn, {compilerOptions: {target: ts.ScriptTarget.ES2022}}).outputText;
+  const siteID = 'a'.repeat(32);
+  const original = {site_id: siteID, revision: 3, enabled: true, signature_verified: true};
+  const next = {...original, revision: 4, enabled: false};
+  const calls = [];
+  const messages = [];
+  const binding = {
+    definition: {value: {id: 'file-monitor'}},
+    activeTab: {value: 'policies'},
+    visible: {value: true},
+    installed: {value: true},
+    installedUnknown: {value: false},
+    busy: {value: false},
+    reportStateUnknown: {value: false},
+    idsAccessGeneration: 1,
+    report: {value: {policies: [original]}},
+    sites: {value: [{id: siteID, name: '验收网站', domain: 'example.invalid'}]},
+    error: {value: ''},
+    ElMessageBox: {confirm: async text => assert.match(text, /验收网站 · example\.invalid/)},
+    ElMessage: {success: text => messages.push(text)},
+    props: {api: async (path, method, body) => {
+      calls.push([path, method, body]);
+      return path.endsWith('/policies') ? {result: {policies: [next]}} : {result: next};
+    }},
+    setReport: reply => {binding.report.value = reply.result;},
+  };
+  const change = new Function('bindings', 'with(bindings){' + js + ';return changeFileMonitorPolicy;}')(binding);
+  await change({...original, revision: 2});
+  assert.equal(calls.length, 0);
+
+  const confirm = binding.ElMessageBox.confirm;
+  binding.ElMessageBox.confirm = async () => {throw 'cancel';};
+  await change(original);
+  assert.equal(calls.length, 0);
+  assert.equal(binding.busy.value, false);
+
+  binding.ElMessageBox.confirm = async () => {binding.idsAccessGeneration++;};
+  await change(original);
+  assert.equal(calls.length, 0);
+
+  binding.ElMessageBox.confirm = confirm;
+  await change(original);
+  assert.deepEqual(calls, [
+    ['/app-modules/file-monitor/pause', 'POST', {site_id: siteID, expected_revision: 3}],
+    ['/app-modules/file-monitor/policies', 'POST', {}],
+  ]);
+  assert.deepEqual(binding.report.value.policies, [next]);
+  assert.equal(messages.length, 1);
+
+  binding.props.api = async (path, method, body) => {
+    calls.push([path, method, body]);
+    return {site_id: 'b'.repeat(32), revision: 5, enabled: true};
+  };
+  await change(next);
+  assert.deepEqual(calls.at(-1), ['/app-modules/file-monitor/resume', 'POST', {site_id: siteID, expected_revision: 4}]);
+  assert.equal(binding.reportStateUnknown.value, true);
+  assert.match(binding.error.value, /回执/);
+  assert.deepEqual(binding.report.value.policies, [next]);
+  assert.equal(messages.length, 1);
+
+  await change(next);
+  assert.equal(calls.length, 3);
+});
