@@ -547,9 +547,20 @@ func (s *Service) dockerManagementRoutes(m *http.ServeMux) {
 		respond(w, 202, queued)
 	})
 	m.HandleFunc("GET /v1/docker/jobs/{id}", func(w http.ResponseWriter, r *http.Request) {
-		result, e := readDockerJobResult(r.PathValue("id"))
+		id := r.PathValue("id")
+		if !core.ValidID(id) {
+			respond(w, http.StatusBadRequest, map[string]string{"error": "Docker 作业标识无效"})
+			return
+		}
+		result, e := readDockerJobResult(id)
+		if errors.Is(e, os.ErrNotExist) {
+			respond(w, http.StatusNotFound, map[string]string{"error": "Docker 作业不存在"})
+			return
+		}
 		if e != nil {
-			respond(w, 404, map[string]string{"error": "Docker 作业不存在"})
+			w.Header().Set("Retry-After", "3")
+			w.Header().Set("Cache-Control", "no-store")
+			respond(w, http.StatusServiceUnavailable, map[string]string{"error": "Docker 作业结果暂不可核对"})
 			return
 		}
 		if result.State == "queued" || result.State == "running" {

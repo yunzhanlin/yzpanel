@@ -688,7 +688,14 @@ func (a *Server) dockerRoutes(m *http.ServeMux) {
 		}
 		var out DockerJobResult
 		if e := a.Executor.Call(r.Context(), http.MethodGet, "/v1/docker/jobs/"+r.PathValue("id"), nil, &out); e != nil {
-			fail(w, 404, e.Error())
+			var response *ExecutorHTTPError
+			if errors.As(e, &response) && response.Status == http.StatusNotFound {
+				fail(w, http.StatusNotFound, e.Error())
+				return
+			}
+			w.Header().Set("Retry-After", "3")
+			w.Header().Set("Cache-Control", "no-store")
+			fail(w, http.StatusServiceUnavailable, "Docker 原任务暂时无法核对，请稍后按原任务编号查询")
 			return
 		}
 		send(w, 200, out)

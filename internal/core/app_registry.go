@@ -361,7 +361,7 @@ func (a *Server) appRegistryStatuses(ctx context.Context, catalog appcatalog.Cat
 			case "runtime":
 				if status.UpdateKind == "docker-metrics-review" {
 					status.UpdateSupported = supported
-					status.UpdateDetail = "核对现有 Docker Engine 后更新资源监控应用包，保留容器和运行时"
+					status.UpdateDetail = "核对已安装的 Docker Engine 和服务后登记签名应用包，保留容器和数据卷"
 					break
 				}
 				if status.UpdateKind != "runtime-package-review" {
@@ -863,7 +863,7 @@ func (a *Server) updateRegistryApp(w http.ResponseWriter, r *http.Request, u ide
 			job, err = a.Store.queueSoftwareActionBound(scope, "update", nil, manifest.Version, key, u.Username, bind)
 		}
 	case "runtime":
-		if dockerMetricsPackage(item) {
+		if status.UpdateKind == "docker-metrics-review" {
 			job, err = a.reviewDockerMetricsPackage(ctx, item, key, u)
 			break
 		}

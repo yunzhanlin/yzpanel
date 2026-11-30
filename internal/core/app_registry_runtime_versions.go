@@ -128,7 +128,7 @@ func applyRegistryRuntimeStatus(status *AppRegistryStatus, app appcatalog.Catalo
 	receipt, exists := receipts[app.ID+":"+target]
 	if !exact || !exists {
 		status.UpdateAvailable, status.UpdateKind = true, "runtime-package-review"
-		if exact && dockerMetricsPackage(app) {
+		if exact && dockerReviewablePackage(app, release.Version) {
 			status.UpdateKind = "docker-metrics-review"
 		}
 		return
@@ -144,7 +144,7 @@ func applyRegistryRuntimeStatus(status *AppRegistryStatus, app appcatalog.Catalo
 	status.InstalledPackageVersion = receipt.Version
 	comparison, comparable = appcatalog.CompareVersions(receipt.Version, app.Version)
 	status.UpdateAvailable = comparable && comparison < 0
-	if status.UpdateAvailable && exact && dockerMetricsPackage(app) {
+	if status.UpdateAvailable && exact && dockerReviewablePackage(app, release.Version) {
 		status.UpdateKind = "docker-metrics-review"
 	}
 }

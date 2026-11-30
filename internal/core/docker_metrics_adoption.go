@@ -13,17 +13,18 @@ import (
 
 const dockerMetricsReviewJob = "docker_metrics_review"
 
-func dockerMetricsPackage(app appcatalog.CatalogItem) bool {
+func dockerReviewablePackage(app appcatalog.CatalogItem, engineVersion string) bool {
 	return app.ID == "docker-manager" && app.Provider == "runtime" && app.Target == "docker-auto" &&
-		app.ManageRoute == "docker" && app.Version == appcatalog.DockerMetricsVersion
+		app.ManageRoute == "docker" && (app.Version == appcatalog.DockerMetricsVersion ||
+		app.Version == appcatalog.DockerCurrentEnginePackage && app.Version == engineVersion+"-compat1")
 }
 
-// The dashboard package can advance after observing the existing Engine.
+// A reviewed Docker application package can advance after observing the existing Engine.
 // It never submits a runtime install, even if Docker disappears during review.
 func (a *Server) reviewDockerMetricsPackage(ctx context.Context, item appcatalog.CatalogItem, key string, user identity) (string, error) {
 	spec, ok := runtimecatalog.DockerSpecOn(runtimecatalog.HostPlatform())
 	release, known := runtimecatalog.Find(spec.ReleaseID)
-	if !ok || !known || release.Family != "docker" || !dockerMetricsPackage(item) {
+	if !ok || !known || release.Family != "docker" || !dockerReviewablePackage(item, release.Version) {
 		return "", errors.New("无法核对当前系统的 Docker 应用包")
 	}
 	var runtimes struct {
