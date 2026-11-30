@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"strings"
 	"testing"
 )
@@ -66,5 +67,59 @@ func TestMemcachedUnixInstallStatusSeparatesHistoricalCommitFromLiveHealth(t *te
 	first.Phase = "forged-success"
 	if _, err := MemcachedUnixInstallResult(first); err == nil {
 		t.Fatal("unvalidated phase projected")
+	}
+}
+
+func TestMemcachedUnixStoreSettlesOriginalWithoutDockerMutationLease(t *testing.T) {
+	for _, observed := range []string{"succeeded", "needs_attention", "wrong-project", "wrong-digest"} {
+		t.Run(observed, func(t *testing.T) {
+			store, actor, op, item := memcachedUnixStoreFixture(t)
+			ctx := context.Background()
+			if store.CheckMemcachedUnixInstallUpgrade(ctx) == nil {
+				t.Fatal("pending reservation did not initially protect Docker")
+			}
+			if observed == "wrong-digest" {
+				if _, err := store.DB.Exec("UPDATE app_registry_pending SET sha256=? WHERE job_id=?", strings.Repeat("0", 64), op.JobID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			calls := 0
+			peer := registryTestExecutor(t, func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				if r.Method != http.MethodGet || r.URL.Path != "/v1/docker/memcached-unix/installs/"+op.JobID {
+					t.Errorf("must observe only the exact original Socket installation: %s %s", r.Method, r.URL.Path)
+					w.WriteHeader(http.StatusConflict)
+					return
+				}
+				job := DockerJobResult{JobID: op.JobID, ProjectID: op.ProjectID, Kind: "compose", State: "succeeded"}
+				if observed == "wrong-project" {
+					job.ProjectID = ID()
+				}
+				if observed == "needs_attention" {
+					job.State = observed
+				}
+				_ = json.NewEncoder(w).Encode(job)
+			})
+			server := Server{Store: store, Executor: peer}
+			if err := server.reconcileRegistryReceipts(ctx); err != nil {
+				t.Fatal(err)
+			}
+			receipts, err := store.registryReceipts()
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, exists := receipts[item.ID+":"+op.ProjectID]
+			if observed == "succeeded" {
+				if calls != 1 || !exists || got.Version != item.Version || got.SHA256 != item.SHA256 || store.CheckMemcachedUnixInstallUpgrade(ctx) != nil {
+					t.Fatal("committed Root result did not complete the signed receipt")
+				}
+			} else if exists || store.CheckMemcachedUnixInstallUpgrade(ctx) == nil || observed == "wrong-digest" && calls != 0 {
+				t.Fatal("unverified result released original pending protection")
+			}
+			original, found, err := store.registryInstallBinding(item.ID, actor.ID, "socket-fixed")
+			if err != nil || !found || original.JobID != op.JobID || original.SHA256 != item.SHA256 {
+				t.Fatal("settlement discarded the original immutable request", err)
+			}
+		})
 	}
 }
