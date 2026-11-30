@@ -96,6 +96,23 @@ func (c *Client) cachedHostCatalog(cacheDir string, scope *CatalogScope) (Catalo
 	return catalog, info.ModTime(), nil
 }
 
+// The former common cache location remains a rollback floor for the
+// same publisher channel. A signed cache from the other channel is retained
+// there, but must not prevent the new channel's ordinary unscoped fallback.
+func (c *Client) cachedHostCatalogWithLegacy(active, legacy string, scope *CatalogScope, other *Client) (Catalog, time.Time, error) {
+	catalog, modified, err := c.cachedHostCatalog(active, scope)
+	if !errors.Is(err, os.ErrNotExist) || active == legacy {
+		return catalog, modified, err
+	}
+	catalog, modified, err = c.cachedHostCatalog(legacy, scope)
+	if err != nil && !errors.Is(err, os.ErrNotExist) && other != nil {
+		if _, _, otherErr := other.cachedHostCatalog(legacy, scope); otherErr == nil {
+			return Catalog{}, time.Time{}, os.ErrNotExist
+		}
+	}
+	return catalog, modified, err
+}
+
 func (c *Client) LoadCatalogForHost(ctx context.Context, cacheDir string, maxAge time.Duration, scope CatalogScope) (Catalog, LoadInfo, error) {
 	if !platformBundlePattern.MatchString(scope.bundlePath()) {
 		return Catalog{}, LoadInfo{}, errors.New("应用目录系统或架构标识无效")
@@ -120,11 +137,22 @@ func (c *Client) loadHostCatalog(ctx context.Context, cacheDir string, maxAge ti
 	if err := ctx.Err(); err != nil {
 		return Catalog{}, LoadInfo{}, err
 	}
-	globalCacheDir := cacheDir
+	legacyGlobal := cacheDir
+	var other *Client
+	switch c.BaseURL {
+	case DefaultBaseURL:
+		cacheDir = filepath.Join(cacheDir, "channels", "stable")
+		other = &Client{BaseURL: CandidateBaseURL, PublicKey: c.PublicKey}
+	case CandidateBaseURL:
+		cacheDir = filepath.Join(cacheDir, "channels", "candidate")
+		other = &Client{BaseURL: DefaultBaseURL, PublicKey: c.PublicKey}
+	}
+	globalCacheDir, legacyCacheDir := cacheDir, legacyGlobal
 	if scope != nil {
 		cacheDir = filepath.Join(cacheDir, "platforms", scope.Platform, scope.Architecture)
+		legacyCacheDir = filepath.Join(legacyCacheDir, "platforms", scope.Platform, scope.Architecture)
 	}
-	cached, modified, cacheErr := c.cachedHostCatalog(cacheDir, scope)
+	cached, modified, cacheErr := c.cachedHostCatalogWithLegacy(cacheDir, legacyCacheDir, scope, other)
 	if cacheErr == nil && maxAge > 0 && time.Since(modified) <= maxAge {
 		if retry := c.githubBackoff(); retry != nil {
 			return cached, catalogFailureInfo(modified, retry), nil
@@ -145,7 +173,7 @@ func (c *Client) loadHostCatalog(ctx context.Context, cacheDir string, maxAge ti
 	// Use the previous unscoped cache as the rollback floor on the first
 	// refresh after an upgrade. It never grants access to a different scope.
 	if scope != nil && errors.Is(cacheErr, os.ErrNotExist) {
-		cached, modified, cacheErr = c.cachedHostCatalog(globalCacheDir, nil)
+		cached, modified, cacheErr = c.cachedHostCatalogWithLegacy(globalCacheDir, legacyGlobal, nil, other)
 	}
 	if fetchErr == nil && cacheErr == nil {
 		fetchErr = catalogProgress(cached, catalog)

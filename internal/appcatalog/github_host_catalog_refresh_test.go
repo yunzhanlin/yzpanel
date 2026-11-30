@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -98,5 +100,68 @@ func TestHostCatalogQueueWaitHonorsCancellation(t *testing.T) {
 	defer cancel()
 	if _, _, err := c.RefreshCatalogForHost(ctx, t.TempDir(), CatalogScope{Platform: "debian-13", Architecture: "arm64"}); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatal("host queue ignored cancellation", err)
+	}
+}
+
+func TestOfficialHostCatalogSwitchPreservesCandidateCacheAndLoadsStable(t *testing.T) {
+	for _, tampered := range []bool{false, true} {
+		name := "verified_old_channel"
+		if tampered {
+			name = "unknown_bad_signature"
+		}
+		t.Run(name, func(t *testing.T) {
+			client, key := githubCatalogFixture(t)
+			scope := CatalogScope{Platform: "debian-13", Architecture: "arm64"}
+			cache := t.TempDir()
+			legacy := filepath.Join(cache, "platforms", scope.Platform, scope.Architecture, "catalog-v1.bundle.json")
+			var candidate catalogBundle
+			if err := json.Unmarshal([]byte(scopedGitHubBundle(t, key, nil, "2.1.0", "2026-10-10T11:00:00Z", strings.Repeat("a", 64))), &candidate); err != nil {
+				t.Fatal(err)
+			}
+			candidate.Catalog = strings.ReplaceAll(candidate.Catalog, DefaultBaseURL+"/dist/apps/", CandidateBaseURL+"/dist/apps/")
+			if !tampered {
+				candidate.Signature = base64.StdEncoding.EncodeToString(ed25519.Sign(key, []byte(candidate.Catalog)))
+			}
+			old, err := json.Marshal(candidate)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := atomicWrite(legacy, old, 0600); err != nil {
+				t.Fatal(err)
+			}
+			commit := strings.Repeat("b", 40)
+			globalReads := 0
+			client.HTTP = &http.Client{Transport: githubCatalogTransport(func(r *http.Request) (*http.Response, error) {
+				switch r.URL.Host + r.URL.Path {
+				case "api.github.com/repos/yunzhanlin/yunzhan-apps/git/ref/heads/main":
+					return githubCatalogResponse(r, 200, githubCatalogReference(commit)), nil
+				case "raw.githubusercontent.com/yunzhanlin/yunzhan-apps/" + commit + scope.bundlePath():
+					return githubCatalogResponse(r, 404, ""), nil
+				case "raw.githubusercontent.com/yunzhanlin/yunzhan-apps/" + commit + "/signatures/catalog-v1.bundle.json":
+					globalReads++
+					return githubCatalogResponse(r, 200, scopedGitHubBundle(t, key, nil, "1.1.0", "2026-10-10T10:00:00Z", strings.Repeat("b", 64))), nil
+				}
+				t.Fatalf("unexpected reference or package request %s", r.URL.Path)
+				return nil, errors.New("unexpected request")
+			})}
+			result, info, err := client.RefreshCatalogForHost(t.Context(), cache, scope)
+			if tampered {
+				if !errors.Is(err, os.ErrNotExist) || globalReads != 0 {
+					t.Fatal("invalid legacy cache was accepted as a verified previous channel", err, globalReads)
+				}
+			} else {
+				if err != nil || info.Stale || info.ResolvedCommit != commit || globalReads != 1 || len(result.Apps) != 1 || result.Apps[0].Version != "1.1.0" {
+					t.Fatal("stable signed refresh was blocked by previous candidate cache", result, info, err, globalReads)
+				}
+				active := filepath.Join(cache, "channels", "stable", "platforms", scope.Platform, scope.Architecture)
+				if _, _, err = client.cachedHostCatalog(active, &scope); err != nil {
+					t.Fatal("fresh stable cache was not written in its own directory", err)
+				}
+			}
+			preserved, err := os.ReadFile(legacy)
+			if err != nil || string(preserved) != string(old) {
+				t.Fatal("refresh changed the former channel's original cache", err)
+			}
+		})
 	}
 }
