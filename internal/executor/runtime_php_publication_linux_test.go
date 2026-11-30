@@ -437,7 +437,7 @@ func TestRuntimePHPPublisherHeldIdentityDetectsChangesAndProducerNeverAdopts(t *
 				t.Fatal("stale held publisher identity admitted", mutation)
 			}
 			called := false
-			seal, err := sealRuntimePHPPublication(t.Context(), manifest.Release, publisher.JobID, strings.Repeat("c", 32), prefix, func(context.Context, string, ...string) (string, error) {
+			seal, err := sealRuntimePHPPublication(t.Context(), manifest.Release, publisher.JobID, prefix, func(context.Context, string, ...string) (string, error) {
 				called = true
 				return "", errors.New("must not execute")
 			})
@@ -457,8 +457,8 @@ func TestPHPPublicationAdmitsOnlyOwnCurrentAttemptDirectory(t *testing.T) {
 	attempt := strings.Repeat("b", 32)
 	other := strings.Repeat("c", 32)
 	prefix := release.Prefix() + ".pending-" + job + "-" + attempt
-	if runtimeInstallPendingPath(release, job, attempt) != prefix ||
-		!runtimePHPPublicationStagingMatches(release, job, attempt, prefix) {
+	source := runtimeBuildAttempt{JobID: job, ID: attempt, ReleaseID: release.ID, SourceSHA: release.SHA256}
+	if !runtimePHPPublicationStagingMatches(release, source, prefix) {
 		t.Fatal("real producer path and publication identity disagree")
 	}
 	for _, otherPrefix := range []string{
@@ -468,12 +468,19 @@ func TestPHPPublicationAdmitsOnlyOwnCurrentAttemptDirectory(t *testing.T) {
 		release.Prefix() + ".pending-" + job + "-" + other,
 		prefix + "/",
 	} {
-		if runtimePHPPublicationStagingMatches(release, job, attempt, otherPrefix) {
+		if runtimePHPPublicationStagingMatches(release, source, otherPrefix) {
 			t.Fatalf("accepted another publication path: %s", otherPrefix)
 		}
 	}
-	if runtimePHPPublicationStagingMatches(release, job, "", runtimeInstallPendingPath(release, job, "")) {
-		t.Fatal("accepted invalid attempt identity")
+	for _, invalid := range []runtimeBuildAttempt{
+		{JobID: job, ID: "", ReleaseID: release.ID, SourceSHA: release.SHA256},
+		{JobID: job, ID: attempt, ReleaseID: "php-8.5.13", SourceSHA: release.SHA256},
+		{JobID: job, ID: attempt, ReleaseID: release.ID, SourceSHA: strings.Repeat("0", 64)},
+		{JobID: job, ID: attempt, ReleaseID: release.ID, SourceSHA: release.SHA256, ExtensionID: "redis"},
+	} {
+		if runtimePHPPublicationStagingMatches(release, invalid, prefix) {
+			t.Fatal("accepted unbound attempt identity")
+		}
 	}
 }
 

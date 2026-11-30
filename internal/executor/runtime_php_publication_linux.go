@@ -261,18 +261,19 @@ func runtimePHPAncestryCurrent(snapshots []programQueueSnapshot) bool {
 	return true
 }
 
-func runtimeInstallPendingPath(r runtimecatalog.Release, jobID, attemptID string) string {
-	return r.Prefix() + ".pending-" + jobID + "-" + attemptID
+func runtimePHPPublicationStagingMatches(r runtimecatalog.Release, attempt runtimeBuildAttempt, prefix string) bool {
+	return core.ValidID(attempt.JobID) && core.ValidID(attempt.ID) &&
+		attempt.ReleaseID == r.ID && attempt.ExtensionID == "" && attempt.SourceSHA == r.SHA256 &&
+		prefix == r.Prefix()+".pending-"+attempt.JobID+"-"+attempt.ID
 }
 
-func runtimePHPPublicationStagingMatches(r runtimecatalog.Release, jobID, attemptID, prefix string) bool {
-	return core.ValidID(jobID) && core.ValidID(attemptID) &&
-		prefix == runtimeInstallPendingPath(r, jobID, attemptID)
-}
-
-func sealRuntimePHPPublication(ctx context.Context, r runtimecatalog.Release, id, attemptID, prefix string, run Command) (*RuntimePHPPublication, error) {
+func sealRuntimePHPPublication(ctx context.Context, r runtimecatalog.Release, id, prefix string, run Command) (*RuntimePHPPublication, error) {
 	official, found := runtimecatalog.Find(r.ID)
-	if ctx.Err() != nil || !found || official != r || r.Family != "php" || runtimecatalog.RuntimeInstallAdmission(r) != nil || !runtimePHPPublicationStagingMatches(r, id, attemptID, prefix) || run == nil {
+	if ctx.Err() != nil || !found || official != r || r.Family != "php" || runtimecatalog.RuntimeInstallAdmission(r) != nil || run == nil {
+		return nil, errRuntimePHPPublication
+	}
+	attempt, err := nativeRuntimeAttempt(ctx, id)
+	if err != nil || !runtimePHPPublicationStagingMatches(r, attempt, prefix) {
 		return nil, errRuntimePHPPublication
 	}
 	ancestry, err := runtimePHPPublicationAncestry(prefix)
