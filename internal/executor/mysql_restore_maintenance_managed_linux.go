@@ -462,7 +462,7 @@ func managedMySQLMaintenanceCleanupBootstrap(ctx context.Context, r mysqlMainten
 	if _, e := LoadRuntime(release.ID); e != nil {
 		return nil, e
 	}
-	if r.Target.Endpoint.DataDir != mysqlDir(r.Operation.Server.ID)+"/data/" || r.Target.Endpoint.Socket != mysqlSocket(r.Operation.Server.ID) || r.Target.Endpoint.Port != r.Operation.Server.Port || r.Target.Endpoint.Actor != "root@localhost" || r.Target.Endpoint.Version != release.Version {
+	if r.Target.Endpoint.DataDir != mysqlDir(r.Operation.Server.ID)+"/data/" || r.Target.Endpoint.Socket != mysqlSocket(r.Operation.Server.ID) || r.Target.Endpoint.Port != r.Operation.Server.Port || r.Target.Endpoint.Actor != "root@localhost" || r.Target.Endpoint.Version != runtimecatalog.MySQLReportedVersion(release.Version) {
 		return nil, errors.New("原管理员未绑定受管目录、socket、端口或版本")
 	}
 	for path, want := range map[string]string{release.CLI(): r.Target.ClientSHA, release.Prefix() + "/bin/mysqldump": r.Target.DumpSHA} {

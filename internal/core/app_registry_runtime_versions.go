@@ -190,7 +190,7 @@ func registryAnnouncedRuntimeVersion(app appcatalog.CatalogItem, family string) 
 	}
 	version := strings.TrimPrefix(app.Target, family+"-")
 	parts := strings.Split(version, ".")
-	if len(parts) != 3 {
+	if len(parts) != 3 && !(family == "mysql" && len(parts) == 4) {
 		return "", false
 	}
 	for _, part := range parts {

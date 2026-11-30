@@ -631,7 +631,7 @@ func prepareMySQLRehearsalModeAt(ctx context.Context, base, backups string, in m
 			got, e = mysqlRehearsalQuery(ctx, dir, p, true, query)
 		}
 		if e == nil {
-			want := in.Backup.Version + "\t" + p.State + "/data/\t" + p.Socket + "\t1\tOFF"
+			want := runtimecatalog.MySQLReportedVersion(in.Backup.Version) + "\t" + p.State + "/data/\t" + p.Socket + "\t1\tOFF"
 			if got != want {
 				return rec, errors.New("演练实际版本、独立目录、Socket、网络或事件状态不符")
 			}

@@ -146,3 +146,17 @@ func TestRegistryUnreviewedPHPAnnouncementDoesNotAdmitForeignBranchOrSource(t *t
 		}
 	}
 }
+
+func TestRegistryMySQLFourPartPatchOffersPanelUpgradeWithoutInstall(t *testing.T) {
+	app := appcatalog.CatalogItem{ID: "mysql", Provider: "runtime", Target: "mysql-8.4.13.2", Version: "8.4.13.2-compat1"}
+	rows := []registryInstalledRuntime{{ID: "mysql-8.4.13.1", Family: "mysql", Status: "installed", Version: "8.4.13.1"}}
+	status := AppRegistryStatus{StateKnown: true}
+	applyRegistryRuntimeStatus(&status, app, rows, nil, "debian-12")
+	if !status.UpdateAvailable || status.UpdateSupported || status.UpdateKind != "panel-upgrade" || status.TargetRuntimeVersion != "8.4.13.2" || status.TargetRuntimeInstalled {
+		t.Fatal("unreviewed MySQL patch did not preserve notification and delivery boundary", status)
+	}
+	app.Target = "mysql-8.4.13.02"
+	if _, ok := registryAnnouncedRuntimeVersion(app, "mysql"); ok {
+		t.Fatal("noncanonical MySQL patch was accepted")
+	}
+}
