@@ -223,21 +223,22 @@ onBeforeUnmount(cancel);
         <el-form-item label="入口名称（小写域名式标识）"><el-input v-model="name" aria-label="TCP UDP 入口名称" :disabled="!writable || editorAction !== 'create'" placeholder="service.example.test" maxlength="253" /></el-form-item>
         <el-alert v-if="editorAction === 'remove'" :title="`将移除 ${name} 的监听配置。原记录保留；已有连接按原排空期限处理，不会强制杀死进程。`" type="warning" :closable="false" />
         <template v-else>
+          <!-- Element Plus sets the numeric controls’ aria-disabled only on mount. Remount them when write eligibility changes. -->
           <div class="stream-fields">
             <el-form-item label="传输协议"><select v-model="policy.protocol" class="stream-select" aria-label="传输协议" :disabled="!writable" @change="changeProtocol"><option value="tcp">TCP</option><option value="udp">UDP</option></select></el-form-item>
-            <el-form-item label="回环监听端口（20000–60000）"><el-input-number v-model="policy.port" aria-label="回环监听端口" :min="20000" :max="60000" :disabled="!writable" /></el-form-item>
+            <el-form-item label="回环监听端口（20000–60000）"><el-input-number :key="writable" v-model="policy.port" aria-label="回环监听端口" :min="20000" :max="60000" :disabled="!writable" /></el-form-item>
             <el-form-item label="均衡方式"><select v-model="policy.method" class="stream-select" aria-label="均衡方式" :disabled="!writable"><option value="round-robin">加权轮询</option><option value="least-connections">最少连接</option><option value="source-ip" :disabled="policy.nodes.some(node => node.backup)">来源 IP（不支持备用节点）</option></select></el-form-item>
           </div>
           <h4>后端节点（2–16 个，至少一个主节点）</h4><p>只接受明确 IP 和端口；节点 IP 仅用于受限出站，不代表探活成功。</p>
           <div v-for="(node, index) in policy.nodes" :key="index" class="stream-node">
             <el-form-item :label="`节点 ${index + 1} IP:端口`"><el-input v-model="node.address" :aria-label="`后端节点 ${index + 1}`" :disabled="!writable" placeholder="192.0.2.10:41001 或 [2001:db8::10]:41001" maxlength="80" /></el-form-item>
-            <el-form-item label="权重"><el-input-number v-model="node.weight" :aria-label="`节点 ${index + 1} 权重`" :min="1" :max="100" :disabled="!writable" /></el-form-item>
+            <el-form-item label="权重"><el-input-number :key="writable" v-model="node.weight" :aria-label="`节点 ${index + 1} 权重`" :min="1" :max="100" :disabled="!writable" /></el-form-item>
             <el-form-item label="备用节点"><el-switch v-model="node.backup" :aria-label="`节点 ${index + 1} 备用`" :disabled="!writable || policy.method === 'source-ip'" /></el-form-item>
             <el-button type="danger" plain :aria-label="`删除节点 ${index + 1}`" :disabled="!writable || policy.nodes.length <= 2" @click="policy.nodes.splice(index, 1)">删除</el-button>
           </div>
           <el-button :disabled="!writable || policy.nodes.length >= 16" @click="policy.nodes.push({ address: '', weight: 1, backup: false })">添加后端节点</el-button>
-          <div class="stream-fields"><el-form-item label="连接超时（毫秒）"><el-input-number v-model="policy.connect_milliseconds" aria-label="连接超时" :min="500" :max="5000" :disabled="!writable" /></el-form-item><el-form-item label="会话超时（秒）"><el-input-number v-model="policy.session_seconds" aria-label="会话超时" :min="2" :max="600" :disabled="!writable" /></el-form-item><el-form-item label="最大并发会话"><el-input-number v-model="policy.max_sessions" aria-label="最大并发会话" :min="16" :max="512" :disabled="!writable" /></el-form-item></div>
-          <div v-if="policy.protocol === 'udp'" class="stream-fields"><el-form-item label="每会话请求数"><el-input-number v-model="policy.udp_requests" aria-label="UDP 请求数" :min="1" :max="64" :disabled="!writable" /></el-form-item><el-form-item label="预期响应数（0 表示不等待响应）"><el-input-number v-model="policy.udp_responses" aria-label="UDP 响应数" :min="0" :max="64" :disabled="!writable" /></el-form-item></div>
+          <div class="stream-fields"><el-form-item label="连接超时（毫秒）"><el-input-number :key="writable" v-model="policy.connect_milliseconds" aria-label="连接超时" :min="500" :max="5000" :disabled="!writable" /></el-form-item><el-form-item label="会话超时（秒）"><el-input-number :key="writable" v-model="policy.session_seconds" aria-label="会话超时" :min="2" :max="600" :disabled="!writable" /></el-form-item><el-form-item label="最大并发会话"><el-input-number :key="writable" v-model="policy.max_sessions" aria-label="最大并发会话" :min="16" :max="512" :disabled="!writable" /></el-form-item></div>
+          <div v-if="policy.protocol === 'udp'" class="stream-fields"><el-form-item label="每会话请求数"><el-input-number :key="writable" v-model="policy.udp_requests" aria-label="UDP 请求数" :min="1" :max="64" :disabled="!writable" /></el-form-item><el-form-item label="预期响应数（0 表示不等待响应）"><el-input-number :key="writable" v-model="policy.udp_responses" aria-label="UDP 响应数" :min="0" :max="64" :disabled="!writable" /></el-form-item></div>
           <p>探针端口、系统账号、进程和渲染路径均由受限服务端分配，浏览器不提交。会话缓冲、完整配置端口冲突与内存余量由服务端重新检查。</p>
         </template>
         <el-button type="primary" native-type="submit" :loading="writing" :disabled="!writable">{{ editorAction === 'remove' ? '提交移除原入口' : '提交配置变更' }}</el-button>
