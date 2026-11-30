@@ -796,7 +796,18 @@ func (s *Service) dockerComposeRoutes(m *http.ServeMux) {
 			respond(w, 409, map[string]string{"error": e.Error()})
 			return
 		}
-		respond(w, 200, map[string]any{"projects": projects})
+		probe, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+		defer cancel()
+		result := map[string]any{"projects": projects}
+		ready := dockerAvailable(probe) == nil
+		if ready {
+			version, err := composeCommandUnlocked(probe, "version", "--short")
+			ready = err == nil && strings.TrimSpace(version) != ""
+		}
+		if probe.Err() == nil {
+			result["compose_ready"] = ready
+		}
+		respond(w, 200, result)
 	})
 	m.HandleFunc("GET /v1/docker/projects/{id}/logs", func(w http.ResponseWriter, r *http.Request) {
 		logs, e := composeLogs(r.Context(), r.PathValue("id"))
