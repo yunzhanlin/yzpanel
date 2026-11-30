@@ -126,6 +126,18 @@ func panelFeatureAvailable(feature string) bool {
 	return runtime.GOOS == "linux" && (feature == MemcachedUnixRetirementFeature || feature == MemcachedUnixFeature || feature == ApacheNativeBodySiteFeature || feature == PHPBoundedNativeBuildFeature || feature == PHPSecurity20261021Feature || feature == NativeMobileDeliveryFeature || feature == MobileWebFeature || feature == RuntimePackageVersionFeature || feature == WAFSharedRulesFeature || feature == WAFBoundHealthFeature || feature == StatisticsCursorRetirementFeature || feature == StatisticsRequestIdentityFeature || feature == StatisticsGeographyFeature || feature == PlatformMaintenanceFeature || feature == DiskInodeUsageFeature || feature == DiskHostJobsFeature || feature == DiskHostCancelSealFeature || feature == MemcachedDigestFeature || feature == AnalyticsSessionFeature || feature == HardeningJournalFeature || feature == IntrusionJournalFeature || feature == IntrusionUbuntu22Feature)
 }
 
+// November builds share a manifest contract, but each runtime is enabled for
+// store delivery after its own native acceptance. Exact package identity is
+// still checked by validatePHPSecurityNovember.
+func panelFeaturesForApplication(id string) func(string) bool {
+	return func(feature string) bool {
+		if feature == PHPSecurity20261119Feature {
+			return id == "php-84" && runtime.GOOS == "linux" && (runtime.GOARCH == "amd64" || runtime.GOARCH == "arm64")
+		}
+		return panelFeatureAvailable(feature)
+	}
+}
+
 func validatePanelRequirements(manifest Manifest, available func(string) bool) error {
 	if handled, err := validateFileMonitorPolicyWorkspaceRequirement(manifest, available); handled {
 		return err

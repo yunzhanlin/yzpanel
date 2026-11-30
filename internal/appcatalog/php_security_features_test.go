@@ -157,8 +157,13 @@ func TestPHPSecurityNovemberRequiresExactNewSourceHandler(t *testing.T) {
 			if err := validatePanelRequirements(valid, available); err != nil {
 				t.Fatal(err)
 			}
-			if err := validatePanelRequirements(valid, panelFeatureAvailable); err == nil || !strings.Contains(err.Error(), PHPSecurity20261119Feature) {
-				t.Fatal("the new rebuild handler must await native validation", err)
+			compiled := CheckPanelRequirements(valid)
+			ready := branch.id == "php-84" && runtime.GOOS == "linux" && (runtime.GOARCH == "amd64" || runtime.GOARCH == "arm64")
+			if ready && compiled != nil {
+				t.Fatal("the native-verified PHP 8.4 build must be available", compiled)
+			}
+			if !ready && (compiled == nil || !strings.Contains(compiled.Error(), PHPSecurity20261119Feature)) {
+				t.Fatal("the new rebuild handler must await native validation", compiled)
 			}
 			for _, mutate := range []func(*Manifest){
 				func(m *Manifest) { m.ID = "php-81" },

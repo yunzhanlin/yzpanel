@@ -603,7 +603,7 @@ func (c *Client) FetchManifest(ctx context.Context, item CatalogItem, cacheDir s
 // The network pull and root-side offline authority verification share the
 // exact same manifest binding and capability validation contract.
 func (c *Client) verifyManifestData(item CatalogItem, raw []byte) (Manifest, error) {
-	return c.verifyManifestDataWithAvailability(item, raw, panelFeatureAvailable)
+	return c.verifyManifestDataWithAvailability(item, raw, panelFeaturesForApplication(item.ID))
 }
 
 // The availability seam is private and used ONLY by ABI/crypto fixtures.

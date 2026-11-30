@@ -10,9 +10,7 @@ const PHPSecurity20261119Feature = "php-security-20261119-v1"
 const PHPSecurity20261021Feature = "php-security-20261021-v1"
 const PHPBoundedNativeBuildFeature = "php-bounded-native-build-v1"
 
-// These capabilities are deliberately not advertised by panelFeatureAvailable
-// until complete native PHP installation and recovery acceptance is finished.
-// Recognizing the exact manifest contract must not authorize its installation.
+// October package identities remain independent of November store admission.
 func phpSecurityBinding(id string) (string, bool) {
 	switch id {
 	case "php-82":

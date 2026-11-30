@@ -238,5 +238,5 @@ func (c *Client) verifyManifest(item CatalogItem, raw []byte) (Manifest, error) 
 }
 
 func CheckPanelRequirements(m Manifest) error {
-	return validatePanelRequirements(m, panelFeatureAvailable)
+	return validatePanelRequirements(m, panelFeaturesForApplication(m.ID))
 }
