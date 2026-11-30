@@ -18,6 +18,8 @@ export function composeHostPortSettings(template: string) {
       return { preferred: 19201, max: 65535, usesNextPort: false, detail: "索引数据和快照分别保存到受管卷。" };
     case "phpmyadmin-523":
       return { preferred: 18081, max: 65535, usesNextPort: false, detail: "" };
+    case "phpmyadmin-523-php8337":
+      return { preferred: 18092, max: 65535, usesNextPort: false, detail: "" };
     case "php-legacy-81-bookworm-compat2":
       return { preferred: 18082, max: 65535, usesNextPort: false, detail: "" };
     case "php-legacy-80-bullseye-compat2":
@@ -44,7 +46,7 @@ export function composeHostPortSettings(template: string) {
 }
 
 export function isPhpMyAdminTemplate(template?: string): boolean {
-  return template === "phpmyadmin" || template === "phpmyadmin-523";
+  return template === "phpmyadmin" || template === "phpmyadmin-523" || template === "phpmyadmin-523-php8337";
 }
 
 export function isComposeHostPort(template: string, value: unknown): value is number {

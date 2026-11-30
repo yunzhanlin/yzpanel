@@ -118,7 +118,7 @@ volumes:
 		return "services:\n  redis:\n    image: redis:8.2.9-alpine\n    restart: unless-stopped\n    ports:\n      - \"127.0.0.1:" + strconv.Itoa(port) + ":6379\"\n    volumes:\n      - data:/data\nvolumes:\n  data: {}\n", nil
 	case "memcached-cache":
 		return "services:\n  memcached:\n    image: " + appcatalog.MemcachedDigestImage + "\n    restart: unless-stopped\n    command: [\"memcached\", \"-m\", \"128\", \"-I\", \"4m\"]\n    ports:\n      - \"127.0.0.1:" + strconv.Itoa(port) + ":11211\"\n    healthcheck:\n      test: [\"CMD-SHELL\", \"printf 'version\\r\\n' | nc -w 2 127.0.0.1 11211 | grep -q '^VERSION'\"]\n      interval: 10s\n      timeout: 3s\n      retries: 12\n", nil
-	case PhpMyAdminLegacyTemplate, PhpMyAdmin523Template:
+	case PhpMyAdminLegacyTemplate, PhpMyAdmin523Template, PhpMyAdmin523PHP8337Template:
 		return PhpMyAdminCompose(id, port, "", "")
 	case MongoDBLegacyTemplate, MongoDB8038Template:
 		return mongoDBCompose(id, port, Token()), nil
@@ -390,6 +390,7 @@ func (a *Server) dockerRoutes(m *http.ServeMux) {
 			{"id": "redis-cache", "name": "Redis 缓存", "image": "redis:8.2.9-alpine", "description": "带持久命名卷的 Redis 单实例", "container_port": 6379},
 			{"id": "memcached-cache", "name": "Memcached 缓存", "image": appcatalog.MemcachedDigestImage, "description": "固定 OCI 摘要、128 MB 缓存，只通过主机回环端口访问", "container_port": 11211},
 			{"id": PhpMyAdmin523Template, "name": "phpMyAdmin 5.2.3", "image": dockerPhpMyAdmin523Image, "description": "PHP 8.3.36，固定官方摘要，只通过主机回环端口访问", "container_port": 80},
+			{"id": PhpMyAdmin523PHP8337Template, "name": "phpMyAdmin 5.2.3（PHP 8.3.37）", "image": dockerPhpMyAdmin523PHP8337Image, "description": "固定官方摘要，只通过主机回环端口访问", "container_port": 80},
 			{"id": MongoDB8038Template, "name": "MongoDB 8.0.38", "image": dockerMongoDB8038Image, "description": "固定官方摘要，回环连接、认证与独立持久卷", "container_port": 27017},
 			{"id": ElasticsearchSnapshotTemplate, "name": "Elasticsearch 9.1.4", "image": dockerElasticsearchImage, "description": "回环端口、账号认证、持久数据与独立快照卷", "container_port": 9200},
 			{"id": "node-service", "name": "Node.js 服务", "image": "node:24.21.0-alpine", "description": "可直接访问的 Node.js HTTP 示例", "container_port": 3000},

@@ -63,6 +63,33 @@ func TestRegistryPhpMyAdmin523RequiresItsSignedImageAndVersion(t *testing.T) {
 	}
 }
 
+func TestRegistryPhpMyAdmin523PHP8337KeepsLocalRelayAndExactPackageIdentity(t *testing.T) {
+	manifest := appcatalog.Manifest{
+		ID: "phpmyadmin", Version: phpMyAdmin523PHP8337AppVersion, Risk: "maintained",
+		Delivery: appcatalog.Delivery{Provider: "compose", Target: PhpMyAdmin523PHP8337Template,
+			ManageRoute: "databases", Image: dockerPhpMyAdmin523PHP8337Image},
+	}
+	if err := validateRegistryComposeDelivery(manifest); err != nil {
+		t.Fatal(err)
+	}
+	previousImage := manifest
+	previousImage.Delivery.Image = dockerPhpMyAdmin523Image
+	oldVersion := manifest
+	oldVersion.Version = phpMyAdmin523AppVersion
+	if validateRegistryComposeDelivery(previousImage) == nil || validateRegistryComposeDelivery(oldVersion) == nil {
+		t.Fatal("PHP patch template accepted a previous manifest identity")
+	}
+	project, server := strings.Repeat("1", 32), strings.Repeat("2", 32)
+	before, err := PhpMyAdminCompose(PhpMyAdmin523Template, 18081, project, server)
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, err := PhpMyAdminCompose(PhpMyAdmin523PHP8337Template, 18092, project, server)
+	if err != nil || after != strings.NewReplacer(dockerPhpMyAdmin523Image, dockerPhpMyAdmin523PHP8337Image, "18081:80", "18092:80").Replace(before) {
+		t.Fatal("PHP patch changed the established MySQL relay layout", err)
+	}
+}
+
 func TestRegistryInstallSignedRabbitMQImageBindsActualSubmission(t *testing.T) {
 	baseline := appcatalog.Manifest{
 		SchemaVersion: 1, ID: "rabbitmq", Name: "RabbitMQ", Category: "deployment", Version: "4.1-compat1",

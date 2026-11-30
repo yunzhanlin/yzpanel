@@ -244,7 +244,7 @@ func (a *Server) appRegistryStatuses(ctx context.Context, catalog appcatalog.Cat
 		status := AppRegistryStatus{ID: app.ID, StateKnown: true, Detail: "未安装", Supported: supported, CompatibilityDetail: compatibilityDetail, LatestVersion: app.Version}
 		phpRelease, finalLegacyPHP := findFinalLegacyPHPRelease(app.Target)
 		finalLegacyPHP = finalLegacyPHP && app.ID == phpRelease.appID && app.Version == phpRelease.appVersion
-		phpMyAdminUpgrade := app.ID == "phpmyadmin" && app.Target == PhpMyAdmin523Template && app.Version == phpMyAdmin523AppVersion
+		phpMyAdminUpgrade := app.ID == "phpmyadmin" && app.Version == phpMyAdminTemplateAppVersion(app.Target)
 		openLiteSpeedUpgrade := app.ID == "openlitespeed" && app.Target == OpenLiteSpeed194Template && app.Version == openLiteSpeed194AppVersion
 		rabbitMQUpgrade := app.ID == "rabbitmq" && app.Target == RabbitMQ440Template && app.Version == rabbitMQ440AppVersion
 		mongoDBUpgrade := app.ID == "mongodb" && app.Target == MongoDB8038Template && app.Version == mongoDB8038AppVersion
@@ -254,6 +254,9 @@ func (a *Server) appRegistryStatuses(ctx context.Context, catalog appcatalog.Cat
 			previousComposeTargets = previousLegacyPHPTemplates(phpRelease)
 		} else if phpMyAdminUpgrade {
 			previousComposeTargets = []string{PhpMyAdminLegacyTemplate}
+			if app.Target == PhpMyAdmin523PHP8337Template {
+				previousComposeTargets = append(previousComposeTargets, PhpMyAdmin523Template)
+			}
 		} else if openLiteSpeedUpgrade {
 			previousComposeTargets = []string{OpenLiteSpeedLegacyTemplate}
 		} else if rabbitMQUpgrade {
@@ -682,7 +685,7 @@ func (a *Server) installRegistryApp(w http.ResponseWriter, r *http.Request, u id
 			if in.HostPort == 0 {
 				in.HostPort = map[string]int{
 					"memcached-cache": 21211, MongoDBLegacyTemplate: 27017, MongoDB8038Template: 27017, ElasticsearchLegacyTemplate: 19200, ElasticsearchSnapshotTemplate: 19201, RabbitMQLegacyTemplate: 15672, RabbitMQ440Template: 15672,
-					PhpMyAdminLegacyTemplate: 18080, PhpMyAdmin523Template: 18081,
+					PhpMyAdminLegacyTemplate: 18080, PhpMyAdmin523Template: 18081, PhpMyAdmin523PHP8337Template: 18092,
 					legacyPHP81BookwormCompat2Template: 18082, legacyPHP80BullseyeCompat2Template: 18083,
 					legacyPHP74BullseyeCompat3Template: 18084,
 					"php-legacy-54-bookworm-compat3":   18085,

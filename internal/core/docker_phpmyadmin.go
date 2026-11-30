@@ -6,14 +6,38 @@ import (
 )
 
 const (
-	PhpMyAdminLegacyTemplate = "phpmyadmin"
-	PhpMyAdmin523Template    = "phpmyadmin-523"
-	PhpMyAdminSocketTarget   = "/run/panel-db"
-	phpMyAdmin523AppVersion  = "5.2.3-compat2"
+	PhpMyAdminLegacyTemplate       = "phpmyadmin"
+	PhpMyAdmin523Template          = "phpmyadmin-523"
+	PhpMyAdmin523PHP8337Template   = "phpmyadmin-523-php8337"
+	PhpMyAdminSocketTarget         = "/run/panel-db"
+	phpMyAdmin523AppVersion        = "5.2.3-compat2"
+	phpMyAdmin523PHP8337AppVersion = "5.2.3-compat3"
 )
 
 func IsPhpMyAdminTemplate(template string) bool {
-	return template == PhpMyAdminLegacyTemplate || template == PhpMyAdmin523Template
+	return phpMyAdminTemplateImage(template) != ""
+}
+
+func phpMyAdminTemplateImage(template string) string {
+	switch template {
+	case PhpMyAdminLegacyTemplate:
+		return dockerPhpMyAdminImage
+	case PhpMyAdmin523Template:
+		return dockerPhpMyAdmin523Image
+	case PhpMyAdmin523PHP8337Template:
+		return dockerPhpMyAdmin523PHP8337Image
+	}
+	return ""
+}
+
+func phpMyAdminTemplateAppVersion(template string) string {
+	switch template {
+	case PhpMyAdmin523Template:
+		return phpMyAdmin523AppVersion
+	case PhpMyAdmin523PHP8337Template:
+		return phpMyAdmin523PHP8337AppVersion
+	}
+	return ""
 }
 
 func PhpMyAdminSocketDirectory(projectID, serverID string) string {
@@ -23,12 +47,9 @@ func PhpMyAdminSocketDirectory(projectID, serverID string) string {
 // PhpMyAdminCompose retains the original external-server template. Only the
 // Linux executor renders the mount for a verified local instance.
 func PhpMyAdminCompose(template string, port int, projectID, serverID string) (string, error) {
-	if !IsPhpMyAdminTemplate(template) || port < 1024 || port > 65535 || (projectID != "" || serverID != "") && (!ValidID(projectID) || !ValidID(serverID)) {
+	image := phpMyAdminTemplateImage(template)
+	if image == "" || port < 1024 || port > 65535 || (projectID != "" || serverID != "") && (!ValidID(projectID) || !ValidID(serverID)) {
 		return "", errors.New("phpMyAdmin 项目或端口无效")
-	}
-	image := dockerPhpMyAdminImage
-	if template == PhpMyAdmin523Template {
-		image = dockerPhpMyAdmin523Image
 	}
 	environment := "      PMA_ARBITRARY: \"1\"\n"
 	mount := ""
