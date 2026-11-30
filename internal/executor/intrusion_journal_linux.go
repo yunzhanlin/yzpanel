@@ -150,9 +150,13 @@ func intrusionJournalDerive(plan intrusionJournalPlan) (intrusionJournalPlan, er
 }
 
 func intrusionJournalDeriveForGroup(plan intrusionJournalPlan, createdGID uint32) (intrusionJournalPlan, error) {
+	return intrusionJournalDeriveForVersion(plan, createdGID, intrusionTransactionVersion)
+}
+
+func intrusionJournalDeriveForVersion(plan intrusionJournalPlan, createdGID uint32, targetVersion string) (intrusionJournalPlan, error) {
 	plan.Files = slices.Clone(plan.Files)
 	jailName, nameErr := intrusionJournalJailName(plan)
-	if nameErr != nil || !core.ValidID(plan.ID) || !hardeningCanonicalTime(plan.StartedAt) || !hardeningBootID.MatchString(plan.BootID) || (plan.TargetVersion != intrusionTransactionVersion && !(plan.Format == 1 && intrusionManagedVersion(plan.TargetVersion))) || len(plan.Files) != 3 {
+	if nameErr != nil || !core.ValidID(plan.ID) || !hardeningCanonicalTime(plan.StartedAt) || !hardeningBootID.MatchString(plan.BootID) || (plan.TargetVersion != targetVersion && !(plan.Format == 1 && intrusionManagedVersion(plan.TargetVersion))) || len(plan.Files) != 3 {
 		return plan, errors.New("入侵防护事务格式、原任务或固定目标无效")
 	}
 	if plan.Action != "configure" && plan.Action != "update" && plan.Action != "install" && plan.Action != "uninstall" {
@@ -215,7 +219,7 @@ func intrusionJournalDeriveForGroup(plan intrusionJournalPlan, createdGID uint32
 	if plan.Action == "update" && !reflect.DeepEqual(oldSettings, plan.TargetSettings) {
 		return plan, errors.New("入侵防护更新不能偷偷改动原限额")
 	}
-	if plan.Action == "configure" && old.Version != intrusionTransactionVersion && !(plan.Format == 1 && old.Version == plan.TargetVersion && intrusionManagedVersion(old.Version)) {
+	if plan.Action == "configure" && old.Version != targetVersion && !(plan.Format == 1 && old.Version == plan.TargetVersion && intrusionManagedVersion(old.Version)) {
 		return plan, errors.New("原版本须先完成受审更新，配置操作不能隐式升级")
 	}
 	jail := plan.Files[0].Before
@@ -371,6 +375,10 @@ func intrusionInstallGroupAllowed(gid uint32) bool {
 }
 
 func intrusionJournalValidate(plan intrusionJournalPlan) error {
+	return intrusionJournalValidateVersion(plan, intrusionTransactionVersion)
+}
+
+func intrusionJournalValidateVersion(plan intrusionJournalPlan, targetVersion string) error {
 	createdGID := uint32(os.Getegid())
 	// The executor writes under root:panel. Installer and recovery checks
 	// also read those same records under root:root. Validate the sealed group
@@ -382,7 +390,7 @@ func intrusionJournalValidate(plan intrusionJournalPlan) error {
 		}
 		createdGID = owner.GID
 	}
-	expected, err := intrusionJournalDeriveForGroup(plan, createdGID)
+	expected, err := intrusionJournalDeriveForVersion(plan, createdGID, targetVersion)
 	if err != nil {
 		return err
 	}
