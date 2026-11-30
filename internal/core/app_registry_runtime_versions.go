@@ -135,7 +135,9 @@ func applyRegistryRuntimeStatus(status *AppRegistryStatus, app appcatalog.Catalo
 	}
 	digest, digestErr := hex.DecodeString(receipt.SHA256)
 	base, _, _ := strings.Cut(receipt.Version, "-")
-	if receipt.AppID != app.ID || receipt.Scope != target || receipt.Target != app.Target && receipt.Target != target || !appcatalog.ValidVersion(receipt.Version) || base != release.Version && !dockerMetricsPackage(app) || digestErr != nil || len(digest) != 32 || hex.EncodeToString(digest) != receipt.SHA256 || receipt.Version == app.Version && receipt.SHA256 != app.SHA256 {
+	legacyDockerPackage := app.ID == "docker-manager" && family == "docker" && app.Target == "docker-auto" && app.ManageRoute == "docker" &&
+		(receipt.Version == "1-compat1" || receipt.Version == appcatalog.DockerMetricsVersion)
+	if receipt.AppID != app.ID || receipt.Scope != target || receipt.Target != app.Target && receipt.Target != target || !appcatalog.ValidVersion(receipt.Version) || base != release.Version && !legacyDockerPackage || digestErr != nil || len(digest) != 32 || hex.EncodeToString(digest) != receipt.SHA256 || receipt.Version == app.Version && receipt.SHA256 != app.SHA256 {
 		status.RuntimeUpdateIssue = "应用包版本记录与实际运行时或当前签名摘要不一致，请核对原安装任务"
 		return
 	}

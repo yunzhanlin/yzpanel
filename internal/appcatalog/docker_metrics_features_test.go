@@ -29,3 +29,22 @@ func TestDockerMetricsPackageRequiresItsReviewedRuntimeTarget(t *testing.T) {
 		t.Fatal("original Docker install was refused", err)
 	}
 }
+
+func TestDockerCurrentEnginePackageRequiresBothHandlers(t *testing.T) {
+	m := panelRequirementFixture()
+	m.ID, m.Version = "docker-manager", DockerCurrentEnginePackage
+	m.Delivery = Delivery{Provider: "runtime", Target: "docker-auto", ManageRoute: "docker"}
+	m.RequiredPanelFeatures = []string{DockerMetricsFeature, DockerCurrentEngineFeature}
+	onlyMetrics := func(feature string) bool { return feature == DockerMetricsFeature }
+	both := func(feature string) bool { return onlyMetrics(feature) || feature == DockerCurrentEngineFeature }
+	if err := validatePanelRequirements(m, both); err != nil {
+		t.Fatal(err)
+	}
+	if validatePanelRequirements(m, onlyMetrics) == nil {
+		t.Fatal("older runtime selection accepted a package for a newer engine")
+	}
+	m.RequiredPanelFeatures = m.RequiredPanelFeatures[:1]
+	if validatePanelRequirements(m, both) == nil {
+		t.Fatal("application may not omit the compiled runtime requirement")
+	}
+}
