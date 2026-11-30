@@ -15,6 +15,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -85,6 +86,41 @@ func TestSiteDiagnosisManagedIngressNative(t *testing.T) {
 	}
 	if _, err := service.moduleDiagnosisBatch(context.Background(), core.AppModuleInput{SiteIDs: []string{id, id}}); err == nil {
 		t.Fatal("batch accepted a duplicate site")
+	}
+}
+
+func TestSiteDiagnosisNginxReportsNativeResultAndEarlierDeadline(t *testing.T) {
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, command, verdict, reason string
+		deadline                       time.Duration
+	}{
+		{name: "success", command: "exit 0", verdict: "pass", deadline: 5 * time.Second},
+		{name: "syntax-error", command: "exit 1", verdict: "fail", deadline: 5 * time.Second},
+		{name: "deadline", command: "exec sleep 5", verdict: "warn", reason: "timeout", deadline: 150 * time.Millisecond},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := testService(t, func(context.Context, string, ...string) (string, error) {
+				t.Fatal("ordinary command runner used")
+				return "", nil
+			})
+			s.Config.RunWait = func(ctx context.Context, wait time.Duration, binary string, args ...string) (string, error) {
+				if binary != s.Config.NginxBin || strings.Join(args, " ") != "-t -c "+s.Config.NginxConf {
+					t.Fatalf("unexpected Nginx invocation: %s %v", binary, args)
+				}
+				return RunCommandWithTimeout(ctx, wait, sh, "-c", tc.command)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), tc.deadline)
+			defer cancel()
+			got := s.diagnoseNginxConfig(ctx)
+			reason, _ := got["reason_code"].(string)
+			if got["verdict"] != tc.verdict || got["ok"] != (tc.verdict == "pass") || reason != tc.reason {
+				t.Fatalf("unexpected diagnosis: %v", got)
+			}
+		})
 	}
 }
 

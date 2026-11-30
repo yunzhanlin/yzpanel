@@ -14,6 +14,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os/exec"
 	"path"
 	"strings"
 	"sync"
@@ -166,7 +167,39 @@ func diagnosisTLSFailure(err error, now time.Time) map[string]any {
 	return map[string]any{"valid": false, "verdict": "fail", "reason_code": reason, "detail": detail}
 }
 
+func (s *Service) diagnoseNginxConfig(ctx context.Context) map[string]any {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	output, err := s.checkNginxConfig(ctx)
+	if len(output) > 4096 {
+		output = output[:4096]
+	}
+	var exit *exec.ExitError
+	var result map[string]any
+	switch {
+	case err == nil:
+		result = diagnosisVerdict("pass", "Nginx 当前配置通过语法检查。")
+	case errors.Is(err, context.DeadlineExceeded):
+		result = diagnosisVerdict("warn", "Nginx 配置检查超时。请稍后重试，或在服务器上查看语法检查结果。")
+		result["reason_code"] = "timeout"
+	case errors.As(err, &exit) && exit.ExitCode() > 0:
+		result = diagnosisVerdict("fail", "Nginx 当前配置未通过语法检查。")
+	case errors.Is(err, context.Canceled):
+		result = diagnosisVerdict("warn", "Nginx 配置检查已取消。请重新运行诊断。")
+		result["reason_code"] = "canceled"
+	default:
+		result = diagnosisVerdict("warn", "无法完成 Nginx 配置检查。请核对受管运行版本、配置和服务器资源。")
+		result["reason_code"] = "unavailable"
+	}
+	result["output"] = output
+	return result
+}
+
 func (s *Service) moduleDiagnosis(ctx context.Context, input core.AppModuleInput) (any, error) {
+	return s.diagnoseSite(ctx, input, func() map[string]any { return s.diagnoseNginxConfig(ctx) })
+}
+
+func (s *Service) diagnoseSite(ctx context.Context, input core.AppModuleInput, nginxCheck func() map[string]any) (any, error) {
 	probePath, err := diagnosisPath(input.Path)
 	if err != nil {
 		return nil, err
@@ -197,7 +230,7 @@ func (s *Service) moduleDiagnosis(ctx context.Context, input core.AppModuleInput
 		return nil, errors.New("面板登记的站点域名与执行器站点标识不一致")
 	}
 
-	budget := 24 * time.Second
+	budget := 30 * time.Second
 	if apache {
 		budget += 6 * time.Second
 	}
@@ -244,17 +277,7 @@ func (s *Service) moduleDiagnosis(ctx context.Context, input core.AppModuleInput
 	}
 	checks["http"] = diagnosisHTTPResult(code, elapsed, httpErr)
 
-	nginxCtx, nginxCancel := context.WithTimeout(ctx, 4*time.Second)
-	output, configErr := s.Config.Run(nginxCtx, s.Config.NginxBin, "-t")
-	nginxCancel()
-	if len(output) > 4096 {
-		output = output[:4096]
-	}
-	nginxVerdict, nginxDetail := "pass", "Nginx 当前配置通过语法检查。"
-	if configErr != nil {
-		nginxVerdict, nginxDetail = "fail", "Nginx 当前配置未通过语法检查。"
-	}
-	checks["nginx"] = map[string]any{"ok": configErr == nil, "verdict": nginxVerdict, "detail": nginxDetail, "output": output}
+	checks["nginx"] = nginxCheck()
 	if apache {
 		order = append(order, "apache_config", "apache_listener")
 		checks["apache_config"], checks["apache_listener"] = s.diagnoseApache(ctx, marker.ID, apacheDomain)
@@ -312,13 +335,15 @@ func (s *Service) moduleDiagnosisBatch(ctx context.Context, input core.AppModule
 		Error  string `json:"error,omitempty"`
 	}
 	rows := make([]batchRow, len(input.SiteIDs))
+	// All sites share the same active Nginx configuration and memory budget.
+	nginxCheck := sync.OnceValue(func() map[string]any { return s.diagnoseNginxConfig(ctx) })
 	for start := 0; start < len(rows); start += 2 {
 		var workers sync.WaitGroup
 		for i := start; i < min(start+2, len(rows)); i++ {
 			workers.Go(func() {
 				id := input.SiteIDs[i]
-				report, err := s.moduleDiagnosis(ctx, core.AppModuleInput{SiteID: id, Path: input.Path, DiagnosisSymptom: input.DiagnosisSymptom,
-					DiagnosisApacheSites: input.DiagnosisApacheSites})
+				report, err := s.diagnoseSite(ctx, core.AppModuleInput{SiteID: id, Path: input.Path, DiagnosisSymptom: input.DiagnosisSymptom,
+					DiagnosisApacheSites: input.DiagnosisApacheSites}, nginxCheck)
 				rows[i] = batchRow{SiteID: id, Report: report}
 				if err != nil {
 					rows[i].Error = err.Error()
