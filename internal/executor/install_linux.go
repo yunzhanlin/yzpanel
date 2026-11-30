@@ -446,7 +446,7 @@ func InstallJob(id string) (ret error) {
 	if e = os.MkdirAll(parent, 0755); e != nil {
 		return e
 	}
-	temp := r.Prefix() + ".pending-" + id + "-" + attempt.ID
+	temp := runtimeInstallPendingPath(r, id, attempt.ID)
 	if e = copyBuildTree(staged, temp); e != nil {
 		return e
 	}
@@ -509,7 +509,7 @@ func InstallJob(id string) (ret error) {
 				return fmt.Errorf("缺少必需扩展 %s", required)
 			}
 		}
-		manifest.Publication, e = sealRuntimePHPPublication(ctx, r, id, temp, RunCommand)
+		manifest.Publication, e = sealRuntimePHPPublication(ctx, r, id, attempt.ID, temp, RunCommand)
 		if e != nil {
 			return e
 		}

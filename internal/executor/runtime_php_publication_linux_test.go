@@ -123,30 +123,16 @@ func runtimePublisherTreeFixture(t *testing.T) (string, string, InstallStatus, I
 	original := runtimeOOMStatusFixture(core.ID())
 	publisher := InstallStatus{JobID: core.ID(), ReleaseID: original.ReleaseID, State: "succeeded", Steps: runtimePublisherStepsFixture()}
 	r, _ := runtimecatalog.Find(original.ReleaseID)
-	info, err := os.Lstat(prefix)
-	if err != nil {
-		t.Fatal(err)
-	}
-	calls := 0
-	seal, err := sealRuntimePHPPublicationTree(t.Context(), r, publisher.JobID, prefix, []programQueueSnapshot{{path: prefix, info: info}}, func(_ context.Context, name string, args ...string) (string, error) {
-		calls++
-		if name != filepath.Join(prefix, "sbin/php-fpm") || strings.Join(args, " ") != "-n -v" {
-			t.Fatal("not fixed FPM version command")
-		}
-		return "PHP 8.2.35 (fpm-fcgi) (built: fixture)", nil
-	})
-	if err != nil || calls != 1 || seal == nil {
-		t.Fatal(seal, err, calls)
-	}
-	for name, a := range seal.Artifacts {
-		data, e := os.ReadFile(filepath.Join(prefix, name))
-		if e != nil {
-			t.Fatal(e)
+	// Model already-sealed historical data without asking the current
+	// producer to admit this retired build.
+	seal := &RuntimePHPPublication{Format: 1, JobID: publisher.JobID, SourceSHA256: r.SHA256, Artifacts: map[string]RuntimePHPArtifact{}}
+	for _, name := range []string{"bin/php", "sbin/php-fpm"} {
+		data, err := os.ReadFile(filepath.Join(prefix, name))
+		if err != nil {
+			t.Fatal(err)
 		}
 		sum := sha256.Sum256(data)
-		if a.Bytes != int64(len(data)) || a.SHA256 != hex.EncodeToString(sum[:]) {
-			t.Fatal("seal not bound to actual bytes")
-		}
+		seal.Artifacts[name] = RuntimePHPArtifact{Bytes: int64(len(data)), SHA256: hex.EncodeToString(sum[:])}
 	}
 	manifest := RuntimeManifest{Release: r, Architecture: runtime.GOARCH, InstalledAt: core.Now(), Extensions: []string{}, Configure: []string{}, Publication: seal}
 	b, _ := json.MarshalIndent(manifest, "", "  ")
@@ -451,7 +437,7 @@ func TestRuntimePHPPublisherHeldIdentityDetectsChangesAndProducerNeverAdopts(t *
 				t.Fatal("stale held publisher identity admitted", mutation)
 			}
 			called := false
-			seal, err := sealRuntimePHPPublication(t.Context(), manifest.Release, publisher.JobID, prefix, func(context.Context, string, ...string) (string, error) {
+			seal, err := sealRuntimePHPPublication(t.Context(), manifest.Release, publisher.JobID, strings.Repeat("c", 32), prefix, func(context.Context, string, ...string) (string, error) {
 				called = true
 				return "", errors.New("must not execute")
 			})
@@ -459,5 +445,66 @@ func TestRuntimePHPPublisherHeldIdentityDetectsChangesAndProducerNeverAdopts(t *
 				t.Fatal("producer adopted arbitrary existing prefix")
 			}
 		})
+	}
+}
+
+func TestPHPPublicationAdmitsOnlyOwnCurrentAttemptDirectory(t *testing.T) {
+	release, ok := runtimecatalog.Find("php-8.4.28")
+	if !ok {
+		t.Fatal("expected catalogue release")
+	}
+	job := strings.Repeat("a", 32)
+	attempt := strings.Repeat("b", 32)
+	other := strings.Repeat("c", 32)
+	prefix := release.Prefix() + ".pending-" + job + "-" + attempt
+	if runtimeInstallPendingPath(release, job, attempt) != prefix ||
+		!runtimePHPPublicationStagingMatches(release, job, attempt, prefix) {
+		t.Fatal("real producer path and publication identity disagree")
+	}
+	for _, otherPrefix := range []string{
+		release.Prefix(),
+		release.Prefix() + ".pending-" + job,
+		release.Prefix() + ".pending-" + other + "-" + attempt,
+		release.Prefix() + ".pending-" + job + "-" + other,
+		prefix + "/",
+	} {
+		if runtimePHPPublicationStagingMatches(release, job, attempt, otherPrefix) {
+			t.Fatalf("accepted another publication path: %s", otherPrefix)
+		}
+	}
+	if runtimePHPPublicationStagingMatches(release, job, "", runtimeInstallPendingPath(release, job, "")) {
+		t.Fatal("accepted invalid attempt identity")
+	}
+}
+
+func TestPHPPublicationCurrentAttemptSealsNativeArtifacts(t *testing.T) {
+	prefix, _, _, _, _ := runtimePublisherTreeFixture(t)
+	release, ok := runtimecatalog.Find("php-8.4.28")
+	if !ok {
+		t.Fatal("expected catalogue release")
+	}
+	info, err := os.Lstat(prefix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	job := core.ID()
+	seal, err := sealRuntimePHPPublicationTree(t.Context(), release, job, prefix, []programQueueSnapshot{{path: prefix, info: info}}, func(_ context.Context, name string, args ...string) (string, error) {
+		if name != filepath.Join(prefix, "sbin/php-fpm") || strings.Join(args, " ") != "-n -v" {
+			t.Fatal("did not inspect the fixed native staged FPM")
+		}
+		return "PHP 8.4.28 (fpm-fcgi) (built: fixture)", nil
+	})
+	if err != nil || seal == nil || seal.JobID != job || seal.SourceSHA256 != release.SHA256 || len(seal.Artifacts) != 2 {
+		t.Fatalf("publication failed: %#v %v", seal, err)
+	}
+	for name, artifact := range seal.Artifacts {
+		data, err := os.ReadFile(filepath.Join(prefix, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := sha256.Sum256(data)
+		if artifact.Bytes != int64(len(data)) || artifact.SHA256 != hex.EncodeToString(want[:]) {
+			t.Fatalf("%s: actual staged bytes were not sealed", name)
+		}
 	}
 }
