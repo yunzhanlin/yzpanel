@@ -132,7 +132,12 @@ func panelFeatureAvailable(feature string) bool {
 func panelFeaturesForApplication(id string) func(string) bool {
 	return func(feature string) bool {
 		if feature == PHPSecurity20261119Feature {
-			return (id == "php-84" || id == "php-85") && runtime.GOOS == "linux" && (runtime.GOARCH == "amd64" || runtime.GOARCH == "arm64")
+			switch id {
+			case "php-82", "php-83", "php-84", "php-85":
+				return runtime.GOOS == "linux" && (runtime.GOARCH == "amd64" || runtime.GOARCH == "arm64")
+			default:
+				return false
+			}
 		}
 		return panelFeatureAvailable(feature)
 	}
