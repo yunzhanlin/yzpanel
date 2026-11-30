@@ -17,7 +17,13 @@ import {mobileArtifactURL} from './mobileDelivery';
 import SiteDiagnosisBatch from './SiteDiagnosisBatch.vue';
 import SiteDiagnosisFileScan from "./SiteDiagnosisFileScan.vue";
 import {siteDiagnosisCheckLabels} from "./siteDiagnosisReport";
-const props = defineProps<{ id: string; report: Record<string, any> }>();
+const props = defineProps<{
+  id: string;
+  report: Record<string, any>;
+  sites?: { id: string; name: string; domain: string }[];
+  policyControls?: boolean;
+}>();
+const monitorSiteNames = computed(() => new Map(props.sites?.map(site => [site.id, `${site.name} · ${site.domain}`])));
 const checks = computed(() => {
   const entries = Object.entries((props.report.checks || {}) as Record<string, Record<string, any>>);
   const order: unknown = props.report.check_order;
@@ -45,7 +51,10 @@ function downloadTaskSnapshot() {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-const emit = defineEmits<{ select: [row: Record<string, any>] }>();
+const emit = defineEmits<{
+  select: [row: Record<string, any>];
+  changePolicy: [row: Record<string, any>];
+}>();
 const names: Record<string, string> = {
   version: "应用版本",
   delivery_model: "应用类型",
@@ -663,7 +672,9 @@ function rows(values: any[],key=''): Record<string, any>[] {
     };
   });
 }
-function columns(values: any[]) {
+function columns(values: any[], key: string) {
+  if (props.id === 'file-monitor' && key === 'policies' && props.policyControls !== undefined)
+    return ['site_id', 'enabled', 'watcher_state', 'interval', 'last_check_at', 'last_error'];
 	if(props.id==='pm2-manager'&&values.some(value=>value&&typeof value==='object'&&value.pm2_operation_id))return ['resource_id','pm2_operation_id','state','previous_revision','next_revision','created_at','previous_running','previous_boot_enabled'];
 	if(props.id==='pm2-manager'&&values.some(value=>value&&typeof value==='object'&&(value.app||'instances' in value)))return ['id','site_id','state','configuration_state','boot_enabled','state_known','entry','port','instances','memory_mb','revision','environment_keys','error'];
   if(props.id==='task-manager'&&values.some(value=>value&&typeof value==='object'&&'pid' in value))return taskProcessColumns(values);
@@ -910,10 +921,10 @@ function mobileDownloadURL(item: unknown): string | undefined {
         @row-click="choose"
       >
         <el-table-column
-          v-for="column in columns(values)"
+          v-for="column in columns(values, key)"
           :key="column"
           :prop="column"
-          :label="reportLabel(column)"
+          :label="id === 'file-monitor' && key === 'policies' && column === 'site_id' ? '网站' : reportLabel(column)"
           :sortable="
             [
               'cpu_percent',
@@ -930,7 +941,11 @@ function mobileDownloadURL(item: unknown): string | undefined {
           "
           show-overflow-tooltip
           ><template #default="{ row }">{{
-            format(column, row[column], row)
+            id === 'file-monitor' && key === 'policies' && column === 'site_id'
+              ? monitorSiteNames.get(row.site_id) || row.site_id
+              : id === 'file-monitor' && key === 'policies' && column === 'enabled'
+                ? row.enabled === true ? '启用' : row.enabled === false ? '暂停' : '待核对'
+                : format(column, row[column], row)
           }}</template></el-table-column
         >
         <el-table-column
@@ -954,7 +969,7 @@ function mobileDownloadURL(item: unknown): string | undefined {
           "
           label="选择操作"
           fixed="right"
-          width="110"
+          :width="id === 'file-monitor' && key === 'policies' && policyControls !== undefined ? 210 : 110"
           ><template #default="{ row }"
             ><el-button
               size="small"
@@ -968,9 +983,15 @@ function mobileDownloadURL(item: unknown): string | undefined {
                   ? "选择终止"
                   : id === "disk-analysis"
                     ? "查看目录"
-                    : "填入表单"
-              }}</el-button
-            ></template
+                    : id === "file-monitor" && key === "policies" ? "编辑设置" : "填入表单"
+              }}</el-button>
+            <el-button
+              v-if="id === 'file-monitor' && key === 'policies' && policyControls !== undefined"
+              size="small"
+              :disabled="!policyControls || !Number.isSafeInteger(row.revision) || row.revision < 1 || typeof row.enabled !== 'boolean' || (!row.enabled && row.signature_verified !== true)"
+              @click.stop="emit('changePolicy', row)"
+            >{{ row.enabled ? '暂停监控' : '恢复监控' }}</el-button>
+          </template
           ></el-table-column
         >
       </el-table>
