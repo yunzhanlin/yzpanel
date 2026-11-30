@@ -498,7 +498,9 @@ func moduleSoftwareCatalog() []SoftwareAppCatalogItem {
 			version = PlatformMaintenanceFleetAppVersion
 		case "task-manager":
 			version = TaskOpenSSHInventoryAppVersion
-		case "file-monitor", "website-tamper-proof", "enterprise-tamper-proof", "files-sync":
+		case "file-monitor":
+			version = appcatalog.FileMonitorPolicyWorkspaceVersion
+		case "website-tamper-proof", "enterprise-tamper-proof", "files-sync":
 			version = "1.4.1"
 			if ValidIntegrityKernelApplication(d.ID) {
 				version = IntegrityKernelAppVersion

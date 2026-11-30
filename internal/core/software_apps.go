@@ -161,6 +161,13 @@ func SoftwareImplementationVersion(id string) string {
 }
 
 func ValidateSoftwareUpdate(id, version string) error {
+	if id == "file-monitor" {
+		base, _, _ := strings.Cut(version, "-")
+		if cmp, valid := appcatalog.CompareVersions(base, appcatalog.FileMonitorPolicyWorkspaceVersion); valid && cmp >= 0 && version != appcatalog.FileMonitorPolicyWorkspaceVersion {
+			return errors.New("文件监控策略操作仅支持完整的 1.4.2 版本")
+		}
+	}
+
 	if id == "nginx-waf" && version != WAFVersion {
 		return errors.New("Nginx WAF 更新仅允许当前固定完整版本，拒绝未审核别名或历史版本")
 	}

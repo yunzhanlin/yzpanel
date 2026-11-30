@@ -81,7 +81,7 @@ func panelFeatureAvailable(feature string) bool {
 	if feature == NFSNativeConfigurationFeature || feature == NFSNativeStoreUpdateFeature {
 		return runtime.GOOS == "linux" && (runtime.GOARCH == "amd64" || runtime.GOARCH == "arm64")
 	}
-	if feature == FTPAccountWorkspaceFeature || feature == FTPTransferWorkspaceFeature {
+	if feature == FTPAccountWorkspaceFeature || feature == FTPTransferWorkspaceFeature || feature == FileMonitorPolicyWorkspaceFeature {
 		return runtime.GOOS == "linux" && (runtime.GOARCH == "amd64" || runtime.GOARCH == "arm64")
 	}
 	if feature == RedisAOFReplayFeature {
@@ -127,6 +127,9 @@ func panelFeatureAvailable(feature string) bool {
 }
 
 func validatePanelRequirements(manifest Manifest, available func(string) bool) error {
+	if handled, err := validateFileMonitorPolicyWorkspaceRequirement(manifest, available); handled {
+		return err
+	}
 	if handled, err := validateRedisAOFRequirement(manifest, available); handled {
 		return err
 	}
