@@ -75,7 +75,7 @@ func (a *Server) collectModuleNotifications(ctx context.Context) error {
 }
 func (a *Server) collectOneModuleNotification(ctx context.Context, module string) error {
 	cursor := int64(-1)
-	e := a.Store.DB.QueryRow(`SELECT cursor FROM app_notification_cursors WHERE module_id=?`, module).Scan(&cursor)
+	e := a.Store.DB.QueryRowContext(ctx, `SELECT cursor FROM app_notification_cursors WHERE module_id=?`, module).Scan(&cursor)
 	if e != nil && !errors.Is(e, sql.ErrNoRows) {
 		return e
 	}
@@ -86,26 +86,33 @@ func (a *Server) collectOneModuleNotification(ctx context.Context, module string
 	if page.Cursor < cursor {
 		return errors.New("应用事件游标异常")
 	}
-	tx, e := a.Store.DB.Begin()
+	tx, e := a.Store.DB.BeginTx(ctx, nil)
 	if e != nil {
 		return e
 	}
+	defer tx.Rollback()
+	var inApp bool
+	if e = tx.QueryRowContext(ctx, "SELECT in_app FROM notification_channels WHERE id=1").Scan(&inApp); e != nil {
+		return e
+	}
+	var readAt int64
+	if !inApp {
+		readAt = time.Now().Unix()
+	}
+
 	lastSequence := cursor
 	for _, event := range page.Events {
 		if !ValidID(event.ID) || event.Sequence <= lastSequence || event.Sequence > page.Cursor {
-			tx.Rollback()
 			return errors.New("应用事件摘要无效")
 		}
 		lastSequence = event.Sequence
 		if module == "php-code-security" && (event.Findings < 0 || event.Findings > 500 || event.Quarantined < 0 || event.Quarantined > 1 || event.Restored < 0 || event.Restored > 1) {
-			tx.Rollback()
 			return errors.New("PHP 安全事件计数无效")
 		}
 		phpEvent := module == "php-code-security" && (event.Findings > 0 || event.Quarantined > 0 || event.Restored > 0)
 		if event.Outcome == "failed" || event.Conflicts > 0 || (module != "files-sync" && event.Changes > 0) || phpEvent {
 			at, e := time.Parse(time.RFC3339, event.Time)
 			if e != nil {
-				tx.Rollback()
 				return e
 			}
 			kind, severity := "integrity", "warning"
@@ -121,9 +128,8 @@ func (a *Server) collectOneModuleNotification(ctx context.Context, module string
 			if event.Outcome == "failed" {
 				severity = "critical"
 			}
-			_, e = tx.Exec(`INSERT OR IGNORE INTO notifications(id,kind,title,message,severity,source,source_id,created_at) VALUES(?,?,'应用事件','请查看应用执行记录',?,?,?,?)`, ID(), kind, severity, "app:"+module, event.ID, at.Unix())
+			_, e = tx.ExecContext(ctx, `INSERT OR IGNORE INTO notifications(id,kind,title,message,severity,source,source_id,created_at,in_app,read_at) VALUES(?,?,'应用事件','请查看应用执行记录',?,?,?,?,?,?)`, ID(), kind, severity, "app:"+module, event.ID, at.Unix(), inApp, readAt)
 			if e != nil {
-				tx.Rollback()
 				return e
 			}
 		}
@@ -133,22 +139,15 @@ func (a *Server) collectOneModuleNotification(ctx context.Context, module string
 		if module == "php-code-security" {
 			kind = "php-security"
 		}
-		_, e = tx.Exec(`INSERT OR IGNORE INTO notifications(id,kind,title,message,severity,source,source_id,created_at) VALUES(?,?,'应用事件缺口','历史保留期或容量已跨过游标，请检查应用历史','critical','app:event-gap',?,?)`, ID(), kind, module+":"+strconv.FormatInt(cursor, 10), time.Now().Unix())
+		_, e = tx.ExecContext(ctx, `INSERT OR IGNORE INTO notifications(id,kind,title,message,severity,source,source_id,created_at,in_app,read_at) VALUES(?,?,'应用事件缺口','历史保留期或容量已跨过游标，请检查应用历史','critical','app:event-gap',?,?,?,?)`, ID(), kind, module+":"+strconv.FormatInt(cursor, 10), time.Now().Unix(), inApp, readAt)
 		if e != nil {
-			tx.Rollback()
 			return e
 		}
 	}
-	_, e = tx.Exec(`INSERT INTO app_notification_cursors VALUES(?,?) ON CONFLICT(module_id) DO UPDATE SET cursor=excluded.cursor`, module, page.Cursor)
-	if e == nil {
-		e = tx.Commit()
-	} else {
-		tx.Rollback()
-	}
-	if e != nil {
+	if _, e = tx.ExecContext(ctx, `INSERT INTO app_notification_cursors VALUES(?,?) ON CONFLICT(module_id) DO UPDATE SET cursor=excluded.cursor`, module, page.Cursor); e != nil {
 		return e
 	}
-	return nil
+	return tx.Commit()
 }
 
 // Dial the resolved address directly, keeping HTTPS hostname validation intact.
