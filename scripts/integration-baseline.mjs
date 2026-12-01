@@ -10,8 +10,8 @@ const bytes=readFileSync(new URL('./integration-baseline-hunks.json',import.meta
 assert.equal(createHash('sha256').update(bytes).digest('hex'),"6aa2288fc12332e83062418a9fb8df4f5db4a1a54fd76e9a4d4071e3f0199ff7");
 const data=JSON.parse(bytes);assert.equal(data.format,1);
 export const composeReadinessBaseline=JSON.parse(readFileSync(new URL('./compose-readiness-baseline.json',import.meta.url),'utf8'));
-export function beforeStoreComposeReadiness(file,text) {
- const proof=composeReadinessBaseline;
+export const composeNoticeBaseline=JSON.parse(readFileSync(new URL('./store-compose-notice-baseline.json',import.meta.url),'utf8'));
+function beforeExactComposeChange(file,text,proof) {
  if(file!==proof.file || !proof.changes.some(({current})=>text.includes(current)))return text;
  for(const {current,previous} of proof.changes){
   assert.equal(text.split(current).length,2,'missing, changed or duplicated Compose readiness fragment: '+file);
@@ -19,7 +19,14 @@ export function beforeStoreComposeReadiness(file,text) {
  }
  return text;
 }
+export function beforeStoreComposeReadiness(file,text) {
+ return beforeExactComposeChange(file,text,composeReadinessBaseline);
+}
+export function beforeStoreComposeNotice(file,text) {
+ return beforeExactComposeChange(file,text,composeNoticeBaseline);
+}
 export function reverseIntegration(file,text) {
+ text=beforeStoreComposeNotice(file,text);
  text=beforeStoreComposeReadiness(file,text);
  text=beforePHPNovemberRelease(file,text);
  if(file==='web/src/App.vue')text=beforeLocalStoreApp(text);
