@@ -62,6 +62,8 @@ const phases: Record<string, string> = {
   "cancelled-before-stop": "迁移已结束，原实例未停机",
 };
 const terminal = computed(() => ["target-published", "original-restored", "cancelled-before-stop"].includes(status.value?.phase || ""));
+const canRecheck = computed(() => props.canMigrate && props.project.template_id === "rabbitmq" &&
+  props.project.state === "running" && ["original-restored", "cancelled-before-stop"].includes(status.value?.phase || ""));
 const canSubmit = computed(() => props.canMigrate && /^[a-f0-9]{64}$/.test(props.targetSHA) &&
   /^[a-f0-9]{64}$/.test(report.value?.source_sha256 || "") && pendingChecks.value.length === 0 &&
   !request.value && !status.value);
@@ -76,14 +78,14 @@ const pendingChecks = computed(() => {
   return checks;
 });
 
-async function check() {
+async function check(fresh = false) {
   const ticket = ++sequence;
   loading.value = true;
   report.value = undefined;
   acknowledged.value = false;
   error.value = "";
   try {
-    if (props.canMigrate) {
+    if (props.canMigrate && !fresh) {
       const original = await props.api<MigrationStatus>(`${path}/rabbitmq-migrations`);
       if (ticket !== sequence) return;
       if (original.request_id) {
@@ -126,13 +128,25 @@ function accept(result: MigrationStatus, expected: string) {
   else if (!result.needs_recovery) timer = setTimeout(poll, 2500);
 }
 
+function recheckOriginal() {
+  if (!canRecheck.value || actionBusy.value || loading.value) return;
+  if (timer) clearTimeout(timer);
+  request.value = "";
+  status.value = undefined;
+  void check(true);
+}
+
 async function poll() {
   if (disposed || !request.value) return;
+  const expected = request.value;
+  const ticket = sequence;
   try {
-    const result = await props.api<MigrationStatus>(`${path}/rabbitmq-migrations/${request.value}`);
-    accept(result, request.value);
+    const result = await props.api<MigrationStatus>(`${path}/rabbitmq-migrations/${expected}`);
+    if (ticket === sequence && request.value === expected) accept(result, expected);
   } catch (cause) {
-    if (!disposed) error.value = cause instanceof Error ? cause.message : "无法查询原任务";
+    if (!disposed && ticket === sequence && request.value === expected) {
+      error.value = cause instanceof Error ? cause.message : "无法查询原任务";
+    }
   }
 }
 
@@ -212,7 +226,8 @@ onBeforeUnmount(() => {
     <template #footer>
       <el-button @click="emit('close')">关闭</el-button>
       <el-button v-if="request" :disabled="actionBusy" @click="poll">查询原任务</el-button>
-      <el-button v-else :loading="loading" @click="check">重新检查</el-button>
+      <el-button v-else :loading="loading" @click="check()">重新检查</el-button>
+      <el-button v-if="canRecheck" :disabled="actionBusy || loading" @click="recheckOriginal">重新预检</el-button>
       <el-button v-if="canSubmit" type="primary" :disabled="!acknowledged" :loading="actionBusy" @click="submit">开始迁移</el-button>
       <el-button v-if="status?.needs_recovery" type="primary" :loading="actionBusy" @click="recover">恢复原任务</el-button>
     </template>

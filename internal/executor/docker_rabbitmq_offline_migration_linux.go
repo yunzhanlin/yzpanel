@@ -104,7 +104,7 @@ func waitRabbitMQOfflineBroker(ctx context.Context, id, version string) error {
 	ticker := time.NewTicker(3 * time.Second)
 	defer ticker.Stop()
 	for {
-		raw, err := rabbitMQRead(bound, id, "cluster_status")
+		raw, err := rabbitMQMigrationRead(bound, id, "cluster_status")
 		if err == nil {
 			if _, alarms, err := rabbitMQClusterVersion(raw, version); err == nil && alarms == 0 {
 				return nil
@@ -210,7 +210,7 @@ func rabbitMQEnableStableFlags(ctx context.Context, id string) error {
 	if err := cmd.Run(); err != nil {
 		return errors.New("RabbitMQ 离线节点的稳定功能标志未能启用")
 	}
-	raw, err := rabbitMQRead(bound, id, "list_feature_flags", "name", "state", "stability")
+	raw, err := rabbitMQMigrationRead(bound, id, "list_feature_flags", "name", "state", "stability")
 	if err != nil {
 		return err
 	}

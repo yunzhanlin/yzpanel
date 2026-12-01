@@ -67,7 +67,7 @@ func readRabbitMQMigrationPreflight(ctx context.Context, id string) (core.Rabbit
 	if err != nil {
 		return report, err
 	}
-	raw, err := rabbitMQRead(ctx, before.ID, "cluster_status")
+	raw, err := rabbitMQMigrationRead(ctx, before.ID, "cluster_status")
 	if err != nil {
 		return report, err
 	}
@@ -75,7 +75,7 @@ func readRabbitMQMigrationPreflight(ctx context.Context, id string) (core.Rabbit
 	if err != nil {
 		return report, err
 	}
-	raw, err = rabbitMQRead(ctx, before.ID, "list_feature_flags", "name", "state", "stability")
+	raw, err = rabbitMQMigrationRead(ctx, before.ID, "list_feature_flags", "name", "state", "stability")
 	if err != nil {
 		return report, err
 	}
@@ -83,7 +83,7 @@ func readRabbitMQMigrationPreflight(ctx context.Context, id string) (core.Rabbit
 	if err != nil {
 		return report, err
 	}
-	raw, err = rabbitMQRead(ctx, before.ID, "list_connections", "name")
+	raw, err = rabbitMQMigrationRead(ctx, before.ID, "list_connections", "name")
 	if err != nil {
 		return report, err
 	}

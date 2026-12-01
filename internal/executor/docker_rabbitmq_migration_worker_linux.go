@@ -199,21 +199,21 @@ func stopRabbitMQMigrationSource(ctx context.Context, dir *composeUpdateDirector
 }
 
 func checkRabbitMQMigrationBroker(ctx context.Context, id string) error {
-	raw, err := rabbitMQRead(ctx, id, "cluster_status")
+	raw, err := rabbitMQMigrationRead(ctx, id, "cluster_status")
 	if err != nil {
 		return err
 	}
 	if _, alarms, err := rabbitMQMigrationCluster(raw); err != nil || alarms != 0 {
 		return errors.New("RabbitMQ 原节点存在告警或集群身份不符")
 	}
-	raw, err = rabbitMQRead(ctx, id, "list_feature_flags", "name", "state", "stability")
+	raw, err = rabbitMQMigrationRead(ctx, id, "list_feature_flags", "name", "state", "stability")
 	if err != nil {
 		return err
 	}
 	if disabled, err := rabbitMQMigrationFeatures(raw); err != nil || len(disabled) != 0 {
 		return errors.New("RabbitMQ 原节点有未启用的稳定功能标志")
 	}
-	raw, err = rabbitMQRead(ctx, id, "list_connections", "name")
+	raw, err = rabbitMQMigrationRead(ctx, id, "list_connections", "name")
 	if err != nil {
 		return err
 	}

@@ -80,7 +80,17 @@ func inspectRabbitMQ(ctx context.Context, project composeMetadata) (rabbitMQCont
 }
 
 func rabbitMQRead(ctx context.Context, id string, args ...string) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(ctx, 9*time.Second)
+	return rabbitMQReadWithDeadline(ctx, 9*time.Second, id, args...)
+}
+
+func rabbitMQMigrationRead(ctx context.Context, id string, args ...string) ([]byte, error) {
+	// The broker RPC still has a six-second deadline. Allow additional time
+	// for starting its CLI on a slower host during a migration health check.
+	return rabbitMQReadWithDeadline(ctx, 15*time.Second, id, args...)
+}
+
+func rabbitMQReadWithDeadline(ctx context.Context, processDeadline time.Duration, id string, args ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, processDeadline)
 	defer cancel()
 	// The selected name is a single positional argument. No shell, published
 	// port, network password, CLI node override or client-defined command.
