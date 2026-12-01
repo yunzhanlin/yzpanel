@@ -22,6 +22,8 @@ const StatisticsGeographyFeature = "statistics-geodata-v2"
 // handlers and the unversioned prototype must not authorize the1.3 package.
 const PlatformMaintenanceFeature = "platform-maintenance-v1"
 const PlatformMaintenanceFleetFeature = "platform-maintenance-fleet-check-v1"
+const PlatformResourceAlertsFeature = "platform-resource-alerts-v1"
+const PlatformResourceAlertsVersion = "1.3.2"
 
 // Includes bounded FD-relative nofollow traversal, inode-deduplicated block
 // accounting and truthful unknown/partial reporting. Logical-only handlers do
@@ -120,7 +122,7 @@ func panelFeatureAvailable(feature string) bool {
 	if feature == CountryDataDebian12Feature {
 		return runtime.GOOS == "linux" && (runtime.GOARCH == "amd64" || runtime.GOARCH == "arm64")
 	}
-	if feature == CountryDataFeature || feature == PlatformMaintenanceFleetFeature {
+	if feature == CountryDataFeature || feature == PlatformMaintenanceFleetFeature || feature == PlatformResourceAlertsFeature {
 		return runtime.GOOS == "linux"
 	}
 	if feature == LoadBalanceStreamFeature || feature == LegacyPHPFilesSyncFeature {
@@ -374,19 +376,27 @@ func validatePanelRequirements(manifest Manifest, available func(string) bool) e
 			return errors.New("维护应用版本无法核对")
 		}
 		if comparison >= 0 {
-			fleet := manifest.Version == "1.3.1"
-			exact := 1
-			if fleet {
-				exact = 2
+			expected := []string{PlatformMaintenanceFeature}
+			switch manifest.Version {
+			case "1.3.0":
+			case "1.3.1":
+				expected = append(expected, PlatformMaintenanceFleetFeature)
+			case PlatformResourceAlertsVersion:
+				expected = append(expected, PlatformMaintenanceFleetFeature, PlatformResourceAlertsFeature)
+			default:
+				return errors.New("维护应用需要固定版本及匹配的处理器")
 			}
-			foundMaintenance, foundFleet := false, false
-			for _, feature := range manifest.RequiredPanelFeatures {
-				foundMaintenance = foundMaintenance || feature == PlatformMaintenanceFeature
-				foundFleet = foundFleet || feature == PlatformMaintenanceFleetFeature
+			if len(manifest.RequiredPanelFeatures) != len(expected) {
+				return errors.New("维护应用缺少对应版本的处理器")
 			}
-			if (manifest.Version != "1.3.0" && !fleet) ||
-				!foundMaintenance || fleet != foundFleet || len(manifest.RequiredPanelFeatures) != exact {
-				return errors.New("维护应用需要固定版本及匹配的独立授权与批量检查处理器")
+			for _, required := range expected {
+				found := false
+				for _, feature := range manifest.RequiredPanelFeatures {
+					found = found || feature == required
+				}
+				if !found {
+					return fmt.Errorf("维护应用缺少 %s 处理器", required)
+				}
 			}
 		}
 	}
@@ -488,11 +498,15 @@ func validatePanelRequirements(manifest Manifest, available func(string) bool) e
 		if feature == DiskHostCancelSealFeature && (manifest.ID != "disk-analysis" || manifest.Version != "1.4.1" || manifest.Delivery.Target != manifest.ID || manifest.Delivery.ManageRoute != "app-modules") {
 			return errors.New("原取消收尾处理器仅属于disk-analysis1.4.1的固定功能管理目标")
 		}
-		if feature == PlatformMaintenanceFeature && (manifest.ID != "platform-ops" || manifest.Version != "1.3.0" && manifest.Version != "1.3.1" || manifest.Delivery.Target != manifest.ID) {
+		if feature == PlatformMaintenanceFeature && (manifest.ID != "platform-ops" || manifest.Version != "1.3.0" && manifest.Version != "1.3.1" && manifest.Version != PlatformResourceAlertsVersion || manifest.Delivery.Target != manifest.ID) {
 			return errors.New("独立维护处理器仅适用于固定版本的平台运维")
 		}
-		if feature == PlatformMaintenanceFleetFeature && (manifest.ID != "platform-ops" || manifest.Version != "1.3.1" || manifest.Delivery.Target != manifest.ID) {
-			return errors.New("批量检查处理器仅适用于平台运维 1.3.1")
+		if feature == PlatformMaintenanceFleetFeature && (manifest.ID != "platform-ops" || manifest.Version != "1.3.1" && manifest.Version != PlatformResourceAlertsVersion || manifest.Delivery.Target != manifest.ID) {
+			return errors.New("批量检查处理器仅适用于平台运维 1.3.1 和 1.3.2")
+		}
+		if feature == PlatformResourceAlertsFeature && (manifest.ID != "platform-ops" || manifest.Version != PlatformResourceAlertsVersion ||
+			manifest.Delivery.Provider != "panel-module" || manifest.Delivery.Target != manifest.ID || manifest.Delivery.ManageRoute != "app-modules") {
+			return errors.New("指标告警处理器仅适用于平台运维 1.3.2 的固定管理目标")
 		}
 		if (feature == StatisticsCursorRetirementFeature || feature == StatisticsRequestIdentityFeature || feature == StatisticsGeographyFeature) && (manifest.ID != "website-statistics-v2" || manifest.Delivery.Target != manifest.ID) {
 			return errors.New("统计历史处理器要求不属于该应用")

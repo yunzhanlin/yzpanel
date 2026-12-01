@@ -105,3 +105,31 @@ func TestPlatformMaintenanceFleetExactVersionAndFeatureGate(t *testing.T) {
 		t.Fatal("fleet package had no fleet feature")
 	}
 }
+
+func TestPlatformResourceAlertsPackageRequiresAllHandlers(t *testing.T) {
+	m := maintenanceRequirementFixture()
+	m.Version = PlatformResourceAlertsVersion
+	m.RequiredPanelFeatures = []string{PlatformMaintenanceFeature, PlatformMaintenanceFleetFeature, PlatformResourceAlertsFeature}
+	all := func(string) bool { return true }
+	if err := validatePanelRequirements(m, all); err != nil {
+		t.Fatal(err)
+	}
+	if err := validatePanelRequirements(m, func(feature string) bool { return feature != PlatformResourceAlertsFeature }); err == nil {
+		t.Fatal("older panel accepted the resource-alerts package")
+	}
+	withoutAlerts := m
+	withoutAlerts.RequiredPanelFeatures = m.RequiredPanelFeatures[:2]
+	if err := validatePanelRequirements(withoutAlerts, all); err == nil {
+		t.Fatal("resource-alerts version without the handler claim was accepted")
+	}
+	for _, bad := range []struct{ version, target, route string }{
+		{"1.3.1", "platform-ops", "app-modules"}, {"1.3.2-compat1", "platform-ops", "app-modules"},
+		{PlatformResourceAlertsVersion, "user-manager", "app-modules"}, {PlatformResourceAlertsVersion, "platform-ops", "security"},
+	} {
+		changed := m
+		changed.Version, changed.Delivery.Target, changed.Delivery.ManageRoute = bad.version, bad.target, bad.route
+		if err := validatePanelRequirements(changed, all); err == nil {
+			t.Fatalf("handler claim escaped the signed application contract: %+v", bad)
+		}
+	}
+}

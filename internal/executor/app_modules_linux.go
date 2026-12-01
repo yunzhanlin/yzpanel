@@ -749,9 +749,7 @@ func (s *Service) updateSoftware(ctx context.Context, id, version string, add fu
 			}
 		}
 		if id == "platform-ops" && core.PlatformMaintenanceVersionSupported(version) {
-			// A genuine version transition gets a new installation authority.
-			// Same-version repair preserves a verified existing instance.
-			if status.Version != version {
+			if !core.PlatformMaintenanceKeepsInstallation(status.Version, version) {
 				manifest["installation_id"] = core.ID()
 			} else if instance, ok := manifest["installation_id"].(string); !ok || !core.ValidID(instance) {
 				return errors.New("原维护安装实例不可核对，未补写或恢复授权")

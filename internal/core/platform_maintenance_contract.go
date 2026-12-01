@@ -3,6 +3,7 @@ package core
 import (
 	"encoding/json"
 	"errors"
+	"local/panel/internal/appcatalog"
 	"regexp"
 )
 
@@ -12,7 +13,18 @@ const PlatformMaintenanceAppVersion = "1.3.0"
 const PlatformMaintenanceFleetAppVersion = "1.3.1"
 
 func PlatformMaintenanceVersionSupported(version string) bool {
-	return version == PlatformMaintenanceAppVersion || version == PlatformMaintenanceFleetAppVersion
+	return version == PlatformMaintenanceAppVersion || PlatformMaintenanceFleetVersionSupported(version)
+}
+
+func PlatformMaintenanceFleetVersionSupported(version string) bool {
+	return version == PlatformMaintenanceFleetAppVersion || version == appcatalog.PlatformResourceAlertsVersion
+}
+
+// 1.3.2 adds local, administrator-operated alerts. Existing maintenance
+// grants keep the same commands and expiry, and resource rules keep their
+// installation binding. Any reinstall still creates a new identity.
+func PlatformMaintenanceKeepsInstallation(current, target string) bool {
+	return current == target || target == appcatalog.PlatformResourceAlertsVersion && PlatformMaintenanceVersionSupported(current)
 }
 
 var platformMaintenanceSHA = regexp.MustCompile(`^[a-f0-9]{64}$`)
