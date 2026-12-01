@@ -116,7 +116,7 @@ func panelFeatureAvailable(feature string) bool {
 	if feature == ApacheNativeCCSiteFeature || feature == ApacheCCLogArchiveFeature {
 		return runtime.GOOS == "linux" && (runtime.GOARCH == "amd64" || runtime.GOARCH == "arm64")
 	}
-	if feature == AnalyticsClientAddressFeature || feature == AnalyticsRoutePerformanceFeature || feature == AnalyticsNavigationOrderFeature || feature == AnalyticsQueryContextFeature || feature == AnalyticsPeriodComparisonFeature || feature == AnalyticsLayoutHeatmapFeature || feature == AnalyticsGeographyFeature || feature == AnalyticsSessionActivityFeature || feature == AnalyticsCampaignAttributionFeature {
+	if feature == AnalyticsClientAddressFeature || feature == AnalyticsRoutePerformanceFeature || feature == AnalyticsNavigationOrderFeature || feature == AnalyticsQueryContextFeature || feature == AnalyticsPeriodComparisonFeature || feature == AnalyticsLayoutHeatmapFeature || feature == AnalyticsGeographyFeature || feature == AnalyticsSessionActivityFeature || feature == AnalyticsCampaignAttributionFeature || feature == AnalyticsCollectionExclusionsFeature {
 		return runtime.GOOS == "linux"
 	}
 	if feature == CountryDataDebian12Feature {

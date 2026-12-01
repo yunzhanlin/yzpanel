@@ -53,7 +53,7 @@ func (a *Server) analyticsSessionActivity(w http.ResponseWriter, r *http.Request
 		fail(w, 404, "网站不存在")
 		return
 	}
-	if !a.Store.analyticsHasReceipt(r.Context(), appcatalog.AnalyticsSessionActivityVersion, appcatalog.AnalyticsCampaignAttributionVersion) {
+	if !a.Store.analyticsHasReceipt(r.Context(), appcatalog.AnalyticsSessionActivityVersion, appcatalog.AnalyticsCampaignAttributionVersion, appcatalog.AnalyticsCollectionExclusionsVersion) {
 		fail(w, 409, "请先从签名应用商店更新到支持会话活动回看的网站分析版本")
 		return
 	}

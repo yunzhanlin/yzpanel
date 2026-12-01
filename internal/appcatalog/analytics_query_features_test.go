@@ -173,3 +173,25 @@ func TestAnalyticsCampaignAttributionRequiresExactNewFeature(t *testing.T) {
 		t.Fatal("version alias reused a reviewed capability")
 	}
 }
+
+func TestAnalyticsCollectionExclusionsRequiresItsSignedCapability(t *testing.T) {
+	manifest := analyticsQueryManifestFixture()
+	manifest.Version = AnalyticsCollectionExclusionsVersion
+	manifest.RequiredPanelFeatures = append(manifest.RequiredPanelFeatures, AnalyticsPeriodComparisonFeature,
+		AnalyticsLayoutHeatmapFeature, AnalyticsGeographyFeature, AnalyticsSessionActivityFeature, AnalyticsCampaignAttributionFeature)
+	all := func(string) bool { return true }
+	if validatePanelRequirements(manifest, all) == nil {
+		t.Fatal("rules without a signed implementation requirement were accepted")
+	}
+	manifest.RequiredPanelFeatures = append(manifest.RequiredPanelFeatures, AnalyticsCollectionExclusionsFeature)
+	if err := validatePanelRequirements(manifest, all); err != nil {
+		t.Fatal(err)
+	}
+	if validatePanelRequirements(manifest, func(feature string) bool { return feature != AnalyticsCollectionExclusionsFeature }) == nil {
+		t.Fatal("older programme accepted collection exclusion support")
+	}
+	manifest.Version = AnalyticsCampaignAttributionVersion
+	if validatePanelRequirements(manifest, all) == nil {
+		t.Fatal("historical version accepted a later capability")
+	}
+}
