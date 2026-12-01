@@ -291,3 +291,71 @@ func TestPlatformHealthFleetActualOperationKeepsEveryUndecryptableHostAndOrigina
 		t.Fatal("readonly fleet changed host ciphertext, tokens, events or audit")
 	}
 }
+
+func TestPlatformHealthFleetSharesBudgetAcrossRequests(t *testing.T) {
+	testCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	firstCtx, cancelFirst := context.WithCancel(testCtx)
+	defer cancelFirst()
+	hosts := fleetTestHosts()[:platformHealthConcurrency]
+	firstStarted := make(chan struct{}, len(hosts))
+	secondStarted := make(chan struct{}, len(hosts))
+	firstDone := make(chan fleetTestResult, 1)
+	secondDone := make(chan fleetTestResult, 1)
+	var active, peak atomic.Int64
+
+	go func() {
+		rows, err := readPlatformHealthFleet(firstCtx, hosts, func(ctx context.Context, _ platformHealthHost) map[string]any {
+			fleetPeak(&peak, active.Add(1))
+			defer active.Add(-1)
+			firstStarted <- struct{}{}
+			<-ctx.Done()
+			return nil
+		})
+		firstDone <- fleetTestResult{rows, err}
+	}()
+	for range hosts {
+		select {
+		case <-firstStarted:
+		case <-testCtx.Done():
+			t.Fatal("first request did not occupy all shared slots")
+		}
+	}
+	go func() {
+		rows, err := readPlatformHealthFleet(testCtx, hosts, func(_ context.Context, h platformHealthHost) map[string]any {
+			fleetPeak(&peak, active.Add(1))
+			defer active.Add(-1)
+			secondStarted <- struct{}{}
+			return map[string]any{"id": h.id}
+		})
+		secondDone <- fleetTestResult{rows, err}
+	}()
+	select {
+	case <-secondStarted:
+		t.Fatal("another request dispatched while the shared slots were occupied")
+	case <-time.After(50 * time.Millisecond):
+	}
+	cancelFirst()
+
+	select {
+	case first := <-firstDone:
+		if first.rows != nil || !errors.Is(first.err, context.Canceled) {
+			t.Fatalf("canceled request exposed a report: %+v", first)
+		}
+	case <-testCtx.Done():
+		t.Fatal("first request did not stop after cancellation")
+	}
+	select {
+	case next := <-secondDone:
+		if next.err != nil || len(next.rows) != len(hosts) || peak.Load() != platformHealthConcurrency || active.Load() != 0 {
+			t.Fatalf("remaining request failed after recovery: %v, %d rows, peak=%d, active=%d", next.err, len(next.rows), peak.Load(), active.Load())
+		}
+		for i, row := range next.rows {
+			if row["id"] != hosts[i].id {
+				t.Fatalf("remaining request changed host order: %v", next.rows)
+			}
+		}
+	case <-testCtx.Done():
+		t.Fatal("canceled request stranded shared slots")
+	}
+}

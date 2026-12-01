@@ -9,6 +9,9 @@ import (
 const platformHealthConcurrency = 3
 const platformHealthHostLimit = 12
 
+// Share the limit when several browser sessions refresh the same fleet.
+var platformHealthSlots = make(chan struct{}, platformHealthConcurrency)
+
 type platformHealthHost struct {
 	id, url, created string
 	token            []byte
@@ -40,10 +43,17 @@ func readPlatformHealthFleet(ctx context.Context, hosts []platformHealthHost, re
 		go func() {
 			defer wg.Done()
 			for i := range work {
+				select {
+				case platformHealthSlots <- struct{}{}:
+				case <-ctx.Done():
+					return
+				}
 				if ctx.Err() != nil {
+					<-platformHealthSlots
 					return
 				}
 				out[i] = read(ctx, hosts[i])
+				<-platformHealthSlots
 			}
 		}()
 	}
