@@ -439,6 +439,9 @@ func NginxCommand(mode string) error {
 	args := []string{binary, "-c", "/etc/nginx/nginx.conf"}
 	switch mode {
 	case "start":
+		if e := clearStaleNginxHealthSockets(); e != nil {
+			fmt.Fprintln(os.Stderr, "Nginx 历史健康套接字核对未完成：", e)
+		}
 		args = append(args, "-g", "daemon on; master_process on;")
 	case "test":
 		args = append(args, "-t")
