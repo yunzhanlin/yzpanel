@@ -60,7 +60,7 @@ func loadBalanceStreamInstallRefusalDetail(reason string) string {
 	case LoadBalanceStreamInstallNSS:
 		detail = "系统账号查找配置未通过核对"
 	case LoadBalanceStreamInstallNginx:
-		detail = "需要可核对的云栈原生 Nginx 1.30.6 或 1.31.5，且带有 stream 模块"
+		detail = loadBalanceStreamNginxRequirement
 	case LoadBalanceStreamInstallNativeBusy:
 		detail = "本机仍有原生任务在运行或需核对，待其结束后可重新提交"
 	case LoadBalanceStreamInstallAccount:

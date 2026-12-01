@@ -1,0 +1,11 @@
+{
+  "file": "web/src/App.vue",
+  "current_sha256": "fa010ab7e34b29d859e9c63f1cce39843ba91eeacedc742c0d44cf8d341f7f74",
+  "previous_sha256": "c1764198f3160b9e27e1497f7a3ca6736d69cb913b31bcf67bc44c41ac122a51",
+  "changes": [
+    {
+      "current": "['package-incompatible','package-unverified','module-prerequisite'].includes(registryStatus(app.id)?.update_kind || '')",
+      "previous": "['package-incompatible','package-unverified'].includes(registryStatus(app.id)?.update_kind || '')"
+    }
+  ]
+}

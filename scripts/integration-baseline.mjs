@@ -29,7 +29,12 @@ export const nginxIngressBaseline=JSON.parse(readFileSync(new URL('./store-nginx
 export function beforeStoreNginxIngress(file,text) {
  return beforeExactStoreChange(file,text,nginxIngressBaseline);
 }
+export const modulePrerequisiteBaseline=JSON.parse(readFileSync(new URL('./store-module-prerequisite-baseline.json',import.meta.url),'utf8'));
+export function beforeStoreModulePrerequisite(file,text) {
+ return beforeExactStoreChange(file,text,modulePrerequisiteBaseline);
+}
 export function reverseIntegration(file,text) {
+ text=beforeStoreModulePrerequisite(file,text);
  text=beforeStoreNginxIngress(file,text);
  text=beforeStoreComposeNotice(file,text);
  text=beforeStoreComposeReadiness(file,text);

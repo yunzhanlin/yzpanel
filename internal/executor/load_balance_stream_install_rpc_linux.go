@@ -355,6 +355,25 @@ func (s *Service) submitLoadBalanceStreamInstall(ctx context.Context, in core.Lo
 }
 
 func (s *Service) loadBalanceStreamInstallRoutes(m *http.ServeMux) {
+	m.HandleFunc("GET "+core.LoadBalanceStreamStoreReadinessPath, func(w http.ResponseWriter, r *http.Request) {
+		if s.Config.SystemRoot != "/" || s.Config.SecurityDir != "/etc/panel/security-apps" || r.URL.RawQuery != "" {
+			respond(w, 409, map[string]string{"error": "TCP/UDP 运行时核对仅支持固定实际主机布局"})
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
+		defer cancel()
+		engine, err := holdLoadBalanceStreamEngine(ctx)
+		if engine != nil {
+			defer engine.close()
+		}
+		if ctx.Err() != nil {
+			respond(w, 503, map[string]string{"error": "TCP/UDP 运行时核对超时"})
+			return
+		}
+		respond(w, 200, core.LoadBalanceStreamStoreReadiness{
+			Format: 1, NginxReady: err == nil && engine != nil && engine.current(),
+		})
+	})
 	m.HandleFunc("POST /v1/load-balance-stream/install-jobs", func(w http.ResponseWriter, r *http.Request) {
 		raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, core.LoadBalanceStreamInstallSubmissionMaxBytes))
 		if err != nil {
