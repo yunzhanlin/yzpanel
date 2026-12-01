@@ -14,6 +14,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"sort"
 	"strconv"
@@ -98,6 +99,7 @@ type AnalyticsEvent struct {
 	ClientAddressSource string                `json:"client_address_source,omitempty"`
 	Geography           *AnalyticsGeography   `json:"geography,omitempty"`
 	Replay              *analyticsReplayFrame `json:"replay,omitempty"`
+	ingress             analyticsIngress
 }
 
 func (s *Store) migrateAnalytics() error {
@@ -114,7 +116,10 @@ CREATE TRIGGER IF NOT EXISTS analytics_event_delete AFTER DELETE ON analytics_ev
 	if e != nil {
 		return e
 	}
-	return s.migrateAnalyticsReplay()
+	if e = s.migrateAnalyticsReplay(); e != nil {
+		return e
+	}
+	return s.migrateAnalyticsExclusions()
 }
 
 func (s *Store) analyticsConfig(id string) (AnalyticsConfig, error) {
@@ -340,6 +345,7 @@ func (a *Server) analyticsSite(r *http.Request) (Site, AnalyticsConfig, error) {
 func (a *Server) analyticsRoutes(m *http.ServeMux) {
 	a.analyticsHTMLEngineRoutes(m)
 	a.analyticsReplayRoutes(m)
+	a.analyticsExclusionRoutes(m)
 	m.HandleFunc("GET /api/analytics/sites/{id}/compare", a.authorize(a.analyticsComparePeriods))
 	m.HandleFunc("GET /api/analytics/sites/{id}/config", a.authorize(func(w http.ResponseWriter, r *http.Request, u identity) {
 		site, e := a.Store.Site(r.PathValue("id"))
@@ -513,6 +519,10 @@ func (a *Server) collectAnalytics(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "采集数据无效")
 		return
 	}
+	origin, _ := url.Parse(r.Header.Get("Origin")) // Already accepted by analyticsOrigin.
+	client, _ := netip.ParseAddr(clientAddress)
+	v.ingress = analyticsIngress{host: strings.ToLower(origin.Hostname()), client: client}
+
 	if v.Kind == "replay" {
 		if !ValidID(v.ID) || !ValidID(v.PageID) || !ValidID(v.Visitor) || !ValidID(v.Session) || !v.Replay.valid() {
 			fail(w, 400, "会话画面字段无效")
@@ -599,6 +609,15 @@ func (s *Store) storeAnalyticsEvent(ctx context.Context, id string, retention in
 		return e
 	}
 	defer tx.Rollback()
+	policy, e := readAnalyticsExclusions(ctx, tx)
+	if e != nil || policy.excludesIngress(v.ingress) {
+		return e
+	}
+	excluded, e := policy.excludesPath(v.Path)
+	if e != nil || excluded {
+		return e
+	}
+
 	// Cleanup is bounded and retention is explicit. A full store rejects new data
 	// rather than silently evicting arbitrary recent events.
 	_, e = tx.ExecContext(ctx, `DELETE FROM analytics_events WHERE rowid IN (SELECT rowid FROM analytics_events WHERE received<? OR (site_id=? AND received<?) LIMIT 500)`, time.Now().Add(-90*24*time.Hour).Unix(), id, time.Now().Add(-time.Duration(retention)*24*time.Hour).Unix())
@@ -628,7 +647,7 @@ func (s *Store) storeAnalyticsEvent(ctx context.Context, id string, retention in
 		e = tx.QueryRowContext(ctx, `SELECT c.enabled AND json_type(s.settings_json,'$.analytics_geography') IS 'true'
 			FROM analytics_config c JOIN sites s ON s.id=c.site_id
 			JOIN app_registry_receipts r ON r.app_id='website-analytics' AND r.scope=r.app_id AND r.target=r.app_id
-			WHERE c.site_id=? AND r.version IN (?,?,?) AND length(r.sha256)=64 AND r.sha256 NOT GLOB '*[^0-9a-f]*'`, id, appcatalog.AnalyticsGeographyVersion, appcatalog.AnalyticsSessionActivityVersion, appcatalog.AnalyticsCampaignAttributionVersion).Scan(&allowed)
+			WHERE c.site_id=? AND r.version IN (?,?,?,?) AND length(r.sha256)=64 AND r.sha256 NOT GLOB '*[^0-9a-f]*'`, id, appcatalog.AnalyticsGeographyVersion, appcatalog.AnalyticsSessionActivityVersion, appcatalog.AnalyticsCampaignAttributionVersion, appcatalog.AnalyticsCollectionExclusionsVersion).Scan(&allowed)
 		if e != nil && !errors.Is(e, sql.ErrNoRows) {
 			return e
 		}
@@ -775,7 +794,7 @@ func (s *Store) analyticsReport(ctx context.Context, id, rawFrom, rawTo string, 
 	layoutEnabled := s.analyticsLayoutInstalled(ctx)
 	geographyEnabled := s.analyticsGeographyInstalled(ctx)
 	var geography analyticsGeographyReport
-	campaignEnabled := s.analyticsHasReceipt(ctx, appcatalog.AnalyticsCampaignAttributionVersion)
+	campaignEnabled := s.analyticsHasReceipt(ctx, appcatalog.AnalyticsCampaignAttributionVersion, appcatalog.AnalyticsCollectionExclusionsVersion)
 	var attribution analyticsCampaigns
 	// Multiple lifecycle beacons for one navigation are updates, not independent
 	// performance samples. Keep the newest sample per visitor/page navigation.

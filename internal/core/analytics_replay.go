@@ -129,7 +129,7 @@ func (a *Server) setAnalyticsReplayPolicy(w http.ResponseWriter, r *http.Request
 		fail(w, 400, "网站范围、设置版本或抽样比例无效")
 		return
 	}
-	if in.Enabled && !a.Store.analyticsHasReceipt(r.Context(), appcatalog.AnalyticsSessionActivityVersion, appcatalog.AnalyticsCampaignAttributionVersion) {
+	if in.Enabled && !a.Store.analyticsHasReceipt(r.Context(), appcatalog.AnalyticsSessionActivityVersion, appcatalog.AnalyticsCampaignAttributionVersion, appcatalog.AnalyticsCollectionExclusionsVersion) {
 		fail(w, 409, "请先从签名应用商店安装支持会话回看的网站分析版本")
 		return
 	}
@@ -154,7 +154,7 @@ WHERE analytics_replay_policy.revision=?`,
 
 func (a *Server) analyticsReplaySample(ctx context.Context, site string) int {
 	p, err := a.Store.analyticsReplayPolicy(ctx, site)
-	if err != nil || !p.Enabled || !a.Store.analyticsHasReceipt(ctx, appcatalog.AnalyticsSessionActivityVersion, appcatalog.AnalyticsCampaignAttributionVersion) {
+	if err != nil || !p.Enabled || !a.Store.analyticsHasReceipt(ctx, appcatalog.AnalyticsSessionActivityVersion, appcatalog.AnalyticsCampaignAttributionVersion, appcatalog.AnalyticsCollectionExclusionsVersion) {
 		return 0
 	}
 	return p.Sample
@@ -170,7 +170,7 @@ func (s *Store) storeAnalyticsReplay(ctx context.Context, site string, v Analyti
 		return err
 	}
 	defer tx.Rollback()
-	if !analyticsReceiptVerified(ctx, tx, appcatalog.AnalyticsSessionActivityVersion, appcatalog.AnalyticsCampaignAttributionVersion) {
+	if !analyticsReceiptVerified(ctx, tx, appcatalog.AnalyticsSessionActivityVersion, appcatalog.AnalyticsCampaignAttributionVersion, appcatalog.AnalyticsCollectionExclusionsVersion) {
 		return errReplayNotActive
 	}
 	var enabled bool
@@ -181,6 +181,10 @@ WHERE p.site_id=? AND c.enabled=1`, site).Scan(&enabled, &sample)
 		return errReplayNotActive
 	}
 	if err != nil {
+		return err
+	}
+	policy, err := readAnalyticsExclusions(ctx, tx)
+	if err != nil || policy.excludesIngress(v.ingress) {
 		return err
 	}
 	// An accepted frame belongs to an observed page of the same pseudonymous
@@ -196,6 +200,11 @@ AND json_extract(data,'$.page_id')=? ORDER BY received DESC LIMIT 1`,
 	if err != nil {
 		return err
 	}
+	excluded, err := policy.excludesPath(path)
+	if err != nil || excluded {
+		return err
+	}
+
 	var duplicate, siteFrames, sessionFrames, totalFrames int
 	err = tx.QueryRowContext(ctx, `SELECT
 EXISTS(SELECT 1 FROM analytics_replay_frames WHERE site_id=? AND id=?),
@@ -246,7 +255,7 @@ func (a *Server) readAnalyticsReplay(w http.ResponseWriter, r *http.Request, _ i
 		fail(w, 400, err.Error())
 		return
 	}
-	if !a.Store.analyticsHasReceipt(r.Context(), appcatalog.AnalyticsSessionActivityVersion, appcatalog.AnalyticsCampaignAttributionVersion) {
+	if !a.Store.analyticsHasReceipt(r.Context(), appcatalog.AnalyticsSessionActivityVersion, appcatalog.AnalyticsCampaignAttributionVersion, appcatalog.AnalyticsCollectionExclusionsVersion) {
 		fail(w, 409, "请先从签名应用商店安装支持会话回看的网站分析版本")
 		return
 	}
