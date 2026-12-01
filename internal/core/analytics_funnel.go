@@ -24,7 +24,7 @@ type analyticsFunnelReport struct {
 	Source                    string                `json:"source"`
 	From                      string                `json:"from"`
 	To                        string                `json:"to"`
-	WindowMinutes             int                   `json:"window_minutes"`
+	WindowMinutes             int                   `json:"window_minutes,omitempty"`
 	SampledPageviews          int                   `json:"sampled_pageviews"`
 	UniquePageviews           int                   `json:"unique_pageviews"`
 	Partial                   bool                  `json:"partial"`
@@ -106,7 +106,16 @@ func (a *Server) analyticsFunnel(w http.ResponseWriter, r *http.Request, u ident
 }
 
 func (s *Store) analyticsFunnelReport(ctx context.Context, siteID string, rawSteps []string, rawFrom, rawTo string, minutes int, now time.Time) (analyticsFunnelReport, error) {
-	out := analyticsFunnelReport{Source: "browser-telemetry", WindowMinutes: minutes, Steps: []analyticsFunnelStep{}, Duration: map[string]float64{}, Limitations: []string{
+	if minutes < 1 || minutes > 1440 {
+		return analyticsFunnelReport{}, errors.New("转化时限应为 1–1440 分钟")
+	}
+	out, err := s.computeAnalyticsFunnel(ctx, siteID, rawSteps, rawFrom, rawTo, minutes*60, now)
+	out.WindowMinutes = minutes
+	return out, err
+}
+
+func (s *Store) computeAnalyticsFunnel(ctx context.Context, siteID string, rawSteps []string, rawFrom, rawTo string, seconds int, now time.Time) (analyticsFunnelReport, error) {
+	out := analyticsFunnelReport{Source: "browser-telemetry", Steps: []analyticsFunnelStep{}, Duration: map[string]float64{}, Limitations: []string{
 		"仅按本网站页面路径精确匹配；允许步骤之间浏览其他页面，重复步骤必须来自不同页面访问。",
 		"完整且无冲突的浏览器访问序号用于排序；时限仍按服务端接收秒数计算。旧记录、缺少或冲突的序号，以及顺序与接收时间矛盾的会话，按接收顺序估计并单列待核对会话；网络延迟可能影响结果，不能作为支付或业务审计。",
 		"每个浏览器会话最多计数一次；可重新从入口尝试，转化时限从对应入口开始，已经达到的阶段不会因后续逾时撤销。",
@@ -117,8 +126,8 @@ func (s *Store) analyticsFunnelReport(ctx context.Context, siteID string, rawSte
 	if err != nil {
 		return out, err
 	}
-	if minutes < 1 || minutes > 1440 {
-		return out, errors.New("转化时限应为 1–1440 分钟")
+	if seconds < 1 || seconds > 86400 {
+		return out, errors.New("转化时限应为 1–86400 秒")
 	}
 	from, to, err := analyticsWindow(rawFrom, rawTo, now)
 	if err != nil {
@@ -192,7 +201,7 @@ func (s *Store) analyticsFunnelReport(ctx context.Context, siteID string, rawSte
 	sessions := map[string]*progress{}
 	seen := map[string]bool{}
 	durations := []float64{}
-	window := int64(minutes) * 60
+	window := int64(seconds)
 	for _, v := range events {
 		if err = ctx.Err(); err != nil {
 			return out, err

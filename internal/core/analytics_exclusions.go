@@ -218,7 +218,7 @@ func (a *Server) analyticsExclusions(w http.ResponseWriter, r *http.Request, u i
 		fail(w, 403, "此设置需要完整管理员权限")
 		return
 	}
-	if !analyticsReceiptVerified(ctx, tx, appcatalog.AnalyticsCollectionExclusionsVersion, appcatalog.AnalyticsAdvertisingVersion) {
+	if !analyticsReceiptVerified(ctx, tx, appcatalog.AnalyticsCollectionExclusionsVersion, appcatalog.AnalyticsAdvertisingVersion, appcatalog.AnalyticsSavedFunnelsVersion) {
 		fail(w, 409, "请先在应用商店更新网站分析")
 		return
 	}

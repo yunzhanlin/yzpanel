@@ -18,9 +18,11 @@ const AnalyticsCollectionExclusionsFeature = "website-analytics-collection-exclu
 const AnalyticsCollectionExclusionsVersion = "2.4.8"
 const AnalyticsAdvertisingFeature = "website-analytics-advertising-v1"
 const AnalyticsAdvertisingVersion = "2.4.9"
+const AnalyticsSavedFunnelsFeature = "website-analytics-saved-funnels-v1"
+const AnalyticsSavedFunnelsVersion = "2.4.10"
 
 func AnalyticsVersionSupportsSessionActivity(version string) bool {
-	return version == AnalyticsSessionActivityVersion || version == AnalyticsCampaignAttributionVersion || version == AnalyticsCollectionExclusionsVersion || version == AnalyticsAdvertisingVersion
+	return version == AnalyticsSessionActivityVersion || version == AnalyticsCampaignAttributionVersion || version == AnalyticsCollectionExclusionsVersion || version == AnalyticsAdvertisingVersion || version == AnalyticsSavedFunnelsVersion
 }
 
 func AnalyticsVersionSupportsGeography(version string) bool {
@@ -32,7 +34,7 @@ func AnalyticsVersionSupportsGeography(version string) bool {
 func validateAnalyticsQueryRequirement(m Manifest, available func(string) bool) (bool, error) {
 	mentions := false
 	for _, feature := range m.RequiredPanelFeatures {
-		mentions = mentions || feature == AnalyticsQueryContextFeature || feature == AnalyticsPeriodComparisonFeature || feature == AnalyticsLayoutHeatmapFeature || feature == AnalyticsGeographyFeature || feature == AnalyticsSessionActivityFeature || feature == AnalyticsCampaignAttributionFeature || feature == AnalyticsCollectionExclusionsFeature || feature == AnalyticsAdvertisingFeature
+		mentions = mentions || feature == AnalyticsQueryContextFeature || feature == AnalyticsPeriodComparisonFeature || feature == AnalyticsLayoutHeatmapFeature || feature == AnalyticsGeographyFeature || feature == AnalyticsSessionActivityFeature || feature == AnalyticsCampaignAttributionFeature || feature == AnalyticsCollectionExclusionsFeature || feature == AnalyticsAdvertisingFeature || feature == AnalyticsSavedFunnelsFeature
 	}
 	if m.ID != "website-analytics" {
 		if mentions {
@@ -50,7 +52,7 @@ func validateAnalyticsQueryRequirement(m Manifest, available func(string) bool) 
 	case "2.4.2":
 	case "2.4.3":
 		wanted[AnalyticsPeriodComparisonFeature] = false
-	case "2.4.4", AnalyticsGeographyVersion, AnalyticsSessionActivityVersion, AnalyticsCampaignAttributionVersion, AnalyticsCollectionExclusionsVersion, AnalyticsAdvertisingVersion:
+	case "2.4.4", AnalyticsGeographyVersion, AnalyticsSessionActivityVersion, AnalyticsCampaignAttributionVersion, AnalyticsCollectionExclusionsVersion, AnalyticsAdvertisingVersion, AnalyticsSavedFunnelsVersion:
 		wanted[AnalyticsPeriodComparisonFeature] = false
 		wanted[AnalyticsLayoutHeatmapFeature] = false
 		if AnalyticsVersionSupportsGeography(m.Version) {
@@ -59,14 +61,17 @@ func validateAnalyticsQueryRequirement(m Manifest, available func(string) bool) 
 		if AnalyticsVersionSupportsSessionActivity(m.Version) {
 			wanted[AnalyticsSessionActivityFeature] = false
 		}
-		if m.Version == AnalyticsCampaignAttributionVersion || m.Version == AnalyticsCollectionExclusionsVersion || m.Version == AnalyticsAdvertisingVersion {
+		if m.Version == AnalyticsCampaignAttributionVersion || m.Version == AnalyticsCollectionExclusionsVersion || m.Version == AnalyticsAdvertisingVersion || m.Version == AnalyticsSavedFunnelsVersion {
 			wanted[AnalyticsCampaignAttributionFeature] = false
 		}
-		if m.Version == AnalyticsCollectionExclusionsVersion || m.Version == AnalyticsAdvertisingVersion {
+		if m.Version == AnalyticsCollectionExclusionsVersion || m.Version == AnalyticsAdvertisingVersion || m.Version == AnalyticsSavedFunnelsVersion {
 			wanted[AnalyticsCollectionExclusionsFeature] = false
 		}
-		if m.Version == AnalyticsAdvertisingVersion {
+		if m.Version == AnalyticsAdvertisingVersion || m.Version == AnalyticsSavedFunnelsVersion {
 			wanted[AnalyticsAdvertisingFeature] = false
+		}
+		if m.Version == AnalyticsSavedFunnelsVersion {
+			wanted[AnalyticsSavedFunnelsFeature] = false
 		}
 	default:
 		return true, errors.New("网站分析须声明固定完整版本")
