@@ -32,9 +32,9 @@ func TestOfficialCatalogueChannelsAreClosedAndKeepOriginalTrustRoot(t *testing.T
 	if err != nil || base64.StdEncoding.EncodeToString(key) != "MCowBQYDK2VwAyEAq/Lp03Rt0HZlhJF6fac3sFsb2Tq2Q75cFL+tpRNWNvc=" {
 		t.Fatal("channel replaced the original official Ed25519 trust root")
 	}
-	wantStream := runtime.GOOS == "linux" && officialCatalogChannel == "candidate"
-	if LoadBalanceStreamAvailable() != wantStream {
-		t.Fatal("unfinished stable handler or unsupported host was enabled")
+	wantStream := runtime.GOOS == "linux" && (runtime.GOARCH == "amd64" || runtime.GOARCH == "arm64")
+	if got := LoadBalanceStreamAvailable(); got != wantStream {
+		t.Fatalf("stream handler availability: %s/%s: got %t, want %t", runtime.GOOS, runtime.GOARCH, got, wantStream)
 	}
 }
 

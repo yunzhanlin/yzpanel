@@ -70,9 +70,8 @@ func OfficialCatalogChannel() string {
 	return officialCatalogChannel
 }
 
-// Candidate-only until the normal installer, recovery and store acceptance
-// qualify this exact implementation. A stable programme cannot borrow the
-// candidate handler merely by receiving a signed newer version label.
+// The compiled handler is available on supported Linux architectures.
+// The store still checks the exact package and signed release envelope.
 func LoadBalanceStreamAvailable() bool {
 	return panelFeatureAvailable(LoadBalanceStreamFeature)
 }
