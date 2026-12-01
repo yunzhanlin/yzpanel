@@ -64,7 +64,11 @@ func TestNginxMemoryAdmissionBindsExactFormatAndSharedHeadroom(t *testing.T) {
 	if err := checkNginxPolicyMemory([]byte(fmt.Sprintf("MemAvailable: %d kB\n", need/1024)), shared); err != nil {
 		t.Fatal("exact verified shared allowance rejected", err)
 	}
-	for _, version := range []string{"", "2.0.1", "2.6", "2.6.0-dev", "2.6.1", "3.0.0"} {
+	compatible := nginxValidationPolicy{Scopes: shared.Scopes, Version: "2.6.1"}
+	if required, err := nginxValidationMemoryForPolicy(compatible); err != nil || required != need {
+		t.Fatal("compatibility release changed the verified shared-rules reserve", required, err)
+	}
+	for _, version := range []string{"", "2.0.1", "2.6", "2.6.0-dev", "2.6.2", "3.0.0"} {
 		if checkNginxPolicyMemory([]byte("MemAvailable: 16777216 kB\n"), nginxValidationPolicy{Scopes: 8, Version: version}) == nil {
 			t.Fatal("unknown or body-incompatible format admitted", version)
 		}

@@ -97,7 +97,7 @@ func TestWAFSoftwareUnknownTargetAndUnboundFieldsNeverReachNativeWork(t *testing
 		return "", nil
 	})
 	for _, request := range []struct{ path, body string }{
-		{"/v1/software/nginx-waf/update", `{"version":"2.6.1","job_id":"` + core.ID() + `","attempt_id":"` + core.ID() + `","sites":[]}`},
+		{"/v1/software/nginx-waf/update", `{"version":"2.6.2","job_id":"` + core.ID() + `","attempt_id":"` + core.ID() + `","sites":[]}`},
 		{"/v1/software/nginx-waf/configure", `{"version":"2.6.0","attempt_id":"` + core.ID() + `"}`},
 		{"/v1/software/nginx-waf/install", `{"version":"2.5.2","settings":{"profile":"balanced","rate_per_second":20}}`},
 		{"/v1/software/intrusion-prevention/update", `{"attempt_id":"` + core.ID() + `"}`},

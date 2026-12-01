@@ -5,7 +5,7 @@ import { wafCapabilities } from '../web/src/wafCapabilities.ts';
 
 const off = { ccObservation:false, bodyRotation:false, bodyRetention:false };
 test('current installed WAF retains all existing capabilities after the health-binding patch', () => {
-  for (const version of ['2.5.0','2.5.1','2.5.2','2.6.0']) {
+  for (const version of ['2.5.0','2.5.1','2.5.2','2.6.0','2.6.1']) {
     assert.deepEqual(wafCapabilities(version,true), {ccObservation:true,bodyRotation:true,bodyRetention:true});
   }
   assert.deepEqual(wafCapabilities('2.3.0',true), {ccObservation:true,bodyRotation:false,bodyRetention:false});
