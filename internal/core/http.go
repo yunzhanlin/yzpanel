@@ -125,6 +125,7 @@ func NewServer(s *Store, c Config) (*Server, error) {
 	a.notificationRoutes(m)
 	a.outboundNotificationRoutes(m)
 	a.platformMaintenanceRoutes(m)
+	a.platformResourceRoutes(m)
 	a.platformMaintenanceRemoteRoutes(m)
 	a.sessionPolicyRoutes(m)
 	a.softwareAppRoutes(m)

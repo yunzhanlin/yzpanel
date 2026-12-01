@@ -77,6 +77,7 @@ func main() {
 			app.StartAnalyticsMaintenance(ctx)
 			app.StartFileShareMaintenance(ctx)
 			app.StartOutboundNotifications(ctx)
+			app.StartPlatformResourceAlerts(ctx)
 		}()
 	}
 	srv := &http.Server{Addr: *listen, Handler: upgradeguard.Handler(installationHandlerWithBootstrap(app, staging, os.Getenv("PANEL_INSTALLER_FIRST_BOOTSTRAP") == "1"), "/api/ready"), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 100 * time.Second, IdleTimeout: 60 * time.Second}

@@ -40,6 +40,7 @@ import {pm2ProjectsReadKnown,pm2StopReplyMatches} from './pm2Projects';
 import { isUserMutation, userMutationReplyMatches, userMutationNeedsRead, userManagementListKnown, parsePendingUserMutation, userMutationStorageKey, type UserMutationObservation, type PendingUserMutation } from "./userManagementReceipt";
 import {isPlatformMutation,platformObservation,platformMutationReplyMatches,platformMutationNeedsRead,platformReadKnown,platformActionBody,platformHostSnapshotSHA,type PlatformObservation} from './platformManagementReceipt';
 import PlatformMaintenance from './PlatformMaintenance.vue';
+import PlatformResourceAlerts from './PlatformResourceAlerts.vue';
 import HostDiskWorkspace from './HostDiskWorkspace.vue';
 import { hostDiskSupportedVersion } from './hostDisk';
 import LoadBalanceStreamWorkspace from './LoadBalanceStreamWorkspace.vue';
@@ -1445,6 +1446,9 @@ defineExpose({ show });
         </el-tab-pane>
         <el-tab-pane v-if="['website-tamper-proof','enterprise-tamper-proof'].includes(definition.id)" label="内核写保护" name="kernel">
           <IntegrityKernelWorkspace :module-id="definition.id" :api="api" :actor="geoActor" :access="access" :active="visible && activeTab==='kernel'" :installed="installed && !installedUnknown" :installed-version="installedVersion" :sites="sites" @baseline="activeTab='baseline'" />
+        </el-tab-pane>
+        <el-tab-pane v-if="definition.id==='platform-ops' && installed && !installedUnknown && installedInstance && access?.role==='admin' && access.menu_ids.includes('system-tools')" label="指标告警" name="platform-alerts">
+          <PlatformResourceAlerts :key="geoActor" :api="api" :active="visible && activeTab==='platform-alerts'" :installation-id="installedInstance" />
         </el-tab-pane>
         <el-tab-pane v-if="definition.id==='file-monitor'" label="实时文件事件" name="kernel-events">
           <FileMonitorKernel :key="geoActor" :api="api" :sites="sites" :active="visible && activeTab==='kernel-events'" :enabled="!installedUnknown" :installed="installed" />
