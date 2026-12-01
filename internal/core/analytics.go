@@ -628,7 +628,7 @@ func (s *Store) storeAnalyticsEvent(ctx context.Context, id string, retention in
 		e = tx.QueryRowContext(ctx, `SELECT c.enabled AND json_type(s.settings_json,'$.analytics_geography') IS 'true'
 			FROM analytics_config c JOIN sites s ON s.id=c.site_id
 			JOIN app_registry_receipts r ON r.app_id='website-analytics' AND r.scope=r.app_id AND r.target=r.app_id
-			WHERE c.site_id=? AND r.version IN (?,?) AND length(r.sha256)=64 AND r.sha256 NOT GLOB '*[^0-9a-f]*'`, id, appcatalog.AnalyticsGeographyVersion, appcatalog.AnalyticsSessionActivityVersion).Scan(&allowed)
+			WHERE c.site_id=? AND r.version IN (?,?,?) AND length(r.sha256)=64 AND r.sha256 NOT GLOB '*[^0-9a-f]*'`, id, appcatalog.AnalyticsGeographyVersion, appcatalog.AnalyticsSessionActivityVersion, appcatalog.AnalyticsCampaignAttributionVersion).Scan(&allowed)
 		if e != nil && !errors.Is(e, sql.ErrNoRows) {
 			return e
 		}
@@ -775,6 +775,8 @@ func (s *Store) analyticsReport(ctx context.Context, id, rawFrom, rawTo string, 
 	layoutEnabled := s.analyticsLayoutInstalled(ctx)
 	geographyEnabled := s.analyticsGeographyInstalled(ctx)
 	var geography analyticsGeographyReport
+	campaignEnabled := s.analyticsHasReceipt(ctx, appcatalog.AnalyticsCampaignAttributionVersion)
+	var attribution analyticsCampaigns
 	// Multiple lifecycle beacons for one navigation are updates, not independent
 	// performance samples. Keep the newest sample per visitor/page navigation.
 	performance := []AnalyticsEvent{}
@@ -869,6 +871,9 @@ func (s *Store) analyticsReport(ctx context.Context, id, rawFrom, rawTo string, 
 			continue
 		}
 		ordered := analyticsOrderedPageviews(sessionPages[ss.ID])
+		if campaignEnabled {
+			attribution.observe(ordered)
+		}
 		ss.PageOrderSource, ss.PageOrderUncertain = ordered.Source, ordered.Uncertain
 		if ordered.Uncertain {
 			orderingUncertainSessions++
@@ -943,6 +948,9 @@ func (s *Store) analyticsReport(ctx context.Context, id, rawFrom, rawTo string, 
 	}
 	if geographyEnabled {
 		report["geography"] = geography.result(partial)
+	}
+	if campaignEnabled {
+		report["campaign_attribution"] = attribution.report(partial)
 	}
 	return report, nil
 }

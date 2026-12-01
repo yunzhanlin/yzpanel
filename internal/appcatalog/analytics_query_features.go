@@ -12,9 +12,15 @@ const AnalyticsGeographyFeature = "website-analytics-geography-v1"
 const AnalyticsGeographyVersion = "2.4.5"
 const AnalyticsSessionActivityFeature = "website-analytics-session-activity-v1"
 const AnalyticsSessionActivityVersion = "2.4.6"
+const AnalyticsCampaignAttributionFeature = "website-analytics-campaign-attribution-v1"
+const AnalyticsCampaignAttributionVersion = "2.4.7"
+
+func AnalyticsVersionSupportsSessionActivity(version string) bool {
+	return version == AnalyticsSessionActivityVersion || version == AnalyticsCampaignAttributionVersion
+}
 
 func AnalyticsVersionSupportsGeography(version string) bool {
-	return version == AnalyticsGeographyVersion || version == AnalyticsSessionActivityVersion
+	return version == AnalyticsGeographyVersion || AnalyticsVersionSupportsSessionActivity(version)
 }
 
 // A label cannot give an older bundled workspace query-bound reports and
@@ -22,7 +28,7 @@ func AnalyticsVersionSupportsGeography(version string) bool {
 func validateAnalyticsQueryRequirement(m Manifest, available func(string) bool) (bool, error) {
 	mentions := false
 	for _, feature := range m.RequiredPanelFeatures {
-		mentions = mentions || feature == AnalyticsQueryContextFeature || feature == AnalyticsPeriodComparisonFeature || feature == AnalyticsLayoutHeatmapFeature || feature == AnalyticsGeographyFeature || feature == AnalyticsSessionActivityFeature
+		mentions = mentions || feature == AnalyticsQueryContextFeature || feature == AnalyticsPeriodComparisonFeature || feature == AnalyticsLayoutHeatmapFeature || feature == AnalyticsGeographyFeature || feature == AnalyticsSessionActivityFeature || feature == AnalyticsCampaignAttributionFeature
 	}
 	if m.ID != "website-analytics" {
 		if mentions {
@@ -40,14 +46,17 @@ func validateAnalyticsQueryRequirement(m Manifest, available func(string) bool) 
 	case "2.4.2":
 	case "2.4.3":
 		wanted[AnalyticsPeriodComparisonFeature] = false
-	case "2.4.4", AnalyticsGeographyVersion, AnalyticsSessionActivityVersion:
+	case "2.4.4", AnalyticsGeographyVersion, AnalyticsSessionActivityVersion, AnalyticsCampaignAttributionVersion:
 		wanted[AnalyticsPeriodComparisonFeature] = false
 		wanted[AnalyticsLayoutHeatmapFeature] = false
 		if AnalyticsVersionSupportsGeography(m.Version) {
 			wanted[AnalyticsGeographyFeature] = false
 		}
-		if m.Version == AnalyticsSessionActivityVersion {
+		if AnalyticsVersionSupportsSessionActivity(m.Version) {
 			wanted[AnalyticsSessionActivityFeature] = false
+		}
+		if m.Version == AnalyticsCampaignAttributionVersion {
+			wanted[AnalyticsCampaignAttributionFeature] = false
 		}
 	default:
 		return true, errors.New("网站分析须声明固定完整版本")

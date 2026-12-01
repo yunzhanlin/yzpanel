@@ -22,7 +22,7 @@ func analyticsClickViewport(value string) bool {
 }
 
 func (s *Store) analyticsLayoutInstalled(ctx context.Context) bool {
-	return s.analyticsHasReceipt(ctx, AnalyticsLayoutHeatmapAppVersion, appcatalog.AnalyticsGeographyVersion, appcatalog.AnalyticsSessionActivityVersion)
+	return s.analyticsHasReceipt(ctx, AnalyticsLayoutHeatmapAppVersion, appcatalog.AnalyticsGeographyVersion, appcatalog.AnalyticsSessionActivityVersion, appcatalog.AnalyticsCampaignAttributionVersion)
 }
 
 func (s *Store) analyticsHasReceipt(ctx context.Context, versions ...string) bool {
