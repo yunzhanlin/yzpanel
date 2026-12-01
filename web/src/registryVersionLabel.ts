@@ -41,7 +41,8 @@ export function registryNginxIngressLabel(inventory: NginxIngressInventory): str
   const current = inventory.installed.find(item => item.id === inventory.active_nginx && item.family === "nginx");
   if (!current) return unknown;
   const system = current.id === "nginx-system";
-  const verified = version(current.version);
+  const systemVersion = system ? /^nginx version: nginx\/([0-9.]+)(?: \([A-Za-z0-9 ._-]+\))?$/.exec(current.version)?.[1] : undefined;
+  const verified = version(systemVersion ?? current.version);
   if (!verified || current.status !== (system ? "verified_base" : "installed")) return unknown;
   return `网站入口选择 · ${system ? "系统 Nginx" : "Nginx"} ${verified}`;
 }

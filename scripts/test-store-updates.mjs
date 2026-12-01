@@ -80,7 +80,7 @@ test('only a known installed package plus original backend update flag renders a
 
 test('store shows the committed Nginx ingress independently of the installed app runtime', () => {
   const installed = [
-    {id:'nginx-system',family:'nginx',status:'verified_base',version:'1.22.1'},
+    {id:'nginx-system',family:'nginx',status:'verified_base',version:'nginx version: nginx/1.22.1'},
     {id:'nginx-1.30.6',family:'nginx',status:'installed',version:'1.30.6'},
   ];
   const system = {active_nginx:'nginx-system',nginx_selection_state:'committed',installed};
@@ -89,4 +89,7 @@ test('store shows the committed Nginx ingress independently of the installed app
   assert.equal(registryNginxIngressLabel({...system,nginx_selection_state:'pending'}), '网站入口选择待核对');
   assert.equal(registryNginxIngressLabel({...system,nginx_selection_state:undefined}), '网站入口选择待核对');
   assert.equal(registryNginxIngressLabel({...system,installed:installed.slice(1)}), '网站入口选择待核对');
+  const ubuntu = {...installed[0],version:'nginx version: nginx/1.24.0 (Ubuntu)'};
+  assert.equal(registryNginxIngressLabel({...system,installed:[ubuntu]}), '网站入口选择 · 系统 Nginx 1.24.0');
+  assert.equal(registryNginxIngressLabel({...system,installed:[{...ubuntu,version:ubuntu.version+' unexpected'}]}), '网站入口选择待核对');
 });
