@@ -132,3 +132,43 @@ func TestSiteIngressDiagnosticsCheckEachAliasAndRejectTrailingContent(t *testing
 		}
 	}
 }
+
+func TestSiteIngressRecognizesImplicitDefaultNginxHealthMarker(t *testing.T) {
+	const original = "ecefe29b17b58b1ada7035829074d9e8500017473c0afd4f2cbe175ce8ec85ef"
+	for _, tc := range []struct {
+		name      string
+		legacy    bool
+		configure func(*core.Site)
+		header    bool
+		ok        bool
+	}{
+		{"historical default", true, nil, true, true},
+		{"strict current marker", false, nil, true, false},
+		{"missing header", true, nil, false, false},
+		{"edited settings", true, func(site *core.Site) { site.Settings.DocumentRoot = "public" }, true, false},
+		{"new revision", true, func(site *core.Site) { site.SettingsRevision = 1 }, true, false},
+		{"PHP binding", true, func(site *core.Site) { site.PHPVersionID = "php-8.4.27" }, true, false},
+		{"foreign site", true, func(site *core.Site) { site.ID = core.ID() }, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			site := core.Site{ID: core.ID(), Domain: "legacy.localhost", Status: "running"}
+			marker := "panel:" + site.ID + ":" + original
+			if tc.configure != nil {
+				tc.configure(&site)
+			}
+			client := &http.Client{Transport: siteTestTransport(func(r *http.Request) (*http.Response, error) {
+				if r.Host != site.Domain || r.URL.Path != siteHealthPath(site) {
+					t.Fatal("unexpected site or path", r.Host, r.URL.Path)
+				}
+				header := http.Header{}
+				if tc.header {
+					header.Set("X-Panel-Config", core.Hash(marker))
+				}
+				return &http.Response{StatusCode: http.StatusOK, Header: header, Body: io.NopCloser(strings.NewReader(marker))}, nil
+			})}
+			if err := verifySiteIngressMarkers(context.Background(), client, site, tc.legacy); (err == nil) != tc.ok {
+				t.Fatal("unexpected legacy marker result", err)
+			}
+		})
+	}
+}

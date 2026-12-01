@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"strconv"
 	"strings"
@@ -24,11 +25,27 @@ func siteWAFInclude(site core.Site) string {
 	return ""
 }
 func siteHealthBody(site core.Site) string {
+	return siteHealthBodyWithSettings(site, core.DefaultSiteSettings(site.Settings))
+}
+
+func siteHealthBodyWithSettings(site core.Site, settings core.SiteSettings) string {
 	b, _ := json.Marshal(struct {
 		Settings core.SiteSettings
 		PHP      string
-	}{core.DefaultSiteSettings(site.Settings), site.PHPVersionID})
+	}{settings, site.PHPVersionID})
 	return "panel:" + site.ID + ":" + core.Hash(string(b))
+}
+
+func matchesLegacyDefaultNginxHealth(site core.Site, marker, header string) bool {
+	defaults := core.DefaultSiteSettings(core.SiteSettings{})
+	if site.SettingsRevision != 0 || site.PHPVersionID != "" ||
+		!reflect.DeepEqual(core.DefaultSiteSettings(site.Settings), defaults) {
+		return false
+	}
+	// Older default static sites rendered Nginx without serializing web_server.
+	// Keep their exact original marker without loosening checks for edited sites.
+	defaults.WebServer = ""
+	return marker == siteHealthBodyWithSettings(site, defaults) && header == core.Hash(marker)
 }
 func websiteRoot(site core.Site, public string) (string, error) {
 	settings := core.DefaultSiteSettings(site.Settings)
@@ -352,6 +369,9 @@ func verifySiteIngressMarkers(ctx context.Context, client *http.Client, site cor
 			continue
 		}
 		if response.StatusCode == 200 && string(body) == siteHealthBody(site) {
+			continue
+		}
+		if legacy && response.StatusCode == http.StatusOK && matchesLegacyDefaultNginxHealth(site, string(body), response.Header.Get("X-Panel-Config")) {
 			continue
 		}
 		if legacy && site.SettingsRevision == 0 && (response.StatusCode == 404 || (response.StatusCode == 200 && string(body) == "panel:"+site.ID)) {
