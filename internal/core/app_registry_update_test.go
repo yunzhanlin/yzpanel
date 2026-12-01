@@ -109,3 +109,47 @@ func TestRegistryReceiptCommitsOnlySuccessfulJobs(t *testing.T) {
 		t.Fatal("update replaced settings", payload)
 	}
 }
+
+func TestRegistryScopedReceiptSettlesOriginalWAFInstallWithoutRefreshingStore(t *testing.T) {
+	store := testStore(t)
+	server := &Server{Store: store}
+	ctx := context.Background()
+	waf := appcatalog.CatalogItem{ID: "nginx-waf", Version: "2.6.0", SHA256: Hash("signed waf manifest"), Provider: "panel-module", Target: "nginx-waf"}
+	wafJob, err := store.queueSignedSecurityAction(waf, "install", nil, "waf-before-country", "admin", signedSecurityRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := appcatalog.CatalogItem{ID: "files-sync", Version: "1.0", SHA256: Hash("other signed manifest"), Provider: "panel-module", Target: "files-sync"}
+	otherJob, err := store.QueueSoftwareAction(other.ID, "install", nil, "other-software", "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.trackRegistryJob(other, other.Target, otherJob); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.DB.Exec(`UPDATE runtime_jobs SET state='succeeded' WHERE id=?`, otherJob); err != nil {
+		t.Fatal(err)
+	}
+	if err := server.reconcileRegistryReceiptsFor(ctx, waf.ID, waf.Target); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := store.registryReceipts(); err != nil || len(got) != 0 {
+		t.Fatalf("queued install or unrelated app was settled: %v, %v", got, err)
+	}
+	if _, err := store.DB.Exec(`UPDATE runtime_jobs SET state='succeeded' WHERE id=?`, wafJob); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := server.reconcileRegistryReceiptsFor(ctx, waf.ID, waf.Target); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := store.registryReceipts()
+	receipt := got["nginx-waf:nginx-waf"]
+	if err != nil || len(got) != 1 || receipt.Version != waf.Version || receipt.SHA256 != waf.SHA256 || receipt.Target != waf.Target {
+		t.Fatalf("exact original receipt was not settled: %v, %v", got, err)
+	}
+	if err := matchRegistryJob(store.DB, other, other.Target, otherJob); err != nil {
+		t.Fatal("unrelated original job did not retain its pending receipt", err)
+	}
+}

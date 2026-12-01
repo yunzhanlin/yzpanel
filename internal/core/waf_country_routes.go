@@ -208,6 +208,10 @@ func (a *Server) wafCountryRoutes(m *http.ServeMux) {
 			fail(w, 409, "国家集合不在完整签名或固定容量内")
 			return
 		}
+		if err := a.reconcileRegistryReceiptsFor(ctx, "nginx-waf", "nginx-waf"); err != nil {
+			fail(w, 409, "签名应用安装回执核对失败，没有排队")
+			return
+		}
 		var version, sha, target string
 		if a.Store.DB.QueryRowContext(ctx, `SELECT version,sha256,target FROM app_registry_receipts WHERE app_id='nginx-waf' AND scope='nginx-waf'`).Scan(&version, &sha, &target) != nil || version != in.AppVersion || sha != in.AppManifestSHA || target != "nginx-waf" {
 			fail(w, 409, "实际签名应用安装回执不同，没有排队")
