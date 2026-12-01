@@ -7,6 +7,8 @@ import AnalyticsHeatmapOverlay from "./AnalyticsHeatmapOverlay.vue";
 import AnalyticsSessionActivity from "./AnalyticsSessionActivity.vue";
 import AnalyticsVisualReplay from "./AnalyticsVisualReplay.vue";
 import AnalyticsReplaySettings from "./AnalyticsReplaySettings.vue";
+import AnalyticsCampaignAttribution from "./AnalyticsCampaignAttribution.vue";
+import type { CampaignAttribution } from "./AnalyticsCampaignAttribution.vue";
 import type {AnalyticsPerformancePages} from "./analyticsPerformance";
 import { analyticsCollectorEnabled } from "./analyticsHTMLState";
 import { randomId } from "./randomId";
@@ -29,6 +31,7 @@ interface Report {
   source:string;from:string;to:string;partial:boolean;sampled_events:number;ordering_uncertain_sessions?:number;
   overview:{pv:number;uv:number;sessions:number;active_visitors:number;clicks:number;bounce_rate:number;avg_engagement_seconds:number;unique_network_peers:number};
   pages:Dimension[];sources:Dimension[];browsers:Dimension[];devices:Dimension[];entry_pages:Dimension[];exit_pages:Dimension[];hours:Dimension[];campaigns:Dimension[];
+  campaign_attribution?:CampaignAttribution;
   sessions:Session[];heatmap:HeatPoint[];heatmap_layouts?:{points:(HeatPoint & {viewport:HeatViewport})[];partial:boolean};
   performance:Record<string,{samples:number;p75?:number}>;performance_pages?:AnalyticsPerformancePages;limitations:string[];
   client_addresses?:{unique_addresses:number;known_pageviews:number;unknown_pageviews:number;legacy_pageviews:number;sources:Dimension[]};
@@ -38,7 +41,7 @@ const props=defineProps<{api:API;installed:boolean;installedVersion?:string;site
 const selected=ref(""),tab=ref("overview"),busy=ref(false),error=ref(""),saved=ref("");
 const settings=ref<Settings>(),reportValue=ref<Report>();
 const htmlEngineReady=ref(false);
-const htmlSupported=computed(()=>props.installed && ["2.3.0","2.3.1","2.3.2","2.4.0","2.4.1","2.4.2","2.4.3","2.4.4","2.4.5","2.4.6"].includes(props.installedVersion||""));
+const htmlSupported=computed(()=>props.installed && ["2.3.0","2.3.1","2.3.2","2.4.0","2.4.1","2.4.2","2.4.3","2.4.4","2.4.5","2.4.6","2.4.7"].includes(props.installedVersion||""));
 const rangeStart=ref<Date|null>(),rangeEnd=ref<Date|null>(),heatPath=ref(""),heatPage=ref(1),heatViewport=ref<HeatViewport>();
 const query=computed(()=>browserAnalyticsQuery(selected.value,rangeStart.value,rangeEnd.value));
 const reportFence=browserAnalyticsQueryFence(),reportTicket=ref<BrowserAnalyticsQueryTicket>();
@@ -50,7 +53,8 @@ let funnelSequence=0;
 let sequence=0;
 let disposed=false;
 const site=computed(()=>props.sites.find(s=>s.id===selected.value));
-const activitySupported = computed(() => props.installedVersion === "2.4.6");
+const campaignSupported = computed(() => props.installedVersion === "2.4.7");
+const activitySupported = computed(() => props.installedVersion === "2.4.6" || campaignSupported.value);
 const geographySupported = computed(() => props.installedVersion === "2.4.5" || activitySupported.value);
 const geographyStatus: Record<string, string> = {
   located: "已定位", non_public: "非公网地址", unverified: "地址未核实", unavailable: "地理库暂不可用",
@@ -208,6 +212,10 @@ const dimensions=[{key:"pages",label:"访问页面"},{key:"entry_pages",label:"�
       <el-tab-pane label="页面与来源" name="dimensions">
         <template v-if="report"><section v-for="d in dimensions" :key="d.key" class="analytics-dimension"><h4>{{d.label}}</h4><el-table :data="report[d.key]" empty-text="尚无数据" max-height="230"><el-table-column prop="name" label="项目" show-overflow-tooltip /><el-table-column prop="count" label="浏览量" width="100" /></el-table></section></template>
         <el-empty v-else :description="selected ? '刷新统计后查看当前范围的分布。' : '选择网站后查看分布'" />
+      </el-tab-pane>
+      <el-tab-pane v-if="campaignSupported" label="推广归因" name="campaigns">
+        <AnalyticsCampaignAttribution v-if="report?.campaign_attribution" :key="query.key" :report="report.campaign_attribution" />
+        <el-empty v-else description="选择网站和时间范围后刷新统计。" />
       </el-tab-pane>
       <el-tab-pane label="访客与会话" name="sessions">
         <el-alert v-if="(report?.ordering_uncertain_sessions||0)>0" title="部分会话缺少访问序号或序号存在冲突，这些旅程按服务端接收顺序估计；旧记录保留原样。" type="warning" :closable="false" />

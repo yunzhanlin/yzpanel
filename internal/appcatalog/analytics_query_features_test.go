@@ -146,3 +146,30 @@ func TestAnalyticsSessionActivityRequiresDedicatedSignedFeature(t *testing.T) {
 		t.Fatal("unknown version alias accepted")
 	}
 }
+
+func TestAnalyticsCampaignAttributionRequiresExactNewFeature(t *testing.T) {
+	legacy := analyticsQueryManifestFixture()
+	legacy.Version = AnalyticsSessionActivityVersion
+	legacy.RequiredPanelFeatures = append(legacy.RequiredPanelFeatures, AnalyticsPeriodComparisonFeature,
+		AnalyticsLayoutHeatmapFeature, AnalyticsGeographyFeature, AnalyticsSessionActivityFeature)
+	if err := validatePanelRequirements(legacy, func(string) bool { return true }); err != nil {
+		t.Fatal("previous signed package", err)
+	}
+	current := legacy
+	current.Version = AnalyticsCampaignAttributionVersion
+	all := func(string) bool { return true }
+	if validatePanelRequirements(current, all) == nil {
+		t.Fatal("new version without attribution handler was accepted")
+	}
+	current.RequiredPanelFeatures = append(current.RequiredPanelFeatures, AnalyticsCampaignAttributionFeature)
+	if err := validatePanelRequirements(current, all); err != nil {
+		t.Fatal(err)
+	}
+	if validatePanelRequirements(current, func(feature string) bool { return feature != AnalyticsCampaignAttributionFeature }) == nil {
+		t.Fatal("previous programme accepted attribution manifest")
+	}
+	current.Version += "-compat"
+	if validatePanelRequirements(current, all) == nil {
+		t.Fatal("version alias reused a reviewed capability")
+	}
+}
