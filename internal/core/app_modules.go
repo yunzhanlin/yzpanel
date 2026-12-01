@@ -517,7 +517,7 @@ func moduleSoftwareCatalog() []SoftwareAppCatalogItem {
 		case "user-manager":
 			version = appcatalog.UserAccessOverviewVersion
 		case "website-analytics":
-			version = appcatalog.AnalyticsSessionActivityVersion
+			version = appcatalog.AnalyticsCampaignAttributionVersion
 		case "pure-ftpd":
 			version = appcatalog.FTPTransferWorkspaceVersion
 		case "nfs-manager":
