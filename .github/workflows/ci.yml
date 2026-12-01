@@ -46,7 +46,8 @@ jobs:
           go test ./internal/core -run '^(TestRegistryNewRuntimeTargetRetainsActualPreviousPackageReceipt|TestRegistryPreviousReceiptMustBindSelectedActualRuntime)$' -count=1
       - name: Actual Redis workspace action lifecycle
         run: node --test scripts/test-redis-aof-replay.mjs scripts/test-redis-scope.mjs scripts/test-redis-credentials.mjs
-      - run: go test ./internal/executor -run "^TestPanelUpdate" -count=1
+      - name: Panel update and SQL installation disk reserve
+        run: go test ./internal/executor -run '^(TestPanelUpdate|TestSQLPromotionSpaceCountsIndependentCopies$)' -count=1
       - name: Complete current installer and updater regressions
         run: |
           python3 - <<'PYTHON'

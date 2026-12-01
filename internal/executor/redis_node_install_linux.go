@@ -45,6 +45,11 @@ func promoteRuntime(ctx context.Context, r runtimecatalog.Release, id, source st
 	if e := os.MkdirAll(filepath.Dir(r.Prefix()), 0755); e != nil {
 		return e
 	}
+	if isSQLRuntime(r) {
+		if e := checkSQLPromotionSpace(source, filepath.Dir(r.Prefix())); e != nil {
+			return e
+		}
+	}
 	temp := r.Prefix() + ".pending-" + id + "-" + attempt.ID
 	if e := copyRuntimeBuildTree(r, source, temp); e != nil {
 		return e

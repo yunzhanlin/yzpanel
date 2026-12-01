@@ -267,6 +267,11 @@ func copyRuntimeAttemptArchive(ctx context.Context, src string, a runtimeBuildAt
 	if !ok || !before.Mode().IsRegular() || owner.Uid != 0 || owner.Nlink != 1 || before.Mode().Perm()&0022 != 0 || before.Size() < 1 || before.Size() > maximum {
 		return errors.New("旧归档包身份、链接、权限或大小异常，原件保持")
 	}
+	if release, ok := runtimecatalog.Find(a.ReleaseID); ok && isSQLRuntime(release) {
+		if err := checkSQLInstallSpace(a.Root, "复制已验证的数据库归档", uint64(before.Size())); err != nil {
+			return err
+		}
+	}
 	out, err := os.OpenFile(a.Archive, os.O_CREATE|os.O_EXCL|os.O_WRONLY|syscall.O_NOFOLLOW, 0600)
 	if err != nil {
 		return err
