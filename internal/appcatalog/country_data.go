@@ -8,12 +8,15 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"os"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	"local/panel/internal/geodata"
+	"local/panel/internal/runtimecatalog"
 )
 
 // This exact ABI includes the independent original data task, isolated
@@ -80,16 +83,16 @@ func (a CountryDataAuthority) AppSHA256() string              { return a.appSHA 
 func (a CountryDataAuthority) Envelope() GeoDataEnvelope      { return cloneGeoEnvelope(a.envelope) }
 
 func (c *Client) VerifyCountryDataEnvelope(in GeoDataEnvelope, version, appSHA string, now time.Time, previous *CountryDataAuthority) (CountryDataAuthority, error) {
-	return c.verifyCountryDataEnvelope(in, version, appSHA, now, previous, panelFeatureAvailable)
+	return c.verifyCountryDataEnvelopeForScope(in, version, appSHA, now, previous, currentCountryCatalogScope(), panelFeatureAvailable)
 }
 
-func (c *Client) verifyCountryDataEnvelope(in GeoDataEnvelope, version, appSHA string, now time.Time, previous *CountryDataAuthority, available func(string) bool) (CountryDataAuthority, error) {
+func (c *Client) verifyCountryDataEnvelopeForScope(in GeoDataEnvelope, version, appSHA string, now time.Time, previous *CountryDataAuthority, scope *CatalogScope, available func(string) bool) (CountryDataAuthority, error) {
 	var empty CountryDataAuthority
 	if c == nil || len(c.PublicKey) != ed25519.PublicKeySize || version != "2.6.0" || !digestPatternForGeo(appSHA) || len(in.AppCatalog) < 1 || len(in.AppCatalog) > maxCatalogBytes || len(in.AppSignature) < 1 || len(in.AppSignature) > 4096 || len(in.AppManifest) < 1 || len(in.AppManifest) > maxManifestBytes || len(in.DataManifest) < 1 || len(in.DataManifest) > geodata.MaxCountryManifestBytes || len(in.DataSignature) < 1 || len(in.DataSignature) > 128 {
 		return empty, errors.New("country app/data authority inputs invalid")
 	}
 	in = cloneGeoEnvelope(in)
-	catalog, err := c.verifyCatalog(in.AppCatalog, in.AppSignature)
+	catalog, err := c.verifyCatalogForScope(in.AppCatalog, in.AppSignature, scope, true)
 	if err != nil {
 		return empty, err
 	}
@@ -116,6 +119,34 @@ func (c *Client) verifyCountryDataEnvelope(in GeoDataEnvelope, version, appSHA s
 	return CountryDataAuthority{data, version, appSHA, keySHA, in, true}, nil
 }
 
+func currentCountryCatalogScope() *CatalogScope {
+	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" && runtime.GOARCH != "arm64" {
+		return nil
+	}
+	platform := runtimecatalog.HostPlatform()
+	if platform == "" {
+		return nil
+	}
+	return &CatalogScope{Platform: platform, Architecture: runtime.GOARCH}
+}
+
+func (c *Client) fetchCountryAppCatalog(ctx context.Context, scope *CatalogScope) (Catalog, []byte, []byte, error) {
+	commit, err := c.resolveCatalogCommit(ctx, false)
+	if err != nil {
+		return Catalog{}, nil, nil, err
+	}
+	if scope != nil {
+		catalog, raw, signature, err := c.fetchCatalogBundleResolved(ctx, commit, scope.bundlePath(), scope)
+		if !errors.Is(err, os.ErrNotExist) {
+			return catalog, raw, signature, err
+		}
+	}
+	// Keep compatibility with publishers that still use an unscoped catalogue.
+	// A scope mismatch, bad signature or unavailable server cannot take this path.
+	catalog, raw, signature, _, err := c.fetchCatalogResolved(ctx, commit)
+	return catalog, raw, signature, err
+}
+
 // Only small original signed materials cross the Core/Root hand-off. Neither
 // data bytes, a public key, arbitrary URL, output path nor executable is taken
 // from a panel request. Root re-verifies the identical immutable selection.
@@ -129,7 +160,8 @@ func (c *Client) FetchCountryDataEnvelope(ctx context.Context, expectedDataSHA s
 	httpClient.Jar = nil
 	httpClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	guarded := &Client{BaseURL: c.BaseURL, PublicKey: bytes.Clone(c.PublicKey), HTTP: &httpClient}
-	catalog, raw, sig, err := guarded.FetchCatalog(ctx)
+	scope := currentCountryCatalogScope()
+	catalog, raw, sig, err := guarded.fetchCountryAppCatalog(ctx, scope)
 	if err != nil {
 		return empty, none, err
 	}
@@ -190,7 +222,7 @@ func (c *Client) FetchCountryDataEnvelope(ctx context.Context, expectedDataSHA s
 		return empty, none, errors.New("country signed catalog decode failed")
 	}
 	in := GeoDataEnvelope{raw, sig, manifest, []byte(value.Manifest), []byte(value.Signature)}
-	a, err := guarded.VerifyCountryDataEnvelope(in, item.Version, item.SHA256, now, nil)
+	a, err := guarded.verifyCountryDataEnvelopeForScope(in, item.Version, item.SHA256, now, nil, scope, panelFeatureAvailable)
 	if err != nil {
 		return empty, none, err
 	}

@@ -27,6 +27,11 @@ import (
 // Linux availability still requires independent Root and installation checks.
 func countryChannelFixture(t *testing.T) (*Client, GeoDataEnvelope, string, []byte) {
 	t.Helper()
+	return countryChannelFixtureForScope(t, nil)
+}
+
+func countryChannelFixtureForScope(t *testing.T, scope *CatalogScope) (*Client, GeoDataEnvelope, string, []byte) {
+	t.Helper()
 	pub, key, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -44,7 +49,7 @@ func countryChannelFixture(t *testing.T) (*Client, GeoDataEnvelope, string, []by
 	appSHA := hashRuleFeedFile(manifest)
 	c := &Client{BaseURL: "https://owned-country-fixture.invalid", PublicKey: pub}
 	item := CatalogItem{ID: m.ID, Name: m.Name, Category: m.Category, Version: m.Version, Summary: m.Summary, Stage: m.Stage, Risk: m.Risk, Provider: m.Delivery.Provider, Target: m.Delivery.Target, ManageRoute: m.Delivery.ManageRoute, Capabilities: m.Capabilities, PackageURL: c.BaseURL + "/dist/apps/nginx-waf/2.6.0/manifest.json", SHA256: appSHA}
-	catalog, _ := json.Marshal(Catalog{SchemaVersion: 1, GeneratedAt: "2026-10-20T00:00:00Z", Apps: []CatalogItem{item}})
+	catalog, _ := json.Marshal(Catalog{SchemaVersion: 1, GeneratedAt: "2026-10-20T00:00:00Z", Scope: scope, Apps: []CatalogItem{item}})
 	parent := geodata.Manifest{Format: 1, Channel: geodata.Channel, Release: "2026-10", BuildEpoch: 1790818881, CompressedBytes: 1, CompressedSHA256: strings.Repeat("b", 64), Bytes: 1, SHA256: strings.Repeat("a", 64), Source: "https://download.db-ip.com/free/dbip-city-lite-2026-10.mmdb.gz", License: geodata.LicenseURL, AttributionURL: geodata.AttributionURL}
 	parentRaw, _ := json.Marshal(parent)
 	parentSig := sign(append([]byte(geodata.SignatureDomain), parentRaw...))
@@ -60,7 +65,7 @@ func countryChannelFixture(t *testing.T) (*Client, GeoDataEnvelope, string, []by
 
 func countryFixtureAuthority(t *testing.T, c *Client, in GeoDataEnvelope, appSHA string) CountryDataAuthority {
 	t.Helper()
-	a, err := c.verifyCountryDataEnvelope(in, "2.6.0", appSHA, time.Date(2026, 10, 20, 0, 0, 0, 0, time.UTC), nil, func(f string) bool { return f == CountryDataFeature })
+	a, err := c.verifyCountryDataEnvelopeForScope(in, "2.6.0", appSHA, time.Date(2026, 10, 20, 0, 0, 0, 0, time.UTC), nil, nil, func(f string) bool { return f == CountryDataFeature })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,7 +90,7 @@ func TestCountryChannelClosedABIAndExactCompiledPlatformAvailability(t *testing.
 	} else if err == nil || !reflect.DeepEqual(got, CountryDataAuthority{}) {
 		t.Fatal("unsupported platform accepted country authority", err)
 	}
-	if got, err := c.verifyCountryDataEnvelope(in, "2.6.0", sha, time.Date(2026, 10, 20, 0, 0, 0, 0, time.UTC), nil, func(string) bool { return false }); err == nil || !reflect.DeepEqual(got, CountryDataAuthority{}) {
+	if got, err := c.verifyCountryDataEnvelopeForScope(in, "2.6.0", sha, time.Date(2026, 10, 20, 0, 0, 0, 0, time.UTC), nil, nil, func(string) bool { return false }); err == nil || !reflect.DeepEqual(got, CountryDataAuthority{}) {
 		t.Fatal("missing compiled capability accepted signed data", err)
 	}
 	var m Manifest
@@ -160,7 +165,7 @@ func TestCountryEnvelopeBindsAllThreeSignaturesAndNeverAliasesCallerMaterials(t 
 			case "key":
 				client.PublicKey = make(ed25519.PublicKey, 32)
 			}
-			got, err := client.verifyCountryDataEnvelope(v, version, digest, time.Date(2026, 10, 20, 0, 0, 0, 0, time.UTC), nil, func(string) bool { return true })
+			got, err := client.verifyCountryDataEnvelopeForScope(v, version, digest, time.Date(2026, 10, 20, 0, 0, 0, 0, time.UTC), nil, nil, func(string) bool { return true })
 			if err == nil || !reflect.DeepEqual(got, CountryDataAuthority{}) {
 				t.Fatal("country authority escaped exact crypto/app binding", got, err)
 			}
@@ -171,6 +176,67 @@ func TestCountryEnvelopeBindsAllThreeSignaturesAndNeverAliasesCallerMaterials(t 
 	copy.DataManifest[0] ^= 1
 	if bytes.Equal(copy.AppCatalog, a.Envelope().AppCatalog) || bytes.Equal(copy.DataManifest, a.Envelope().DataManifest) {
 		t.Fatal("caller changed verified authority")
+	}
+}
+
+func TestCountryCatalogUsesMatchingSignedHostScope(t *testing.T) {
+	scope := CatalogScope{Platform: "debian-12", Architecture: "amd64"}
+	other := CatalogScope{Platform: "debian-12", Architecture: "arm64"}
+	now := time.Date(2026, 10, 20, 0, 0, 0, 0, time.UTC)
+	c, envelope, sha, _ := countryChannelFixtureForScope(t, &scope)
+	if _, err := c.verifyCountryDataEnvelopeForScope(envelope, "2.6.0", sha, now, nil, &scope, func(string) bool { return true }); err != nil {
+		t.Fatal("matching country catalog scope rejected", err)
+	}
+	for _, requested := range []*CatalogScope{nil, &other} {
+		if _, err := c.verifyCountryDataEnvelopeForScope(envelope, "2.6.0", sha, now, nil, requested, func(string) bool { return true }); err == nil {
+			t.Fatal("catalog available outside its signed host scope", requested)
+		}
+	}
+
+	for _, tc := range []struct {
+		name       string
+		status     int
+		requested  CatalogScope
+		wantGlobal bool
+		wantError  bool
+	}{
+		{name: "matching", status: 200, requested: scope},
+		{name: "legacy", status: 404, requested: scope, wantGlobal: true},
+		{name: "wrong-scope", status: 200, requested: other, wantError: true},
+		{name: "unavailable", status: 503, requested: scope, wantError: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client, scoped, _, _ := countryChannelFixtureForScope(t, &scope)
+			scopedBundle, _ := json.Marshal(catalogBundle{Catalog: string(scoped.AppCatalog), Signature: string(scoped.AppSignature)})
+			globalClient, global, _, _ := countryChannelFixture(t)
+			if tc.wantGlobal {
+				client.PublicKey = globalClient.PublicKey
+			}
+			globalBundle, _ := json.Marshal(catalogBundle{Catalog: string(global.AppCatalog), Signature: string(global.AppSignature)})
+			globalReads, scopeReads := 0, 0
+			client.HTTP = &http.Client{Transport: countryTransportFunc(func(r *http.Request) (*http.Response, error) {
+				var raw []byte
+				status := http.StatusOK
+				switch r.URL.Path {
+				case tc.requested.bundlePath():
+					scopeReads++
+					raw, status = scopedBundle, tc.status
+				case "/signatures/catalog-v1.bundle.json":
+					globalReads++
+					raw = globalBundle
+				default:
+					t.Fatalf("unexpected request path %s", r.URL.Path)
+				}
+				return &http.Response{StatusCode: status, Header: make(http.Header), Body: io.NopCloser(bytes.NewReader(raw)), ContentLength: int64(len(raw)), Request: r}, nil
+			})}
+			catalog, _, _, err := client.fetchCountryAppCatalog(context.Background(), &tc.requested)
+			if (err != nil) != tc.wantError || scopeReads != 1 || (globalReads == 1) != tc.wantGlobal {
+				t.Fatalf("unexpected catalogue selection: scope reads %d, global reads %d, error %v", scopeReads, globalReads, err)
+			}
+			if err == nil && (catalog.Scope == nil) != tc.wantGlobal {
+				t.Fatal("returned an unexpected catalogue scope", catalog.Scope)
+			}
+		})
 	}
 }
 
