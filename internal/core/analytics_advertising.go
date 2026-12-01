@@ -221,7 +221,7 @@ func (a *Server) analyticsAdvertisingReport(w http.ResponseWriter, r *http.Reque
 	w.Header().Set("Cache-Control", "private, no-store")
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
-	if !a.Store.analyticsHasReceipt(ctx, appcatalog.AnalyticsAdvertisingVersion) {
+	if !a.Store.analyticsHasReceipt(ctx, appcatalog.AnalyticsAdvertisingVersion, appcatalog.AnalyticsSavedFunnelsVersion) {
 		fail(w, 409, "请先通过应用商店更新网站分析")
 		return
 	}

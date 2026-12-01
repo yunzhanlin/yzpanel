@@ -218,3 +218,28 @@ func TestAnalyticsAdvertisingRequiresItsSignedCapability(t *testing.T) {
 		t.Fatal("historical version reused a later capability")
 	}
 }
+
+func TestAnalyticsSavedFunnelsRequiresNewAndInheritedHandlers(t *testing.T) {
+	m := analyticsQueryManifestFixture()
+	m.Version = AnalyticsSavedFunnelsVersion
+	m.RequiredPanelFeatures = append(m.RequiredPanelFeatures, AnalyticsPeriodComparisonFeature, AnalyticsLayoutHeatmapFeature,
+		AnalyticsGeographyFeature, AnalyticsSessionActivityFeature, AnalyticsCampaignAttributionFeature,
+		AnalyticsCollectionExclusionsFeature, AnalyticsAdvertisingFeature)
+	available := func(string) bool { return true }
+	if validatePanelRequirements(m, available) == nil {
+		t.Fatal("saved funnels accepted the previous signed capability set")
+	}
+	m.RequiredPanelFeatures = append(m.RequiredPanelFeatures, AnalyticsSavedFunnelsFeature)
+	if err := validatePanelRequirements(m, available); err != nil {
+		t.Fatal(err)
+	}
+	for _, omitted := range m.RequiredPanelFeatures {
+		if validatePanelRequirements(m, func(feature string) bool { return feature != omitted }) == nil {
+			t.Fatal("older panel accepted saved funnels package without", omitted)
+		}
+	}
+	m.Version = AnalyticsSavedFunnelsVersion + "+build"
+	if validatePanelRequirements(m, available) == nil {
+		t.Fatal("saved funnels accepted an aliased release")
+	}
+}

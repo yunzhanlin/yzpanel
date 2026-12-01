@@ -10,6 +10,7 @@ import AnalyticsReplaySettings from "./AnalyticsReplaySettings.vue";
 import AnalyticsCampaignAttribution from "./AnalyticsCampaignAttribution.vue";
 import AnalyticsCollectionExclusions from "./AnalyticsCollectionExclusions.vue";
 import AnalyticsAdvertising from "./AnalyticsAdvertising.vue";
+import AnalyticsSavedFunnels from "./AnalyticsSavedFunnels.vue";
 import type { CampaignAttribution } from "./AnalyticsCampaignAttribution.vue";
 import type {AnalyticsPerformancePages} from "./analyticsPerformance";
 import { analyticsCollectorEnabled } from "./analyticsHTMLState";
@@ -43,7 +44,7 @@ const props=defineProps<{api:API;installed:boolean;installedVersion?:string;site
 const selected=ref(""),tab=ref("overview"),busy=ref(false),error=ref(""),saved=ref("");
 const settings=ref<Settings>(),reportValue=ref<Report>();
 const htmlEngineReady=ref(false);
-const htmlSupported=computed(()=>props.installed && ["2.3.0","2.3.1","2.3.2","2.4.0","2.4.1","2.4.2","2.4.3","2.4.4","2.4.5","2.4.6","2.4.7","2.4.8","2.4.9"].includes(props.installedVersion||""));
+const htmlSupported=computed(()=>props.installed && ["2.3.0","2.3.1","2.3.2","2.4.0","2.4.1","2.4.2","2.4.3","2.4.4","2.4.5","2.4.6","2.4.7","2.4.8","2.4.9","2.4.10"].includes(props.installedVersion||""));
 const rangeStart=ref<Date|null>(),rangeEnd=ref<Date|null>(),heatPath=ref(""),heatPage=ref(1),heatViewport=ref<HeatViewport>();
 const query=computed(()=>browserAnalyticsQuery(selected.value,rangeStart.value,rangeEnd.value));
 const reportFence=browserAnalyticsQueryFence(),reportTicket=ref<BrowserAnalyticsQueryTicket>();
@@ -55,7 +56,8 @@ let funnelSequence=0;
 let sequence=0;
 let disposed=false;
 const site=computed(()=>props.sites.find(s=>s.id===selected.value));
-const advertisingSupported = computed(() => props.installed && props.installedVersion === "2.4.9");
+const savedFunnelsSupported = computed(() => props.installed && props.installedVersion === "2.4.10");
+const advertisingSupported = computed(() => savedFunnelsSupported.value || (props.installed && props.installedVersion === "2.4.9"));
 const exclusionsSupported = computed(() => props.installed && (props.installedVersion === "2.4.8" || advertisingSupported.value));
 const campaignSupported = computed(() => props.installedVersion === "2.4.7" || exclusionsSupported.value);
 const activitySupported = computed(() => props.installedVersion === "2.4.6" || campaignSupported.value);
@@ -261,6 +263,10 @@ const dimensions=[{key:"pages",label:"访问页面"},{key:"entry_pages",label:"�
           <el-empty v-else description="当前网站和时间范围没有点击记录。" />
         </template>
         <el-empty v-else :description="selected ? '刷新统计后查看当前范围的点击数据。' : '请选择需要分析的网站。'" />
+      </el-tab-pane>
+      <el-tab-pane v-if="savedFunnelsSupported" label="漏斗管理" name="saved-funnels" lazy>
+        <AnalyticsSavedFunnels v-if="selected" :key="selected" :query="query" :api="api" />
+        <el-empty v-else description="请选择统计网站" />
       </el-tab-pane>
       <el-tab-pane label="转化漏斗" name="funnel">
         <p>每行填写一个本网站页面路径，按顺序分析浏览器会话；精确匹配，不填写域名、查询参数或片段。上方时间范围同时用于漏斗。默认路径只是输入示例，不代表已发生转化。</p>
