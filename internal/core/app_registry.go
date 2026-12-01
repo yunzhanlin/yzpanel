@@ -463,6 +463,7 @@ func (a *Server) appRegistryStatuses(ctx context.Context, catalog appcatalog.Cat
 			status.UpdateDetail = "应用版本记录读取失败，请稍后重试"
 		}
 		applyRegistryWAFConfigurationReview(&status, app)
+		a.applyLoadBalanceStreamStoreReview(ctx, app, &status)
 		if !status.StateKnown {
 			status.Detail = "状态暂未确认，请刷新；不会据此重复安装"
 		}
@@ -614,6 +615,15 @@ func (a *Server) installRegistryApp(w http.ResponseWriter, r *http.Request, u id
 				return
 			}
 			fail(w, 409, err.Error())
+			return
+		}
+	}
+	if loadBalanceStreamStoreRelease(item) {
+		if detail := a.loadBalanceStreamStoreBlock(ctx); detail != "" {
+			if replay() {
+				return
+			}
+			fail(w, 409, detail)
 			return
 		}
 	}

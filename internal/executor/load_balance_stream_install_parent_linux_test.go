@@ -131,6 +131,13 @@ func TestLoadBalanceStreamInstallRPCFixtureRefusesBeforeHostPathsOrCommands(t *t
 			t.Fatal("fixture native GET reached real host or reported completion", recorder.Code)
 		}
 	}
+	for method, expected := range map[string]int{http.MethodGet: 409, http.MethodPost: 405} {
+		recorder := httptest.NewRecorder()
+		m.ServeHTTP(recorder, httptest.NewRequest(method, core.LoadBalanceStreamStoreReadinessPath, nil))
+		if recorder.Code != expected {
+			t.Fatal("unexpected fixture readiness disposition", method, recorder.Code)
+		}
+	}
 	entries, err := os.ReadDir(base)
 	if err != nil || len(entries) != 0 || calls != 0 {
 		t.Fatal("rejected fixture created paths or dispatched commands", err)

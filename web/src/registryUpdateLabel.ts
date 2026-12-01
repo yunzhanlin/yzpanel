@@ -10,6 +10,7 @@ export function registryManualUpdateReview(status?: UpdateRecord): boolean {
   return status?.update_kind === "compose-review" || status?.update_kind === "runtime-host-review" || status?.update_kind === "waf-config-review" || status?.update_kind === "memcached-unix-migration";
 }
 export function registryUpdateActionLabel(status?: UpdateRecord): string {
+  if (status?.update_kind === "module-prerequisite") return "需准备运行环境";
   if (status?.update_kind === "package-unverified") return "清单待核对";
   if (status?.update_kind === "package-incompatible") return "系统待适配";
   if (status?.update_kind === "runtime-record-review") return "核对版本记录";
@@ -22,6 +23,7 @@ export function registryUpdateActionLabel(status?: UpdateRecord): string {
   return status?.update_kind === "compose-review" ? "核对容器更新" : "需升级面板";
 }
 export function registryUpdateBadge(status?: UpdateRecord): string {
+  if (status?.update_kind === "module-prerequisite") return "运行环境未就绪";
   if (status?.update_kind === "runtime-record-review") return "版本待核对";
   if (status?.update_kind === "platform-incompatible") return "新版系统不兼容";
   if (status?.update_kind === "memcached-unix-migration") return "需新建 Socket 实例";
