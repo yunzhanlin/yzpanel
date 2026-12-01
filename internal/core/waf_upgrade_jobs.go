@@ -5,20 +5,21 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"local/panel/internal/nginxcontrol"
 	"net/http"
 	"time"
+
+	"local/panel/internal/nginxcontrol"
 )
 
 func sharedWAFUpdate(id, action, version string) bool {
-	return id == "nginx-waf" && action == "update" && version == wafSharedUpgradeVersion
+	return id == "nginx-waf" && action == "update" && WAFCountryVersion(version)
 }
 
 func sharedWAFUpdatePayload(raw string) bool {
 	var p struct {
 		Version string `json:"version"`
 	}
-	return json.Unmarshal([]byte(raw), &p) == nil && p.Version == wafSharedUpgradeVersion
+	return json.Unmarshal([]byte(raw), &p) == nil && WAFCountryVersion(p.Version)
 }
 
 func sameSharedWAFQueueIntent(old string) bool {
@@ -51,7 +52,7 @@ func sameSharedWAFQueueIntent(old string) bool {
 	var version string
 	var settings map[string]any
 	a, err := readNativeInstallAttempt(old)
-	return err == nil && ValidID(a.ID) && json.Unmarshal(p["version"], &version) == nil && version == wafSharedUpgradeVersion && json.Unmarshal(p["settings"], &settings) == nil && settings == nil
+	return err == nil && ValidID(a.ID) && json.Unmarshal(p["version"], &version) == nil && WAFCountryVersion(version) && (version == wafSharedUpgradeVersion || signedPackage) && json.Unmarshal(p["settings"], &settings) == nil && settings == nil
 }
 
 // Completion changes the software job/audit only, never nginx-ingress or a
@@ -118,7 +119,7 @@ func runWAFUpgradeJob(ctx context.Context, s *Store, e *ExecutorClient, j Job) {
 	observe, cancel := context.WithTimeout(ctx, nginxcontrol.Call+nginxcontrol.RollbackAttempt)
 	defer cancel()
 	checkReceipt := func(receipt WAFUpgradeReceipt) error {
-		if err := validateWAFUpgradeReceipt(receipt, j.ID, a.ID, wafSharedUpgradeVersion); err != nil {
+		if err := validateWAFUpgradeReceipt(receipt, j.ID, a.ID, intent.Version); err != nil {
 			return err
 		}
 		if intent.VerifyWAFOnly && receipt.Operation != "noop" {
@@ -161,7 +162,7 @@ func runWAFUpgradeJob(ctx context.Context, s *Store, e *ExecutorClient, j Job) {
 					finish(listErr.Error(), false)
 					return
 				}
-				request := WAFUpgradeRequest{JobID: j.ID, AttemptID: a.ID, Version: wafSharedUpgradeVersion, Retry: a.Retry, VerifyOnly: intent.VerifyWAFOnly, Sites: sites}
+				request := WAFUpgradeRequest{JobID: j.ID, AttemptID: a.ID, Version: intent.Version, Retry: a.Retry, VerifyOnly: intent.VerifyWAFOnly, Sites: sites}
 				var result ApplyResult
 				posted = true
 				postError = e.Call(observe, "POST", "/v1/software/nginx-waf/update", request, &result)

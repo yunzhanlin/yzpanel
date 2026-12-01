@@ -11,7 +11,7 @@ import (
 	"local/panel/internal/upgradeguard"
 )
 
-func (s *Service) wafCountryPublicationLease(expected string) func(context.Context) (func() error, func(), error) {
+func (s *Service) wafCountryPublicationLease(expected, version string) func(context.Context) (func() error, func(), error) {
 	return func(ctx context.Context) (func() error, func(), error) {
 		if ctx == nil || ctx.Err() != nil {
 			return nil, nil, errors.New("国家数据提交上下文无效")
@@ -43,7 +43,7 @@ func (s *Service) wafCountryPublicationLease(expected string) func(context.Conte
 			if err := wafBackupLockUnchanged(lock, filepath.Join(s.Config.SecurityDir, "waf-configuration.lock"), info); err != nil {
 				return err
 			}
-			return s.wafCountryInstanceGuard(expected)
+			return s.wafCountryInstanceGuard(expected, version)
 		}
 		if err := check(); err != nil {
 			release()

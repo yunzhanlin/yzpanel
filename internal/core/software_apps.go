@@ -160,6 +160,11 @@ func SoftwareImplementationVersion(id string) string {
 	return app.Version
 }
 
+func NginxWAFReleaseSupported(version string) bool {
+	return version == WAFVersion ||
+		version == appcatalog.CountryDataDebian12Version && appcatalog.CountryDataSupportedForVersion(version)
+}
+
 func ValidateSoftwareUpdate(id, version string) error {
 	if id == "file-monitor" {
 		base, _, _ := strings.Cut(version, "-")
@@ -168,8 +173,11 @@ func ValidateSoftwareUpdate(id, version string) error {
 		}
 	}
 
-	if id == "nginx-waf" && version != WAFVersion {
-		return errors.New("Nginx WAF 更新仅允许当前固定完整版本，拒绝未审核别名或历史版本")
+	if id == "nginx-waf" {
+		if !NginxWAFReleaseSupported(version) {
+			return errors.New("Nginx WAF 更新仅允许当前固定完整版本，拒绝未审核别名或历史版本")
+		}
+		return nil
 	}
 	if id == "network-threat-detection" {
 		base, _, _ := strings.Cut(version, "-")

@@ -26,14 +26,14 @@ func (s *Service) wafCountryDataState() (core.WAFCountryDataState, error) {
 		return out, err
 	}
 	out.Installed, out.AppVersion = true, manifest.Version
-	if manifest.Version != core.WAFCountryDataVersion || !appcatalog.CountryDataSupported() {
+	if !appcatalog.CountryDataSupportedForVersion(manifest.Version) {
 		return out, nil
 	}
 	_, digest, err := s.readWAFCountryInstance()
 	if err != nil {
 		return out, err
 	}
-	if err := s.wafCountryInstanceGuard(digest); err != nil {
+	if err := s.wafCountryInstanceGuard(digest, manifest.Version); err != nil {
 		return out, err
 	}
 	out.InstallationSHA, out.Supported = digest, true
@@ -124,7 +124,7 @@ func (s *Service) wafCountryRoutes(m *http.ServeMux) {
 					if err := verifyWAFCountryCoreOriginal(ctx, originalID, request.ActorID, request.PayloadSHA); err != nil {
 						return err
 					}
-					if err := s.wafCountryInstanceGuard(request.Selection.InstallationSHA); err != nil {
+					if err := s.wafCountryInstanceGuard(request.Selection.InstallationSHA, request.Selection.AppVersion); err != nil {
 						return err
 					}
 					if err := s.countryTaskUnitTrusted(ctx, originalID); err != nil {

@@ -108,15 +108,19 @@ func (s *Service) recoverWAFBeforeMutation(ctx context.Context, nginx string) er
 }
 
 func (s *Service) applyWAFTransaction(ctx context.Context, cfg core.WAFConfig, uninstall bool, nginx string, add func(string)) error {
-	return s.applyWAFTransactionChecked(ctx, cfg, uninstall, nginx, add, nil)
+	manifest, err := s.readSoftwareManifest("nginx-waf")
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return s.applyWAFTransactionChecked(ctx, cfg, uninstall, nginx, wafConfigurationImplementationVersion(manifest.Version), add, nil)
 }
 
-func (s *Service) applyWAFTransactionChecked(ctx context.Context, cfg core.WAFConfig, uninstall bool, nginx string, add func(string), legacy *softwareManifest) error {
+func (s *Service) applyWAFTransactionChecked(ctx context.Context, cfg core.WAFConfig, uninstall bool, nginx, version string, add func(string), legacy *softwareManifest) error {
 	proposedScopes := activeNginxBodyScopes(cfg)
 	if uninstall {
 		proposedScopes = 0
 	}
-	proposed := nginxValidationPolicy{Scopes: proposedScopes, Version: core.WAFVersion}
+	proposed := nginxValidationPolicy{Scopes: proposedScopes, Version: version}
 	if err := s.admitNginxValidation(ctx, proposed); err != nil {
 		return err
 	}
@@ -128,7 +132,7 @@ func (s *Service) applyWAFTransactionChecked(ctx context.Context, cfg core.WAFCo
 			return err
 		}
 	}
-	changes, err := s.planWAFConfiguration(cfg, uninstall)
+	changes, err := s.planWAFConfigurationVersion(cfg, uninstall, version)
 	if err != nil {
 		return err
 	}
@@ -196,7 +200,7 @@ func (s *Service) applyWAFTransactionChecked(ctx context.Context, cfg core.WAFCo
 		return rollback(err)
 	}
 	if !uninstall {
-		if err := s.verifyWAFReloadGeneration(ctx, cfg, nginx, core.WAFVersion, generation); err != nil {
+		if err := s.verifyWAFReloadGeneration(ctx, cfg, nginx, version, generation); err != nil {
 			return rollback(err)
 		}
 	} else if s.Config.SystemRoot == "/" && s.Config.SitesDir == "/srv/panel/sites" {

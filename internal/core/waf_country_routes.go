@@ -105,6 +105,8 @@ func (a *Server) wafCountryRoutes(m *http.ServeMux) {
 				out.SourceError = "签名应用目录不可用，没有替代下载来源"
 			} else if _, authority, err := a.AppCatalog.FetchCountryDataEnvelope(ctx, "", time.Now()); err != nil {
 				out.SourceError = err.Error()
+			} else if authority.AppVersion() != state.AppVersion {
+				out.SourceError = "国家数据对应软件商店中的新版签名包；请先核对当前应用是否可更新"
 			} else {
 				manifest := authority.Data().Manifest()
 				out.Available = &wafCountryAvailable{authority.AppVersion(), authority.AppSHA256(), authority.Data().SHA256(), manifest.Release, manifest.Revision, manifest.License, manifest.AttributionURL, authority.Data().Assets()}

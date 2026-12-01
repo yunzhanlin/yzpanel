@@ -71,6 +71,10 @@ func registryPackagePlatformDetail(app appcatalog.CatalogItem, platform string) 
 		platform != "debian-13" && platform != "ubuntu-24.04" {
 		return "Nginx 请求防火墙 2.6.0 签名包支持 Debian 13 和 Ubuntu 24.04"
 	}
+	if app.Provider == "panel-module" && app.ID == "nginx-waf" && app.Target == "nginx-waf" &&
+		app.Version == appcatalog.CountryDataDebian12Version && !appcatalog.CountryDataDebian12Supports(platform) {
+		return "Nginx 请求防火墙 2.6.1 签名包支持 Debian 12/13 和 Ubuntu 24.04"
+	}
 	return ""
 }
 
@@ -648,7 +652,7 @@ func (a *Server) installRegistryApp(w http.ResponseWriter, r *http.Request, u id
 			fail(w, 409, err.Error())
 			return
 		}
-		if manifest.Delivery.Target == "nginx-waf" && manifest.Version != WAFVersion {
+		if manifest.Delivery.Target == "nginx-waf" && !NginxWAFReleaseSupported(manifest.Version) {
 			fail(w, 409, "Nginx WAF 新安装须使用与面板实现匹配的签名版本；请刷新应用商店，未排队或隐式提升旧包")
 			return
 		}

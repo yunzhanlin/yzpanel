@@ -45,7 +45,7 @@ func renderWAFPolicy(cfg core.WAFConfig) (string, string) {
 // arbitrary text replacement could also alter an administrator's rule values.
 func renderWAFPolicyVersion(cfg core.WAFConfig, version string) (string, string) {
 	var http, server strings.Builder
-	if cfg.Country != nil && version != core.WAFCountryDataVersion {
+	if cfg.Country != nil && !core.WAFCountryVersion(version) {
 		return "invalid_country_policy_version;\n", "invalid_country_policy_version;\n"
 	}
 	countryMaps, countryActive := "", false

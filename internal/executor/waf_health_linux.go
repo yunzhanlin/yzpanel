@@ -47,10 +47,6 @@ func (s *Service) wafNginxPID(ctx context.Context, binary string) (int, error) {
 	return n, ctx.Err()
 }
 
-func (s *Service) verifyWAFReload(ctx context.Context, cfg core.WAFConfig, nginx string) error {
-	return s.verifyWAFReloadVersion(ctx, cfg, nginx, core.WAFVersion)
-}
-
 func (s *Service) verifyWAFReloadVersion(ctx context.Context, cfg core.WAFConfig, nginx, version string) error {
 	return s.verifyWAFReloadGeneration(ctx, cfg, nginx, version, nil)
 }

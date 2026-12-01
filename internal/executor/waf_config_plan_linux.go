@@ -32,7 +32,11 @@ type wafConfigChange struct {
 // persistent transaction includes every before/after byte and permission,
 // including the manifest, before the first replacement can take place.
 func (s *Service) planWAFConfiguration(cfg core.WAFConfig, uninstall bool) ([]wafConfigChange, error) {
-	return s.planWAFConfigurationVersion(cfg, uninstall, core.WAFVersion)
+	manifest, err := s.readSoftwareManifest("nginx-waf")
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	return s.planWAFConfigurationVersion(cfg, uninstall, wafConfigurationImplementationVersion(manifest.Version))
 }
 
 func (s *Service) planWAFConfigurationVersion(cfg core.WAFConfig, uninstall bool, version string) ([]wafConfigChange, error) {
@@ -337,7 +341,7 @@ func (s *Service) planWAFConfigurationVersion(cfg core.WAFConfig, uninstall bool
 	if err := put(b, data, !uninstall, 0600); err != nil {
 		return nil, err
 	}
-	if version == core.WAFCountryDataVersion {
+	if core.WAFCountryVersion(version) {
 		instance, err := read(s.wafCountryInstancePath())
 		if err != nil {
 			return nil, err

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"local/panel/internal/appcatalog"
 	"local/panel/internal/core"
 )
 
@@ -34,11 +35,11 @@ func decodeWAFCountryInstance(raw []byte) (wafCountryInstance, error) {
 // data download, repair or timestamp heuristic. Reinstall in the same second
 // still gets a distinct identity. Historical2.5 policy bytes are unchanged.
 func planWAFCountryInstanceBytes(previousVersion string, previous []byte, exists, uninstall bool, now time.Time) ([]byte, bool, error) {
-	known := previousVersion == "" || previousVersion == "2.0.1" || previousVersion == "2.1.0" || previousVersion == "2.1.1" || previousVersion == "2.2.0" || previousVersion == "2.3.0" || previousVersion == "2.4.0" || previousVersion == "2.5.0" || previousVersion == "2.5.1" || previousVersion == "2.5.2" || previousVersion == core.WAFCountryDataVersion
+	known := previousVersion == "" || previousVersion == "2.0.1" || previousVersion == "2.1.0" || previousVersion == "2.1.1" || previousVersion == "2.2.0" || previousVersion == "2.3.0" || previousVersion == "2.4.0" || previousVersion == "2.5.0" || previousVersion == "2.5.1" || previousVersion == "2.5.2" || core.WAFCountryVersion(previousVersion)
 	if !known || now.IsZero() {
 		return nil, false, errors.New("国家数据实例迁移版本或时钟不能核对")
 	}
-	if previousVersion == core.WAFCountryDataVersion {
+	if core.WAFCountryVersion(previousVersion) {
 		if !exists {
 			return nil, false, errors.New("已安装国家功能的原实例记录缺失，禁止自动补建")
 		}
@@ -89,12 +90,12 @@ func (s *Service) readWAFCountryInstance() (wafCountryInstance, string, error) {
 
 // The instance is read only AFTER the ordinary WAF2.6 transaction commits.
 // Calling this cannot make current WAF2.5.2 support the unfinished capability.
-func (s *Service) wafCountryInstanceGuard(expected string) error {
+func (s *Service) wafCountryInstanceGuard(expected, version string) error {
 	if !wafLogDigestValid(expected) {
 		return errors.New("国家数据原安装实例摘要无效")
 	}
 	manifest, err := s.readSoftwareManifest("nginx-waf")
-	if err != nil || manifest.Version != core.WAFCountryDataVersion {
+	if err != nil || !appcatalog.CountryDataSupportedForVersion(manifest.Version) || version != "" && manifest.Version != version {
 		return errors.New("国家数据需要明确安装或升级的对应防火墙版本")
 	}
 	if _, err := core.DecodeWAFConfig(manifest.Settings); err != nil {
@@ -120,7 +121,7 @@ func (s *Service) wafCountryInstancePath() string {
 // An upgrade may create one fixed instance member, and a Nginx switch/no-op
 // must retain its exact identity. This never repairs an already-current app.
 func validateWAFCountryGuardFile(beforeVersion, afterVersion string, change wafConfigChange) error {
-	if afterVersion != core.WAFCountryDataVersion {
+	if !core.WAFCountryVersion(afterVersion) {
 		return errors.New("地域实例不属于目标应用版本")
 	}
 	instance, err := decodeWAFCountryInstance(change.NextData)
@@ -128,7 +129,7 @@ func validateWAFCountryGuardFile(beforeVersion, afterVersion string, change wafC
 	if err != nil || encodeErr != nil || !bytes.Equal(canonical, change.NextData) || !change.NextExists || change.NextMode != 0600 || change.NextOwner == nil || change.NextOwner.UID != uint32(os.Geteuid()) || change.NextOwner.GID == ^uint32(0) {
 		return errors.New("地域实例目标不是固定私有规范记录")
 	}
-	if beforeVersion == afterVersion {
+	if beforeVersion == afterVersion || beforeVersion == core.WAFCountryDataVersion && afterVersion == appcatalog.CountryDataDebian12Version {
 		if !change.OldExists || change.OldMode != 0600 || change.OldOwner == nil || *change.OldOwner != *change.NextOwner || !bytes.Equal(change.OldData, change.NextData) {
 			return errors.New("当前地域实例不可补建、替换或改写")
 		}

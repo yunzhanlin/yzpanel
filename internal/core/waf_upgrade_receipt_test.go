@@ -1,6 +1,10 @@
 package core
 
-import "testing"
+import (
+	"testing"
+
+	"local/panel/internal/appcatalog"
+)
 
 func TestWAFUpgradeReceiptRejectsUnboundSuccessAndUnknownFormats(t *testing.T) {
 	job, attempt := ID(), ID()
@@ -35,7 +39,25 @@ func TestWAFUpgradeReceiptRejectsUnboundSuccessAndUnknownFormats(t *testing.T) {
 		}
 	}
 	if validateWAFUpgradeReceipt(valid, job, attempt, "2.6.1") == nil {
-		t.Fatal("receipt activated an unreviewed future target")
+		t.Fatal("receipt was accepted for a different target")
+	}
+}
+
+func TestWAFUpgradeReceiptRetainsOriginalTargetAcrossDebian12Update(t *testing.T) {
+	job, attempt := ID(), ID()
+	receipt := WAFUpgradeReceipt{
+		JobID: job, AttemptID: attempt, SourceVersion: WAFCountryDataVersion, TargetVersion: appcatalog.CountryDataDebian12Version,
+		State: "committed", Operation: "metadata", NginxReleaseID: "nginx-system", BeforeRevision: 6, Revision: 7,
+	}
+	if err := validateWAFUpgradeReceipt(receipt, job, attempt, appcatalog.CountryDataDebian12Version); err != nil {
+		t.Fatal(err)
+	}
+	if validateWAFUpgradeReceipt(receipt, job, attempt, WAFCountryDataVersion) == nil {
+		t.Fatal("a newer receipt completed the original older update")
+	}
+	receipt.SourceVersion, receipt.TargetVersion = receipt.TargetVersion, receipt.SourceVersion
+	if validateWAFUpgradeReceipt(receipt, job, attempt, WAFCountryDataVersion) == nil {
+		t.Fatal("an unsupported downgrade was accepted")
 	}
 }
 

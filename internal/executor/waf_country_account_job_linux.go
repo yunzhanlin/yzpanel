@@ -57,7 +57,7 @@ func (s *Service) ensureWAFCountryNetworkAccount(ctx context.Context, request co
 	if err := verifyWAFCountryCoreOriginal(ctx, request.JobID, request.ActorID, request.PayloadSHA); err != nil {
 		return err
 	}
-	if err := s.wafCountryInstanceGuard(request.Selection.InstallationSHA); err != nil {
+	if err := s.wafCountryInstanceGuard(request.Selection.InstallationSHA, request.Selection.AppVersion); err != nil {
 		return err
 	}
 	if _, err := s.countryNetworkAccount(ctx); err == nil {
@@ -118,7 +118,7 @@ func RunWAFCountryNetworkAccountJob(id string) error {
 	if _, _, err := service.authorizeWAFCountryData(ctx, id, request.ActorID, request.Selection, envelope); err != nil {
 		return err
 	}
-	check, release, err := service.wafCountryPublicationLease(request.Selection.InstallationSHA)(ctx)
+	check, release, err := service.wafCountryPublicationLease(request.Selection.InstallationSHA, request.Selection.AppVersion)(ctx)
 	if err != nil {
 		return err
 	}

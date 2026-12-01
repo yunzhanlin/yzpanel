@@ -52,7 +52,7 @@ func (s *Service) validateWAFPassiveGuard(g nginxGuard) error {
 	}
 	instance, exists := files[s.wafCountryInstancePath()]
 	missingHistoricalInstance := !exists && wafGuardPreCountryInstance(g, before.Version, after.Version)
-	if after.Version == core.WAFCountryDataVersion && !missingHistoricalInstance && (!exists || validateWAFCountryGuardFile(before.Version, after.Version, instance) != nil) {
+	if core.WAFCountryVersion(after.Version) && !missingHistoricalInstance && (!exists || validateWAFCountryGuardFile(before.Version, after.Version, instance) != nil) {
 		return errors.New("WAF 元数据任务遗漏或改变地域安装实例")
 	}
 	cfg, err := core.DecodeWAFConfig(before.Settings)
@@ -65,7 +65,7 @@ func (s *Service) validateWAFPassiveGuard(g nginxGuard) error {
 	}
 	active := activeNginxBodyScopes(cfg)
 	if w.SoftwareMode == "metadata" {
-		if active != 0 || activeNginxBodyScopes(next) != 0 || wafSharedRulesVersion(before.Version) {
+		if active != 0 || activeNginxBodyScopes(next) != 0 || wafSharedRulesVersion(before.Version) && !wafSharedVersionAdvance(before.Version, after.Version) {
 			return errors.New("无原生范围迁移不能包含生效中的请求体规则")
 		}
 	} else if g.State != "committed" || !wafSharedRulesVersion(before.Version) || !bytes.Equal(manifest.OldData, manifest.NextData) {

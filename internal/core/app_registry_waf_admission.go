@@ -8,7 +8,7 @@ import "local/panel/internal/appcatalog"
 // This is presentation/admission only: never repair files, grant a new handler,
 // change installed versions, reset failed jobs or acknowledge an unknown render.
 func applyRegistryWAFConfigurationReview(status *AppRegistryStatus, app appcatalog.CatalogItem) {
-	if status == nil || app.ID != "nginx-waf" || app.Target != "nginx-waf" || app.Provider != "panel-module" || app.Stage != "ready" || app.Version != WAFVersion ||
+	if status == nil || app.ID != "nginx-waf" || app.Target != "nginx-waf" || app.Provider != "panel-module" || app.Stage != "ready" || !NginxWAFReleaseSupported(app.Version) ||
 		status.ID != app.ID || status.LatestVersion != app.Version || !status.Supported || !status.StateKnown || !status.Installed || !status.VersionKnown || status.Healthy || !status.UpdateAvailable || !status.UpdateSupported || status.UpdateKind != "module" {
 		return
 	}

@@ -12,7 +12,7 @@ test('current installed WAF retains all existing capabilities after the health-b
   assert.deepEqual(wafCapabilities('2.4.0',true), {ccObservation:true,bodyRotation:true,bodyRetention:false});
 });
 test('future versions, aliases, uninstalled apps and Apache cannot invent Nginx capabilities', () => {
-  for (const version of ['2.2.0','2.5.2-dev','2.5.2.0','2.5.3','2.6.0-dev','2.6.1','3.0.0','',undefined]) {
+  for (const version of ['2.2.0','2.5.2-dev','2.5.2.0','2.5.3','2.6.0-dev','2.6.2','3.0.0','',undefined]) {
     assert.deepEqual(wafCapabilities(version,true),off);
   }
   assert.deepEqual(wafCapabilities('2.5.2',false),off);

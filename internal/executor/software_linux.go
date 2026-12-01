@@ -242,6 +242,10 @@ func (s *Service) ensureWAFIncludes() ([]fileBackup, error) {
 	return backups, nil
 }
 func (s *Service) applyWAF(ctx context.Context, settings map[string]any, install bool, add func(string)) error {
+	return s.applyWAFVersion(ctx, settings, install, core.WAFVersion, add)
+}
+
+func (s *Service) applyWAFVersion(ctx context.Context, settings map[string]any, install bool, version string, add func(string)) error {
 	if err := s.sharedWebMutationGuard(); err != nil {
 		return err
 	}
@@ -253,7 +257,7 @@ func (s *Service) applyWAF(ctx context.Context, settings map[string]any, install
 		// Do not validate a stale settings revision here: the exact committed
 		// request must still reach wafReplayMatches under its original lock.
 		manifest, err := s.readSoftwareManifest("nginx-waf")
-		if err == nil && manifest.Version != core.WAFVersion {
+		if err == nil && !wafSharedRulesVersion(manifest.Version) {
 			return errors.New("请先通过应用商店或防火墙管理页更新 Nginx 防火墙；配置保存不能代替版本更新")
 		}
 	}
@@ -274,10 +278,18 @@ func (s *Service) applyWAF(ctx context.Context, settings map[string]any, install
 	if err := s.recoverWAFBeforeMutation(ctx, nginx); err != nil {
 		return err
 	}
-	if _, e := s.readSoftwareManifest("nginx-waf"); install && e == nil {
+	manifest, readErr := s.readSoftwareManifest("nginx-waf")
+	if install && readErr == nil {
 		return errors.New("Nginx WAF 已安装，请使用配置操作")
-	} else if !install && e != nil {
-		return errors.New("请先安装 Nginx WAF")
+	}
+	if !install {
+		if readErr != nil {
+			return errors.New("请先安装 Nginx WAF")
+		}
+		version = manifest.Version
+	}
+	if !wafSharedRulesVersion(version) {
+		return errors.New("Nginx WAF 未绑定当前兼容的完整版本")
 	}
 	if !install && s.wafReplayMatches(settings) {
 		if _, err := s.validateNginxFile(ctx, nginx, s.Config.NginxConf); err != nil {
@@ -298,7 +310,7 @@ func (s *Service) applyWAF(ctx context.Context, settings map[string]any, install
 		if err := s.verifyWAFBodyEngine(current); err != nil {
 			return err
 		}
-		if err = s.verifyWAFReload(ctx, current, nginx); err != nil {
+		if err = s.verifyWAFReloadVersion(ctx, current, nginx, version); err != nil {
 			return err
 		}
 		return nil
@@ -308,7 +320,7 @@ func (s *Service) applyWAF(ctx context.Context, settings map[string]any, install
 		return e
 	}
 	cfg.Policy.Revision++
-	return s.applyWAFTransaction(ctx, cfg, false, nginx, add)
+	return s.applyWAFTransactionChecked(ctx, cfg, false, nginx, version, add, nil)
 }
 func (s *Service) uninstallWAF(ctx context.Context, add func(string)) error {
 	if err := s.sharedWebMutationGuard(); err != nil {
@@ -399,8 +411,8 @@ func (s *Service) softwareStatusWithWAFLock(ctx context.Context, id string, wafL
 		// as migratable old installs; all site files, manifest, syntax and the
 		// real live old fingerprint must still pass. Never bypass health merely
 		// because a newer catalog version exists.
-		checkedVersion := core.WAFVersion
-		legacy := manifest.Version != core.WAFVersion && wafHistoricalVersionValid(manifest.Version, cfg)
+		checkedVersion := wafConfigurationImplementationVersion(manifest.Version)
+		legacy := manifest.Version != checkedVersion && wafHistoricalVersionValid(manifest.Version, cfg)
 		if legacy {
 			checkedVersion = manifest.Version
 			if configErr := s.wafLegacyMigrationReferences(cfg); configErr != nil {
@@ -607,7 +619,7 @@ func (s *Service) softwareRoutes(m *http.ServeMux) {
 			respond(w, 400, map[string]string{"error": "软件原队列任务身份无效"})
 			return
 		}
-		if id == "nginx-waf" && action == "install" && in.Version != core.WAFVersion {
+		if id == "nginx-waf" && action == "install" && core.ValidateSoftwareUpdate(id, in.Version) != nil {
 			respond(w, 409, map[string]string{"error": "WAF 安装必须明确绑定当前固定完整签名版本"})
 			return
 		}
@@ -711,7 +723,7 @@ func (s *Service) softwareRoutes(m *http.ServeMux) {
 		} else {
 			switch id {
 			case "nginx-waf":
-				e = s.applyWAF(r.Context(), in.Settings, install, add)
+				e = s.applyWAFVersion(r.Context(), in.Settings, install, in.Version, add)
 			case "system-hardening":
 				e = s.applyHardeningTransition(ctx, in.Settings, install, add)
 			case "intrusion-prevention":

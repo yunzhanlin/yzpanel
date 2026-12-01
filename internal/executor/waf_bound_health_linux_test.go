@@ -127,14 +127,14 @@ func TestWAFBoundHealthRejectsVersionAliasBeforeAnyInstalledByteChanges(t *testi
 }
 
 func TestWAFBoundHealthRecoveryKeepsExactAuthenticatedVersions(t *testing.T) {
-	for _, version := range []string{"2.5.1", "2.5.2", "2.5.3", "2.6.0", "2.6.1"} {
+	for _, version := range []string{"2.5.1", "2.5.2", "2.5.3", "2.6.0", "2.6.1", "2.6.2"} {
 		for _, mode := range []string{"block", "off"} {
 			t.Run(version+"/"+mode, func(t *testing.T) {
 				v, engine, sites := nativePolicySourceFixtureVersion(t, mode, version)
 				before, _ := json.Marshal(v.files)
 				plan, err := buildRecoveryNativeWAFPlan(v, engine, sites)
 				cfg, historyErr := nativeLogSourcePolicy(v)
-				if version != "2.5.1" && version != "2.5.2" && version != "2.6.0" {
+				if version != "2.5.1" && version != "2.5.2" && version != "2.6.0" && version != "2.6.1" {
 					if err == nil || historyErr == nil {
 						t.Fatal("unimplemented backup version accepted")
 					}

@@ -79,12 +79,12 @@ func (s *Service) authorizeWAFCountryData(ctx context.Context, id, actor string,
 		if err := verifyWAFCountryCoreOriginal(ctx, id, actor, payloadSHA); err != nil {
 			return err
 		}
-		return s.wafCountryInstanceGuard(in.InstallationSHA)
+		return s.wafCountryInstanceGuard(in.InstallationSHA, in.AppVersion)
 	}
 	if err := guard(); err != nil {
 		return none, empty, err
 	}
-	lease := s.wafCountryPublicationLease(in.InstallationSHA)
+	lease := s.wafCountryPublicationLease(in.InstallationSHA, in.AppVersion)
 	store := countryCacheStore{base: countryCacheRoot, trust: trust, now: time.Now, guard: guard, lease: func(ctx context.Context) (func() error, func(), error) {
 		check, release, err := lease(ctx)
 		if err != nil {

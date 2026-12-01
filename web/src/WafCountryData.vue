@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import {computed,onUnmounted,ref,watch} from 'vue';
-import {CountryRequestIdentity,IndexedCountryStorage,readCountryDetail,readCountryDownloadCancelConditions,countryDownloadCancellationLabel,type CountryDownloadCancelConditions,type CountrySelection,type CountryTicket,type CountryLookup,type CountryDetail} from './wafCountryIdentity';
+import {isCountryWafVersion,type CountryWafVersion,CountryRequestIdentity,IndexedCountryStorage,readCountryDetail,readCountryDownloadCancelConditions,countryDownloadCancellationLabel,type CountryDownloadCancelConditions,type CountrySelection,type CountryTicket,type CountryLookup,type CountryDetail} from './wafCountryIdentity';
 import {randomId} from './randomId';
 import {formatPanelDateTime} from './panelTime';
 type API=<T>(path:string,method?:string,body?:unknown,key?:string,signal?:AbortSignal)=>Promise<T>;
 type Asset={code:string;bytes:number;networks:number;sha256:string};
-type Page={actor_id:string;state:{installed:boolean;app_version:string;installation_sha256:string;supported:boolean;max_countries:number;max_bytes:number;max_networks:number;downloads_do_not_activate_policy:boolean};available:null|{app_version:'2.6.0';app_manifest_sha256:string;data_manifest_sha256:string;release:string;revision:number;license:string;attribution_url:string;files:Asset[]};source_error:string};
+type Page={actor_id:string;state:{installed:boolean;app_version:string;installation_sha256:string;supported:boolean;max_countries:number;max_bytes:number;max_networks:number;downloads_do_not_activate_policy:boolean};available:null|{app_version:CountryWafVersion;app_manifest_sha256:string;data_manifest_sha256:string;release:string;revision:number;license:string;attribution_url:string;files:Asset[]};source_error:string};
 type JobPage={actor_id:string;entries:{id:string;state:string;created_at:string;payload_sha256:string}[];next_cursor:string;read_only:boolean};
 const props=defineProps<{api:API;actor:string;active:boolean}>();
 const emit=defineEmits<{'use-dataset':[CountryDetail]}>();
@@ -25,8 +25,8 @@ const totals=computed(()=>{const files=page.value?.available?.files||[];return s
 const selectionValid=computed(()=>!!page.value?.available&&selected.value.length>0&&selected.value.length<=32&&totals.value.bytes>0&&totals.value.bytes<=64*1024*1024&&totals.value.networks>0&&totals.value.networks<=1048576);
 function validatePage(v:Page,actor:string){
   const s=v?.state;if(v?.actor_id!==actor||!s||typeof s.installed!=='boolean'||typeof s.supported!=='boolean'||s.max_countries!==32||s.max_bytes!==64*1024*1024||s.max_networks!==1048576||s.downloads_do_not_activate_policy!==true||typeof v.source_error!=='string')throw Error('国家数据安装状态不能完整核对');
-  if(s.supported&&(!s.installed||s.app_version!=='2.6.0'||!/^[a-f0-9]{64}$/.test(s.installation_sha256)))throw Error('国家数据安装实例不能核对');
-  if(v.available){const a=v.available;if(!s.supported||a.app_version!=='2.6.0'||!/^[a-f0-9]{64}$/.test(a.app_manifest_sha256)||!/^[a-f0-9]{64}$/.test(a.data_manifest_sha256)||!/^20[2-9][0-9]-(0[1-9]|1[0-2])$/.test(a.release)||!Number.isSafeInteger(a.revision)||a.revision<1||a.revision>1000||!Array.isArray(a.files)||a.files.length<1||a.files.length>675)throw Error('签名国家目录无法核对');
+  if(s.supported&&(!s.installed||!isCountryWafVersion(s.app_version)||!/^[a-f0-9]{64}$/.test(s.installation_sha256)))throw Error('国家数据安装实例不能核对');
+  if(v.available){const a=v.available;if(!s.supported||a.app_version!==s.app_version||!/^[a-f0-9]{64}$/.test(a.app_manifest_sha256)||!/^[a-f0-9]{64}$/.test(a.data_manifest_sha256)||!/^20[2-9][0-9]-(0[1-9]|1[0-2])$/.test(a.release)||!Number.isSafeInteger(a.revision)||a.revision<1||a.revision>1000||!Array.isArray(a.files)||a.files.length<1||a.files.length>675)throw Error('签名国家目录无法核对');
     let previous='',bytes=0,networks=0;for(const f of a.files){if(typeof f.code!=='string'||!/^[A-Z]{2}$/.test(f.code)||f.code==='ZZ'||f.code<=previous||typeof f.sha256!=='string'||!/^[a-f0-9]{64}$/.test(f.sha256)||!Number.isSafeInteger(f.bytes)||f.bytes<1||f.bytes>64*1024*1024||!Number.isSafeInteger(f.networks)||f.networks<1||f.networks>1048576)throw Error('国家目录文件索引不完整');previous=f.code;bytes+=f.bytes;networks+=f.networks;}if(bytes>256*1024*1024||networks>4*1048576)throw Error('签名国家目录超出完整发布容量');
   }
 }
@@ -59,7 +59,7 @@ async function submit(restore=false){
   if(!restore&&!selectionValid.value)return;const g=generation,actor=props.actor;busy.value=true;error.value='';stopTimer();
   try{const context=identity();let original=pending.value;
     if(restore){if(!original||outcome.value?.state_known!==false)throw Error('仅未确认的同一原请求可以手动恢复提交');}
-    else{const a=p.available,selection:CountrySelection={action:'download',app_version:'2.6.0',app_manifest_sha256:a.app_manifest_sha256,installation_sha256:p.state.installation_sha256,release:a.release,revision:a.revision,data_manifest_sha256:a.data_manifest_sha256,countries:[...selected.value].sort()};const result=await context.begin(selection);if(!current(g,actor))return;original=result?.ticket;if(!original)throw Error('原请求没有持久保存，未提交');pending.value=original;if(result?.fresh!==true){await readOriginal(g,actor);return;}}
+    else{const a=p.available,selection:CountrySelection={action:'download',app_version:a.app_version,app_manifest_sha256:a.app_manifest_sha256,installation_sha256:p.state.installation_sha256,release:a.release,revision:a.revision,data_manifest_sha256:a.data_manifest_sha256,countries:[...selected.value].sort()};const result=await context.begin(selection);if(!current(g,actor))return;original=result?.ticket;if(!original)throw Error('原请求没有持久保存，未提交');pending.value=original;if(result?.fresh!==true){await readOriginal(g,actor);return;}}
     if(!original)throw Error('原请求缺失，未生成替代编号');
     const reply=await props.api<{job_id:string;request_id:string;replayed:boolean;data_only:boolean}>(endpoint,'POST',{actor_id:actor,selection:original.selection},original.key,abort.signal);if(!current(g,actor))return;
     const next=await context.accepted(original,reply);if(!current(g,actor))return;pending.value=next;await readOriginal(g,actor);if(current(g,actor))await readJobs(g,actor);

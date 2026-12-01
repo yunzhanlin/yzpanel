@@ -139,6 +139,47 @@ func TestCountryChannelClosedABIAndExactCompiledPlatformAvailability(t *testing.
 	}
 }
 
+func TestCountryDebian12PackageRequiresItsExactVersionAndCompatibility(t *testing.T) {
+	_, envelope, _, _ := countryChannelFixture(t)
+	var app Manifest
+	if err := json.Unmarshal(envelope.AppManifest, &app); err != nil {
+		t.Fatal(err)
+	}
+	app.Version = CountryDataDebian12Version
+	app.RequiredPanelFeatures = []string{CountryDataDebian12Feature}
+	app.Compatibility = Compatibility{
+		OS:            []string{"debian-12", "debian-13", "ubuntu-24.04"},
+		Architectures: []string{"amd64", "arm64"},
+	}
+	available := func(feature string) bool { return feature == CountryDataDebian12Feature }
+	if err := validateCountryDataChannel(app); err != nil {
+		t.Fatal(err)
+	}
+	if err := validatePanelRequirements(app, available); err != nil {
+		t.Fatal(err)
+	}
+	if validatePanelRequirements(app, func(feature string) bool { return feature == CountryDataFeature }) == nil {
+		t.Fatal("earlier country capability accepted the Debian 12 package")
+	}
+	for name, change := range map[string]func(*Manifest){
+		"no Debian 12":         func(m *Manifest) { m.Compatibility.OS = m.Compatibility.OS[1:] },
+		"unknown OS":           func(m *Manifest) { m.Compatibility.OS = []string{"debian-12", "debian-13", "ubuntu-22.04"} },
+		"missing architecture": func(m *Manifest) { m.Compatibility.Architectures = m.Compatibility.Architectures[:1] },
+		"earlier version":      func(m *Manifest) { m.Version = CountryDataVersion },
+		"aliased version":      func(m *Manifest) { m.Version += "-compat" },
+		"earlier capability":   func(m *Manifest) { m.RequiredPanelFeatures = []string{CountryDataFeature} },
+		"no data channel":      func(m *Manifest) { m.CountryDataChannel = nil },
+	} {
+		t.Run(name, func(t *testing.T) {
+			invalid := app
+			change(&invalid)
+			if validateCountryDataChannel(invalid) == nil {
+				t.Fatal("unsupported application contract accepted")
+			}
+		})
+	}
+}
+
 func TestCountryEnvelopeBindsAllThreeSignaturesAndNeverAliasesCallerMaterials(t *testing.T) {
 	c, in, sha, _ := countryChannelFixture(t)
 	a := countryFixtureAuthority(t, c, in, sha)

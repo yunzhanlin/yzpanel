@@ -24,7 +24,7 @@ func (s *Service) wafBackupArchiveInstalled() error {
 		return errors.New("须先核对现有防火墙安装身份；未接管或创建记录")
 	}
 	var manifest softwareManifest
-	if decodeApacheWAFPrivateJSON(raw, &manifest, map[string]bool{"id": true, "version": true, "settings": true, "installed_at": true}, 32768) != nil || manifest.ID != "nginx-waf" || manifest.Version != core.WAFVersion || len(manifest.Previous) != 0 {
+	if decodeApacheWAFPrivateJSON(raw, &manifest, map[string]bool{"id": true, "version": true, "settings": true, "installed_at": true}, 32768) != nil || manifest.ID != "nginx-waf" || !wafSharedRulesVersion(manifest.Version) || len(manifest.Previous) != 0 {
 		return errors.New("现有防火墙安装身份或版本不可核对")
 	}
 	at, err := time.Parse(time.RFC3339, manifest.InstalledAt)

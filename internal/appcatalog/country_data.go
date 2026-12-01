@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -21,31 +22,65 @@ import (
 
 // This exact ABI includes the independent original data task, isolated
 // transfer, fixed account preparation and ordinary WAF transaction binding.
-const CountryDataFeature = "waf-country-signed-data-v1"
+const (
+	CountryDataVersion         = "2.6.0"
+	CountryDataFeature         = "waf-country-signed-data-v1"
+	CountryDataDebian12Version = "2.6.1"
+	CountryDataDebian12Feature = "waf-country-debian12-v1"
+)
+
+var countryDataDebian12OS = []string{"debian-12", "debian-13", "ubuntu-24.04"}
+
+func CountryDataDebian12Supports(platform string) bool {
+	return slices.Contains(countryDataDebian12OS, platform)
+}
 
 // Compiled capability only, not proof of an installed app, prepared data,
 // active Nginx enforcement, or commercial acceptance.
-func CountryDataSupported() bool { return panelFeatureAvailable(CountryDataFeature) }
+func CountryDataSupported() bool { return CountryDataSupportedForVersion(CountryDataVersion) }
+
+func CountryDataSupportedForVersion(version string) bool {
+	feature := countryDataFeature(version)
+	return feature != "" && panelFeatureAvailable(feature)
+}
+
+func countryDataFeature(version string) string {
+	switch version {
+	case CountryDataVersion:
+		return CountryDataFeature
+	case CountryDataDebian12Version:
+		return CountryDataDebian12Feature
+	default:
+		return ""
+	}
+}
 
 func validateCountryDataRequirement(m Manifest) error {
-	found := 0
-	for _, f := range m.RequiredPanelFeatures {
-		if f == CountryDataFeature {
-			found++
+	hasFeature := slices.Contains(m.RequiredPanelFeatures, CountryDataFeature) ||
+		slices.Contains(m.RequiredPanelFeatures, CountryDataDebian12Feature)
+	if m.ID != "nginx-waf" {
+		if hasFeature {
+			return errors.New("country data ABI belongs only to Nginx WAF")
 		}
+		return nil
 	}
-	if found > 0 && (m.ID != "nginx-waf" || m.Version != "2.6.0" || found != 1 || len(m.RequiredPanelFeatures) != 1 || m.Delivery.Provider != "panel-module" || m.Delivery.Target != m.ID || m.Delivery.ManageRoute != "security") {
-		return errors.New("country data ABI belongs only to exact nginx-waf2.6.0 handler")
+	base, _, _ := strings.Cut(m.Version, "-")
+	cmp, valid := CompareVersions(base, CountryDataVersion)
+	if !valid {
+		return errors.New("country WAF version invalid")
 	}
-	if m.ID == "nginx-waf" {
-		base, _, _ := strings.Cut(m.Version, "-")
-		cmp, ok := CompareVersions(base, "2.6.0")
-		if !ok {
-			return errors.New("country WAF version invalid")
-		}
-		if cmp >= 0 && (m.Version != "2.6.0" || found != 1 || len(m.RequiredPanelFeatures) != 1) {
-			return errors.New("nginx-waf2.6 requires exact version and signed-country handler")
-		}
+	if cmp < 0 && !hasFeature {
+		return nil
+	}
+	feature := countryDataFeature(m.Version)
+	if feature == "" || len(m.RequiredPanelFeatures) != 1 || m.RequiredPanelFeatures[0] != feature ||
+		m.Delivery.Provider != "panel-module" || m.Delivery.Target != m.ID || m.Delivery.ManageRoute != "security" {
+		return errors.New("country data requires its exact Nginx WAF version and compiled handler")
+	}
+	if m.Version == CountryDataDebian12Version &&
+		(!slices.Equal(m.Compatibility.OS, countryDataDebian12OS) ||
+			!slices.Equal(m.Compatibility.Architectures, []string{"amd64", "arm64"})) {
+		return errors.New("Nginx WAF 2.6.1 compatibility does not match the signed platform contract")
 	}
 	return nil
 }
@@ -54,17 +89,14 @@ func validateCountryDataChannel(m Manifest) error {
 	if err := validateCountryDataRequirement(m); err != nil {
 		return err
 	}
-	has := false
-	for _, f := range m.RequiredPanelFeatures {
-		has = has || f == CountryDataFeature
-	}
+	has := m.ID == "nginx-waf" && countryDataFeature(m.Version) != ""
 	if m.CountryDataChannel == nil {
 		if has {
 			return errors.New("country data channel missing")
 		}
 		return nil
 	}
-	if !has || m.ID != "nginx-waf" || m.Version != "2.6.0" || m.Delivery.Provider != "panel-module" || m.Delivery.Target != m.ID || m.Delivery.ManageRoute != "security" || m.CountryDataChannel.ID != geodata.CountryChannel || m.CountryDataChannel.Format != 1 || m.GeoDataChannel != nil {
+	if !has || m.CountryDataChannel.ID != geodata.CountryChannel || m.CountryDataChannel.Format != 1 || m.GeoDataChannel != nil {
 		return errors.New("country channel not the fixed implemented Nginx data ABI")
 	}
 	return nil
@@ -88,7 +120,7 @@ func (c *Client) VerifyCountryDataEnvelope(in GeoDataEnvelope, version, appSHA s
 
 func (c *Client) verifyCountryDataEnvelopeForScope(in GeoDataEnvelope, version, appSHA string, now time.Time, previous *CountryDataAuthority, scope *CatalogScope, available func(string) bool) (CountryDataAuthority, error) {
 	var empty CountryDataAuthority
-	if c == nil || len(c.PublicKey) != ed25519.PublicKeySize || version != "2.6.0" || !digestPatternForGeo(appSHA) || len(in.AppCatalog) < 1 || len(in.AppCatalog) > maxCatalogBytes || len(in.AppSignature) < 1 || len(in.AppSignature) > 4096 || len(in.AppManifest) < 1 || len(in.AppManifest) > maxManifestBytes || len(in.DataManifest) < 1 || len(in.DataManifest) > geodata.MaxCountryManifestBytes || len(in.DataSignature) < 1 || len(in.DataSignature) > 128 {
+	if c == nil || len(c.PublicKey) != ed25519.PublicKeySize || countryDataFeature(version) == "" || !digestPatternForGeo(appSHA) || len(in.AppCatalog) < 1 || len(in.AppCatalog) > maxCatalogBytes || len(in.AppSignature) < 1 || len(in.AppSignature) > 4096 || len(in.AppManifest) < 1 || len(in.AppManifest) > maxManifestBytes || len(in.DataManifest) < 1 || len(in.DataManifest) > geodata.MaxCountryManifestBytes || len(in.DataSignature) < 1 || len(in.DataSignature) > 128 {
 		return empty, errors.New("country app/data authority inputs invalid")
 	}
 	in = cloneGeoEnvelope(in)
@@ -166,7 +198,7 @@ func (c *Client) FetchCountryDataEnvelope(ctx context.Context, expectedDataSHA s
 		return empty, none, err
 	}
 	item, found := Find(catalog, "nginx-waf")
-	if !found || item.Version != "2.6.0" {
+	if !found || countryDataFeature(item.Version) == "" {
 		return empty, none, errors.New("signed repository does not yet provide Nginx country data ABI")
 	}
 	manifest, err := guarded.get(ctx, item.PackageURL, maxManifestBytes)

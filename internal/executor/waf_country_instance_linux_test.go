@@ -177,10 +177,10 @@ func TestWAFCountryInstanceStandaloneMetadataCannotMakeOldWAFAnInstalledCountryC
 	if err != nil || digest != core.Hash(string(raw)) {
 		t.Fatal("private metadata not independently readable", digest, err)
 	}
-	if s.wafCountryInstanceGuard(digest) == nil {
+	if s.wafCountryInstanceGuard(digest, core.WAFCountryDataVersion) == nil {
 		t.Fatal("metadata alone upgraded old WAF")
 	}
-	if s.wafCountryInstanceGuard(strings.Repeat("a", 64)) == nil {
+	if s.wafCountryInstanceGuard(strings.Repeat("a", 64), core.WAFCountryDataVersion) == nil {
 		t.Fatal("foreign instance adopted")
 	}
 }

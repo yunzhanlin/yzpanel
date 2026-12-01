@@ -64,12 +64,12 @@ func (s *Service) countryTaskSettlementAuthority(ctx context.Context, request co
 				return errors.New("原国家下载当前收尾权限或原取消请求不能完整核对")
 			}
 		}
-		return s.wafCountryInstanceGuard(request.Selection.InstallationSHA)
+		return s.wafCountryInstanceGuard(request.Selection.InstallationSHA, request.Selection.AppVersion)
 	}
 	if err := guard(); err != nil {
 		return empty, err
 	}
-	lease := s.wafCountryPublicationLease(request.Selection.InstallationSHA)
+	lease := s.wafCountryPublicationLease(request.Selection.InstallationSHA, request.Selection.AppVersion)
 	// Keep the real wall clock for abort timestamps and any committed-cache
 	// verification. Historical envelope checks never refresh expired data.
 	return countryCacheStore{base: countryCacheRoot, trust: appcatalog.Default(), now: time.Now, guard: guard, lease: func(bounded context.Context) (func() error, func(), error) {

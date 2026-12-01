@@ -2,6 +2,8 @@ package core
 
 import (
 	"errors"
+
+	"local/panel/internal/appcatalog"
 	"local/panel/internal/runtimecatalog"
 )
 
@@ -22,10 +24,10 @@ type WAFUpgradeReceipt struct {
 
 // Keep this closed internal protocol separate from WAFVersion/catalog
 // activation. Understanding a receipt does not advertise/install that version.
-const wafSharedUpgradeVersion = "2.6.0"
+const wafSharedUpgradeVersion = WAFCountryDataVersion
 
 func validateWAFUpgradeReceipt(r WAFUpgradeReceipt, job, attempt, target string) error {
-	if !ValidID(job) || !ValidID(attempt) || job == attempt || r.JobID != job || r.AttemptID != attempt || target != wafSharedUpgradeVersion || r.TargetVersion != target || r.BeforeRevision < 0 || r.EngineJobID != "" && !ValidID(r.EngineJobID) {
+	if !ValidID(job) || !ValidID(attempt) || job == attempt || r.JobID != job || r.AttemptID != attempt || !WAFCountryVersion(target) || r.TargetVersion != target || r.BeforeRevision < 0 || r.EngineJobID != "" && !ValidID(r.EngineJobID) {
 		return errors.New("WAF 更新回执的原任务、尝试、版本或修订号不符")
 	}
 	switch r.Operation {
@@ -35,6 +37,10 @@ func validateWAFUpgradeReceipt(r WAFUpgradeReceipt, job, attempt, target string)
 		}
 		switch r.SourceVersion {
 		case "2.0.1", "2.1.0", "2.1.1", "2.2.0", "2.3.0", "2.4.0", "2.5.0", "2.5.1", "2.5.2":
+		case WAFCountryDataVersion:
+			if target != appcatalog.CountryDataDebian12Version {
+				return errors.New("WAF 更新回执不能覆盖相同的原规则版本")
+			}
 		default:
 			return errors.New("WAF 更新回执的原规则格式不可核实")
 		}

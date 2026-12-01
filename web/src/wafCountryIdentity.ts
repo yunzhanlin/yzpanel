@@ -1,5 +1,11 @@
+export type CountryWafVersion = "2.6.0" | "2.6.1";
+
+export function isCountryWafVersion(version: unknown): version is CountryWafVersion {
+  return version === "2.6.0" || version === "2.6.1";
+}
+
 export interface CountrySelection {
-  action: "download"; app_version: "2.6.0"; app_manifest_sha256: string;
+  action: "download"; app_version: CountryWafVersion; app_manifest_sha256: string;
   installation_sha256: string; release: string; revision: number;
   data_manifest_sha256: string; countries: string[];
 }
@@ -44,8 +50,8 @@ function canonicalCountryTimestamp(value:unknown):value is string {
   return typeof value==='string'&&/^20\d\d-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(value)&&Number.isFinite(Date.parse(value))&&new Date(value).toISOString().slice(0,19)+'Z'===value;
 }
 export function canonicalCountrySelection(v: CountrySelection): CountrySelection {
-  if(!v||Array.isArray(v)||Object.keys(v).sort().join()!=="action,app_manifest_sha256,app_version,countries,data_manifest_sha256,installation_sha256,release,revision"||v.action!=="download"||v.app_version!=="2.6.0"||typeof v.app_manifest_sha256!=="string"||!sha.test(v.app_manifest_sha256)||typeof v.installation_sha256!=="string"||!sha.test(v.installation_sha256)||typeof v.data_manifest_sha256!=="string"||!sha.test(v.data_manifest_sha256)||typeof v.release!=="string"||!/^20[2-9][0-9]-(0[1-9]|1[0-2])$/.test(v.release)||!Number.isSafeInteger(v.revision)||v.revision<1||v.revision>1000||!Array.isArray(v.countries)||v.countries.length<1||v.countries.length>32||v.countries.some((c,i)=>typeof c!=="string"||!code.test(c)||c==="ZZ"||i>0&&c<=v.countries[i-1]!))throw bad();
-  return {action:"download",app_version:"2.6.0",app_manifest_sha256:v.app_manifest_sha256,installation_sha256:v.installation_sha256,release:v.release,revision:v.revision,data_manifest_sha256:v.data_manifest_sha256,countries:[...v.countries]};
+  if(!v||Array.isArray(v)||Object.keys(v).sort().join()!=="action,app_manifest_sha256,app_version,countries,data_manifest_sha256,installation_sha256,release,revision"||v.action!=="download"||!isCountryWafVersion(v.app_version)||typeof v.app_manifest_sha256!=="string"||!sha.test(v.app_manifest_sha256)||typeof v.installation_sha256!=="string"||!sha.test(v.installation_sha256)||typeof v.data_manifest_sha256!=="string"||!sha.test(v.data_manifest_sha256)||typeof v.release!=="string"||!/^20[2-9][0-9]-(0[1-9]|1[0-2])$/.test(v.release)||!Number.isSafeInteger(v.revision)||v.revision<1||v.revision>1000||!Array.isArray(v.countries)||v.countries.length<1||v.countries.length>32||v.countries.some((c,i)=>typeof c!=="string"||!code.test(c)||c==="ZZ"||i>0&&c<=v.countries[i-1]!))throw bad();
+  return {action:"download",app_version:v.app_version,app_manifest_sha256:v.app_manifest_sha256,installation_sha256:v.installation_sha256,release:v.release,revision:v.revision,data_manifest_sha256:v.data_manifest_sha256,countries:[...v.countries]};
 }
 function same(a: CountrySelection,b: CountrySelection){return JSON.stringify(canonicalCountrySelection(a))===JSON.stringify(canonicalCountrySelection(b));}
 function saved(value: unknown,actor: string): CountryRecord|undefined {

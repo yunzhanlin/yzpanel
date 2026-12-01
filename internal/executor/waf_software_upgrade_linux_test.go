@@ -3,14 +3,17 @@
 package executor
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
-	"local/panel/internal/core"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"local/panel/internal/appcatalog"
+	"local/panel/internal/core"
 )
 
 func saveWAFSoftwareFixture(t *testing.T, s *Service, g nginxGuard) {
@@ -118,5 +121,81 @@ func TestWAFSoftwareReviewRejectsVersionChangeBeforePlanning(t *testing.T) {
 	}, before, g.OldID, g.WAF.OldEngine)
 	if err == nil || !strings.Contains(err.Error(), "版本已变化") {
 		t.Fatal("same-version request admitted a cold migration", err)
+	}
+}
+
+func TestWAFCountryDebian12UpgradeKeepsInstanceAndExistingNativeRules(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		active bool
+	}{
+		{name: "metadata"},
+		{name: "native", active: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			s, config, _ := wafBodyPlanFixture(t)
+			var engine wafEngineBuildRecord
+			if test.active {
+				engine = wafFixtureReadyRecord()
+				engine.JobID = config.Body.EngineJobID
+				engine.Prefix = filepath.Join(wafNativeEngines, engine.JobID)
+			} else {
+				config.Body = nil
+			}
+			original, err := s.planWAFConfigurationVersion(config, false, core.WAFCountryDataVersion)
+			if err != nil {
+				t.Fatal(err)
+			}
+			publishSharedFixture(t, s, original)
+			before, err := s.readSoftwareManifest("nginx-waf")
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			request := core.WAFUpgradeRequest{
+				JobID: core.ID(), AttemptID: core.ID(),
+				Version: appcatalog.CountryDataDebian12Version,
+			}
+			guard, err := s.planWAFSoftwareUpgrade(request, before, "nginx-system", engine)
+			if err != nil {
+				t.Fatal(err)
+			}
+			receipt, err := s.wafUpgradeReceipt(guard, request.JobID, request.AttemptID)
+			if err != nil || receipt.SourceVersion != before.Version || receipt.TargetVersion != request.Version {
+				t.Fatal("wrong original or compatibility target", receipt, err)
+			}
+			instancePath := s.wafCountryInstancePath()
+			instanceBefore, err := os.Stat(instancePath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			instanceChecked := false
+			writes := 0
+			for _, change := range guard.WAF.Files.Changes {
+				diff := change.OldExists != change.NextExists || !bytes.Equal(change.OldData, change.NextData)
+				if change.Path == instancePath {
+					instanceChecked = change.OldExists && change.NextExists && !diff
+				}
+				if diff {
+					writes++
+					if err := wafApplyChange(change, true); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			after, err := s.readSoftwareManifest("nginx-waf")
+			instanceAfter, instanceErr := os.Stat(instancePath)
+			if err != nil || instanceErr != nil || !instanceChecked || writes != 3 ||
+				!os.SameFile(instanceBefore, instanceAfter) || after.Version != request.Version || after.InstalledAt != before.InstalledAt {
+				t.Fatal("upgrade changed the instance or unrelated files", writes, err, instanceErr)
+			}
+			if err := New(s.Config).restoreNginxWAFGuardFiles(guard); err != nil {
+				t.Fatal(err)
+			}
+			restored, err := s.readSoftwareManifest("nginx-waf")
+			if err != nil || restored.Version != before.Version || restored.InstalledAt != before.InstalledAt {
+				t.Fatal("original installed record was not restored", err)
+			}
+		})
 	}
 }

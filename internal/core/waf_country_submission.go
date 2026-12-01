@@ -76,7 +76,7 @@ func DecodeWAFCountryDataState(raw []byte) (WAFCountryDataState, error) {
 	if _, valid := appcatalog.CompareVersions(out.AppVersion, "0.0.0"); !valid {
 		return WAFCountryDataState{}, bad
 	}
-	if out.Supported && (out.AppVersion != WAFCountryDataVersion || !validLowerSHA256(out.InstallationSHA)) || !out.Supported && out.InstallationSHA != "" {
+	if out.Supported && (!WAFCountryVersion(out.AppVersion) || !validLowerSHA256(out.InstallationSHA)) || !out.Supported && out.InstallationSHA != "" {
 		return WAFCountryDataState{}, bad
 	}
 	return out, nil

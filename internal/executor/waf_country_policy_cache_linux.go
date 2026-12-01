@@ -36,7 +36,7 @@ func (s *Service) wafCountryPolicyMemoryMetadata(ctx context.Context, cfg core.W
 	if cfg.Country == nil {
 		return nil, nil
 	}
-	if ctx == nil || ctx.Err() != nil || core.WAFVersion != core.WAFCountryDataVersion || os.Geteuid() != 0 || s.Config.SystemRoot != "/" || s.Config.SecurityDir != "/etc/panel/security-apps" {
+	if ctx == nil || ctx.Err() != nil || os.Geteuid() != 0 || s.Config.SystemRoot != "/" || s.Config.SecurityDir != "/etc/panel/security-apps" {
 		return nil, errors.New("国家策略尚无完整固定Root处理器，未采用数据或修改配置")
 	}
 	_, active, err := renderWAFCountryMaps(cfg.Country, cfg.Policy.Mode)
@@ -53,7 +53,7 @@ func (s *Service) wafCountryPolicyMemoryMetadata(ctx context.Context, cfg core.W
 	if err != nil {
 		return nil, err
 	}
-	if err := s.wafCountryInstanceGuard(instance); err != nil {
+	if err := s.wafCountryInstanceGuard(instance, ""); err != nil {
 		return nil, errors.New("请先正常签名安装完整防火墙，再启用当前实例的国家策略")
 	}
 	store := countryCacheStore{base: countryCacheRoot, trust: appcatalog.Default(), now: time.Now}
@@ -94,7 +94,7 @@ func (s *Service) wafCountryPolicyMemoryMetadata(ctx context.Context, cfg core.W
 	if err := upgradeguard.CheckStartup(); err != nil {
 		return nil, err
 	}
-	if err := s.wafCountryInstanceGuard(instance); err != nil {
+	if err := s.wafCountryInstanceGuard(instance, ""); err != nil {
 		return nil, err
 	}
 	return &metadata, nil

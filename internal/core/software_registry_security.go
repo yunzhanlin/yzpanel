@@ -95,8 +95,11 @@ func (p softwareActionPayload) verifySignedSecurity(target, action string) error
 	if p.Package == nil {
 		return nil // built-in and historical jobs use their original protocol
 	}
-	if !p.Package.valid(target) || (action != "install" && action != "update") ||
-		p.Version == "" || p.Version != SoftwareImplementationVersion(target) {
+	supportedVersion := p.Version != "" && p.Version == SoftwareImplementationVersion(target)
+	if target == "nginx-waf" {
+		supportedVersion = NginxWAFReleaseSupported(p.Version)
+	}
+	if !p.Package.valid(target) || action != "install" && action != "update" || !supportedVersion {
 		return errors.New("签名安全软件包与当前固定处理器或原任务不一致")
 	}
 	return nil

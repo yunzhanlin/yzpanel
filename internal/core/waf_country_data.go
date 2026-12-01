@@ -7,11 +7,16 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+
+	"local/panel/internal/appcatalog"
 )
 
-// This is the closed DATA-only protocol for the unfinished country feature.
-// It is not WAFVersion and must not advertise availability or enable a rule.
-const WAFCountryDataVersion = "2.6.0"
+// Data requests retain their exact original application version.
+const WAFCountryDataVersion = appcatalog.CountryDataVersion
+
+func WAFCountryVersion(version string) bool {
+	return version == WAFCountryDataVersion || version == appcatalog.CountryDataDebian12Version
+}
 
 type WAFCountryDataSelection struct {
 	Action          string   `json:"action"`
@@ -28,7 +33,7 @@ var wafCountrySelectionFields = []string{"action", "app_version", "app_manifest_
 
 func ValidateWAFCountryDataSelection(in WAFCountryDataSelection) error {
 	bad := errors.New("国家数据任务只允许下载明确签名的国家集合，不得启用规则、指定路径或更换应用实例")
-	if in.Action != "download" || in.AppVersion != WAFCountryDataVersion || !validLowerSHA256(in.AppManifestSHA) || !validLowerSHA256(in.InstallationSHA) || !validLowerSHA256(in.DataManifestSHA) || !statisticsGeoMonth.MatchString(in.Release) || in.Revision < 1 || in.Revision > 1000 || len(in.Countries) < 1 || len(in.Countries) > 32 {
+	if in.Action != "download" || !WAFCountryVersion(in.AppVersion) || !validLowerSHA256(in.AppManifestSHA) || !validLowerSHA256(in.InstallationSHA) || !validLowerSHA256(in.DataManifestSHA) || !statisticsGeoMonth.MatchString(in.Release) || in.Revision < 1 || in.Revision > 1000 || len(in.Countries) < 1 || len(in.Countries) > 32 {
 		return bad
 	}
 	previous := ""

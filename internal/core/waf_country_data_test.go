@@ -6,6 +6,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"local/panel/internal/appcatalog"
 )
 
 func countryDataSelectionFixture() WAFCountryDataSelection {
@@ -63,6 +65,16 @@ func TestWAFCountryDataProtocolCannotActivatePolicyOrSupplySourceAuthority(t *te
 		if out, err := DecodeWAFCountryDataSelection([]byte(bad)); err == nil || !reflect.DeepEqual(out, WAFCountryDataSelection{}) {
 			t.Fatal("malformed request accepted", bad, out, err)
 		}
+	}
+}
+
+func TestWAFCountryDataRequestKeepsExactVersionWhenReopening(t *testing.T) {
+	previous := countryDataSelectionFixture()
+	next := previous
+	next.AppVersion = appcatalog.CountryDataDebian12Version
+	decoded, err := ParseWAFCountryDataSelectionQuery(WAFCountryDataSelectionQuery(next))
+	if err != nil || !SameWAFCountryDataSelection(decoded, next) || SameWAFCountryDataSelection(decoded, previous) {
+		t.Fatal("reopening a request changed its original version", decoded, err)
 	}
 }
 

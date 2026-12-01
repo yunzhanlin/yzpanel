@@ -145,11 +145,11 @@ func (s *Service) validateNginxWAFGuard(g nginxGuard) error {
 		return errors.New("联合恢复缺少完整 Nginx 主配置")
 	}
 	instance, exists := changes[s.wafCountryInstancePath()]
-	if after.Version != core.WAFCountryDataVersion && exists {
+	if !core.WAFCountryVersion(after.Version) && exists {
 		return errors.New("旧版联合切换不能携带地域实例写入")
 	}
 	missingHistoricalInstance := !exists && wafGuardPreCountryInstance(g, before.Version, after.Version)
-	if after.Version == core.WAFCountryDataVersion && !missingHistoricalInstance && (!exists || validateWAFCountryGuardFile(before.Version, after.Version, instance) != nil) {
+	if core.WAFCountryVersion(after.Version) && !missingHistoricalInstance && (!exists || validateWAFCountryGuardFile(before.Version, after.Version, instance) != nil) {
 		return errors.New("联合切换遗漏或改变地域安装实例")
 	}
 	active := 0
@@ -266,7 +266,7 @@ func (s *Service) prepareNginxWAFGuardDetails(g nginxGuard, oldEngine, nextEngin
 	}
 	h, v := wafFiles(s)
 	paths := []string{s.Config.NginxConf, s.softwareManifestPath("nginx-waf"), h, v, s.systemPath("/etc/panel/waf/http.d/20-panel-native-waf.conf")}
-	if manifest.Version == core.WAFCountryDataVersion {
+	if core.WAFCountryVersion(manifest.Version) {
 		paths = append(paths, s.wafCountryInstancePath())
 	}
 

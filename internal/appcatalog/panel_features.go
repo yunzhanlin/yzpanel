@@ -117,6 +117,9 @@ func panelFeatureAvailable(feature string) bool {
 	if feature == AnalyticsClientAddressFeature || feature == AnalyticsRoutePerformanceFeature || feature == AnalyticsNavigationOrderFeature || feature == AnalyticsQueryContextFeature || feature == AnalyticsPeriodComparisonFeature || feature == AnalyticsLayoutHeatmapFeature || feature == AnalyticsGeographyFeature || feature == AnalyticsSessionActivityFeature {
 		return runtime.GOOS == "linux"
 	}
+	if feature == CountryDataDebian12Feature {
+		return runtime.GOOS == "linux" && (runtime.GOARCH == "amd64" || runtime.GOARCH == "arm64")
+	}
 	if feature == CountryDataFeature || feature == PlatformMaintenanceFleetFeature {
 		return runtime.GOOS == "linux"
 	}
@@ -291,7 +294,7 @@ func validatePanelRequirements(manifest Manifest, available func(string) bool) e
 		}
 		// Exact future2.6 is separately shape-checked above and still refused
 		// by production availability below. Neither label grants a handler.
-		if comparison >= 0 && manifest.Version != "2.6.0" && (manifest.Version != "2.5.2" || len(manifest.RequiredPanelFeatures) != 1 || manifest.RequiredPanelFeatures[0] != WAFBoundHealthFeature) {
+		if comparison >= 0 && countryDataFeature(manifest.Version) == "" && (manifest.Version != "2.5.2" || len(manifest.RequiredPanelFeatures) != 1 || manifest.RequiredPanelFeatures[0] != WAFBoundHealthFeature) {
 			return errors.New("Nginx WAF 2.5.2 须声明固定完整版本与站点绑定的健康检查处理器")
 		}
 	}
