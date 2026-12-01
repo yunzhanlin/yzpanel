@@ -40,8 +40,18 @@ class UpdateDependenciesTests(unittest.TestCase):
             self.assertIn("libyajl2", deps.dependencies(platform))
         # Recovery of a prebuilt engine needs YAJL without compiler packages.
         root = pathlib.Path(__file__).parent
-        self.assertIn("libtinfo6 libyajl2", (root / "fresh-install.py").read_text())
+        self.assertIn('module(source/"update-dependencies.py", "fresh_dependencies").dependencies(r["platform"])',
+                      (root / "fresh-install.py").read_text())
         self.assertIn("libtinfo6 libyajl2", (root / "install.sh").read_text())
+
+    def test_freetype_uses_the_platform_package_identity(self):
+        for platform, expected in {
+            "debian-12": "libfreetype6-dev", "ubuntu-22.04": "libfreetype6-dev",
+            "debian-13": "libfreetype-dev", "ubuntu-24.04": "libfreetype-dev",
+            "ubuntu-26.04": "libfreetype-dev",
+        }.items():
+            with self.subTest(platform=platform):
+                self.assertEqual([name for name in deps.dependencies(platform) if name.startswith("libfreetype")], [expected])
 
     def test_present_packages_never_invoke_apt(self):
         with patch.object(deps.os, "geteuid", return_value=0), patch.object(deps, "inventory", return_value={"nginx": "old"}), patch.object(deps, "dependencies", return_value=["nginx"]), patch.object(deps.subprocess, "check_output", return_value="amd64\n"), patch.object(deps.subprocess, "run") as run:

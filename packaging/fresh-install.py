@@ -306,6 +306,8 @@ class Fresh:
         if value is None: self.g.atomic(path,data)
 
     def packages(self, r):
+        source = self.verify_source(r)
+        packages = module(source/"update-dependencies.py", "fresh_dependencies").dependencies(r["platform"])
         self.mask(r)
         self.own_marker(self.g.writing,r['nonce'].encode())
         self.own_marker(self.g.staging_env,STAGING)
@@ -316,13 +318,10 @@ class Fresh:
             run('/usr/bin/apt-get','-f','install','-y','--no-install-recommends',env=env)
             run('/usr/bin/dpkg','--configure','-a',env=env)
         run('/usr/bin/apt-get','update',env=env)
-        packages = '''ca-certificates curl nginx sqlite3 nftables openssh-server fail2ban python3-systemd acl unzip xz-utils build-essential autoconf pkg-config libxml2-dev libsqlite3-dev libssl-dev libcurl4-openssl-dev libonig-dev libzip-dev zlib1g-dev libpng-dev libfreetype6-dev libicu-dev libpcre2-dev libapr1-dev libaprutil1-dev libnghttp2-dev bison flex re2c gpg gpg-agent libnuma1 libncurses6 libtinfo6 libyajl2'''.split()
-        packages += ['libaio1' if r['platform'] in ('debian-12','ubuntu-22.04') else 'libaio1t64', 'libjpeg-turbo8-dev' if r['platform'].startswith('ubuntu') else 'libjpeg62-turbo-dev']
         run('/usr/bin/apt-get','install','-y','--no-install-recommends',*packages,env=env)
         table = subprocess.run(['/usr/sbin/nft','list','table','inet','panel'],capture_output=True,text=True)
         if table.returncode == 0: raise ValueError('foreign firewall table appeared before managed configuration')
         if 'No such file or directory' not in table.stderr: raise ValueError('cannot prove initial firewall table absent')
-        source = self.verify_source(r)
         native = module(source/"native-build-directories.py", "fresh_native_build")
         logs = native.prepare_application_logs(self.g.root, True)
         self.accounts_and_directories(legacy_logs=logs == native.LEGACY_GATEWAY_LOG)
