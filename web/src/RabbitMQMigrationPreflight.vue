@@ -226,7 +226,7 @@ onBeforeUnmount(() => {
     <template #footer>
       <el-button @click="emit('close')">关闭</el-button>
       <el-button v-if="request" :disabled="actionBusy" @click="poll">查询原任务</el-button>
-      <el-button v-else :loading="loading" @click="check()">重新检查</el-button>
+      <el-button v-else :loading="loading" @click="check()">重新预检</el-button>
       <el-button v-if="canRecheck" :disabled="actionBusy || loading" @click="recheckOriginal">重新预检</el-button>
       <el-button v-if="canSubmit" type="primary" :disabled="!acknowledged" :loading="actionBusy" @click="submit">开始迁移</el-button>
       <el-button v-if="status?.needs_recovery" type="primary" :loading="actionBusy" @click="recover">恢复原任务</el-button>

@@ -177,7 +177,7 @@ func stopRabbitMQMigrationSource(ctx context.Context, dir *composeUpdateDirector
 		return state, err
 	}
 	after, err := runningRabbitMQMigrationSource(ctx, original, plan)
-	if err != nil || broker.State != after.State {
+	if err != nil || broker.State.rabbitMQProcessState != after.State.rabbitMQProcessState {
 		return state, errRabbitMQIdentity
 	}
 	next, err = appendRabbitMQMigrationEvent(journal, plan, state, "stop-original-intent", state.VolumeCopy)

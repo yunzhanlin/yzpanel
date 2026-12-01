@@ -132,3 +132,36 @@ func TestRabbitMQMigrationNativeWorker(t *testing.T) {
 		t.Fatal("unknown fixture action")
 	}
 }
+
+func TestRabbitMQMigrationReadinessUsesDockerHealthWithoutChangingProcessIdentity(t *testing.T) {
+	cases := []struct {
+		name, health, wantError string
+	}{
+		{name: "legacy without a health check"},
+		{name: "healthy", health: `,"Health":{"Status":"healthy"}`},
+		{name: "starting", health: `,"Health":{"Status":"starting"}`, wantError: "RabbitMQ 正在启动，健康检查通过后可重新预检"},
+		{name: "unhealthy", health: `,"Health":{"Status":"unhealthy"}`, wantError: "RabbitMQ 健康检查未通过，请查看容器日志后重新预检"},
+		{name: "unknown", health: `,"Health":{"Status":"unknown"}`, wantError: "无法核对 RabbitMQ 健康状态，请刷新 Docker 项目后重新预检"},
+	}
+	identity := rabbitMQProcessState{Status: "running", PID: 29, StartedAt: "2026-12-01T04:30:01Z"}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var container rabbitMQContainer
+			raw := `{"State":{"Status":"running","Pid":29,"StartedAt":"2026-12-01T04:30:01Z"` + tc.health + `}}`
+			if err := json.Unmarshal([]byte(raw), &container); err != nil {
+				t.Fatal(err)
+			}
+			if container.State.rabbitMQProcessState != identity {
+				t.Fatalf("Docker health changed the process identity: %+v", container.State)
+			}
+			err := rabbitMQMigrationReadiness(container)
+			if tc.wantError == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else if err == nil || err.Error() != tc.wantError {
+				t.Fatalf("readiness error = %v, want %q", err, tc.wantError)
+			}
+		})
+	}
+}

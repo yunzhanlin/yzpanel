@@ -63,6 +63,9 @@ func readRabbitMQMigrationPreflight(ctx context.Context, id string) (core.Rabbit
 	if err != nil {
 		return report, err
 	}
+	if err := rabbitMQMigrationReadiness(before); err != nil {
+		return report, err
+	}
 	volume, err := rabbitMQOriginalVolume(ctx, project, before)
 	if err != nil {
 		return report, err
@@ -94,10 +97,13 @@ func readRabbitMQMigrationPreflight(ctx context.Context, id string) (core.Rabbit
 	after, err := inspectRabbitMQ(ctx, project)
 	endMeta, endMetaInfo, metaErr := dir.read("metadata.json", 16<<10)
 	endCompose, endComposeInfo, composeErr := dir.read("compose.yaml", 48<<10)
-	if err != nil || metaErr != nil || composeErr != nil || after.ID != before.ID || after.State != before.State ||
+	if err != nil || metaErr != nil || composeErr != nil || after.ID != before.ID || after.State.rabbitMQProcessState != before.State.rabbitMQProcessState ||
 		!slices.Equal(before.Mounts, after.Mounts) || !sameComposeUpdateFile(metadataInfo, endMetaInfo) ||
 		!sameComposeUpdateFile(composeInfo, endComposeInfo) || !bytes.Equal(metadata, endMeta) || !bytes.Equal(compose, endCompose) {
 		return report, errors.New("原 RabbitMQ 运行身份在预检期间发生变化")
+	}
+	if err := rabbitMQMigrationReadiness(after); err != nil {
+		return report, err
 	}
 	still, err := rabbitMQOriginalVolume(ctx, project, after)
 	if err != nil || still != volume {
@@ -111,6 +117,21 @@ func readRabbitMQMigrationPreflight(ctx context.Context, id string) (core.Rabbit
 		ProjectID: id, ObservedAt: core.Now(), BrokerVersion: version, Node: core.RabbitMQNodeName, DataVolume: volume,
 		DisabledStableFeatures: features, AlarmCount: alarms, ConnectionCount: len(connections), SourceSHA256: source.SHA256(),
 	}, nil
+}
+
+// A running container can still be starting its broker. Keep Docker's
+// health check separate from the process identity and the broker diagnostics.
+func rabbitMQMigrationReadiness(container rabbitMQContainer) error {
+	switch container.State.Health.Status {
+	case "", "none", "healthy":
+		return nil
+	case "starting":
+		return errors.New("RabbitMQ 正在启动，健康检查通过后可重新预检")
+	case "unhealthy":
+		return errors.New("RabbitMQ 健康检查未通过，请查看容器日志后重新预检")
+	default:
+		return errors.New("无法核对 RabbitMQ 健康状态，请刷新 Docker 项目后重新预检")
+	}
 }
 
 func rabbitMQOriginalVolume(ctx context.Context, project composeMetadata, broker rabbitMQContainer) (string, error) {

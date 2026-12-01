@@ -29,6 +29,12 @@ type rabbitMQVolumeMount struct {
 	RW          bool   `json:"RW"`
 }
 
+type rabbitMQProcessState struct {
+	Status    string `json:"Status"`
+	PID       int    `json:"Pid"`
+	StartedAt string `json:"StartedAt"`
+}
+
 type rabbitMQContainer struct {
 	Mounts []rabbitMQVolumeMount `json:"Mounts"`
 	ID     string                `json:"Id"`
@@ -38,9 +44,10 @@ type rabbitMQContainer struct {
 		Labels   map[string]string `json:"Labels"`
 	} `json:"Config"`
 	State struct {
-		Status    string `json:"Status"`
-		PID       int    `json:"Pid"`
-		StartedAt string `json:"StartedAt"`
+		rabbitMQProcessState
+		Health struct {
+			Status string `json:"Status"`
+		} `json:"Health"`
 	} `json:"State"`
 }
 
@@ -198,7 +205,7 @@ func readRabbitMQQueueReport(ctx context.Context, id, vhost string) (core.Rabbit
 	}
 	after, err := inspectRabbitMQ(ctx, project)
 	current, currentInfo, fileErr := dir.read("metadata.json", 16<<10)
-	if err != nil || fileErr != nil || before.ID != after.ID || before.State != after.State ||
+	if err != nil || fileErr != nil || before.ID != after.ID || before.State.rabbitMQProcessState != after.State.rabbitMQProcessState ||
 		!sameComposeUpdateFile(info, currentInfo) || !bytes.Equal(raw, current) {
 		return report, errors.New("读取期间 RabbitMQ 项目已变化，请重新刷新")
 	}
