@@ -393,8 +393,8 @@ func (a *Server) appModuleRoutes(m *http.ServeMux) {
 				}
 			}
 		}
-		if id == "files-sync" && RemoteIndependentBackupAction(action) && (!appcatalog.FilesSyncIndependentBackupSupported(module.Status.Version) || RemoteUnpublishedCopyAction(action) && module.Status.Version != appcatalog.FilesSyncUnpublishedRetentionVersion) {
-			fail(w, 409, "独立备份须用固定2.0.0或2.0.1，未发布原片段核对须先签名更新至2.0.1；旧安装不借用新能力")
+		if id == "files-sync" && RemoteIndependentBackupAction(action) && (!appcatalog.FilesSyncIndependentBackupSupported(module.Status.Version) || RemoteUnpublishedCopyAction(action) && !appcatalog.FilesSyncUnpublishedRetentionSupported(module.Status.Version)) {
+			fail(w, 409, "独立备份须使用已审核的签名版本，未发布原片段核对须先更新至支持该功能的文件同步版本")
 			return
 		}
 		if id == "task-manager" && action == "terminate" {
@@ -500,14 +500,10 @@ func moduleSoftwareCatalog() []SoftwareAppCatalogItem {
 			version = TaskOpenSSHInventoryAppVersion
 		case "file-monitor":
 			version = appcatalog.FileMonitorPolicyWorkspaceVersion
-		case "website-tamper-proof", "enterprise-tamper-proof", "files-sync":
-			version = "1.4.1"
-			if ValidIntegrityKernelApplication(d.ID) {
-				version = IntegrityKernelAppVersion
-			}
-			if d.ID == "files-sync" {
-				version = appcatalog.FilesSyncUnpublishedRetentionVersion
-			}
+		case "website-tamper-proof", "enterprise-tamper-proof":
+			version = IntegrityKernelAppVersion
+		case "files-sync":
+			version = appcatalog.FilesSyncUnpublishedStableRevision
 		case "daily-report":
 			version = appcatalog.DailyReportOutboundWorkspaceVersion
 		case "mobile-pwa":

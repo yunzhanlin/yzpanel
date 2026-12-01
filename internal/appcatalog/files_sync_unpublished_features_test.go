@@ -7,8 +7,18 @@ func TestFilesSyncUnpublishedRetentionRequiresBothExactCompiledHandlers(t *testi
 	available := func(f string) bool {
 		return f == FilesSyncIndependentBackupFeature || f == FilesSyncUnpublishedRetentionFeature
 	}
-	if err := validatePanelRequirements(m, available); err != nil {
-		t.Fatal(err)
+	for _, version := range []string{FilesSyncUnpublishedRetentionVersion, FilesSyncUnpublishedStableRevision} {
+		v := m
+		v.Version = version
+		if err := validatePanelRequirements(v, available); err != nil {
+			t.Fatal(version, err)
+		}
+		if got := FilesSyncIndependentBackupRecordVersion(version); got != FilesSyncUnpublishedRetentionVersion {
+			t.Fatalf("package %s would write incompatible record version %s", version, got)
+		}
+	}
+	if cmp, ok := CompareVersions(FilesSyncUnpublishedStableRevision, FilesSyncUnpublishedRetentionVersion); !ok || cmp <= 0 {
+		t.Fatal("signed stable release would not update an installed candidate")
 	}
 	for name, change := range map[string]func(*Manifest){
 		"old copy ABI only": func(v *Manifest) { v.RequiredPanelFeatures = []string{FilesSyncIndependentBackupFeature} },
@@ -20,7 +30,7 @@ func TestFilesSyncUnpublishedRetentionRequiresBothExactCompiledHandlers(t *testi
 		"borrowed handler": func(v *Manifest) {
 			v.RequiredPanelFeatures = []string{FilesSyncUnpublishedRetentionFeature, AnalyticsQueryContextFeature}
 		},
-		"unknown version":   func(v *Manifest) { v.Version = "2.0.2" },
+		"unknown version":   func(v *Manifest) { v.Version = "2.0.3" },
 		"alias":             func(v *Manifest) { v.Version += "-compat1" },
 		"old label":         func(v *Manifest) { v.Version = FilesSyncIndependentBackupVersion },
 		"other application": func(v *Manifest) { v.ID = "website-tamper-proof" },

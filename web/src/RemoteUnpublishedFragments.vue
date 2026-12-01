@@ -1,14 +1,14 @@
 <script setup lang="ts">
 import {computed,onBeforeUnmount,ref,shallowRef,watch} from 'vue';
 import type {AccessPlan} from './menuPermissions';
-import {independentFullAdministrator,type IndependentAPI} from './remoteIndependentBackup';
-import {unpublishedRetentionVersion,unpublishedCopyValid,unpublishedInventory,unpublishedMutationBody,unpublishedPendingValid,unpublishedReply,type UnpublishedCopy,type UnpublishedPending} from './remoteUnpublishedCopy';
+import {independentFullAdministrator,unpublishedRetentionSupported,type IndependentAPI} from './remoteIndependentBackup';
+import {unpublishedCopyValid,unpublishedInventory,unpublishedMutationBody,unpublishedPendingValid,unpublishedReply,type UnpublishedCopy,type UnpublishedPending} from './remoteUnpublishedCopy';
 const props=defineProps<{api:IndependentAPI;actor:string;access?:AccessPlan|null;active:boolean;installedVersion?:string;connection?:{id:string;revision:number}}>();
 const emit=defineEmits<{retained:[row:UnpublishedCopy]}>();
 const rows=shallowRef<UnpublishedCopy[]>([]),selected=shallowRef<UnpublishedCopy>(),pending=shallowRef<UnpublishedPending>();
 const busy=ref(false),error=ref(''),notice=ref(''),confirm=ref(''),page=ref(0),total=ref<number>();
 let generation=0,controller:AbortController|undefined;
-const readable=computed(()=>props.active&&props.installedVersion===unpublishedRetentionVersion&&/^[a-f0-9]{32}$/.test(props.actor)&&independentFullAdministrator(props.access)&&!!props.connection);
+const readable=computed(()=>props.active&&unpublishedRetentionSupported(props.installedVersion)&&/^[a-f0-9]{32}$/.test(props.actor)&&independentFullAdministrator(props.access)&&!!props.connection);
 const phrase=computed(()=>selected.value?`RETAIN FRAGMENTS ${selected.value.backup_transaction_id}`:'');
 const canSubmit=computed(()=>{if(!readable.value||busy.value||pending.value||!selected.value)return false;try{unpublishedMutationBody(selected.value,confirm.value);return true}catch{return false}});
 const key=(actor:string)=>`yunzhan-unpublished-retention-pending-v1/${actor}`;
@@ -65,7 +65,7 @@ onBeforeUnmount(stop);
 </script>
 
 <template>
- <section v-if="installedVersion===unpublishedRetentionVersion" class="unpublished-fragments" aria-label="未发布原记录片段">
+ <section v-if="unpublishedRetentionSupported(installedVersion)" class="unpublished-fragments" aria-label="未发布原记录片段">
   <h4>未发布原记录片段</h4><p>断电或中断可能发生在备份主记录保存前。此处只核对本机原目录、片段及完整摘要，绝不将片段内容当作来源或复制授权。明确保留后仍不是成功备份。</p>
   <el-alert v-if="error" :title="error" type="error" :closable="false" role="alert"/><el-alert v-if="notice" :title="notice" type="info" :closable="false" role="status"/>
   <div v-if="pending" class="fragment-pending"><strong>原片段保留结果待核对</strong><p>连接 {{pending.target}} · 原事务 <code>{{pending.transaction}}</code> · 原修订 {{pending.revision}}。本页没有回执不表示没有执行。</p><p>只读刷新不会重发；按原条件明确重试须填写 <code>RETRY FRAGMENTS {{pending.transaction}}</code>。</p><el-input v-model="confirm" :disabled="busy" aria-label="原片段条件重试确认"/><el-button :disabled="busy||connection?.id!==pending.target||connection?.revision!==pending.revision||confirm!==`RETRY FRAGMENTS ${pending.transaction}`" @click="submit(pending)">按原条件明确重试</el-button><el-button v-if="connection?.id===pending.target&&connection.revision>pending.revision" :disabled="busy" @click="acknowledgeSuperseded">核对并保留已失效条件</el-button></div>

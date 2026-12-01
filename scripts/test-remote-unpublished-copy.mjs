@@ -92,6 +92,16 @@ test('actual Vue preserves a lost response and acknowledges only a matching read
 test('actual Vue discards a late inventory after actor and permission changes',async()=>{
  const ui=harness();try{await ui.refresh();await ui.change({actor:'f'.repeat(32),access:{role:'viewer',menu_ids:[]}});assert(ui.requests[0].signal.aborted);await ui.resolve(0,inventory());assert.equal(ui.all('button').length,0);assert.equal(ui.events.length,0);assert.equal(ui.button('离线核对未发布原片段').props.disabled,true);}finally{ui.stop()}
 });
+test('actual Vue opens the existing recovery workflow for the stable signed release',async()=>{
+ const ui=harness({installedVersion:'2.0.2'});
+ try{
+  await ui.refresh();
+  assert.equal(ui.requests[0].path,'/app-modules/files-sync/remote-copy-fragments');
+  await ui.resolve(0,inventory());
+  await ui.select();
+  assert(ui.button('明确保留原片段 · 不视为成功').props.disabled);
+ }finally{ui.stop()}
+});
 test('actual Vue exposes no forensic requests for the old installed package',async()=>{
  const ui=harness({installedVersion:'2.0.0'});try{await flush();assert.equal(ui.requests.length,0);assert.equal(ui.all('section').length,0);}finally{ui.stop()}
 });

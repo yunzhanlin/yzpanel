@@ -190,7 +190,7 @@ func ValidateSoftwareUpdate(id, version string) error {
 	if id == "files-sync" {
 		base, _, _ := strings.Cut(version, "-")
 		if cmp, valid := appcatalog.CompareVersions(base, appcatalog.FilesSyncIndependentBackupVersion); valid && cmp >= 0 && !appcatalog.FilesSyncIndependentBackupSupported(version) {
-			return errors.New("文件同步独立备份仅允许固定完整2.0.0或2.0.1，拒绝别名和未实现版本")
+			return errors.New("文件同步独立备份仅允许已审核的完整签名版本")
 		}
 	}
 	if id == "pm2-manager" {

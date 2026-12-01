@@ -45,7 +45,7 @@ func TestRemoteUnpublishedCopyInputCannotBorrowCopySourceOrUnknownFields(t *test
 	}
 }
 
-func TestRemoteUnpublishedCopyHTTPRequiresExact201AndFullAdministrator(t *testing.T) {
+func TestRemoteUnpublishedCopyHTTPRequiresSupportedVersionAndFullAdministrator(t *testing.T) {
 	s := testStore(t)
 	admin := accessUser(t, s, "fragment-master", "", nil)
 	limited := accessUser(t, s, "fragment-limited", "admin", []string{"overview", "system-tools"})
@@ -116,12 +116,12 @@ func TestRemoteUnpublishedCopyHTTPRequiresExact201AndFullAdministrator(t *testin
 				}
 			}
 			cookie, csrf := login(admin.Username)
-			for _, old := range []string{appcatalog.FilesSyncIndependentBackupVersion, "2.0.1-compat1", "2.0.2"} {
+			for _, old := range []string{appcatalog.FilesSyncIndependentBackupVersion, "2.0.1-compat1", "2.0.3"} {
 				version = old
 				before := posts
 				w := request(path, body, csrf, cookie)
 				if w.Code != 409 || posts != before {
-					t.Fatal("unsupported installed label borrowed201 authority", old, w.Code)
+					t.Fatal("unsupported installed label gained access to fragments", old, w.Code)
 				}
 			}
 			version = appcatalog.FilesSyncUnpublishedRetentionVersion
@@ -130,9 +130,12 @@ func TestRemoteUnpublishedCopyHTTPRequiresExact201AndFullAdministrator(t *testin
 			if w.Code != 403 || calls != before {
 				t.Fatal("CSRF failed to fence forensic action", w.Code)
 			}
-			w = request(path, body, csrf, cookie)
-			if w.Code != 200 || lastPath != "/v1/app-modules/files-sync/"+action || lastBody != body {
-				t.Fatal("fixed request changed during dispatch", w.Code, lastPath, lastBody)
+			for _, supported := range []string{appcatalog.FilesSyncUnpublishedRetentionVersion, appcatalog.FilesSyncUnpublishedStableRevision} {
+				version = supported
+				w = request(path, body, csrf, cookie)
+				if w.Code != 200 || lastPath != "/v1/app-modules/files-sync/"+action || lastBody != body {
+					t.Fatal("fixed request changed during dispatch", supported, w.Code, lastPath, lastBody)
+				}
 			}
 			revoke = true
 			w = request(path, body, csrf, cookie)

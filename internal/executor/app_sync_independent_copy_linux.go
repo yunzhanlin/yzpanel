@@ -31,7 +31,7 @@ func (s *Service) remoteCopyInstalledVersion() (string, error) {
 	r, err := s.moduleInstalledRecord("files-sync")
 	version, _ := r["version"].(string)
 	if err != nil || !appcatalog.FilesSyncIndependentBackupSupported(version) {
-		return "", errors.New("请先通过签名应用商店将文件同步更新到2.0.0或2.0.1；旧包未获得独立备份能力")
+		return "", errors.New("请先通过签名应用商店更新文件同步至支持独立备份的版本")
 	}
 	return version, nil
 }
@@ -190,7 +190,7 @@ func (s *Service) moduleRemoteCopy(ctx context.Context, action string, in core.A
 		return nil, err
 	}
 	if core.RemoteUnpublishedCopyAction(action) {
-		if installedVersion != appcatalog.FilesSyncUnpublishedRetentionVersion {
+		if !appcatalog.FilesSyncUnpublishedRetentionSupported(installedVersion) {
 			return nil, errors.New("未发布原片段核对须先通过签名商店更新文件同步至2.0.1")
 		}
 	}
@@ -324,7 +324,7 @@ func (s *Service) moduleRemoteCopy(ctx context.Context, action string, in core.A
 		if err != nil {
 			return nil, err
 		}
-		intent := remoteCopyIntent{Format: 1, Version: installedVersion, Source: source, CreatedAt: core.Now()}
+		intent := remoteCopyIntent{Format: 1, Version: appcatalog.FilesSyncIndependentBackupRecordVersion(installedVersion), Source: source, CreatedAt: core.Now()}
 		_, err = remoteCopyPublish(d, "intent.json", intent)
 		d.Close()
 		if err != nil {

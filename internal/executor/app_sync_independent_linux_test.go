@@ -85,6 +85,23 @@ func independentOriginal(t *testing.T, f *remoteSyncFixture, id string) (remoteC
 	d.Close()
 	return r, file
 }
+func TestRemoteIndependentCopyStableReleaseWritesCompatibleRecord(t *testing.T) {
+	f, id, in := independentCopyFixture(t)
+	if err := moduleWrite(filepath.Join(f.s.moduleDir("files-sync"), "installed.json"), map[string]any{"id": "files-sync", "version": appcatalog.FilesSyncUnpublishedStableRevision, "settings": map[string]any{}, "installed_at": core.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.s.moduleRemoteSync(t.Context(), "copy-remote-backup", in); err != nil {
+		t.Fatal(err)
+	}
+	r, _ := independentOriginal(t, f, id)
+	if r.Intent.Version != appcatalog.FilesSyncUnpublishedRetentionVersion {
+		t.Fatalf("incompatible on-disk intent version %q", r.Intent.Version)
+	}
+	if err := f.s.verifyRemoteCopy(r); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestRemoteIndependentCopyHeldRemoteWriterCannotChangePrivateBytes(t *testing.T) {
 	f, id, in := independentCopyFixture(t)
 	_, _, remote := remoteBackupArchivePaths(f.cfg, id)

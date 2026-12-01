@@ -143,7 +143,7 @@ onBeforeUnmount(stop);
 <template>
  <section class="independent-backups" aria-label="本机独立备份">
   <div class="copy-heading"><div><h3>本机独立备份</h3><p>将已提交的远端归档另存到本机 Root 私有目录。远端旧写入句柄无法修改本机副本；原数据保持原样。</p></div><el-tag type="info">文件同步 {{installedVersion||'尚未核对'}}</el-tag></div>
-  <el-alert v-if="!installed||!independentBackupSupported(installedVersion)" title="请先通过签名应用商店安装或更新文件同步 2.0.0 或 2.0.1，再使用独立备份。" type="warning" :closable="false"/>
+  <el-alert v-if="!installed||!independentBackupSupported(installedVersion)" title="请先通过签名应用商店安装支持独立备份的文件同步版本。" type="warning" :closable="false"/>
   <el-alert v-else-if="!independentFullAdministrator(access)" title="本机 Root 私有备份仅向完整权限管理员开放。" type="warning" :closable="false"/>
   <template v-else>
    <el-alert v-if="error" :title="error" type="error" :closable="false" role="alert"/>

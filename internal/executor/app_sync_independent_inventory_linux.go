@@ -15,7 +15,8 @@ import (
 )
 
 func validateRemoteCopyIntent(v remoteCopyIntent, target, transaction string) error {
-	if v.Format != 1 || !appcatalog.FilesSyncIndependentBackupSupported(v.Version) || v.Source.State != "committed" || len(v.Source.Snapshot.Files) == 0 || validateRemoteBackupArchiveRecord(v.Source, target, transaction) != nil {
+	recordVersion := appcatalog.FilesSyncIndependentBackupRecordVersion(v.Version)
+	if v.Format != 1 || recordVersion == "" || recordVersion != v.Version || v.Source.State != "committed" || len(v.Source.Snapshot.Files) == 0 || validateRemoteBackupArchiveRecord(v.Source, target, transaction) != nil {
 		return errors.New("独立备份原意图、固定版本或源归档身份损坏")
 	}
 	created, err := time.Parse(time.RFC3339, v.CreatedAt)

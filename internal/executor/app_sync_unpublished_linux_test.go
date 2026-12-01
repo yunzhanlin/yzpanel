@@ -237,10 +237,12 @@ func TestRemoteUnpublishedCopyForwardsOnlyExactRecoveryCapableVersion(t *testing
 		t.Fatal(err)
 	}
 	before, _ := os.ReadFile(filepath.Join(base, func() string { e, _ := os.ReadDir(base); return e[0].Name() }()))
-	if err := s.remoteCopyVersionPreflight(appcatalog.FilesSyncUnpublishedRetentionVersion, true); err != nil {
-		t.Fatal("known original master absence blocked its exact forward inspection handler", err)
+	for _, version := range []string{appcatalog.FilesSyncUnpublishedRetentionVersion, appcatalog.FilesSyncUnpublishedStableRevision} {
+		if err := s.remoteCopyVersionPreflight(version, true); err != nil {
+			t.Fatal("known original master absence blocked its forward inspection handler", version, err)
+		}
 	}
-	for _, version := range []string{appcatalog.FilesSyncIndependentBackupVersion, "1.9.0", "2.0.2", "2.0.1-compat1"} {
+	for _, version := range []string{appcatalog.FilesSyncIndependentBackupVersion, "1.9.0", "2.0.3", "2.0.1-compat1"} {
 		if err := s.remoteCopyVersionPreflight(version, true); err == nil {
 			t.Fatal("old/unknown label hid unpublished fragments", version)
 		}

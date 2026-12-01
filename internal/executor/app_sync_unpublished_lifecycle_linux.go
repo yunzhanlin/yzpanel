@@ -23,8 +23,8 @@ func (s *Service) remoteCopyVersionPreflight(version string, updating bool) erro
 		return errors.New("保留的独立备份不能用旧版应用重新标记；原数据保留")
 	}
 	if len(all.Unpublished) != 0 {
-		if version != appcatalog.FilesSyncUnpublishedRetentionVersion {
-			return errors.New("未发布主意图的原目录须用2.0.1保留核对；不安装旧版遮蔽原片段")
+		if !appcatalog.FilesSyncUnpublishedRetentionSupported(version) {
+			return errors.New("未发布主意图的原目录须用支持原片段保留的签名版本核对")
 		}
 		if updating {
 			r, err := s.moduleInstalledRecord("files-sync")

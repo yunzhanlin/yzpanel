@@ -1,4 +1,4 @@
-export const unpublishedRetentionVersion='2.0.1',unpublishedPartLimit=32*1024,unpublishedPartCount=8;
+export const unpublishedPartLimit=32*1024,unpublishedPartCount=8;
 const id=/^[a-f0-9]{32}$/,target=/^[a-z0-9][a-z0-9-]{2,63}$/,sha=/^[a-f0-9]{64}$/;
 const object=(v:unknown):v is Record<string,any>=>!!v&&typeof v==='object'&&!Array.isArray(v);
 const integer=(v:unknown,max:number)=>Number.isSafeInteger(v)&&Number(v)>=0&&Number(v)<=max;

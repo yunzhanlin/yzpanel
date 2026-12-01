@@ -79,7 +79,7 @@ func (s *Service) reviewUnpublishedRemoteCopyOffline(in core.AppModuleInput) (re
 	}
 	version, _ := installed["version"].(string)
 	if !appcatalog.FilesSyncIndependentBackupSupported(version) {
-		return out, errors.New("离线原片段核对要求已安装的精确2.0.0或2.0.1；未接管未知安装")
+		return out, errors.New("离线原片段核对要求已安装支持独立备份的文件同步版本")
 	}
 	cfg, err := s.readRemoteConfig(in.RemoteTargetID)
 	if err != nil || cfg.Revision != in.ExpectedRevision {
