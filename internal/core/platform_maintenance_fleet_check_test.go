@@ -2,6 +2,7 @@ package core
 
 import (
 	"bytes"
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
@@ -211,5 +212,23 @@ VALUES('platform-ops','platform-ops',?,?, 'platform-ops',?)`, PlatformMaintenanc
 	}
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestPlatformFleetReceiptRequiresTheActiveSignedVersion(t *testing.T) {
+	store := testStore(t)
+	ctx := context.Background()
+	if _, err := store.DB.Exec(`INSERT INTO app_registry_receipts
+VALUES('platform-ops','platform-ops','1.3.1',?,'platform-ops',?)`, Hash("old signed manifest"), Now()); err != nil {
+		t.Fatal(err)
+	}
+	if !store.platformMaintenanceFleetReceipt(ctx, "1.3.1") || store.platformMaintenanceFleetReceipt(ctx, "1.3.2") {
+		t.Fatal("fleet authorization ignored the active installed version")
+	}
+	if _, err := store.DB.Exec(`UPDATE app_registry_receipts SET version='1.3.2',sha256=? WHERE app_id='platform-ops'`, Hash("new signed manifest")); err != nil {
+		t.Fatal(err)
+	}
+	if !store.platformMaintenanceFleetReceipt(ctx, "1.3.2") || store.platformMaintenanceFleetReceipt(ctx, "1.3.1") {
+		t.Fatal("fleet authorization did not use the new exact receipt")
 	}
 }

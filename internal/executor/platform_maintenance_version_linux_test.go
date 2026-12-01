@@ -4,6 +4,7 @@ package executor
 
 import (
 	"context"
+	"local/panel/internal/appcatalog"
 	"local/panel/internal/core"
 	"os"
 	"path/filepath"
@@ -109,5 +110,33 @@ func TestPlatformMaintenanceNativeLifecyclePreservesOldSignedSelectionAndCreates
 	second, e := s.platformMaintenanceInstallation()
 	if e != nil || second == first {
 		t.Fatal("reinstall revived original instance", e)
+	}
+}
+
+func TestPlatformResourceAlertsNativeUpgradeKeepsOriginalInstallation(t *testing.T) {
+	for _, original := range []string{core.PlatformMaintenanceAppVersion, core.PlatformMaintenanceFleetAppVersion} {
+		t.Run(original, func(t *testing.T) {
+			s, _ := moduleRecordFixture(t)
+			ctx := context.Background()
+			add := func(string) {}
+			if err := s.appModuleLifecycleVersion(ctx, "platform-ops", "install", nil, original, add); err != nil {
+				t.Fatal(err)
+			}
+			before, err := s.platformMaintenanceInstallation()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := s.updateSoftware(ctx, "platform-ops", appcatalog.PlatformResourceAlertsVersion, add); err != nil {
+				t.Fatal(err)
+			}
+			after, err := s.platformMaintenanceInstallation()
+			if err != nil || after != before {
+				t.Fatal("compatible upgrade severed existing rules and grants", err)
+			}
+			state, err := s.moduleInstalledRecord("platform-ops")
+			if err != nil || state["version"] != appcatalog.PlatformResourceAlertsVersion || state["installed_at"] == nil {
+				t.Fatal("verified native installed version missing", err)
+			}
+		})
 	}
 }

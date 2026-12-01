@@ -153,10 +153,10 @@ WHERE action IN ('platform.maintenance.remote.submit','platform.maintenance.remo
 	return result
 }
 
-func (s *Store) platformMaintenanceFleetReceipt(ctx context.Context) bool {
+func (s *Store) platformMaintenanceFleetReceipt(ctx context.Context, installed string) bool {
 	var version, digest string
 	err := s.DB.QueryRowContext(ctx, "SELECT version,sha256 FROM app_registry_receipts WHERE app_id='platform-ops' AND scope='platform-ops'").Scan(&version, &digest)
-	return err == nil && version == PlatformMaintenanceFleetAppVersion && platformMaintenanceSHA.MatchString(digest)
+	return err == nil && version == installed && PlatformMaintenanceFleetVersionSupported(version) && platformMaintenanceSHA.MatchString(digest)
 }
 
 func (a *Server) platformMaintenanceFleetCheckHandler(w http.ResponseWriter, r *http.Request, u identity) {
@@ -164,10 +164,10 @@ func (a *Server) platformMaintenanceFleetCheckHandler(w http.ResponseWriter, r *
 		Status SoftwareAppStatus `json:"status"`
 	}
 	if a.Executor.Call(r.Context(), "GET", "/v1/app-modules/platform-ops", nil, &m) != nil ||
-		!knownInstalledAppModule("platform-ops", m.Status) || m.Status.Version != PlatformMaintenanceFleetAppVersion ||
+		!knownInstalledAppModule("platform-ops", m.Status) || !PlatformMaintenanceFleetVersionSupported(m.Status.Version) ||
 		!ValidID(m.Status.InstallationID) ||
-		!a.Store.platformMaintenanceFleetReceipt(r.Context()) {
-		fail(w, 409, "请先通过签名应用商店更新平台运维至 1.3.1")
+		!a.Store.platformMaintenanceFleetReceipt(r.Context(), m.Status.Version) {
+		fail(w, 409, "请先核对平台运维 1.3.1 或 1.3.2 的签名安装回执")
 		return
 	}
 	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, (platformMaintenanceFleetLimit*4096)+128))
