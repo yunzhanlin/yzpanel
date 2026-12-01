@@ -422,3 +422,94 @@ func TestOutboundQueueBackpressureDoesNotSkipCursorAndDailyOnce(t *testing.T) {
 		t.Fatal("capacity silently skipped event")
 	}
 }
+
+func TestFileMonitorEventsRespectInAppPolicyAndReachWebhook(t *testing.T) {
+	s, a := outboundFixture(t)
+	ctx := context.Background()
+	sourceID := ID()
+	page := ModuleAlertPage{Cursor: 1, Events: []ModuleAlertEvent{
+		{Sequence: 1, ID: sourceID, Time: Now(), Outcome: "succeeded", Changes: 1},
+	}}
+	a.Executor = &ExecutorClient{Client: &http.Client{Transport: scheduleRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path != "/v1/module-alert-events" || r.URL.Query().Get("module") != "file-monitor" {
+			return nil, fmt.Errorf("unexpected source request: %s", r.URL.Path)
+		}
+		body, err := json.Marshal(page)
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(body))}, err
+	})}}
+	if err := a.collectOneModuleNotification(ctx, "file-monitor"); err != nil {
+		t.Fatal(err)
+	}
+
+	received := make(chan string, 3)
+	receiver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		var message OutboundMessage
+		id, ts := r.Header.Get("X-Yunzhan-Delivery-ID"), r.Header.Get("X-Yunzhan-Timestamp")
+		if err != nil || json.Unmarshal(body, &message) != nil || message.Kind != "integrity" || !ValidID(id) ||
+			r.Header.Get("X-Yunzhan-Signature") != webhookSignature("fixture-signing-secret", id, ts, body) {
+			t.Error("invalid file-monitor webhook")
+			w.WriteHeader(400)
+			return
+		}
+		received <- message.EventID
+		w.WriteHeader(204)
+	}))
+	defer receiver.Close()
+	channel := outboundCreate(t, s, receiver.URL)
+	settings, err := s.NotificationSettings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings.InApp = false
+	if _, err := s.SaveNotificationSettings(settings, settings.Revision); err != nil {
+		t.Fatal(err)
+	}
+
+	changeID := ID()
+	page = ModuleAlertPage{Cursor: 2, Gap: true, Events: []ModuleAlertEvent{
+		{Sequence: 2, ID: changeID, Time: Now(), Outcome: "succeeded", Changes: 1},
+	}}
+	if err := a.collectOneModuleNotification(ctx, "file-monitor"); err != nil {
+		t.Fatal(err)
+	}
+	items, unread, err := s.Notifications(30)
+	if err != nil || len(items) != 1 || items[0].SourceID != sourceID || unread != 1 {
+		t.Fatalf("in-app policy changed old visibility or exposed new events: %d items, %d unread, %v", len(items), unread, err)
+	}
+	hiddenIDs := map[string]bool{}
+	for _, id := range []string{changeID, "file-monitor:1"} {
+		var notice string
+		var readAt int64
+		err := s.DB.QueryRow(`SELECT id,read_at FROM notifications WHERE source_id=? AND in_app=0`, id).Scan(&notice, &readAt)
+		if err != nil || readAt <= 0 {
+			t.Fatalf("expected a retained delivery-only event: %v", err)
+		}
+		hiddenIDs[notice] = true
+	}
+	if err := s.QueueOutboundNotifications(); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.dispatchOutbound(ctx, webhookHTTPClient()); err != nil {
+		t.Fatal(err)
+	}
+	history, err := s.NotificationDeliveryHistory(channel.ID)
+	if err != nil || len(history) != len(hiddenIDs) {
+		t.Fatal(history, err)
+	}
+	for _, row := range history {
+		if row["state"] != "succeeded" {
+			t.Fatalf("signed webhook was not received: %v", row)
+		}
+	}
+	close(received)
+	for id := range received {
+		if !hiddenIDs[id] {
+			t.Fatalf("unexpected or duplicate event %q", id)
+		}
+		delete(hiddenIDs, id)
+	}
+	if len(hiddenIDs) > 0 {
+		t.Fatal("events disappeared from outbound delivery")
+	}
+}
