@@ -153,7 +153,7 @@ func apacheNativeCandidateVersion(source string, previous, next core.WAFConfig, 
 	if err != nil || len(bindings) == 0 {
 		return "", "", errors.New("Apache 原生策略需要运行中的受管网站")
 	}
-	rules, err := renderApacheWAFVersion(next, bindings, version)
+	rules, err := renderApacheWAFForSource(prepared, next, bindings, version)
 	return prepared, rules, err
 }
 

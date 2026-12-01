@@ -113,11 +113,11 @@ func (s *Service) apacheWAFReplay(raw map[string]any) bool {
 	if !bytes.Equal(a, b) {
 		return false
 	}
-	_, bindings, err := s.apacheWAFSource()
+	source, bindings, err := s.apacheWAFSource()
 	if err != nil {
 		return false
 	}
-	rules, err := renderApacheWAF(wanted, bindings)
+	rules, err := renderApacheWAFForSource(source, wanted, bindings, core.ApacheWAFVersion)
 	if err != nil {
 		return false
 	}
@@ -165,7 +165,7 @@ func (s *Service) applyApacheWAF(ctx context.Context, raw map[string]any, instal
 		return errors.New("请先创建并运行一个 Apache 网站")
 	}
 	cfg.Policy.Revision++
-	rules, err := renderApacheWAF(cfg, bindings)
+	rules, err := renderApacheWAFForSource(source, cfg, bindings, core.ApacheWAFVersion)
 	if err != nil {
 		return err
 	}
@@ -250,7 +250,11 @@ func (s *Service) applyApacheWAF(ctx context.Context, raw map[string]any, instal
 
 func (s *Service) readApacheWAFLegacyEvents() (core.WAFEventsPage, error) {
 	page := core.WAFEventsPage{Events: []core.WAFEvent{}}
-	f, err := os.OpenFile(s.systemPath("/var/log/apache2/panel-waf.events.log"), os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	directory, err := s.apacheSiteLogDirectory()
+	if err != nil {
+		return page, err
+	}
+	f, err := os.OpenFile(s.systemPath(filepath.Join(directory, "panel-waf.events.log")), os.O_RDONLY|syscall.O_NOFOLLOW, 0)
 	if errors.Is(err, os.ErrNotExist) {
 		return page, nil
 	}
@@ -350,11 +354,12 @@ func (s *Service) apacheWAFWorkspaceRoutes(m *http.ServeMux) {
 		}
 		cfg, err := s.apacheWAFSettings(raw, !s.moduleInstalled("apache-waf"))
 		if err == nil {
+			var source string
 			var bindings map[string][]string
-			_, bindings, err = s.apacheWAFSource()
+			source, bindings, err = s.apacheWAFSource()
 			if err == nil {
 				var rules string
-				rules, err = renderApacheWAF(cfg, bindings)
+				rules, err = renderApacheWAFForSource(source, cfg, bindings, core.ApacheWAFVersion)
 				if err == nil {
 					respond(w, 200, map[string]any{"settings": cfg, "http_config": "# Apache 元数据防护；不包含 CC / POST 正文解析", "server_config": rules})
 					return

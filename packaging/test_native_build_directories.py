@@ -206,12 +206,18 @@ class NativeBuildDirectoryTests(unittest.TestCase):
             self.assertEqual(original.read_bytes(), b'original syslog bytes\n')
 
             units = pathlib.Path(__file__).resolve().parents[1] / 'dev'
-            gateway = module.gateway_unit_image(root, 'panel-gateway.service', (units/'panel-gateway.service').read_bytes())
-            executor = module.gateway_unit_image(root, 'panel-executor.service', (units/'panel-executor.service').read_bytes())
+            gateway = module.logging_unit_image(root, 'panel-gateway.service', (units/'panel-gateway.service').read_bytes())
+            executor = module.logging_unit_image(root, 'panel-executor.service', (units/'panel-executor.service').read_bytes())
             self.assertIn(b'StateDirectory=panel-gateway\n', gateway)
             self.assertIn(b'/var/lib/panel-gateway', gateway)
             self.assertIn(b'/var/lib/panel-gateway', executor)
             self.assertNotIn(b'/var/log/panel-gateway', gateway + executor)
+            apache = module.logging_unit_image(root, 'panel-apache.service', (units/'panel-apache.service').read_bytes())
+            state_logs = root / 'var/lib/panel-apache-logs'
+            self.assertEqual((state_logs.stat().st_uid, stat.S_IMODE(state_logs.stat().st_mode)), (0, 0o755))
+            self.assertIn(b'/var/lib/panel-apache-logs', apache)
+            self.assertIn(b'/var/lib/panel-apache-logs', executor)
+            self.assertNotIn(b'/var/log/apache2', apache + executor)
 
     def test_existing_private_gateway_logs_retained_without_chmod_or_content_changes(self):
         with tempfile.TemporaryDirectory(prefix='panel-private-gateway-') as directory:

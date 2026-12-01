@@ -324,7 +324,7 @@ class Fresh:
         if 'No such file or directory' not in table.stderr: raise ValueError('cannot prove initial firewall table absent')
         source = self.verify_source(r)
         native = module(source/"native-build-directories.py", "fresh_native_build")
-        logs = native.prepare_gateway_log(self.g.root, True)
+        logs = native.prepare_application_logs(self.g.root, True)
         self.accounts_and_directories(legacy_logs=logs == native.LEGACY_GATEWAY_LOG)
         module(source/"waf-state-directory.py", "fresh_waf_state").prepare(self.g.root, True)
         module(source/"waf-build-directories.py", "fresh_waf_build").prepare(self.g.root, True)
@@ -422,7 +422,7 @@ table inet panel {
         files['/etc/fail2ban/jail.d/panel-sshd.local']=(ssh_jail_image(output),0o644,0)
         native = module(source/"native-build-directories.py", "fresh_native_unit")
         for f in (source/'systemd').iterdir():
-            raw = native.gateway_unit_image(self.g.root, f.name, f.read_bytes())
+            raw = native.logging_unit_image(self.g.root, f.name, f.read_bytes())
             raw = raw.replace(b'/opt/panel/bin/',b'/opt/panel/current/bin/').replace(b'/opt/panel/web',b'/opt/panel/current/web').replace(b'development ',b'')
             files['/etc/systemd/system/'+f.name] = (raw,0o644,0)
         files['/etc/panel-release']=(('version='+r['candidate']+'\narch='+r['arch']+'\n').encode(),0o644,0)

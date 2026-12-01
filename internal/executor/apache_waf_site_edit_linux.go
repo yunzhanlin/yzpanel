@@ -38,7 +38,7 @@ func apacheMetadataSitePolicy(content string, cfg core.WAFConfig, version, modul
 	if err != nil || len(bindings) == 0 {
 		return "", "", errors.New("Apache 元数据防护缺少完整网站绑定")
 	}
-	rules, err := renderApacheWAFVersion(cfg, bindings, version)
+	rules, err := renderApacheWAFForSource(prepared, cfg, bindings, version)
 	return prepared, rules, err
 }
 

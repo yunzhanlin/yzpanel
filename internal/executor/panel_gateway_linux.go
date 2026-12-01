@@ -174,16 +174,27 @@ func (s *Service) rejectWebsiteGatewayInclude() error {
 const legacyGatewayLogDirectory = "/var/log/panel-gateway"
 const privateGatewayLogDirectory = "/var/lib/panel-gateway"
 
-func (s *Service) gatewayLogConfiguration() (string, string, error) {
+func (s *Service) privateLogsLayout() (bool, error) {
 	if _, err := os.Lstat(s.systemPath(privateGatewayLogDirectory)); errors.Is(err, os.ErrNotExist) {
-		return legacyGatewayLogDirectory, PanelGatewayMainConfiguration(), nil
+		return false, nil
 	} else if err != nil {
-		return "", "", err
+		return false, err
 	}
 	for _, path := range []string{"/var", "/var/lib", privateGatewayLogDirectory} {
 		if err := ownedRuntimePath(s.systemPath(path), true); err != nil {
-			return "", "", err
+			return false, err
 		}
+	}
+	return true, nil
+}
+
+func (s *Service) gatewayLogConfiguration() (string, string, error) {
+	private, err := s.privateLogsLayout()
+	if err != nil {
+		return "", "", err
+	}
+	if !private {
+		return legacyGatewayLogDirectory, PanelGatewayMainConfiguration(), nil
 	}
 	image := strings.Replace(PanelGatewayMainConfiguration(), legacyGatewayLogDirectory+"/error.log", privateGatewayLogDirectory+"/error.log", 1)
 	return privateGatewayLogDirectory, image, nil

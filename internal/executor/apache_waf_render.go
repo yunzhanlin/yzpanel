@@ -34,7 +34,7 @@ func apacheWAFBindings(source string) (map[string][]string, error) {
 		if i == 0 && block == strings.TrimSpace(apacheDefaultDenyVirtualHost) {
 			continue
 		}
-		id := regexp.MustCompile(`(?m)^\s*CustomLog /var/log/apache2/panel-([a-f0-9]{32})\.access\.log combined\s*$`).FindStringSubmatch(block)
+		id := apacheBodySiteIdentity.FindStringSubmatch(block)
 		if len(id) != 2 {
 			return nil, errors.New("无法识别 Apache 受管站点标识")
 		}
@@ -91,6 +91,14 @@ func renderApacheWAF(cfg core.WAFConfig, bindings map[string][]string) (string, 
 // The old renderer is only a read-only migration integrity oracle. It never
 // installs a downgraded app or accepts new proxy policy on the older version.
 func renderApacheWAFVersion(cfg core.WAFConfig, bindings map[string][]string, version string) (string, error) {
+	return renderApacheWAFWithLogs(cfg, bindings, version, legacyApacheSiteLogDirectory)
+}
+
+func renderApacheWAFForSource(source string, cfg core.WAFConfig, bindings map[string][]string, version string) (string, error) {
+	return renderApacheWAFWithLogs(cfg, bindings, version, apacheConfigurationLogDirectory(source))
+}
+
+func renderApacheWAFWithLogs(cfg core.WAFConfig, bindings map[string][]string, version, logDirectory string) (string, error) {
 	if version == "1.0" {
 		actual, _ := json.Marshal(cfg)
 		defaults, _ := json.Marshal(core.DefaultApacheWAFConfig())
@@ -212,7 +220,7 @@ func renderApacheWAFVersion(cfg core.WAFConfig, bindings map[string][]string, ve
 	}
 	out.WriteString("RewriteCond %{ENV:PANEL_AW_MODE} ^observe$\nRewriteCond %{ENV:PANEL_AW_REASON} !^$\nRewriteRule ^ - [E=PANEL_AW_ACTION:observe]\nRewriteCond %{ENV:PANEL_AW_MODE} ^block$\nRewriteCond %{ENV:PANEL_AW_ACTION} ^block$\nRewriteRule ^ - [F,L]\n")
 	// No query string, cookie, user-agent or body is retained in the event log.
-	logLine := "CustomLog /var/log/apache2/panel-waf.events.log \"{\\\"epoch\\\":%{sec}t,\\\"ip\\\":\\\"%a\\\",\\\"peer\\\":\\\"%{c}a\\\",\\\"site\\\":\\\"%v\\\",\\\"site_id\\\":\\\"%{PANEL_AW_SITE}e\\\",\\\"method\\\":\\\"%m\\\",\\\"path\\\":\\\"%U\\\",\\\"status\\\":%>s,\\\"reason\\\":\\\"%{PANEL_AW_REASON}e\\\",\\\"action\\\":\\\"%{PANEL_AW_ACTION}e\\\"}\" env=PANEL_AW_REASON\n"
+	logLine := "CustomLog " + logDirectory + "/panel-waf.events.log \"{\\\"epoch\\\":%{sec}t,\\\"ip\\\":\\\"%a\\\",\\\"peer\\\":\\\"%{c}a\\\",\\\"site\\\":\\\"%v\\\",\\\"site_id\\\":\\\"%{PANEL_AW_SITE}e\\\",\\\"method\\\":\\\"%m\\\",\\\"path\\\":\\\"%U\\\",\\\"status\\\":%>s,\\\"reason\\\":\\\"%{PANEL_AW_REASON}e\\\",\\\"action\\\":\\\"%{PANEL_AW_ACTION}e\\\"}\" env=PANEL_AW_REASON\n"
 	if version == "2.0.0" {
 		logLine = strings.Replace(logLine, ",\\\"peer\\\":\\\"%{c}a\\\"", "", 1)
 	}

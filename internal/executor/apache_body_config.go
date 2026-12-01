@@ -17,7 +17,7 @@ const apacheBodySiteEnd = "  # END PANEL APACHE NATIVE BODY SITE\n"
 const apacheBodyTemporary = "/var/cache/panel-apache-body"
 
 var apacheBodyHosts = regexp.MustCompile(`(?ms)^<VirtualHost[^>]+>.*?</VirtualHost>`)
-var apacheBodySiteIdentity = regexp.MustCompile(`(?m)^\s*CustomLog /var/log/apache2/panel-([a-f0-9]{32})\.access\.log combined\s*$`)
+var apacheBodySiteIdentity = regexp.MustCompile(`(?m)^\s*CustomLog (?:/var/log/apache2|/var/lib/panel-apache-logs)/panel-([a-f0-9]{32})\.access\.log combined\s*$`)
 var apacheBodyExternalDirective = regexp.MustCompile(`(?mi)^\s*(?:Sec[A-Za-z0-9_]*|LoadModule\s+security2_module|LoadModule\s+\S+\s+[^\n]*mod_security2\.so["']?)(?:\s|$)`)
 
 func apacheBodyActive(cfg core.WAFConfig) bool {

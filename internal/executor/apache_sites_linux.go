@@ -146,10 +146,32 @@ func apacheRewriteReplacement(value string) (string, string) {
 	return value, flags
 }
 
+func (s *Service) apacheSiteLogDirectory() (string, error) {
+	private, err := s.privateLogsLayout()
+	if err != nil {
+		return "", err
+	}
+	if !private {
+		return legacyApacheSiteLogDirectory, nil
+	}
+	if err := ownedRuntimePath(s.systemPath(privateApacheSiteLogDirectory), true); err != nil {
+		return "", err
+	}
+	return privateApacheSiteLogDirectory, nil
+}
+
 func (s *Service) applyApacheSites(ctx context.Context, sites []core.Site, add func(string)) (func() error, error) {
 	content, count, e := renderApacheSites(sites, s.Config.SitesDir)
 	if e != nil {
 		return nil, e
+	}
+	logDirectory := legacyApacheSiteLogDirectory
+	if count > 0 {
+		logDirectory, e = s.apacheSiteLogDirectory()
+		if e != nil {
+			return nil, e
+		}
+		content = renderApacheSiteLogPaths(content, logDirectory)
 	}
 	if rollback, handled, err := s.applyApacheNativeBodySites(ctx, content, count, add); handled {
 		return rollback, err
@@ -204,7 +226,7 @@ func (s *Service) applyApacheSites(ctx context.Context, sites []core.Site, add f
 	if e = os.MkdirAll(filepath.Dir(s.Config.ApacheSiteConfig), 0755); e != nil {
 		return nil, e
 	}
-	if e = os.MkdirAll("/var/log/apache2", 0755); e != nil {
+	if e = os.MkdirAll(s.systemPath(logDirectory), 0755); e != nil {
 		return nil, e
 	}
 	if e = atomicWrite(s.Config.ApacheSiteConfig, []byte(content), 0644); e != nil {

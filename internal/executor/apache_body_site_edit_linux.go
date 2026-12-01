@@ -152,7 +152,7 @@ func (s *Service) applyApacheNativeBodySites(ctx context.Context, content string
 	if err != nil {
 		return nil, true, err
 	}
-	rules, err := renderApacheWAFVersion(next, bindings, installed.Version)
+	rules, err := renderApacheWAFForSource(prepared, next, bindings, installed.Version)
 	if err != nil {
 		return nil, true, err
 	}

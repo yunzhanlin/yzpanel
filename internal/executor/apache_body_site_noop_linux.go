@@ -29,7 +29,7 @@ func apacheBodySitePolicyVersion(content string, cfg core.WAFConfig, module, ver
 	if err != nil {
 		return "", "", err
 	}
-	rules, err := renderApacheWAFVersion(cfg, bindings, version)
+	rules, err := renderApacheWAFForSource(prepared, cfg, bindings, version)
 	return prepared, rules, err
 }
 

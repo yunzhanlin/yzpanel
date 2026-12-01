@@ -11,6 +11,7 @@ import struct
 
 LEGACY_GATEWAY_LOG = ("var", "log", "panel-gateway")
 PRIVATE_GATEWAY_LOG = ("var", "lib", "panel-gateway")
+PRIVATE_APACHE_LOG = ("var", "lib", "panel-apache-logs")
 
 
 def gateway_log_directory(root):
@@ -44,35 +45,38 @@ def gateway_log_directory(root):
     return LEGACY_GATEWAY_LOG
 
 
-def prepare_gateway_log(root, create):
-    parts = gateway_log_directory(root)
-    prepare_target(root, parts, create, 0o755)
-    return parts
+def prepare_application_logs(root, create):
+    gateway = gateway_log_directory(root)
+    targets = (gateway, PRIVATE_APACHE_LOG) if gateway == PRIVATE_GATEWAY_LOG else (gateway,)
+    if create:
+        for parts in targets:
+            prepare_target(root, parts, False, 0o755)
+    for parts in targets:
+        prepare_target(root, parts, create, 0o755)
+    return gateway
 
 
-def gateway_unit_image(root, name, data):
-    if name not in ("panel-gateway.service", "panel-executor.service"):
+def logging_unit_image(root, name, data):
+    if name not in ("panel-gateway.service", "panel-executor.service", "panel-apache.service"):
         return data
     if gateway_log_directory(root) == LEGACY_GATEWAY_LOG:
         return data
 
-    old = b"/var/log/panel-gateway"
-    new = b"/var/lib/panel-gateway"
-    if data.count(old) != 1 or new in data:
-        raise ValueError("unexpected signed gateway log unit")
-    data = data.replace(old, new)
-    if name == "panel-executor.service":
-        # Apache's distribution directory may be absent on a stock machine.
-        # Do not mount a writable directory under the syslog-owned parent.
-        apache_log = b" /var/log/apache2 "
-        if data.count(apache_log) != 1:
-            raise ValueError("unexpected signed Apache log unit")
-        return data.replace(apache_log, b" ")
-    if name == "panel-gateway.service":
-        old = b"LogsDirectory=panel-gateway\nLogsDirectoryMode=0750\n"
-        if data.count(old) != 1:
-            raise ValueError("unexpected signed gateway log directory unit")
-        data = data.replace(old, b"StateDirectory=panel-gateway\nStateDirectoryMode=0750\n")
+    gateway_paths = (b"/var/log/panel-gateway", b"/var/lib/panel-gateway")
+    apache_paths = (b" /var/log/apache2 ", b" /var/lib/panel-apache-logs ")
+    gateway_directory = (
+        b"LogsDirectory=panel-gateway\nLogsDirectoryMode=0750\n",
+        b"StateDirectory=panel-gateway\nStateDirectoryMode=0750\n",
+    )
+    replacements = {
+        "panel-gateway.service": (gateway_paths, gateway_directory),
+        "panel-executor.service": (gateway_paths, apache_paths),
+        "panel-apache.service": (apache_paths,),
+    }
+    for old, new in replacements[name]:
+        if data.count(old) != 1 or new in data:
+            raise ValueError("unexpected signed logging directory unit")
+        data = data.replace(old, new)
     return data
 
 
@@ -93,7 +97,6 @@ def prepare(root, create):
         # their data must already match and are never repaired or removed.
         (("var", "lib", "panel-updater"), 0o700),
         (("var", "backups", "panel", "recovery-exports"), 0o700),
-        (gateway_log_directory(root), 0o755),
         (("var", "cache", "panel-gateway"), 0o755),
         (("var", "cache", "panel-runtime-build"), 0o755),
         (("var", "cache", "panel-analytics-html-build"), 0o755),
@@ -108,6 +111,7 @@ def prepare(root, create):
         (("opt", "panel", "app-modules", "apache-waf", "engines"), 0o755),
     ):
         prepare_target(root, parts, create, mode)
+    prepare_application_logs(root, create)
     prepare_build_lock(root, create)
 
 

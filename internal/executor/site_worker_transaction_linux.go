@@ -329,9 +329,16 @@ func (s *Service) beginSiteWorkerTransition(ctx context.Context, in core.ApplyRe
 	if v.Apache, e = workerSnapshotBytes(s.Config.ApacheSiteConfig, true); e != nil {
 		return nil, e
 	}
-	apache, _, e := renderApacheSites(in.Sites, s.Config.SitesDir)
+	apache, count, e := renderApacheSites(in.Sites, s.Config.SitesDir)
 	if e != nil {
 		return nil, e
+	}
+	if count > 0 {
+		directory, err := s.apacheSiteLogDirectory()
+		if err != nil {
+			return nil, err
+		}
+		apache = renderApacheSiteLogPaths(apache, directory)
 	}
 	v.CandidateApache = []byte(apache)
 	if v.ApacheActive, e = s.systemdUnitState(ctx, "is-active", "panel-apache"); e != nil {

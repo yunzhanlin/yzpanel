@@ -159,6 +159,9 @@ func archiveApacheConfigurations(in core.ApplyRequest, r runtimecatalog.Release,
 		return "", 0, "", 0, e
 	}
 	next, count, e := render(r, peers, sitesDir, logicalRoot)
+	logDirectory := apacheConfigurationLogDirectory(string(original))
+	old = renderApacheSiteLogPaths(old, logDirectory)
+	next = renderApacheSiteLogPaths(next, logDirectory)
 	return old, oldCount, next, count, e
 }
 

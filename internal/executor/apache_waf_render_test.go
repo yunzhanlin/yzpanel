@@ -51,3 +51,30 @@ func TestApacheWAFBindingsOnlySkipExactFirstDenyDefault(t *testing.T) {
 		}
 	}
 }
+
+func TestApacheLogsUseOneFixedDirectoryForSiteAndWAF(t *testing.T) {
+	id := strings.Repeat("a", 32)
+	source := "# managed by panel\nErrorLog /var/log/apache2/panel-error.log\n" +
+		"<VirtualHost 127.0.0.1:19080>\n ServerName site.example.test\n" +
+		" CustomLog /var/log/apache2/panel-" + id + ".access.log combined\n</VirtualHost>\n"
+	if unchanged := renderApacheSiteLogPaths(source, legacyApacheSiteLogDirectory); unchanged != source {
+		t.Fatal("legacy log configuration changed")
+	}
+	for _, directory := range []string{legacyApacheSiteLogDirectory, privateApacheSiteLogDirectory} {
+		t.Run(directory, func(t *testing.T) {
+			rendered := renderApacheSiteLogPaths(source, directory)
+			if apacheConfigurationLogDirectory(rendered) != directory ||
+				!strings.Contains(rendered, "CustomLog "+directory+"/panel-"+id+".access.log combined") {
+				t.Fatal("site directives did not use the expected directory")
+			}
+			bindings, err := apacheWAFBindings(rendered)
+			if err != nil || len(bindings[id]) != 1 {
+				t.Fatal(bindings, err)
+			}
+			rules, err := renderApacheWAFForSource(rendered, core.DefaultApacheWAFConfig(), bindings, core.ApacheWAFVersion)
+			if err != nil || !strings.Contains(rules, "CustomLog "+directory+"/panel-waf.events.log ") {
+				t.Fatal("WAF event log does not match the site directory", err)
+			}
+		})
+	}
+}

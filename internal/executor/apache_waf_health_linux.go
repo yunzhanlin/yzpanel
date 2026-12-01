@@ -86,7 +86,7 @@ func apacheWAFConfigurationFilesMatchVersion(source string, cfg core.WAFConfig, 
 	// A correct rules file is insufficient if another virtual host dropped its
 	// include or site identity. Check every owned host, not only the probe host.
 	for _, block := range regexp.MustCompile(`(?ms)^<VirtualHost[^>]+>.*?</VirtualHost>`).FindAllString(source, -1) {
-		id := regexp.MustCompile(`(?m)^\s*CustomLog /var/log/apache2/panel-([a-f0-9]{32})\.access\.log combined\s*$`).FindStringSubmatch(block)
+		id := apacheBodySiteIdentity.FindStringSubmatch(block)
 		if len(id) != 2 || len(regexp.MustCompile(`(?m)^\s*IncludeOptional /etc/panel/security-apps/modules/apache-waf/rules\.conf\s*$`).FindAllString(block, -1)) != 1 || len(regexp.MustCompile(`(?m)^\s*SetEnvIfExpr "true" PANEL_AW_SITE=`+id[1]+`\s*$`).FindAllString(block, -1)) != 1 {
 			return "", errors.New("Apache 站点缺少或重复防护挂载、站点身份")
 		}
@@ -111,7 +111,7 @@ func apacheWAFConfigurationFilesMatchVersion(source string, cfg core.WAFConfig, 
 			return "", err
 		}
 	}
-	expected, err := renderApacheWAFVersion(cfg, bindings, version)
+	expected, err := renderApacheWAFForSource(source, cfg, bindings, version)
 	if err != nil {
 		return "", err
 	}
