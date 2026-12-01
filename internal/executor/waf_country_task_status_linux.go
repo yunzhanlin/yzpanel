@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/sys/unix"
 	"local/panel/internal/core"
 )
 
@@ -142,28 +143,85 @@ func (s *Service) wafCountryTaskStatus(ctx context.Context, id string) (core.WAF
 		return empty, err
 	}
 	defer dir.Close()
-	out := countryTaskOperation(request, "queued", "")
-	if raw, err := geoStoreRead(dir.Root, "result.json", 32<<10); err == nil {
-		var result core.WAFCountryDataOperation
-		if countryCacheDecode(raw, &result) != nil {
-			return empty, errors.New("国家数据原终态回执不是完整原始记录")
-		}
-		parsed, err := core.DecodeWAFCountryDataOperation(raw, id, request.ActorID, request.Selection)
-		if err != nil || parsed.RequestSHA != countryTaskRequestDigest(request) || parsed.State != "succeeded" && parsed.State != "failed" && parsed.State != "needs_attention" {
-			return empty, errors.New("国家数据原终态与封存请求不同")
-		}
-		started, err := countryTaskReadStarted(dir.Root, request)
-		if err != nil {
-			return empty, err
-		}
-		dispatch, err := countryTaskReadDispatch(dir.Root, request)
-		if err != nil || dispatch.BootID != started.BootID {
-			return empty, errors.New("国家数据终态的原启动链不能核对")
-		}
-		return parsed, nil
-	} else if !errors.Is(err, os.ErrNotExist) {
+	return s.wafCountryRecordStatus(ctx, request, dir)
+}
+
+// The worker creates the exclusive result name before writing and syncing it.
+// Read terminal bytes only after that same worker lock allows a shared reader.
+// This does not contend with startup: a worker already created and locked the
+// task before the result name can become visible.
+func readWAFCountrySealedResult(dir *statisticsGeoDirectory, request countryTaskRequest) (core.WAFCountryDataOperation, error) {
+	var empty core.WAFCountryDataOperation
+	if _, err := dir.Lstat("result.json"); err != nil {
 		return empty, err
 	}
+	lock, err := dir.OpenFile("task.lock", os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return empty, errors.New("国家数据终态缺少原工作进程锁")
+	}
+	defer lock.Close()
+	info, err := lock.Stat()
+	visible, visibleErr := dir.Lstat("task.lock")
+	if err != nil || visibleErr != nil || !moduleRecordInfo(info, false, false) || info.Size() != 0 || !geoStoreStableInfo(info, visible) || !dir.current() {
+		return empty, errors.New("国家数据原工作进程锁身份不可核对")
+	}
+	if err := unix.Flock(int(lock.Fd()), unix.LOCK_SH|unix.LOCK_NB); err != nil {
+		return empty, err
+	}
+	raw, err := geoStoreRead(dir.Root, "result.json", 32<<10)
+	if err != nil {
+		return empty, err
+	}
+	var result core.WAFCountryDataOperation
+	if countryCacheDecode(raw, &result) != nil {
+		return empty, errors.New("国家数据原终态回执不是完整原始记录")
+	}
+	parsed, err := core.DecodeWAFCountryDataOperation(raw, request.JobID, request.ActorID, request.Selection)
+	if err != nil || parsed.RequestSHA != countryTaskRequestDigest(request) || parsed.State != "succeeded" && parsed.State != "failed" && parsed.State != "needs_attention" {
+		return empty, errors.New("国家数据原终态与封存请求不同")
+	}
+	started, err := countryTaskReadStarted(dir.Root, request)
+	if err != nil {
+		return empty, err
+	}
+	dispatch, err := countryTaskReadDispatch(dir.Root, request)
+	if err != nil || dispatch.BootID != started.BootID {
+		return empty, errors.New("国家数据终态的原启动链不能核对")
+	}
+	visible, err = dir.Lstat("task.lock")
+	if err != nil || !geoStoreStableInfo(info, visible) || !dir.current() {
+		return empty, errors.New("国家数据终态核对期间原记录身份变化")
+	}
+	return parsed, nil
+}
+
+func (s *Service) wafCountryRecordStatus(ctx context.Context, request countryTaskRequest, dir *statisticsGeoDirectory) (core.WAFCountryDataOperation, error) {
+	pending := countryTaskOperation(request, "queued", "")
+	result, err := readWAFCountrySealedResult(dir, request)
+	if errors.Is(err, unix.EWOULDBLOCK) {
+		return pending, nil
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return result, err
+	}
+	observed, observeErr := s.observeWAFCountryProcess(ctx, request, dir, pending)
+	if observeErr == nil && observed.State != "needs_attention" {
+		return observed, nil
+	}
+	// An original worker can publish and exit after the first file check.
+	// Validate the same record again before returning an unknown terminal.
+	result, err = readWAFCountrySealedResult(dir, request)
+	if errors.Is(err, unix.EWOULDBLOCK) {
+		return pending, nil
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return result, err
+	}
+	return observed, observeErr
+}
+
+func (s *Service) observeWAFCountryProcess(ctx context.Context, request countryTaskRequest, dir *statisticsGeoDirectory, out core.WAFCountryDataOperation) (core.WAFCountryDataOperation, error) {
+	var empty core.WAFCountryDataOperation
 	dispatch, err := countryTaskReadDispatch(dir.Root, request)
 	if errors.Is(err, os.ErrNotExist) {
 		out.State = "needs_attention"
@@ -182,7 +240,7 @@ func (s *Service) wafCountryTaskStatus(ctx context.Context, id string) (core.WAF
 		out.Error = "原任务属于上次启动且没有终态，保留原记录，未跨重启重放"
 		return out, nil
 	}
-	raw, err := s.moduleCommand(ctx, 5*time.Second, "/usr/bin/systemctl", "show", "--all", "panel-waf-country@"+id+".service", "--property=LoadState,ActiveState,SubState,MainPID")
+	raw, err := s.moduleCommand(ctx, 5*time.Second, "/usr/bin/systemctl", "show", "--all", "panel-waf-country@"+request.JobID+".service", "--property=LoadState,ActiveState,SubState,MainPID")
 	if err != nil {
 		return empty, err
 	}
@@ -200,11 +258,16 @@ func (s *Service) wafCountryTaskStatus(ctx context.Context, id string) (core.WAF
 		return out, nil
 	}
 	if err != nil {
+		if unit.Active == "activating" {
+			return out, nil
+		}
 		return empty, err
 	}
 	if unit.Load == "loaded" && (unit.Active == "activating" || unit.Active == "active") && unit.PID == marker.PID {
 		if err := countryTaskLiveProcess(ctx, marker); err != nil {
-			return empty, err
+			// The current unit can finish while /proc is being checked.
+			// Keep observing the same request without claiming it is live.
+			return out, nil
 		}
 		out.State = "running"
 		return out, nil

@@ -239,3 +239,73 @@ func TestCountryTaskLiveIdentityUsesActualCurrentKernelLifetimeAndExecutable(t *
 		t.Fatal("another executable accepted")
 	}
 }
+
+func TestCountryObservationKeepsOriginalResultAcrossWorkerPublication(t *testing.T) {
+	for _, test := range []string{"result visible under writer lock", "worker exits between reads"} {
+		t.Run(test, func(t *testing.T) {
+			ctx := context.Background()
+			store, request, _, dir := countryTaskPreparedFixture(t)
+			boot, err := countryTaskBootID()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, fresh, err := store.markDispatch(ctx, request, boot); err != nil || !fresh {
+				t.Fatal(fresh, err)
+			}
+			lock, err := countryTaskWorkerLock(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer lock.Close()
+			marker := countryTaskSyntheticStarted(request)
+			marker.BootID = boot
+			if err := countryTaskPublishStarted(ctx, dir, lock, request, marker); err != nil {
+				t.Fatal(err)
+			}
+			terminal := countryTaskOperation(request, "failed", "原工作进程已记录终态")
+			publish := func() {
+				t.Helper()
+				if err := countryTaskPublishResult(ctx, dir, lock, request, terminal); err != nil {
+					t.Fatal(err)
+				}
+			}
+			calls := 0
+			service := testService(t, func(context.Context, string, ...string) (string, error) {
+				calls++
+				if test != "worker exits between reads" {
+					t.Fatal("a visible terminal must not re-enter unit observation")
+				}
+				publish()
+				if err := lock.Close(); err != nil {
+					t.Fatal(err)
+				}
+				return "LoadState=loaded\nActiveState=inactive\nSubState=dead\nMainPID=0\n", nil
+			})
+			if test == "result visible under writer lock" {
+				publish()
+				pending, err := service.wafCountryRecordStatus(ctx, request, dir)
+				if err != nil || pending.State != "queued" || pending.JobID != request.JobID {
+					t.Fatal("unfinished original publication appeared terminal", pending, err)
+				}
+				if err := lock.Close(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			observed, err := service.wafCountryRecordStatus(ctx, request, dir)
+			if err != nil || observed.State != terminal.State || observed.RequestSHA != terminal.RequestSHA || observed.Error != terminal.Error {
+				t.Fatal("original terminal was lost or substituted", observed, err)
+			}
+			before, err := dir.Lstat("result.json")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := service.wafCountryRecordStatus(ctx, request, dir); err != nil {
+				t.Fatal(err)
+			}
+			after, err := dir.Lstat("result.json")
+			if err != nil || !geoStoreStableInfo(before, after) || calls > 1 {
+				t.Fatal("read-only observation modified original terminal evidence", calls, err)
+			}
+		})
+	}
+}
