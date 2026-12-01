@@ -37,7 +37,7 @@ import type { BanStatus } from "./serverSummary";
 import { fetchPanelResponse, PanelResponseError, readJSONResponse } from "./readJSONResponse";
 import SoftwareLogo from "./SoftwareLogo.vue";
 import RuntimeInstallRequests from "./RuntimeInstallRequests.vue";
-import { registryUnavailableLabel, registryUpdateLabel, registryModuleName, registryInstalledVersionLabel } from "./registryAvailability";
+import { registryUnavailableLabel, registryUpdateLabel, registryModuleName, registryInstalledVersionLabel, registryComposeNotice } from "./registryAvailability";
 import themeLightPreview from "./assets/panel-theme-light.jpg";
 import themeDarkPreview from "./assets/panel-theme-dark.jpg";
 import type AppModuleManager from "./AppModuleManager.vue";
@@ -1007,8 +1007,9 @@ const filteredRegistryApps = computed(() => {
     const status = registryStatus(app.id);
     if (storeStatus.value === "installed" && !status?.installed) return false;
     if (storeStatus.value === "updates" && !status?.update_available) return false;
-    if (storeStatus.value === "installable" && (status?.installed || app.stage !== "ready" || status?.supported === false || status?.compose_ready === false)) return false;
-    if (storeStatus.value === "unavailable" && app.stage === "ready" && status?.supported !== false && status?.compose_ready !== false) return false;
+    const composeNotice = registryComposeNotice(app.provider, status);
+    if (storeStatus.value === "installable" && (status?.installed || app.stage !== "ready" || status?.supported === false || composeNotice)) return false;
+    if (storeStatus.value === "unavailable" && app.stage === "ready" && status?.supported !== false && !composeNotice) return false;
     return true;
   });
   if (storeSort.value === "name") items.sort((a, b) => registryName(a).localeCompare(registryName(b), "zh-CN"));
@@ -1048,7 +1049,8 @@ async function installRegistryApp(app: RegistryApp, parallel = false) {
     return;
   }
   if (status?.supported === false) { ElMessage.warning(status.compatibility_detail || "该应用不支持当前系统或 CPU 架构"); return; }
-  if (status?.compose_ready === false) { ElMessage.warning("Docker 和 Compose 尚未就绪"); return; }
+  const composeNotice = registryComposeNotice(app.provider, status);
+  if (composeNotice) { ElMessage.warning(composeNotice.detail); return; }
   if (app.stage !== "ready") {
     ElMessage.warning(app.stage === "integration" ? "该应用正在接入安装器" : "该功能正在实现中");
     return;
@@ -3041,7 +3043,7 @@ onUnmounted(() => {
                       disable-transitions
                       :type="securityRecoveryBlocked(app.target) ? 'warning' : registryStatus(app.id)?.installed ? (registryStatus(app.id)?.healthy ? 'success' : 'warning') : app.stage === 'ready' ? 'info' : app.stage === 'integration' ? 'warning' : 'info'"
                       size="small"
-                    >{{ securityRecoveryBlocked(app.target) ? securityRecoveryLabel(app.target) : registryStatus(app.id)?.state_known === false ? '状态待核对' : registryStatus(app.id)?.installed ? (registryStatus(app.id)?.healthy ? '已安装' : '待核对') : registryStatus(app.id)?.supported === false && app.stage === 'ready' ? registryUnavailableLabel(registryStatus(app.id)) : app.stage === 'ready' ? '可安装' : app.stage === 'integration' ? '接入中' : '实现中' }}</el-tag>
+                    >{{ securityRecoveryBlocked(app.target) ? securityRecoveryLabel(app.target) : registryStatus(app.id)?.state_known === false ? '状态待核对' : registryStatus(app.id)?.installed ? (registryStatus(app.id)?.healthy ? '已安装' : '待核对') : registryStatus(app.id)?.supported === false && app.stage === 'ready' ? registryUnavailableLabel(registryStatus(app.id)) : app.stage === 'ready' ? (registryComposeNotice(app.provider, registryStatus(app.id))?.label || '可安装') : app.stage === 'integration' ? '接入中' : '实现中' }}</el-tag>
                   </div>
                   <div v-if="registryStatus(app.id)?.installed" class="registry-version-line"><span>{{ registryStatus(app.id)?.installed_runtime_version || registryStatus(app.id)?.installed_package_version || registryStatus(app.id)?.waf_package_review ? registryInstalledVersionLabel(registryStatus(app.id), app.version) : registryVersionLabel(app.provider, app.version, registryStatus(app.id)) }}</span><el-tag v-if="registryStatus(app.id)?.update_available" size="small" type="warning">{{ registryUpdateBadge(registryStatus(app.id)) }}</el-tag></div>
                   <p>{{ app.summary }}</p>
@@ -3056,17 +3058,17 @@ onUnmounted(() => {
                     v-else
                     class="runtime-install-button"
                     :type="app.stage === 'ready' ? 'primary' : 'default'"
-                    :disabled="(signedRegistrySecurityApp(app) && !registrySecurityReady) || (pendingRegistrySecurity(app.target) && !registryStatus(app.id)?.installed) || securityRecoveryBlocked(app.target) || app.stage !== 'ready' || registryStatus(app.id)?.state_known === false || (!registryStatus(app.id)?.installed && registryStatus(app.id)?.supported === false) || (!registryStatus(app.id)?.installed && registryStatus(app.id)?.compose_ready === false) || registryInstalling.includes(app.id)"
+                    :disabled="(signedRegistrySecurityApp(app) && !registrySecurityReady) || (pendingRegistrySecurity(app.target) && !registryStatus(app.id)?.installed) || securityRecoveryBlocked(app.target) || app.stage !== 'ready' || registryStatus(app.id)?.state_known === false || (!registryStatus(app.id)?.installed && registryStatus(app.id)?.supported === false) || (!registryStatus(app.id)?.installed && !!registryComposeNotice(app.provider, registryStatus(app.id))) || registryInstalling.includes(app.id)"
                     @click="installRegistryApp(app)"
-                  >{{ pendingRegistrySecurity(app.target) && !registryStatus(app.id)?.installed ? '等待原请求' : securityRecoveryBlocked(app.target) ? '等待恢复核对' : registryStatus(app.id)?.state_known === false ? '状态待核对' : registryInstalling.includes(app.id) ? '验签与提交中' : registryStatus(app.id)?.installed ? '打开管理' : registryStatus(app.id)?.supported === false && app.stage === 'ready' ? registryUnavailableLabel(registryStatus(app.id)) : registryStatus(app.id)?.compose_ready === false && app.stage === 'ready' ? 'Docker 未就绪' : app.stage === 'ready' ? '安装' : app.stage === 'integration' ? '接入中' : '实现中' }}</el-button>
+                  >{{ pendingRegistrySecurity(app.target) && !registryStatus(app.id)?.installed ? '等待原请求' : securityRecoveryBlocked(app.target) ? '等待恢复核对' : registryStatus(app.id)?.state_known === false ? '状态待核对' : registryInstalling.includes(app.id) ? '验签与提交中' : registryStatus(app.id)?.installed ? '打开管理' : registryStatus(app.id)?.supported === false && app.stage === 'ready' ? registryUnavailableLabel(registryStatus(app.id)) : app.stage === 'ready' ? (registryComposeNotice(app.provider, registryStatus(app.id))?.label || '安装') : app.stage === 'integration' ? '接入中' : '实现中' }}</el-button>
                   <el-button v-if="app.id === 'memcached'" @click="openMemcachedHistory(app)">实例与更新记录</el-button>
                   <el-button v-if="hasSecurityRecovery(app.target)" size="small" @click="openRegistryRecovery(app)">恢复记录</el-button>
-                  <el-button v-if="registryStatus(app.id)?.update_available" class="registry-update-button" type="warning" :disabled="(signedRegistrySecurityApp(app) && !registrySecurityReady) || pendingRegistrySecurity(app.target) || securityRecoveryBlocked(app.target) || registryInstalling.includes(app.id) || appRegistry.source.stale || ['package-incompatible','package-unverified'].includes(registryStatus(app.id)?.update_kind || '')" @click="registryStatus(app.id)?.update_supported ? updateRegistryApp(app) : (registryManualUpdateReview(registryStatus(app.id)) ? openRegistryApp(app) : ElMessage.warning(registryStatus(app.id)?.update_detail || '请先升级面板'))">{{ registryUpdateActionLabel(registryStatus(app.id)) }}</el-button>
+                  <el-button v-if="registryStatus(app.id)?.update_available" class="registry-update-button" type="warning" :disabled="(signedRegistrySecurityApp(app) && !registrySecurityReady) || pendingRegistrySecurity(app.target) || securityRecoveryBlocked(app.target) || registryInstalling.includes(app.id) || appRegistry.source.stale || (registryStatus(app.id)?.update_kind === 'compose-parallel' && !!registryComposeNotice(app.provider, registryStatus(app.id))) || ['package-incompatible','package-unverified'].includes(registryStatus(app.id)?.update_kind || '')" @click="registryStatus(app.id)?.update_supported ? updateRegistryApp(app) : (registryManualUpdateReview(registryStatus(app.id)) ? openRegistryApp(app) : ElMessage.warning(registryStatus(app.id)?.update_detail || '请先升级面板'))">{{ registryUpdateActionLabel(registryStatus(app.id)) }}</el-button>
                   </div>
                   <div class="runtime-note">
                     {{ app.provider === 'runtime' ? '受审核运行时' : app.provider === 'compose' ? '受限 Compose 应用' : '面板内置功能 · 仓库清单声明' }} · {{ app.risk === 'eol' ? '已停止维护，仅限隔离兼容迁移' : app.risk === 'privileged' ? '涉及系统权限' : 'SHA-256 固定包' }}<br />
                     {{ registryStatus(app.id)?.detail || '等待状态检查' }}
-                    <template v-if="registryStatus(app.id)?.compose_ready === false"><br />Docker 和 Compose 尚未就绪，启动后检查更新。</template>
+                    <template v-if="registryComposeNotice(app.provider, registryStatus(app.id))"><br />{{ registryComposeNotice(app.provider, registryStatus(app.id))?.detail }}</template>
                     <template v-if="registryStatus(app.id)?.update_detail"><br />{{ registryStatus(app.id)?.update_detail }}</template>
                     <template v-if="registryStatus(app.id)?.compatibility_detail"><br />{{ registryStatus(app.id)?.compatibility_detail }}</template>
                   </div>

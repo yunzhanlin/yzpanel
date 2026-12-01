@@ -1,4 +1,4 @@
-import {registryModuleName} from '../web/src/registryAvailability.ts';
+import {registryModuleName,registryComposeNotice} from '../web/src/registryAvailability.ts';
 import test from 'node:test';import assert from 'node:assert/strict';import {readFileSync} from 'node:fs';import ts from '../web/node_modules/typescript/lib/typescript.js';
 const source=readFileSync(new URL('../web/src/App.vue',import.meta.url),'utf8').split('<script setup lang="ts">')[1].split('</script>')[0],ast=ts.createSourceFile('App.ts',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);
 const labelCode=ts.transpileModule(readFileSync(new URL('../web/src/registryVersionLabel.ts',import.meta.url),'utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText;
@@ -11,7 +11,7 @@ function fixture(){
  const b={computed:fn=>({get value(){return fn()}}),storeCategory:{value:'recommended'},storeSearch:{value:''},storeStatus:{value:'all'},storeSort:{value:'recommended'},appRegistry:{value:{catalog:{apps:[app('website-analytics'),app('php-56','eol')]}}},softwareApps:{value:{catalog:[]}},normalizeStoreSearch:s=>s.replace(/\s/g,'').toLowerCase(),registryCategoryMap:{monitoring:['website-analytics'],cache:['redis']},storeFamilies:{web:['nginx'],cache:['redis']},runtimes:{value:{catalog:[{id:'nginx',family:'nginx',name:'Nginx',description:'',versions:[],state:'available'},{id:'redis',family:'redis',name:'Redis',description:'',versions:[],state:'available'}]}},versions:{value:{redis:'redis-installed'}},runtimeInstalled:id=>id==='redis-installed',registryStatus:()=>({installed:true,update_available:true,update_supported:true})};
  // Execute the real new imported helpers in the original compiled selectors;
  // do not stub relevance to a no-op or remove existing update-policy cases.
- Object.assign(b,{normalizeStoreSearch,sortStoreSearchResults,registryModuleName});b.registryName=actual('registryName',b);
+ Object.assign(b,{normalizeStoreSearch,sortStoreSearchResults,registryModuleName,registryComposeNotice});b.registryName=actual('registryName',b);
  b.showReferenceRuntimeCards=actual('showReferenceRuntimeCards',b);b.filteredCatalog=actual('filteredCatalog',b);b.filteredRegistryApps=actual('filteredRegistryApps',b);return b;
 }
 test('actual signed registry selector prioritizes exact localized identity only in comprehensive search',()=>{
@@ -30,6 +30,29 @@ test('actual signed registry selector prioritizes exact localized identity only 
  assert.equal(JSON.stringify(b.appRegistry.value.catalog.apps),original);
 });
 test('actual recommended update filter lists signed application updates instead of unrelated runtime cards',()=>{const b=fixture();b.storeStatus.value='updates';assert.equal(b.showReferenceRuntimeCards.value,false);assert.deepEqual(b.filteredCatalog.value,[]);assert.equal(b.filteredRegistryApps.value.length,2);});
+test('Compose installability requires positive readiness while an existing update stays visible',()=>{
+ const b=fixture();
+ b.storeCategory.value='all';
+ b.appRegistry.value.catalog.apps=[
+  {id:'php-80',name:'PHP 8.0',target:'php-legacy-80',stage:'ready',risk:'eol',summary:'',capabilities:[],provider:'compose'},
+  {id:'nginx',name:'Nginx',target:'nginx',stage:'ready',risk:'maintained',summary:'',capabilities:[],provider:'runtime'},
+ ];
+ let compose={installed:false,supported:true};
+ b.registryStatus=id=>id==='php-80'?compose:{installed:false,supported:true};
+ const selected=filter=>{b.storeStatus.value=filter;return b.filteredRegistryApps.value.map(row=>row.id);};
+ assert.equal(registryComposeNotice('compose',compose).label,'Docker 状态待核对');
+ assert.deepEqual(selected('installable'),['nginx']);
+ assert.deepEqual(selected('unavailable'),['php-80']);
+ compose={...compose,compose_ready:false};
+ assert.equal(registryComposeNotice('compose',compose).label,'Docker 未就绪');
+ assert.deepEqual(selected('installable'),['nginx']);
+ compose={...compose,compose_ready:true};
+ assert.equal(registryComposeNotice('compose',compose),undefined);
+ assert.deepEqual(selected('installable'),['php-80','nginx']);
+ compose={installed:true,supported:true,update_available:true};
+ assert.deepEqual(selected('installed'),['php-80']);
+ assert.deepEqual(selected('updates'),['php-80']);
+});
 test('offline runtime catalog cannot fabricate available application updates',()=>{const b=fixture();b.appRegistry.value.catalog.apps=[];b.storeStatus.value='updates';assert.deepEqual(b.filteredCatalog.value,[]);assert.deepEqual(b.filteredRegistryApps.value,[]);});
 test('actual default recommendations and installed runtime choices retain their old behavior',()=>{const b=fixture();assert.equal(b.showReferenceRuntimeCards.value,false);assert.equal(b.filteredRegistryApps.value.length,1);b.appRegistry.value.catalog.apps=[];assert(b.showReferenceRuntimeCards.value);assert.equal(b.filteredCatalog.value.length,2);assert.deepEqual(b.filteredRegistryApps.value,[]);b.storeStatus.value='installed';assert.equal(b.filteredCatalog.value.length,1);assert.equal(b.filteredCatalog.value[0].family,'redis');});
 test('updates still require an actual update signal; unavailable handler remains visible without granting installation',()=>{const b=fixture();b.storeStatus.value='updates';b.registryStatus=id=>({installed:true,update_available:id==='website-analytics',update_supported:false});const rows=b.filteredRegistryApps.value;assert.equal(rows.length,1);assert.equal(rows[0].id,'website-analytics');assert.equal(b.registryStatus(rows[0].id).update_supported,false);});
