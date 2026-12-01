@@ -51,7 +51,7 @@ ROOT_DIRS = '''/var/lib/panel-updater /opt/panel/runtimes /opt/panel/php-extensi
 /var/lib/panel-build-deps /var/backups/panel/system /var/backups/panel/mysql
 /var/backups/panel/mariadb /var/backups/panel/sites /srv/panel/sites /srv/panel/mysql
 /srv/panel/redis /srv/panel/mariadb /srv/panel/sftp /var/cache/panel-nginx
-/var/log/apache2 /var/log/panel-gateway /var/cache/panel-gateway /etc/panel/security-apps
+/var/cache/panel-gateway /etc/panel/security-apps
 /etc/panel/waf /etc/panel/waf/http.d /etc/panel/waf/server.d /etc/panel/sites-archive
 /srv/panel/sites/.archives /etc/systemd/system/nginx.service.d /etc/fail2ban/jail.d'''.split()
 
@@ -322,14 +322,16 @@ class Fresh:
         table = subprocess.run(['/usr/sbin/nft','list','table','inet','panel'],capture_output=True,text=True)
         if table.returncode == 0: raise ValueError('foreign firewall table appeared before managed configuration')
         if 'No such file or directory' not in table.stderr: raise ValueError('cannot prove initial firewall table absent')
-        self.accounts_and_directories()
         source = self.verify_source(r)
+        native = module(source/"native-build-directories.py", "fresh_native_build")
+        logs = native.prepare_gateway_log(self.g.root, True)
+        self.accounts_and_directories(legacy_logs=logs == native.LEGACY_GATEWAY_LOG)
         module(source/"waf-state-directory.py", "fresh_waf_state").prepare(self.g.root, True)
         module(source/"waf-build-directories.py", "fresh_waf_build").prepare(self.g.root, True)
         self.prepare_files(r)
         r['phase'] = 'writing'; self.save(r)
 
-    def accounts_and_directories(self):
+    def accounts_and_directories(self, legacy_logs=True):
         self.g.intrusion_startup_parent()
         for name, home in USERS.items():
             try: account = pwd.getpwnam(name)
@@ -340,7 +342,10 @@ class Fresh:
                 account = pwd.getpwnam(name)
             if account.pw_dir != home or account.pw_shell != '/usr/sbin/nologin' or account.pw_uid == 0 or account.pw_gid != grp.getgrnam(name).gr_gid:
                 raise ValueError('first install account changed: ' + name)
-        for name in ['/etc/panel','/srv/panel',*ROOT_DIRS]:
+        root_dirs = [*ROOT_DIRS]
+        if legacy_logs:
+            root_dirs.append('/var/log/apache2')
+        for name in ['/etc/panel','/srv/panel',*root_dirs]:
             p = self.g.path(name); self.g.mkdir(p); p.chmod(0o755)
         for name in ('/var/lib/panel-updater','/var/lib/panel-executor/admin-scripts','/var/lib/panel-executor/sftp-jobs','/var/lib/panel-executor/sftp-users','/var/lib/panel-executor/docker-jobs','/etc/panel/compose','/etc/panel/sites-archive','/srv/panel/sites/.archives','/var/backups/panel/system'):
             self.g.path(name).chmod(0o700)
@@ -415,8 +420,11 @@ table inet panel {
 ''',0o640,0)
         output = run('/usr/sbin/sshd','-T',capture_output=True,text=True).stdout
         files['/etc/fail2ban/jail.d/panel-sshd.local']=(ssh_jail_image(output),0o644,0)
+        native = module(source/"native-build-directories.py", "fresh_native_unit")
         for f in (source/'systemd').iterdir():
-            files['/etc/systemd/system/'+f.name]=(f.read_bytes().replace(b'/opt/panel/bin/',b'/opt/panel/current/bin/').replace(b'/opt/panel/web',b'/opt/panel/current/web').replace(b'development ',b''),0o644,0)
+            raw = native.gateway_unit_image(self.g.root, f.name, f.read_bytes())
+            raw = raw.replace(b'/opt/panel/bin/',b'/opt/panel/current/bin/').replace(b'/opt/panel/web',b'/opt/panel/current/web').replace(b'development ',b'')
+            files['/etc/systemd/system/'+f.name] = (raw,0o644,0)
         files['/etc/panel-release']=(('version='+r['candidate']+'\narch='+r['arch']+'\n').encode(),0o644,0)
         payload = {}
         for name,(data,mode,gid) in files.items():

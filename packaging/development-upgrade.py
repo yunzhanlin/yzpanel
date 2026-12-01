@@ -488,6 +488,7 @@ class DevelopmentUpgrade(production.Upgrade):
         self.atomic(self.marker, self.candidate_marker, 0o644)
         for source in self.units:
             data = self.file(source, mode=0o644, limit=65536)[0]
+            data = self.gateway_unit_image(source.name, data)
             target = self.path('/etc/systemd/system')/source.name
             original = self.original_units[source.name]
             current = self.file(target, mode=0o644, limit=65536) if self.exists(target) else None

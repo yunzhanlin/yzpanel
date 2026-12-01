@@ -27,6 +27,7 @@ class FreshTests(unittest.TestCase):
   self.temp=tempfile.TemporaryDirectory();self.root=pathlib.Path(self.temp.name).resolve();self.proc=self.root/'proc';boot=self.proc/'sys/kernel/random/boot_id';boot.parent.mkdir(parents=True);boot.write_text('11111111-1111-1111-1111-111111111111')
   self.calls=[];self.guard=g.Guard(self.root,os.getuid(),lambda *a:self.command(*a),self.proc);self.guard.prepare_lease();self.guard.mkdir(self.guard.directory);self.guard.mkdir(self.guard.mask.parent);self.fresh=f.Fresh(self.guard)
   self.source=self.guard.path('/opt/panel/releases/0.1.0-dev.327');self.guard.mkdir(self.source/'systemd');(self.source/'systemd/panel.service').write_text('managed')
+  (self.source/'native-build-directories.py').write_bytes(pathlib.Path(__file__).with_name('native-build-directories.py').read_bytes())
   self.fresh.check_recovery=lambda source:None  # Model fixtures do not own a real root Linux tree.
   self.pid(1234,1234);staged=self.guard.mask.parent/('.yunzhan-first-mask-'+'a'*32);staged.symlink_to('/dev/null')
   self.r={'format':1,'kind':'first-install','nonce':'a'*32,'candidate':'0.1.0-dev.327','arch':'amd64','platform':'debian-12','boot':self.guard.boot(),'owner':g.process(1234,self.proc),'phase':'packages','mask_token':self.guard.link_token(staged),'mask_state':'prepared','files':{},'sums':'b'*64};self.fresh.save(self.r)

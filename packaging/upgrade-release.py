@@ -2329,9 +2329,22 @@ class Upgrade:
         self.restore_timer()
         self.journal('recovered-committed')
 
+    def gateway_unit_image(self, name, data):
+        if name not in ('panel-gateway.service', 'panel-executor.service'):
+            return data
+        if not self.exists(self.path('/var/lib/panel-gateway')):
+            return data
+        location = self.release/'native-build-directories.py'
+        self.file(location, mode=0o644, limit=65536)
+        spec = importlib.util.spec_from_file_location('panel_gateway_unit_image', location)
+        helper = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(helper)
+        return helper.gateway_unit_image(self.root, name, data)
+
     def verify_recovery_candidate_units(self):
         for source in self.units:
             expected = self.file(source,mode=0o644,limit=65536)[0]
+            expected = self.gateway_unit_image(source.name, expected)
             if self.layout=='production':
                 expected = expected.replace(b'/opt/panel/bin/',b'/opt/panel/current/bin/').replace(b'/opt/panel/web',b'/opt/panel/current/web').replace(b'development ',b'')
             if self.file(self.path('/etc/systemd/system')/source.name,mode=0o644,limit=65536)[0]!=expected:
@@ -2445,6 +2458,7 @@ class Upgrade:
         self.atomic(self.marker, ('version='+self.version+'\narch='+self.run_command('/usr/bin/dpkg', '--print-architecture')+'\n').encode(), 0o644)
         for source in self.units:
             data = self.file(source, mode=0o644, limit=65536)[0]
+            data = self.gateway_unit_image(source.name, data)
             data = data.replace(b'/opt/panel/bin/', b'/opt/panel/current/bin/').replace(b'/opt/panel/web', b'/opt/panel/current/web').replace(b'development ', b'')
             target = self.path('/etc/systemd/system')/source.name
             original = self.original_units[source.name]

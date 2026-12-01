@@ -183,6 +183,36 @@ class NativeBuildDirectoryTests(unittest.TestCase):
                 self.assertEqual(witnesses[name], (unchanged_metadata(path), unchanged_metadata(path / 'original-data')))
                 self.assertEqual((path / 'original-data').read_bytes(), b'preserve-original\n')
 
+    def test_stock_group_writable_logs_keep_the_system_tree_and_use_the_private_gateway(self):
+        with tempfile.TemporaryDirectory(prefix='panel-stock-logs-') as directory:
+            root = pathlib.Path(directory)
+            system_logs = root / 'var/log'
+            system_logs.mkdir(parents=True)
+            os.chown(system_logs, 0, 65534)
+            system_logs.chmod(0o775)
+            original = system_logs / 'system.log'
+            original.write_bytes(b'original syslog bytes\n')
+            metadata = unchanged_metadata(system_logs), unchanged_metadata(original)
+            protected = root / 'var/lib/panel-gateway'
+
+            module.prepare(root, False)
+            self.assertFalse(protected.exists())
+            module.prepare(root, True)
+            self.assertEqual(module.gateway_log_directory(root), module.PRIVATE_GATEWAY_LOG)
+            self.assertEqual(protected.stat().st_uid, 0)
+            self.assertEqual(stat.S_IMODE(protected.stat().st_mode), 0o755)
+            self.assertFalse((system_logs / 'panel-gateway').exists())
+            self.assertEqual(metadata, (unchanged_metadata(system_logs), unchanged_metadata(original)))
+            self.assertEqual(original.read_bytes(), b'original syslog bytes\n')
+
+            units = pathlib.Path(__file__).resolve().parents[1] / 'dev'
+            gateway = module.gateway_unit_image(root, 'panel-gateway.service', (units/'panel-gateway.service').read_bytes())
+            executor = module.gateway_unit_image(root, 'panel-executor.service', (units/'panel-executor.service').read_bytes())
+            self.assertIn(b'StateDirectory=panel-gateway\n', gateway)
+            self.assertIn(b'/var/lib/panel-gateway', gateway)
+            self.assertIn(b'/var/lib/panel-gateway', executor)
+            self.assertNotIn(b'/var/log/panel-gateway', gateway + executor)
+
     def test_existing_private_gateway_logs_retained_without_chmod_or_content_changes(self):
         with tempfile.TemporaryDirectory(prefix='panel-private-gateway-') as directory:
             root = pathlib.Path(directory)

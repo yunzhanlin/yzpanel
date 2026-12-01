@@ -9,6 +9,73 @@ import stat
 import struct
 
 
+LEGACY_GATEWAY_LOG = ("var", "log", "panel-gateway")
+PRIVATE_GATEWAY_LOG = ("var", "lib", "panel-gateway")
+
+
+def gateway_log_directory(root):
+    # A previously provisioned private directory is the stable layout marker.
+    # lstat also keeps a substituted link visible so prepare_target refuses it.
+    private = root.joinpath(*PRIVATE_GATEWAY_LOG)
+    try:
+        private.lstat()
+    except FileNotFoundError:
+        pass
+    else:
+        return PRIVATE_GATEWAY_LOG
+
+    parent = root.joinpath(*LEGACY_GATEWAY_LOG[:-1])
+    try:
+        info = parent.lstat()
+    except FileNotFoundError:
+        return LEGACY_GATEWAY_LOG
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0:
+        return LEGACY_GATEWAY_LOG
+    if info.st_mode & 0o002 or not info.st_mode & 0o020:
+        return LEGACY_GATEWAY_LOG
+
+    # Stock distributions can delegate /var/log to their syslog group. Select
+    # a different protected tree for a new gateway. Existing legacy layouts
+    # still have to pass the original guard and are never silently moved.
+    try:
+        root.joinpath(*LEGACY_GATEWAY_LOG).lstat()
+    except FileNotFoundError:
+        return PRIVATE_GATEWAY_LOG
+    return LEGACY_GATEWAY_LOG
+
+
+def prepare_gateway_log(root, create):
+    parts = gateway_log_directory(root)
+    prepare_target(root, parts, create, 0o755)
+    return parts
+
+
+def gateway_unit_image(root, name, data):
+    if name not in ("panel-gateway.service", "panel-executor.service"):
+        return data
+    if gateway_log_directory(root) == LEGACY_GATEWAY_LOG:
+        return data
+
+    old = b"/var/log/panel-gateway"
+    new = b"/var/lib/panel-gateway"
+    if data.count(old) != 1 or new in data:
+        raise ValueError("unexpected signed gateway log unit")
+    data = data.replace(old, new)
+    if name == "panel-executor.service":
+        # Apache's distribution directory may be absent on a stock machine.
+        # Do not mount a writable directory under the syslog-owned parent.
+        apache_log = b" /var/log/apache2 "
+        if data.count(apache_log) != 1:
+            raise ValueError("unexpected signed Apache log unit")
+        return data.replace(apache_log, b" ")
+    if name == "panel-gateway.service":
+        old = b"LogsDirectory=panel-gateway\nLogsDirectoryMode=0750\n"
+        if data.count(old) != 1:
+            raise ValueError("unexpected signed gateway log directory unit")
+        data = data.replace(old, b"StateDirectory=panel-gateway\nStateDirectoryMode=0750\n")
+    return data
+
+
 def prepare(root, create):
     if os.geteuid() != 0:
         raise ValueError("native build cache provisioning requires root")
@@ -26,7 +93,7 @@ def prepare(root, create):
         # their data must already match and are never repaired or removed.
         (("var", "lib", "panel-updater"), 0o700),
         (("var", "backups", "panel", "recovery-exports"), 0o700),
-        (("var", "log", "panel-gateway"), 0o755),
+        (gateway_log_directory(root), 0o755),
         (("var", "cache", "panel-gateway"), 0o755),
         (("var", "cache", "panel-runtime-build"), 0o755),
         (("var", "cache", "panel-analytics-html-build"), 0o755),
@@ -80,7 +147,7 @@ def prepare_target(root, parts, create, mode=0o755):
         # older supported programmes created it as 0750. Retain that exact
         # mode and all contents; do not broaden access during an upgrade.
         allowed_modes = {mode}
-        if parts == ("var", "log", "panel-gateway"):
+        if parts in (LEGACY_GATEWAY_LOG, PRIVATE_GATEWAY_LOG):
             allowed_modes.add(0o750)
         if current == target and (stat.S_IMODE(info.st_mode) not in allowed_modes or info.st_gid != 0):
             raise ValueError("existing native build cache permissions/group differ at " + str(target) + "; not repaired")
