@@ -32,7 +32,10 @@ func (s *Store) migrateAppModules() error {
 	if e = s.migrateAppUserRequests(); e != nil {
 		return e
 	}
-	return s.migratePlatformMaintenance()
+	if e = s.migratePlatformMaintenance(); e != nil {
+		return e
+	}
+	return s.migratePlatformResourceAlerts()
 }
 func (s *Store) appUserRole(id string) (string, []string, error) {
 	access, e := s.UserAccess(id)
@@ -502,27 +505,41 @@ func (a *Server) platformOperation(ctx context.Context, actor identity, action s
 		}
 		return out, nil
 	}
-	rows, e := a.Store.DB.QueryContext(ctx, `SELECT id,url,token,created_at FROM app_platform_hosts ORDER BY id LIMIT 13`)
-	if e != nil {
-		return nil, e
+	hosts, err := a.Store.platformHealthHosts(ctx)
+	if err != nil {
+		return nil, err
 	}
+	out, err := a.readRegisteredPlatformHealth(ctx, hosts)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"hosts": out, "checked_at": Now(), "scope": "healthy 仅代表本次可信 HTTPS 与健康协议通过；指标可用性另行展示，不等于全部业务、网站或告警正常"}, nil
+}
+
+func (s *Store) platformHealthHosts(ctx context.Context) ([]platformHealthHost, error) {
+	rows, err := s.DB.QueryContext(ctx, `SELECT id,url,token,created_at FROM app_platform_hosts ORDER BY id LIMIT 13`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
 	hosts := []platformHealthHost{}
 	for rows.Next() {
 		var h platformHealthHost
-		if e = rows.Scan(&h.id, &h.url, &h.token, &h.created); e != nil {
-			rows.Close()
-			return nil, e
+		if err = rows.Scan(&h.id, &h.url, &h.token, &h.created); err != nil {
+			return nil, err
 		}
 		hosts = append(hosts, h)
 	}
-	if e = rows.Err(); e != nil {
-		rows.Close()
-		return nil, e
+	if len(hosts) > platformHealthHostLimit {
+		return nil, errors.New("原主机记录超过 12 个上限；请核对原登记记录")
 	}
-	rows.Close()
+	return hosts, rows.Err()
+}
+
+func (a *Server) readRegisteredPlatformHealth(ctx context.Context, hosts []platformHealthHost) ([]map[string]any, error) {
 	client := platformHealthClient()
 	defer client.CloseIdleConnections()
-	out, err := readPlatformHealthFleet(ctx, hosts, func(ctx context.Context, h platformHealthHost) map[string]any {
+	return readPlatformHealthFleet(ctx, hosts, func(ctx context.Context, h platformHealthHost) map[string]any {
 		secret, e := decryptCredential(a.accountSecretKey, "app-host:"+h.id, h.token)
 		if e != nil {
 			return map[string]any{"id": h.id, "url": h.url, "expected_sha": platformHostIdentity(h.id, h.url, h.token, h.created), "healthy": false, "telemetry_complete": false, "error": "登记令牌无法解密；保留原记录，未发出请求"}
@@ -531,10 +548,6 @@ func (a *Server) platformOperation(ctx context.Context, actor identity, action s
 		entry["expected_sha"] = platformHostIdentity(h.id, h.url, h.token, h.created)
 		return entry
 	})
-	if err != nil {
-		return nil, err
-	}
-	return map[string]any{"hosts": out, "checked_at": Now(), "scope": "healthy 仅代表本次可信 HTTPS 与健康协议通过；指标可用性另行展示，不等于全部业务、网站或告警正常"}, nil
 }
 func (a *Server) platformAgent(w http.ResponseWriter, r *http.Request) {
 	if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
