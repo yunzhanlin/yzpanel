@@ -2,7 +2,7 @@ import {registryModuleName,registryComposeNotice} from '../web/src/registryAvail
 import test from 'node:test';import assert from 'node:assert/strict';import {readFileSync} from 'node:fs';import ts from '../web/node_modules/typescript/lib/typescript.js';
 const source=readFileSync(new URL('../web/src/App.vue',import.meta.url),'utf8').split('<script setup lang="ts">')[1].split('</script>')[0],ast=ts.createSourceFile('App.ts',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);
 const labelCode=ts.transpileModule(readFileSync(new URL('../web/src/registryVersionLabel.ts',import.meta.url),'utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText;
-const {registryVersionLabel}=await import('data:text/javascript;base64,'+Buffer.from(labelCode).toString('base64'));
+const {registryNginxIngressLabel,registryVersionLabel}=await import('data:text/javascript;base64,'+Buffer.from(labelCode).toString('base64'));
 const searchCode=ts.transpileModule(readFileSync(new URL('../web/src/storeSearch.ts',import.meta.url),'utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText;
 const {normalizeStoreSearch,sortStoreSearchResults}=await import('data:text/javascript;base64,'+Buffer.from(searchCode).toString('base64'));
 function actual(name,b){const declarations=ast.statements.filter(ts.isVariableStatement).flatMap(n=>[...n.declarationList.declarations]),d=declarations.find(d=>d.name.getText(ast)===name);assert(d,name);const js=ts.transpileModule('const '+d.getText(ast)+';',{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;return new Function('b','with(b){'+js+';return '+name+';}')(b);}
@@ -76,4 +76,17 @@ test('runtime and upstream image versions are not displayed as comparable packag
 test('only a known installed package plus original backend update flag renders a revision arrow',()=>{
  const status={installed:true,version_known:true,installed_version:'2.3.0',update_available:true};assert.equal(registryVersionLabel('panel-module','2.3.1',status),'已安装应用包 2.3.0 → 仓库应用包 2.3.1');assert(!registryVersionLabel('panel-module','2.3.1',{...status,update_available:false}).includes('→'));assert(registryVersionLabel('panel-module','2.3.1',{...status,state_known:false}).includes('版本待核对'));assert(!registryVersionLabel('panel-module','2.3.1',{...status,version_known:false}).includes('→'));
  assert.equal(registryVersionLabel('compose','1.6.45-compat2',{...status,instances:[{},{}]}),'已安装 2 个实例（分别核对版本） · 仓库应用包 1.6.45-compat2');for(const bad of [undefined,'',42,'x'.repeat(129),'untrusted\nversion'])assert(registryVersionLabel('panel-module','2.3.1',{...status,installed_version:bad}).includes('版本待核对'));
+});
+
+test('store shows the committed Nginx ingress independently of the installed app runtime', () => {
+  const installed = [
+    {id:'nginx-system',family:'nginx',status:'verified_base',version:'1.22.1'},
+    {id:'nginx-1.30.6',family:'nginx',status:'installed',version:'1.30.6'},
+  ];
+  const system = {active_nginx:'nginx-system',nginx_selection_state:'committed',installed};
+  assert.equal(registryNginxIngressLabel(system), '网站入口选择 · 系统 Nginx 1.22.1');
+  assert.equal(registryNginxIngressLabel({...system,active_nginx:'nginx-1.30.6'}), '网站入口选择 · Nginx 1.30.6');
+  assert.equal(registryNginxIngressLabel({...system,nginx_selection_state:'pending'}), '网站入口选择待核对');
+  assert.equal(registryNginxIngressLabel({...system,nginx_selection_state:undefined}), '网站入口选择待核对');
+  assert.equal(registryNginxIngressLabel({...system,installed:installed.slice(1)}), '网站入口选择待核对');
 });

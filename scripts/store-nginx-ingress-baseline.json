@@ -1,0 +1,23 @@
+{
+  "file": "web/src/App.vue",
+  "current_sha256": "c1764198f3160b9e27e1497f7a3ca6736d69cb913b31bcf67bc44c41ac122a51",
+  "previous_sha256": "04675a6e58bab3b22bf1161659ccd04e088362a00e000a47c6cbb8142ba394b1",
+  "changes": [
+    {
+      "current": "import { registryNginxIngressLabel, registryVersionLabel } from \"./registryVersionLabel\";\n",
+      "previous": "import { registryVersionLabel } from \"./registryVersionLabel\";\n"
+    },
+    {
+      "current": "  nginx_selection_state?: string;\n",
+      "previous": ""
+    },
+    {
+      "current": "        .catch((e) => {\n          if (epoch === accessEpoch) runtimes.value = { ...runtimes.value, nginx_selection_state: undefined };\n          inventoryFailed = true;\n          inventoryErrors.push(e.message);\n        }),\n",
+      "previous": "        .catch((e) => { inventoryFailed = true; inventoryErrors.push(e.message); }),\n"
+    },
+    {
+      "current": "                  <div v-if=\"app.id === 'nginx' && app.provider === 'runtime' && canReadPath(accessPlan, '/runtimes')\" class=\"registry-version-line\" data-testid=\"registry-nginx-ingress\">\n                    {{ registryNginxIngressLabel(runtimes) }}\n                  </div>\n",
+      "previous": ""
+    }
+  ]
+}

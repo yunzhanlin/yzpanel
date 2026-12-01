@@ -1,19 +1,29 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {readFileSync} from 'node:fs';import {createHash} from 'node:crypto';
-import {beforeStoreComposeReadiness,composeReadinessBaseline,beforeStoreComposeNotice,composeNoticeBaseline,reverseIntegration} from './integration-baseline.mjs';
+import {beforeStoreComposeReadiness,composeReadinessBaseline,beforeStoreComposeNotice,composeNoticeBaseline,beforeStoreNginxIngress,nginxIngressBaseline,reverseIntegration} from './integration-baseline.mjs';
 import {beforeLocalStoreApp} from './local-store-baseline.mjs';
 import {beforePHPNovemberRelease,phpNovemberBaseline} from './php-november-baseline.mjs';
 const record=JSON.parse(readFileSync(new URL('./integration-baseline-hunks.json',import.meta.url),'utf8'));
 const sha=s=>createHash('sha256').update(s).digest('hex');
 for(const [file,plan] of Object.entries(record.files))test('exact integrated source reverse preserves prior full pin and rejects altered hunks: '+file,()=>{
  const observed=readFileSync(new URL('../'+file,import.meta.url),'utf8');
- const noticePrevious=beforeStoreComposeNotice(file,observed);
+ const ingressPrevious=beforeStoreNginxIngress(file,observed);
+ if(file===nginxIngressBaseline.file){
+  assert.equal(sha(observed),nginxIngressBaseline.current_sha256);
+  assert.equal(sha(ingressPrevious),nginxIngressBaseline.previous_sha256);
+  assert.equal(beforeStoreNginxIngress(file,observed+'\n// UNREVIEWED_EXTRA'),ingressPrevious+'\n// UNREVIEWED_EXTRA');
+  assert.throws(()=>beforeStoreNginxIngress(file,observed+observed));
+  for(const fragment of nginxIngressBaseline.changes){
+   assert.throws(()=>beforeStoreNginxIngress(file,observed.replace(fragment.current,'')));
+  }
+ }
+ const noticePrevious=beforeStoreComposeNotice(file,ingressPrevious);
  if(file===composeNoticeBaseline.file){
-  assert.equal(sha(observed),composeNoticeBaseline.current_sha256);
+  assert.equal(sha(ingressPrevious),composeNoticeBaseline.current_sha256);
   assert.equal(sha(noticePrevious),composeNoticeBaseline.previous_sha256);
-  assert.equal(beforeStoreComposeNotice(file,observed+'\n// UNREVIEWED_EXTRA'),noticePrevious+'\n// UNREVIEWED_EXTRA');
-  assert.throws(()=>beforeStoreComposeNotice(file,observed+observed));
+  assert.equal(beforeStoreComposeNotice(file,ingressPrevious+'\n// UNREVIEWED_EXTRA'),noticePrevious+'\n// UNREVIEWED_EXTRA');
+  assert.throws(()=>beforeStoreComposeNotice(file,ingressPrevious+ingressPrevious));
   for(const fragment of composeNoticeBaseline.changes){
-   assert.throws(()=>beforeStoreComposeNotice(file,observed.replace(fragment.current,'')));
+   assert.throws(()=>beforeStoreComposeNotice(file,ingressPrevious.replace(fragment.current,'')));
   }
  }
  const composePrevious=beforeStoreComposeReadiness(file,noticePrevious);

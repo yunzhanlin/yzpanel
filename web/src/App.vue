@@ -11,7 +11,7 @@ import { RegistryFreshness, type RegistryReadTicket, type RegistryCheckReceipt }
 
 import { FrontendReleaseWatch, assertFrontendMutationCurrent, type FrontendReleaseStatus } from "./frontendRelease";
 
-import { registryVersionLabel } from "./registryVersionLabel";
+import { registryNginxIngressLabel, registryVersionLabel } from "./registryVersionLabel";
 
 import { registryUpdateActionLabel, registryUpdateBadge, registryManualUpdateReview } from "./registryUpdateLabel";
 
@@ -238,6 +238,7 @@ disk_percent_available?: boolean;
 interface Runtimes {
   retired?: { id: string; retired_at: string; architecture: string }[];
   active_nginx?: string;
+  nginx_selection_state?: string;
   installed: {
     id: string;
     extensions?: string[];
@@ -2093,7 +2094,11 @@ async function refresh(forceRegistry = false, background = false) {
           runtimes.value = d;
           applyRuntimeChoices(d);
         })
-        .catch((e) => { inventoryFailed = true; inventoryErrors.push(e.message); }),
+        .catch((e) => {
+          if (epoch === accessEpoch) runtimes.value = { ...runtimes.value, nginx_selection_state: undefined };
+          inventoryFailed = true;
+          inventoryErrors.push(e.message);
+        }),
       permittedRead<SoftwareApps>("/software")
         .then((d) => { if (d) softwareApps.value = d; })
         .catch((e) => { inventoryFailed = true; inventoryErrors.push(e.message); }),
@@ -3046,6 +3051,9 @@ onUnmounted(() => {
                     >{{ securityRecoveryBlocked(app.target) ? securityRecoveryLabel(app.target) : registryStatus(app.id)?.state_known === false ? '状态待核对' : registryStatus(app.id)?.installed ? (registryStatus(app.id)?.healthy ? '已安装' : '待核对') : registryStatus(app.id)?.supported === false && app.stage === 'ready' ? registryUnavailableLabel(registryStatus(app.id)) : app.stage === 'ready' ? (registryComposeNotice(app.provider, registryStatus(app.id))?.label || '可安装') : app.stage === 'integration' ? '接入中' : '实现中' }}</el-tag>
                   </div>
                   <div v-if="registryStatus(app.id)?.installed" class="registry-version-line"><span>{{ registryStatus(app.id)?.installed_runtime_version || registryStatus(app.id)?.installed_package_version || registryStatus(app.id)?.waf_package_review ? registryInstalledVersionLabel(registryStatus(app.id), app.version) : registryVersionLabel(app.provider, app.version, registryStatus(app.id)) }}</span><el-tag v-if="registryStatus(app.id)?.update_available" size="small" type="warning">{{ registryUpdateBadge(registryStatus(app.id)) }}</el-tag></div>
+                  <div v-if="app.id === 'nginx' && app.provider === 'runtime' && canReadPath(accessPlan, '/runtimes')" class="registry-version-line" data-testid="registry-nginx-ingress">
+                    {{ registryNginxIngressLabel(runtimes) }}
+                  </div>
                   <p>{{ app.summary }}</p>
                   <div class="runtime-card-tags"><span v-for="tag in app.capabilities.slice(0, 3)" :key="tag">{{ tag }}</span></div>
                   <div class="registry-card-actions">

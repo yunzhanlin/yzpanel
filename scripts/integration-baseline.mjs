@@ -11,21 +11,26 @@ assert.equal(createHash('sha256').update(bytes).digest('hex'),"6aa2288fc12332e83
 const data=JSON.parse(bytes);assert.equal(data.format,1);
 export const composeReadinessBaseline=JSON.parse(readFileSync(new URL('./compose-readiness-baseline.json',import.meta.url),'utf8'));
 export const composeNoticeBaseline=JSON.parse(readFileSync(new URL('./store-compose-notice-baseline.json',import.meta.url),'utf8'));
-function beforeExactComposeChange(file,text,proof) {
+function beforeExactStoreChange(file,text,proof) {
  if(file!==proof.file || !proof.changes.some(({current})=>text.includes(current)))return text;
  for(const {current,previous} of proof.changes){
-  assert.equal(text.split(current).length,2,'missing, changed or duplicated Compose readiness fragment: '+file);
+  assert.equal(text.split(current).length,2,'missing, changed or duplicated store fragment: '+file);
   text=text.replace(current,()=>previous);
  }
  return text;
 }
 export function beforeStoreComposeReadiness(file,text) {
- return beforeExactComposeChange(file,text,composeReadinessBaseline);
+ return beforeExactStoreChange(file,text,composeReadinessBaseline);
 }
 export function beforeStoreComposeNotice(file,text) {
- return beforeExactComposeChange(file,text,composeNoticeBaseline);
+ return beforeExactStoreChange(file,text,composeNoticeBaseline);
+}
+export const nginxIngressBaseline=JSON.parse(readFileSync(new URL('./store-nginx-ingress-baseline.json',import.meta.url),'utf8'));
+export function beforeStoreNginxIngress(file,text) {
+ return beforeExactStoreChange(file,text,nginxIngressBaseline);
 }
 export function reverseIntegration(file,text) {
+ text=beforeStoreNginxIngress(file,text);
  text=beforeStoreComposeNotice(file,text);
  text=beforeStoreComposeReadiness(file,text);
  text=beforePHPNovemberRelease(file,text);

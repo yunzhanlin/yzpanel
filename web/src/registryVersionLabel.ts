@@ -28,3 +28,20 @@ export function registryVersionLabel(provider: string, catalogVersion: string, s
   const arrow = installed && status?.update_available === true ? " → " : " · ";
   return `已安装应用包 ${installed || "版本待核对"}${arrow}仓库应用包 ${repository}`;
 }
+
+interface NginxIngressInventory {
+  active_nginx?: string;
+  nginx_selection_state?: string;
+  installed: readonly { id: string; family: string; status: string; version: string }[];
+}
+
+export function registryNginxIngressLabel(inventory: NginxIngressInventory): string {
+  const unknown = "网站入口选择待核对";
+  if (inventory.nginx_selection_state !== "committed" || !inventory.active_nginx) return unknown;
+  const current = inventory.installed.find(item => item.id === inventory.active_nginx && item.family === "nginx");
+  if (!current) return unknown;
+  const system = current.id === "nginx-system";
+  const verified = version(current.version);
+  if (!verified || current.status !== (system ? "verified_base" : "installed")) return unknown;
+  return `网站入口选择 · ${system ? "系统 Nginx" : "Nginx"} ${verified}`;
+}
