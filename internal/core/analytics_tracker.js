@@ -89,10 +89,27 @@ const pageview=() => {
   path=location.pathname;title=(document.title || "").slice(0,128);
   let referer="",campaign="";
   try {if(document.referrer){const u=new URL(document.referrer);if(u.protocol==="http:"||u.protocol==="https:")referer=u.origin;}}catch{}
-  // Only the named, short campaign label is retained. Search queries and other
-  // URL parameters, including tokens and account identifiers, are omitted.
-  campaign=(new URLSearchParams(location.search).get("utm_campaign") || "").replace(/[\r\n\x00]/g,"").slice(0,64);
-  send("pageview",{referer,campaign});
+  // The five named UTM labels are the only retained query values.
+  const parameters = new URLSearchParams(location.search);
+  campaign = (parameters.get("utm_campaign") || "").replace(/[\r\n\x00]/g, "").slice(0, 64);
+  const fields = {referer, campaign};
+  if (config.advertisingUTM === true) {
+    const label = name => {
+      const input = (parameters.get("utm_" + name) || "").replace(/[\u0000-\u001f\u007f-\u009f]/g, "").trim();
+      let output = "", bytes = 0;
+      for (const char of input) {
+        const code = char.codePointAt(0);
+        const size = code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4;
+        if (bytes + size > 128) break;
+        output += char;
+        bytes += size;
+      }
+      return output;
+    };
+    fields.campaign = label("campaign");
+    fields.utm = {source: label("source"), medium: label("medium"), content: label("content"), term: label("term")};
+  }
+  send("pageview", fields);
 };
 let visibleSince=document.visibilityState==="visible"?performance.now():null;
 const engagement=()=>{

@@ -158,14 +158,14 @@ func TestAnalyticsAutoHTTPQueuesWithoutPrematurePublicOptInAndAllowsSafeOptOut(t
 	if w := request("POST", path, body2, auth.CSRF, "route-patch-unready", cookie); w.Code != 409 || calls != before+3 || !strings.Contains(w.Body.String(), "actual engine readiness unavailable") {
 		t.Fatal("2.4.0 bypassed actual HTML engine readiness", w.Code, calls)
 	}
-	for _, known := range []string{AnalyticsNavigationOrderAppVersion, AnalyticsQueryContextAppVersion, AnalyticsPeriodComparisonAppVersion, AnalyticsLayoutHeatmapAppVersion, appcatalog.AnalyticsGeographyVersion, appcatalog.AnalyticsSessionActivityVersion, appcatalog.AnalyticsCampaignAttributionVersion, appcatalog.AnalyticsCollectionExclusionsVersion} {
+	for _, known := range []string{AnalyticsNavigationOrderAppVersion, AnalyticsQueryContextAppVersion, AnalyticsPeriodComparisonAppVersion, AnalyticsLayoutHeatmapAppVersion, appcatalog.AnalyticsGeographyVersion, appcatalog.AnalyticsSessionActivityVersion, appcatalog.AnalyticsCampaignAttributionVersion, appcatalog.AnalyticsCollectionExclusionsVersion, appcatalog.AnalyticsAdvertisingVersion} {
 		version = known
 		before = calls
 		if w := request("POST", path, body2, auth.CSRF, "query-context-unready-"+known, cookie); w.Code != 409 || calls != before+3 || !strings.Contains(w.Body.String(), "actual engine readiness unavailable") {
 			t.Fatal("known ordering/query version bypassed actual HTML engine readiness", known, w.Code, calls)
 		}
 	}
-	version = "2.4.9"
+	version = "2.4.10"
 	before = calls
 	if w := request("POST", path, body2, auth.CSRF, "unknown-future-version", cookie); w.Code != 409 || calls != before+1 {
 		t.Fatal("future unknown module reached an HTML preview", w.Code, calls)

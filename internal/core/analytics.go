@@ -77,6 +77,7 @@ type AnalyticsEvent struct {
 	Title               string                `json:"title"`
 	Referer             string                `json:"referer"`
 	Campaign            string                `json:"campaign"`
+	UTM                 *analyticsUTM         `json:"utm,omitempty"`
 	Duration            float64               `json:"duration"`
 	X                   float64               `json:"x"`
 	Y                   float64               `json:"y"`
@@ -173,6 +174,9 @@ func validateAnalyticsEvent(v *AnalyticsEvent, clicks bool) error {
 		return e
 	}
 	v.Path = p
+	if v.UTM != nil && (v.Kind != "pageview" || !v.UTM.normalize()) {
+		return errors.New("UTM 字段无效")
+	}
 	if len(v.Title) > 256 || len(v.Campaign) > 128 || strings.ContainsAny(v.Title+v.Campaign, "\r\n\x00") {
 		return errors.New("事件文本过长或无效")
 	}
@@ -346,6 +350,7 @@ func (a *Server) analyticsRoutes(m *http.ServeMux) {
 	a.analyticsHTMLEngineRoutes(m)
 	a.analyticsReplayRoutes(m)
 	a.analyticsExclusionRoutes(m)
+	m.HandleFunc("GET /api/analytics/sites/{id}/advertising", a.authorize(a.analyticsAdvertisingReport))
 	m.HandleFunc("GET /api/analytics/sites/{id}/compare", a.authorize(a.analyticsComparePeriods))
 	m.HandleFunc("GET /api/analytics/sites/{id}/config", a.authorize(func(w http.ResponseWriter, r *http.Request, u identity) {
 		site, e := a.Store.Site(r.PathValue("id"))
@@ -444,6 +449,9 @@ func (a *Server) serveAnalyticsTracker(w http.ResponseWriter, r *http.Request, c
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	configuration := map[string]any{"site": c.SiteID, "key": c.Key, "clicks": c.Clicks, "clickViewport": c.Clicks && a.Store.analyticsLayoutInstalled(r.Context())}
+	if a.Store.analyticsHasReceipt(r.Context(), appcatalog.AnalyticsAdvertisingVersion) {
+		configuration["advertisingUTM"] = true
+	}
 	replay := ""
 	if sample := a.analyticsReplaySample(r.Context(), c.SiteID); sample > 0 {
 		configuration["replaySample"] = sample
@@ -524,7 +532,7 @@ func (a *Server) collectAnalytics(w http.ResponseWriter, r *http.Request) {
 	v.ingress = analyticsIngress{host: strings.ToLower(origin.Hostname()), client: client}
 
 	if v.Kind == "replay" {
-		if !ValidID(v.ID) || !ValidID(v.PageID) || !ValidID(v.Visitor) || !ValidID(v.Session) || !v.Replay.valid() {
+		if v.UTM != nil || !ValidID(v.ID) || !ValidID(v.PageID) || !ValidID(v.Visitor) || !ValidID(v.Session) || !v.Replay.valid() {
 			fail(w, 400, "会话画面字段无效")
 			return
 		}
@@ -647,13 +655,16 @@ func (s *Store) storeAnalyticsEvent(ctx context.Context, id string, retention in
 		e = tx.QueryRowContext(ctx, `SELECT c.enabled AND json_type(s.settings_json,'$.analytics_geography') IS 'true'
 			FROM analytics_config c JOIN sites s ON s.id=c.site_id
 			JOIN app_registry_receipts r ON r.app_id='website-analytics' AND r.scope=r.app_id AND r.target=r.app_id
-			WHERE c.site_id=? AND r.version IN (?,?,?,?) AND length(r.sha256)=64 AND r.sha256 NOT GLOB '*[^0-9a-f]*'`, id, appcatalog.AnalyticsGeographyVersion, appcatalog.AnalyticsSessionActivityVersion, appcatalog.AnalyticsCampaignAttributionVersion, appcatalog.AnalyticsCollectionExclusionsVersion).Scan(&allowed)
+			WHERE c.site_id=? AND r.version IN (?,?,?,?,?) AND length(r.sha256)=64 AND r.sha256 NOT GLOB '*[^0-9a-f]*'`, id, appcatalog.AnalyticsGeographyVersion, appcatalog.AnalyticsSessionActivityVersion, appcatalog.AnalyticsCampaignAttributionVersion, appcatalog.AnalyticsCollectionExclusionsVersion, appcatalog.AnalyticsAdvertisingVersion).Scan(&allowed)
 		if e != nil && !errors.Is(e, sql.ErrNoRows) {
 			return e
 		}
 		if !allowed {
 			v.Geography = nil
 		}
+	}
+	if v.UTM != nil && !analyticsReceiptVerified(ctx, tx, appcatalog.AnalyticsAdvertisingVersion) {
+		v.UTM = nil
 	}
 	data, e := json.Marshal(v)
 	if e != nil {
@@ -743,14 +754,10 @@ type analyticsHeatPoint struct {
 	Count int    `json:"count"`
 }
 
-func (s *Store) analyticsReport(ctx context.Context, id, rawFrom, rawTo string, now time.Time) (map[string]any, error) {
-	from, to, e := analyticsWindow(rawFrom, rawTo, now)
-	if e != nil {
-		return nil, e
-	}
+func (s *Store) loadAnalyticsReportEvents(ctx context.Context, id string, from, to time.Time) ([]AnalyticsEvent, bool, error) {
 	rows, e := s.DB.QueryContext(ctx, `SELECT data,ip_hash FROM analytics_events WHERE site_id=? AND received>=? AND received<? ORDER BY received DESC,rowid DESC LIMIT ?`, id, from.Unix(), to.Unix(), analyticsReportLimit+1)
 	if e != nil {
-		return nil, e
+		return nil, false, e
 	}
 	events := []AnalyticsEvent{}
 	reportBytes, byteLimited := 0, false
@@ -758,7 +765,7 @@ func (s *Store) analyticsReport(ctx context.Context, id, rawFrom, rawTo string, 
 		var raw, ip string
 		if e = rows.Scan(&raw, &ip); e != nil {
 			rows.Close()
-			return nil, e
+			return nil, false, e
 		}
 		if reportBytes+len(raw) > analyticsReportBytes {
 			byteLimited = true
@@ -768,7 +775,7 @@ func (s *Store) analyticsReport(ctx context.Context, id, rawFrom, rawTo string, 
 		var v AnalyticsEvent
 		if e = json.Unmarshal([]byte(raw), &v); e != nil {
 			rows.Close()
-			return nil, e
+			return nil, false, e
 		}
 		v.IPHash = ip
 		events = append(events, v)
@@ -776,13 +783,25 @@ func (s *Store) analyticsReport(ctx context.Context, id, rawFrom, rawTo string, 
 	e = rows.Err()
 	rows.Close()
 	if e != nil {
-		return nil, e
+		return nil, false, e
 	}
 	partial := len(events) > analyticsReportLimit || byteLimited
 	if partial {
 		if len(events) > analyticsReportLimit {
 			events = events[:analyticsReportLimit]
 		}
+	}
+	return events, partial, nil
+}
+
+func (s *Store) analyticsReport(ctx context.Context, id, rawFrom, rawTo string, now time.Time) (map[string]any, error) {
+	from, to, e := analyticsWindow(rawFrom, rawTo, now)
+	if e != nil {
+		return nil, e
+	}
+	events, partial, e := s.loadAnalyticsReportEvents(ctx, id, from, to)
+	if e != nil {
+		return nil, e
 	}
 	pages, sources, browsers, devices, entries, exits, hours, campaigns := map[string]int{}, map[string]int{}, map[string]int{}, map[string]int{}, map[string]int{}, map[string]int{}, map[string]int{}, map[string]int{}
 	visitors, ips, active := map[string]bool{}, map[string]bool{}, map[string]bool{}
@@ -794,7 +813,7 @@ func (s *Store) analyticsReport(ctx context.Context, id, rawFrom, rawTo string, 
 	layoutEnabled := s.analyticsLayoutInstalled(ctx)
 	geographyEnabled := s.analyticsGeographyInstalled(ctx)
 	var geography analyticsGeographyReport
-	campaignEnabled := s.analyticsHasReceipt(ctx, appcatalog.AnalyticsCampaignAttributionVersion, appcatalog.AnalyticsCollectionExclusionsVersion)
+	campaignEnabled := s.analyticsHasReceipt(ctx, appcatalog.AnalyticsCampaignAttributionVersion, appcatalog.AnalyticsCollectionExclusionsVersion, appcatalog.AnalyticsAdvertisingVersion)
 	var attribution analyticsCampaigns
 	// Multiple lifecycle beacons for one navigation are updates, not independent
 	// performance samples. Keep the newest sample per visitor/page navigation.
