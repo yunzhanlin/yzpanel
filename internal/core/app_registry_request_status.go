@@ -54,6 +54,16 @@ func (a *Server) registryRequestStatus(w http.ResponseWriter, r *http.Request, u
 		}
 		out.Action, out.JobID, out.Provider, out.Version, out.SHA256 = "install", binding.JobID, binding.Provider, binding.Version, binding.SHA256
 		if binding.Provider == "compose" {
+			refused, err := a.Store.registryComposeDispatchRefused(binding.JobID)
+			if err != nil {
+				fail(w, 503, "原安装请求状态暂时不可读取")
+				return
+			}
+			if refused {
+				out.State, out.StateKnown = "not_dispatched", true
+				send(w, 200, out)
+				return
+			}
 			var job DockerJobResult
 			statusPath := registryComposeInstallJobPath(app, binding.Version, binding.JobID)
 			if a.Executor != nil && a.Executor.Call(r.Context(), http.MethodGet, statusPath, nil, &job) == nil &&

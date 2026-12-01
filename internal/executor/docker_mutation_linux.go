@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+	"local/panel/internal/core"
 	"local/panel/internal/upgradeguard"
 )
 
@@ -313,7 +314,19 @@ func dockerMutationHandler(next http.Handler) http.Handler {
 		if err != nil {
 			w.Header().Set("Cache-Control", "no-store")
 			w.Header().Set("Retry-After", "3")
-			respond(w, 409, map[string]string{"error": errDockerMutation.Error()})
+			if r.Method == http.MethodPost && r.URL.Path == "/v1/docker/projects/jobs" {
+				var op composeProjectRequest
+				if !readJSON(w, r, &op) {
+					return
+				}
+				if validateComposeRequest(op) == nil {
+					respond(w, http.StatusConflict, map[string]string{
+						"error": errDockerMutation.Error(), "code": core.ComposeDispatchRefusedCode, "operation_id": op.JobID,
+					})
+					return
+				}
+			}
+			respond(w, http.StatusConflict, map[string]string{"error": errDockerMutation.Error()})
 		}
 	})
 }

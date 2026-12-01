@@ -68,7 +68,8 @@ func (e *ExecutorClient) Call(ctx context.Context, method, path string, in, out 
 	}
 	streamInstallRPC := method == http.MethodPost && path == "/v1/load-balance-stream/install-jobs"
 	streamControlRPC := method == http.MethodPost && path == "/v1/load-balance-stream/controls"
-	if countryRPC || streamInstallRPC || streamControlRPC {
+	composeDispatchRPC := method == http.MethodPost && path == "/v1/docker/projects/jobs"
+	if countryRPC || streamInstallRPC || streamControlRPC || composeDispatchRPC {
 		guarded := *e.Client
 		if guarded.Timeout == 90*time.Second {
 			switch {
@@ -87,6 +88,9 @@ func (e *ExecutorClient) Call(ctx context.Context, method, path string, in, out 
 		return fmt.Errorf("执行服务连接失败: %w", err)
 	}
 	defer resp.Body.Close()
+	if composeDispatchRPC && resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		return errors.New("Compose 原提交返回重定向；未转发原请求")
+	}
 	if streamInstallRPC && resp.StatusCode >= 300 && resp.StatusCode < 400 {
 		return errors.New("TCP/UDP 原安装返回重定向；未跟随或重新提交")
 	}

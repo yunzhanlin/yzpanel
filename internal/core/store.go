@@ -128,6 +128,7 @@ CREATE TABLE IF NOT EXISTS intrusion_dispatch_states(job_id TEXT PRIMARY KEY REF
 CREATE TABLE IF NOT EXISTS runtime_native_retry_attempts(job_id TEXT PRIMARY KEY REFERENCES runtime_jobs(id),granted_at TEXT NOT NULL,attempt_id TEXT NOT NULL,payload_sha256 TEXT NOT NULL,CHECK(length(attempt_id)=32 AND length(payload_sha256)=64));
 CREATE TABLE IF NOT EXISTS app_registry_update_requests(idempotency_key TEXT PRIMARY KEY,actor_id TEXT NOT NULL,app_id TEXT NOT NULL,version TEXT NOT NULL,sha256 TEXT NOT NULL,provider TEXT NOT NULL,scope TEXT NOT NULL,job_id TEXT NOT NULL UNIQUE REFERENCES runtime_jobs(id),created_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS app_registry_install_requests(idempotency_key TEXT PRIMARY KEY,actor_id TEXT NOT NULL,app_id TEXT NOT NULL,request_sha256 TEXT NOT NULL,version TEXT NOT NULL,sha256 TEXT NOT NULL,provider TEXT NOT NULL CHECK(provider IN ('runtime','panel-module','compose')),scope TEXT NOT NULL,target TEXT NOT NULL,job_id TEXT NOT NULL UNIQUE,runtime_job_id TEXT UNIQUE REFERENCES runtime_jobs(id),job_payload_sha256 TEXT NOT NULL,created_at TEXT NOT NULL,CHECK((provider='compose' AND runtime_job_id IS NULL) OR (provider IN ('runtime','panel-module') AND runtime_job_id IS NOT NULL AND runtime_job_id=job_id)));
+CREATE TABLE IF NOT EXISTS app_registry_compose_dispatch_refusals(job_id TEXT PRIMARY KEY REFERENCES app_registry_install_requests(job_id), created_at TEXT NOT NULL);
  INSERT OR IGNORE INTO schema_migrations VALUES(1, strftime('%Y-%m-%dT%H:%M:%SZ','now'));
  `)
 	if err != nil {

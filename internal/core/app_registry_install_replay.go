@@ -244,6 +244,10 @@ func (a *Server) sendRegistryInstallReplay(w http.ResponseWriter, r *http.Reques
 		send(w, 202, map[string]string{"job_id": prior.JobID, "provider": prior.Provider, "target": prior.Scope})
 		return
 	}
+	if refused, err := a.Store.registryComposeDispatchRefused(prior.JobID); err == nil && refused {
+		sendRegistryComposeDispatchRefused(w, prior)
+		return
+	}
 	var result DockerJobResult
 	statusPath, pathErr := a.Store.registryComposeReplayJobPath(r.Context(), prior)
 	if pathErr != nil || a.Executor == nil || a.Executor.Call(r.Context(), http.MethodGet, statusPath, nil, &result) != nil ||

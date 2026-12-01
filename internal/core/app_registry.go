@@ -774,6 +774,13 @@ func (a *Server) installRegistryApp(w http.ResponseWriter, r *http.Request, u id
 		}
 		if err = a.Executor.Call(r.Context(), http.MethodPost, endpoint, transfer, &result); err != nil ||
 			result.JobID != op.JobID || result.ProjectID != op.ProjectID || result.Kind != "compose" || !validRegistryComposeJobState(result.State) {
+			var refused *ExecutorHTTPError
+			if endpoint == "/v1/docker/projects/jobs" && errors.As(err, &refused) &&
+				refused.Status == http.StatusConflict && refused.Code == ComposeDispatchRefusedCode && refused.OperationID == prior.JobID &&
+				a.Store.recordRegistryComposeDispatchRefusal(prior) == nil {
+				sendRegistryComposeDispatchRefused(w, prior)
+				return
+			}
 			// A timeout may hide a successful write. Query the reserved job only;
 			// do not generate another project or resubmit the original POST.
 			a.sendRegistryInstallReplay(w, r, prior)
