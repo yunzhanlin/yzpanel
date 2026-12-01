@@ -380,7 +380,7 @@ func RunDockerJob(id string) (ret error) {
 	_ = writeJSON(filepath.Join(dockerJobs, id+".result.json"), result)
 	defer func() {
 		if ret != nil {
-			result.State, result.Error = "failed", ret.Error()
+			result.State, result.Error = "failed", dockerJobStatusText(ret.Error())
 		} else {
 			result.State, result.Message = "succeeded", "Docker 作业完成"
 		}

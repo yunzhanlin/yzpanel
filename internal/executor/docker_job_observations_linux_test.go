@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"local/panel/internal/core"
 )
@@ -85,6 +86,45 @@ func TestDockerJobObservationReadsOriginalWhileWorkerHoldsMutationLease(t *testi
 	}
 }
 
+func TestDockerJobObservationSummarizesLargeOriginalFailureWithoutRewriting(t *testing.T) {
+	state, value := dockerObservationFixture(t)
+	file := filepath.Join(state, "docker-jobs", value.JobID+".result.json")
+	value.State = "failed"
+	value.Error = "docker compose: image pull failed\n" + strings.Repeat("下载进度：35％\n", 24000) +
+		"registry request: context deadline exceeded"
+	value.Message = strings.Repeat("等待下载\n", 400)
+	if err := writeJSON(file, value); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(file)
+	if err != nil || len(before) < 500000 {
+		t.Fatal("expected a large original Compose failure", len(before), err)
+	}
+	info, err := os.Lstat(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := readDockerJobObservation(state, value.JobID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.State != "failed" || result.ProjectID != value.ProjectID || result.Kind != value.Kind ||
+		!core.ValidDockerJobObservation(result, value.JobID) {
+		t.Fatal("original task identity or failure state was lost")
+	}
+	if !utf8.ValidString(result.Error) || !utf8.ValidString(result.Message) ||
+		!strings.HasPrefix(result.Error, "docker compose: image pull failed") ||
+		!strings.Contains(result.Error, "中间输出已省略") ||
+		!strings.HasSuffix(result.Error, "context deadline exceeded") {
+		t.Fatal("bounded failure must retain its operation and final cause")
+	}
+	after, err := os.ReadFile(file)
+	named, statErr := os.Lstat(file)
+	if err != nil || statErr != nil || string(before) != string(after) || !geoStoreStableInfo(info, named) {
+		t.Fatal("observer changed the original large receipt")
+	}
+}
+
 func TestDockerJobObservationRefusesUnsafeOriginalsWithoutRepair(t *testing.T) {
 	for _, scenario := range []string{"missing", "partial", "duplicate", "foreign", "unknown-field", "writable", "linked", "hardlinked", "oversized"} {
 		t.Run(scenario, func(t *testing.T) {
@@ -111,7 +151,9 @@ func TestDockerJobObservationRefusesUnsafeOriginalsWithoutRepair(t *testing.T) {
 			case "hardlinked":
 				os.Link(file, file+".original")
 			case "oversized":
-				os.WriteFile(file, []byte(strings.Repeat("x", 32769)), 0600)
+				value.State = "failed"
+				value.Error = strings.Repeat("x", maxDockerJobObservationBytes)
+				writeJSON(file, value)
 			}
 			before, _ := os.ReadFile(file)
 			info, _ := os.Lstat(file)

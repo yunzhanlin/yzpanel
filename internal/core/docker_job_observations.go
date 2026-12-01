@@ -2,10 +2,12 @@ package core
 
 import "net/http"
 
+const DockerJobStatusTextLimit = 4096
+
 // A job observation never reconciles, restarts, rewrites or infers success from
-// systemd. It returns only the original worker's atomically published result.
+// systemd. It returns the original worker's status with bounded output.
 func ValidDockerJobObservation(value DockerJobResult, id string) bool {
-	if !ValidID(id) || value.JobID != id || len(value.Error) > 4096 || len(value.Message) > 4096 || len(value.Image) > 1024 {
+	if !ValidID(id) || value.JobID != id || len(value.Error) > DockerJobStatusTextLimit || len(value.Message) > DockerJobStatusTextLimit || len(value.Image) > 1024 {
 		return false
 	}
 	switch value.State {
