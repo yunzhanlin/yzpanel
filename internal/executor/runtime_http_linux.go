@@ -100,11 +100,18 @@ func runtimeRoutes(m *http.ServeMux) {
 	})
 }
 
-func phpInventory(ctx context.Context) []map[string]any {
+func runtimeInventory(ctx context.Context) ([]map[string]any, []string) {
 	out := []map[string]any{}
+	var unverifiedPHP []string
 	for _, r := range runtimecatalog.All() {
 		m, e := LoadRuntime(r.ID)
 		if e != nil {
+			if r.Family == "php" {
+				// Check the fixed target without reading or executing an unverified program.
+				if _, err := os.Lstat(r.Prefix()); err == nil {
+					unverifiedPHP = append(unverifiedPHP, r.ID)
+				}
+			}
 			continue
 		}
 		status := "installed"
@@ -117,7 +124,7 @@ func phpInventory(ctx context.Context) []map[string]any {
 		}
 		out = append(out, item)
 	}
-	return out
+	return out, unverifiedPHP
 }
 
 func verifyRuntimeVersion(ctx context.Context, r runtimecatalog.Release) error {

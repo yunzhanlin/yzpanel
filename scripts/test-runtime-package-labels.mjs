@@ -50,3 +50,14 @@ const incompatibleUpdate = {update_available:true,update_supported:false,update_
 assert.equal(registryUpdateActionLabel(incompatibleUpdate),'新版系统不兼容');
 assert.equal(registryUpdateBadge(incompatibleUpdate),'新版系统不兼容');
 assert.equal(registryManualUpdateReview(incompatibleUpdate),false);
+
+test('existing unverified PHP directory requires review and never submits the update', async () => {
+ const status = {update_available:true,update_supported:false,update_kind:'runtime-record-review',update_detail:'目标 PHP 目录已存在，但未通过运行时完整性校验。'};
+ const {registryUnavailableLabel}=await load('registryAvailability.ts');
+ assert.equal(registryUpdateBadge(status),'版本待核对');
+ assert.equal(registryUpdateActionLabel(status),'核对版本记录');
+ assert.equal(registryUnavailableLabel(status),'版本待核对');
+ const {fn,events}=actualUpdate(status);
+ await fn({id:'php-85',name:'PHP 8.5'});
+ assert.deepEqual(events,[['warning',status.update_detail]]);
+});

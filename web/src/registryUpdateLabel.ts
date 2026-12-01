@@ -22,6 +22,7 @@ export function registryUpdateActionLabel(status?: UpdateRecord): string {
   return status?.update_kind === "compose-review" ? "核对容器更新" : "需升级面板";
 }
 export function registryUpdateBadge(status?: UpdateRecord): string {
+  if (status?.update_kind === "runtime-record-review") return "版本待核对";
   if (status?.update_kind === "platform-incompatible") return "新版系统不兼容";
   if (status?.update_kind === "memcached-unix-migration") return "需新建 Socket 实例";
   if (status?.update_kind === "waf-config-review") return "配置待核对";

@@ -17,6 +17,7 @@ export function registryComposeNotice(provider: string, status?: { compose_ready
 }
 
 export function registryUnavailableLabel(status?: RegistryAvailability): string {
+  if (status?.update_kind === "runtime-record-review") return "版本待核对";
   if (status?.package_state === "unverified") return "清单待核对";
   if (status?.package_state === "incompatible") return "系统待适配";
   if (status?.package_state === "panel-upgrade" || status?.package_state === "verified") return "需升级面板";

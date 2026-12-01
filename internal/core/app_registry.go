@@ -177,7 +177,8 @@ func (a *Server) appRegistryStatuses(ctx context.Context, catalog appcatalog.Cat
 		}
 	}
 	var runtimes struct {
-		Installed []registryInstalledRuntime `json:"installed"`
+		Installed     []registryInstalledRuntime `json:"installed"`
+		UnverifiedPHP []string                   `json:"unverified_php_releases"`
 	}
 	software := map[string]SoftwareAppStatus{}
 	var softwareRows []SoftwareAppStatus
@@ -284,6 +285,13 @@ func (a *Server) appRegistryStatuses(ctx context.Context, catalog appcatalog.Cat
 			status.StateKnown = runtimeErr == nil
 			if status.StateKnown {
 				applyRegistryRuntimeStatus(&status, app, runtimes.Installed, receipts, runtimecatalog.HostPlatform())
+				if strings.HasPrefix(app.ID, "php-") && slices.Contains(runtimes.UnverifiedPHP, app.Target) {
+					status.RuntimeUpdateIssue = "目标 PHP 目录已存在，但未通过运行时完整性校验。原文件保留，请先核对版本记录。"
+					if !status.Installed {
+						status.Supported = false
+						status.Detail, status.CompatibilityDetail = status.RuntimeUpdateIssue, status.RuntimeUpdateIssue
+					}
+				}
 			}
 		case "panel-module":
 			row, present := software[app.Target]

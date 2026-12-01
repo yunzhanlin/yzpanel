@@ -809,7 +809,8 @@ func (s *Service) Handler() http.Handler {
 			debianSource = major + " 系统软件包"
 		}
 		installed := []map[string]any{{"id": "nginx-system", "family": "nginx", "version": strings.TrimSpace(version), "source": debianSource, "binary": s.Config.NginxBin, "status": "verified_base", "package_version": strings.TrimSpace(pkg), "architecture": runtime.GOARCH}}
-		installed = append(installed, phpInventory(r.Context())...)
+		managed, unverifiedPHP := runtimeInventory(r.Context())
+		installed = append(installed, managed...)
 		active := ""
 		if !pending {
 			var er error
@@ -825,6 +826,9 @@ func (s *Service) Handler() http.Handler {
 			return
 		}
 		out := map[string]any{"installed": installed, "retired": retired, "nginx_selection_state": "pending"}
+		if len(unverifiedPHP) != 0 {
+			out["unverified_php_releases"] = unverifiedPHP
+		}
 		if !pending {
 			out["active_nginx"] = active
 			out["nginx_selection_state"] = "committed"
