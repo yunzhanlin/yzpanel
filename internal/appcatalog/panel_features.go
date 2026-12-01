@@ -120,7 +120,7 @@ func panelFeatureAvailable(feature string) bool {
 	if feature == CountryDataFeature || feature == PlatformMaintenanceFleetFeature {
 		return runtime.GOOS == "linux"
 	}
-	if feature == LoadBalanceStreamFeature {
+	if feature == LoadBalanceStreamFeature || feature == LegacyPHPFilesSyncFeature {
 		return runtime.GOOS == "linux" && (runtime.GOARCH == "amd64" || runtime.GOARCH == "arm64")
 	}
 	return runtime.GOOS == "linux" && (feature == MemcachedUnixRetirementFeature || feature == MemcachedUnixFeature || feature == ApacheNativeBodySiteFeature || feature == PHPBoundedNativeBuildFeature || feature == PHPSecurity20261021Feature || feature == NativeMobileDeliveryFeature || feature == MobileWebFeature || feature == RuntimePackageVersionFeature || feature == WAFSharedRulesFeature || feature == WAFBoundHealthFeature || feature == StatisticsCursorRetirementFeature || feature == StatisticsRequestIdentityFeature || feature == StatisticsGeographyFeature || feature == PlatformMaintenanceFeature || feature == DiskInodeUsageFeature || feature == DiskHostJobsFeature || feature == DiskHostCancelSealFeature || feature == MemcachedDigestFeature || feature == AnalyticsSessionFeature || feature == HardeningJournalFeature || feature == IntrusionJournalFeature || feature == IntrusionUbuntu22Feature)
@@ -144,6 +144,9 @@ func panelFeaturesForApplication(id string) func(string) bool {
 }
 
 func validatePanelRequirements(manifest Manifest, available func(string) bool) error {
+	if handled, err := validateLegacyPHPFilesSyncRequirement(manifest, available); handled {
+		return err
+	}
 	if handled, err := validateFileMonitorPolicyWorkspaceRequirement(manifest, available); handled {
 		return err
 	}
