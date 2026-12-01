@@ -931,6 +931,13 @@ defineExpose({ refresh, createSchedule, canRunNow, openRunPicker: () => { if (ca
         <el-table-column label="触发" width="80"><template #default="{ row }">{{ row.trigger === 'manual' ? '手动' : '计划' }}</template></el-table-column>
         <el-table-column label="结果" width="90"><template #default="{ row }">{{ stateName[row.state] }}</template></el-table-column>
         <el-table-column label="详情" min-width="220" show-overflow-tooltip><template #default="{ row }">{{ runResult(row) }}</template></el-table-column>
+        <el-table-column v-if="scheduleLogs.some(run => run.log_cleanup)" label="文件核对" width="124">
+          <template #default="{ row }">
+            <el-button v-if="row.log_cleanup" link type="primary" :disabled="logInspectionBusy" @click="inspectLogRun(row)">
+              日志文件核对
+            </el-button>
+          </template>
+        </el-table-column>
       </el-table>
       <div class="schedule-log-cards">
         <article v-for="run in scheduleLogs" :key="run.id" class="run-card">
