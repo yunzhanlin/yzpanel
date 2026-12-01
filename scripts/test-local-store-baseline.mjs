@@ -2,8 +2,13 @@ import {test} from 'node:test';import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';import {createHash} from 'node:crypto';
 import {beforeLocalStoreApp,localStoreAppEdits} from './local-store-baseline.mjs';
 import {beforePHPNovemberRelease} from './php-november-baseline.mjs';
+import {beforeStoreComposeReadiness, beforeStoreComposeNotice, beforeStoreNginxIngress} from './integration-baseline.mjs';
 const file='web/src/App.vue';
-const current=beforePHPNovemberRelease(file,readFileSync(new URL('../'+file,import.meta.url),'utf8'));
+const observed=readFileSync(new URL('../'+file,import.meta.url),'utf8');
+const beforeIngress=beforeStoreNginxIngress(file,observed);
+const beforeNotice=beforeStoreComposeNotice(file,beforeIngress);
+const beforeReadiness=beforeStoreComposeReadiness(file,beforeNotice);
+const current=beforePHPNovemberRelease(file,beforeReadiness);
 const hash=s=>createHash('sha256').update(s).digest('hex');
 test('reviewed local-store presentation restores the unchanged full App baseline exactly',()=>{
  assert.equal(hash(current),'cc29c9e3675c89ca3dfb61e411a9985dcd8ccca8a23ac53023a6776ceab1aeae');
