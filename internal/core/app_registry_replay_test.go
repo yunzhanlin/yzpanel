@@ -139,6 +139,36 @@ func TestRegistryUpdateBindingFailureRollsBackAllQueueState(t *testing.T) {
 		})
 	}
 }
+
+func TestRegistryUpdateSharesTheSignedSecurityPendingReceipt(t *testing.T) {
+	s := testStore(t)
+	actor := ID()
+	key := "signed-waf-update"
+	item := appcatalog.CatalogItem{ID: "nginx-waf", Target: "nginx-waf", Provider: "panel-module", Version: SoftwareImplementationVersion("nginx-waf"), SHA256: strings.Repeat("a", 64)}
+	request := signedSecurityRequest{actorID: actor, sha256: strings.Repeat("b", 64)}
+	bind := s.bindRegistryUpdate(item, item.Target, key, actor)
+	job, err := s.queueSignedSecurityActionIntegrated(item, "update", nil, key, "admin", request, false, bind)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := matchRegistryJob(s.DB, item, item.Target, job); err != nil {
+		t.Fatal(err)
+	}
+	replay, found, err := s.registryUpdateReplay(item.ID, actor, key, registryUpdateInput{item.Version, item.SHA256})
+	if err != nil || !found || replay.JobID != job || replay.Provider != item.Provider {
+		t.Fatalf("wrong original request: %+v, %t, %v", replay, found, err)
+	}
+	again, err := s.queueSignedSecurityActionIntegrated(item, "update", nil, key, "admin", request, false, bind)
+	if err != nil || again != job {
+		t.Fatalf("signed update did not replay original job: %s, %v", again, err)
+	}
+	for _, count := range replayCounts(t, s) {
+		if count != 1 {
+			t.Fatal("signed update must retain one job, binding, pending receipt and audit")
+		}
+	}
+}
+
 func TestRegistryUpdateConcurrentBindingAndUnboundKeyRejection(t *testing.T) {
 	s := testStore(t)
 	actor := ID()

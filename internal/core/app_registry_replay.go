@@ -112,8 +112,6 @@ func (s *Store) bindRegistryUpdate(item appcatalog.CatalogItem, scope, key, acto
 		if err != nil {
 			return err
 		}
-		_, err = tx.Exec(`INSERT INTO app_registry_pending(job_id,app_id,scope,version,sha256,target,provider,created_at) VALUES(?,?,?,?,?,?,?,?)`,
-			job, item.ID, scope, item.Version, item.SHA256, item.Target, item.Provider, Now())
-		return err
+		return trackRegistryJobAt(tx, item, scope, job)
 	}
 }
