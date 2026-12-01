@@ -18,7 +18,7 @@ func TestSiteHomepageMismatchReportsBoundedMarkerEvidence(t *testing.T) {
 	client := &http.Client{Transport: siteTestTransport(func(r *http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: 200, Header: http.Header{"X-Panel-Config": []string{marker}}, Body: io.NopCloser(strings.NewReader("private-page-body")), Request: r}, nil
 	})}
-	code, err := verifySiteHomepage(context.Background(), client, site)
+	code, err := verifySiteHomepage(context.Background(), client, site, false)
 	if code != 200 || err == nil {
 		t.Fatal("old generation was accepted", code, err)
 	}
@@ -146,7 +146,8 @@ func TestSiteIngressRecognizesImplicitDefaultNginxHealthMarker(t *testing.T) {
 		{"strict current marker", false, nil, true, false},
 		{"missing header", true, nil, false, false},
 		{"edited settings", true, func(site *core.Site) { site.Settings.DocumentRoot = "public" }, true, false},
-		{"new revision", true, func(site *core.Site) { site.SettingsRevision = 1 }, true, false},
+		{"same settings at a newer revision", true, func(site *core.Site) { site.SettingsRevision = 1 }, true, true},
+		{"Apache binding", true, func(site *core.Site) { site.Settings.WebServer = "apache" }, true, false},
 		{"PHP binding", true, func(site *core.Site) { site.PHPVersionID = "php-8.4.27" }, true, false},
 		{"foreign site", true, func(site *core.Site) { site.ID = core.ID() }, true, false},
 	} {
@@ -170,5 +171,28 @@ func TestSiteIngressRecognizesImplicitDefaultNginxHealthMarker(t *testing.T) {
 				t.Fatal("unexpected legacy marker result", err)
 			}
 		})
+	}
+}
+
+func TestSiteHomepageChecksLegacyNginxSettingsOnlyInCompatibilityMode(t *testing.T) {
+	site := core.Site{
+		ID: core.ID(), Domain: "historical.localhost", Status: "running", SettingsRevision: 8,
+		Settings: core.SiteSettings{Domains: []string{"historical-alias.localhost"}},
+	}
+	original := core.Hash(legacyNginxHealthBody(site))
+	client := &http.Client{Transport: siteTestTransport(func(r *http.Request) (*http.Response, error) {
+		header := http.Header{}
+		header.Set("X-Panel-Config", original)
+		return &http.Response{StatusCode: http.StatusOK, Header: header, Body: io.NopCloser(strings.NewReader("home")), Request: r}, nil
+	})}
+	if _, err := verifySiteHomepage(context.Background(), client, site, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := verifySiteHomepage(context.Background(), client, site, false); err == nil {
+		t.Fatal("strict verification accepted a historical marker")
+	}
+	site.Settings.Domains = []string{"other-alias.localhost"}
+	if _, err := verifySiteHomepage(context.Background(), client, site, true); err == nil {
+		t.Fatal("verification accepted a different domain binding")
 	}
 }

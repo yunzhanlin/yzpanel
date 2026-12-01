@@ -72,7 +72,7 @@ func siteHTTPSClient(site core.Site, domain string) (*http.Client, error) {
 	}}
 	return &http.Client{Timeout: 3 * time.Second, Transport: &http.Transport{Proxy: nil, DisableKeepAlives: true, TLSClientConfig: config}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, nil
 }
-func verifySiteHTTPS(ctx context.Context, site core.Site) error {
+func verifySiteHTTPS(ctx context.Context, site core.Site, legacy bool) error {
 	for _, domain := range append([]string{site.Domain}, site.Settings.Domains...) {
 		if site.Status == "stopped" || site.Settings.TLS == nil {
 			// Modern Nginx must reject the handshake; the old Ubuntu default must
@@ -105,7 +105,7 @@ func verifySiteHTTPS(ctx context.Context, site core.Site) error {
 		if e != nil {
 			return e
 		}
-		if resp.StatusCode != 200 || string(b) != siteHealthBody(site) {
+		if resp.StatusCode != http.StatusOK || !matchesSiteHealthBody(site, string(b), resp.Header.Get("X-Panel-Config"), legacy) {
 			return fmt.Errorf("域名 %s 未通过实际 HTTPS 入口验证", domain)
 		}
 		if site.Settings.TLS.Redirect {

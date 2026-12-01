@@ -522,7 +522,7 @@ func checkNginxSiteResponses(ctx context.Context, sites []core.Site) error {
 			if e != nil {
 				return e
 			}
-			_, e = verifySiteHomepage(ctx, secure, site)
+			_, e = verifySiteHomepage(ctx, secure, site, true)
 			secure.CloseIdleConnections()
 			if e != nil {
 				return e
@@ -757,7 +757,7 @@ func checkSites(ctx context.Context, sites []core.Site) error {
 			if e != nil {
 				return e
 			}
-			_, e = verifySiteHomepage(ctx, secure, site)
+			_, e = verifySiteHomepage(ctx, secure, site, true)
 			secure.CloseIdleConnections()
 			if e != nil {
 				return e

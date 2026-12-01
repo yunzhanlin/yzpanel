@@ -658,7 +658,7 @@ func (s *Service) applySite(ctx context.Context, in core.ApplyRequest, preserveP
 			return fmt.Errorf("网站 PHP 响应未就绪（HTTP %d，期望 %d）", resp.StatusCode, expectedCode)
 		}
 		if in.Enabled {
-			code, err := verifySiteHomepage(probeCtx, client, in.Site)
+			code, err := verifySiteHomepage(probeCtx, client, in.Site, false)
 			if err != nil {
 				return err
 			}

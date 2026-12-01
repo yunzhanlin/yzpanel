@@ -32,7 +32,7 @@ func siteHTTPSRedirect(site core.Site, domain, path string) string {
 
 // Check both address families independently. A surviving listener after disabling
 // an ingress is a failed deployment, just like an unavailable enabled listener.
-func verifySitePublicIngress(ctx context.Context, site core.Site) error {
+func verifySitePublicIngress(ctx context.Context, site core.Site, legacy bool) error {
 	enabled := site.Settings.PublicIngress && site.Status != "stopped"
 	addresses, err := publicIngressProbeAddresses(net.Listen)
 	if err != nil {
@@ -55,7 +55,7 @@ func verifySitePublicIngress(ctx context.Context, site core.Site) error {
 				if er != nil {
 					return er
 				}
-				if enabled && (response.StatusCode != 200 || string(body) != siteHealthBody(site)) {
+				if enabled && (response.StatusCode != http.StatusOK || !matchesSiteHealthBody(site, string(body), response.Header.Get("X-Panel-Config"), legacy)) {
 					return fmt.Errorf("标准 HTTP 入口 %s 的配置未生效", domain)
 				}
 				if !enabled && response.StatusCode != 404 {
@@ -91,7 +91,7 @@ func verifySitePublicIngress(ctx context.Context, site core.Site) error {
 			if er != nil {
 				return er
 			}
-			if response.StatusCode != 200 || string(body) != siteHealthBody(site) {
+			if response.StatusCode != http.StatusOK || !matchesSiteHealthBody(site, string(body), response.Header.Get("X-Panel-Config"), legacy) {
 				return fmt.Errorf("标准 HTTPS 入口 %s 的配置未生效", domain)
 			}
 			if site.Settings.TLS.Redirect {

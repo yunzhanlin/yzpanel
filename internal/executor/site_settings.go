@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"reflect"
 	"regexp"
 	"strconv"
 	"strings"
@@ -36,16 +35,26 @@ func siteHealthBodyWithSettings(site core.Site, settings core.SiteSettings) stri
 	return "panel:" + site.ID + ":" + core.Hash(string(b))
 }
 
-func matchesLegacyDefaultNginxHealth(site core.Site, marker, header string) bool {
-	defaults := core.DefaultSiteSettings(core.SiteSettings{})
-	if site.SettingsRevision != 0 || site.PHPVersionID != "" ||
-		!reflect.DeepEqual(core.DefaultSiteSettings(site.Settings), defaults) {
+func legacyNginxHealthBody(site core.Site) string {
+	settings := core.DefaultSiteSettings(site.Settings)
+	if settings.WebServer != "nginx" {
+		return ""
+	}
+	// Historical Nginx configurations omitted web_server from their fingerprint.
+	// The identity still includes the site, PHP binding and every other setting.
+	settings.WebServer = ""
+	return siteHealthBodyWithSettings(site, settings)
+}
+
+func matchesSiteHealthBody(site core.Site, marker, header string, legacy bool) bool {
+	if marker == siteHealthBody(site) {
+		return true
+	}
+	if !legacy {
 		return false
 	}
-	// Older default static sites rendered Nginx without serializing web_server.
-	// Keep their exact original marker without loosening checks for edited sites.
-	defaults.WebServer = ""
-	return marker == siteHealthBodyWithSettings(site, defaults) && header == core.Hash(marker)
+	original := legacyNginxHealthBody(site)
+	return original != "" && marker == original && header == core.Hash(original)
 }
 func websiteRoot(site core.Site, public string) (string, error) {
 	settings := core.DefaultSiteSettings(site.Settings)
@@ -317,10 +326,10 @@ func verifySiteIngress(ctx context.Context, site core.Site, legacy bool) error {
 	if e := verifySiteIngressMarkers(ctx, client, site, legacy); e != nil {
 		return e
 	}
-	if e := verifySiteHTTPS(ctx, site); e != nil {
+	if e := verifySiteHTTPS(ctx, site, legacy); e != nil {
 		return e
 	}
-	return verifySitePublicIngress(ctx, site)
+	return verifySitePublicIngress(ctx, site, legacy)
 }
 
 // Response samples are already capped at 256 bytes. Keep hashes, never page
@@ -368,10 +377,7 @@ func verifySiteIngressMarkers(ctx context.Context, client *http.Client, site cor
 			}
 			continue
 		}
-		if response.StatusCode == 200 && string(body) == siteHealthBody(site) {
-			continue
-		}
-		if legacy && response.StatusCode == http.StatusOK && matchesLegacyDefaultNginxHealth(site, string(body), response.Header.Get("X-Panel-Config")) {
+		if response.StatusCode == http.StatusOK && matchesSiteHealthBody(site, string(body), response.Header.Get("X-Panel-Config"), legacy) {
 			continue
 		}
 		if legacy && site.SettingsRevision == 0 && (response.StatusCode == 404 || (response.StatusCode == 200 && string(body) == "panel:"+site.ID)) {
@@ -392,7 +398,7 @@ func verifySiteIngressMarkers(ctx context.Context, client *http.Client, site cor
 	return nil
 }
 
-func verifySiteHomepage(ctx context.Context, client *http.Client, site core.Site) (int, error) {
+func verifySiteHomepage(ctx context.Context, client *http.Client, site core.Site, legacy bool) (int, error) {
 	req, _ := http.NewRequestWithContext(ctx, "GET", siteURL(site, "/"), nil)
 	req.Host = site.Domain
 	setSiteProbeReferer(req, site)
@@ -402,7 +408,11 @@ func verifySiteHomepage(ctx context.Context, client *http.Client, site core.Site
 	}
 	defer response.Body.Close()
 	marker, expected := response.Header.Get("X-Panel-Config"), core.Hash(siteHealthBody(site))
-	if marker != expected {
+	original := ""
+	if legacy {
+		original = legacyNginxHealthBody(site)
+	}
+	if marker != expected && (original == "" || marker != core.Hash(original)) {
 		return response.StatusCode, fmt.Errorf("首页响应尚未来自本次配置（HTTP %d；响应标记 SHA-256 %s；期望标记 SHA-256 %s）", response.StatusCode, core.Hash(marker), core.Hash(expected))
 	}
 	if response.StatusCode < 200 || response.StatusCode >= 500 {

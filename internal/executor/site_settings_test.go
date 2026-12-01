@@ -137,7 +137,7 @@ func TestHomepageVerificationRejectsOldGenerationAndWrongBehavior(t *testing.T) 
 		client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }, Transport: siteTestTransport(func(r *http.Request) (*http.Response, error) {
 			return &http.Response{StatusCode: tc.code, Header: http.Header{"X-Panel-Config": []string{tc.marker}}, Body: io.NopCloser(strings.NewReader("")), Request: r}, nil
 		})}
-		_, e := verifySiteHomepage(context.Background(), client, site)
+		_, e := verifySiteHomepage(context.Background(), client, site, false)
 		if (e == nil) != tc.ok {
 			t.Fatalf("code=%d marker=%s err=%v", tc.code, tc.marker, e)
 		}
