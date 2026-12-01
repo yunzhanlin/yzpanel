@@ -11,6 +11,7 @@ import (
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -73,8 +74,9 @@ func TestLoadBalanceStreamEnvelopeDistinctOfflineImmutableAndNotCompiledAvailabl
 	if got, err := VerifyLoadBalanceStreamReleaseEnvelope(context.Background(), in, loadbalancestream.AppVersion, digest); err == nil || got.Matches(loadbalancestream.AppVersion, digest) {
 		t.Fatal("fixture supplied a Root trust key or unavailable handler")
 	}
-	if OfficialCatalogChannel() != "candidate" && panelFeatureAvailable(LoadBalanceStreamFeature) {
-		t.Fatal("unfinished controller was advertised as a compiled stable handler")
+	available := runtime.GOOS == "linux" && (runtime.GOARCH == "amd64" || runtime.GOARCH == "arm64")
+	if panelFeatureAvailable(LoadBalanceStreamFeature) != available {
+		t.Fatal("the compiled controller must match the verified native platform")
 	}
 }
 

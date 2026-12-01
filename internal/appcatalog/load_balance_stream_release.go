@@ -52,9 +52,9 @@ func streamReleaseSet(got, expected []string) bool {
 	return true
 }
 
-// Stable availability remains closed. The fixed official candidate programme
-// channel permits normal signed installation and acceptance without exposing
-// an unqualified update in the stable application catalogue.
+// Both official channels require the same exact reviewed manifest. The
+// verified native controller offers loopback TCP and UDP entries on Linux
+// amd64 and arm64. Its own activation and preservation checks still apply.
 func isLoadBalanceStreamManifest(m Manifest) bool {
 	return m.SchemaVersion == 1 && m.ID == "load-balance" && m.Version == loadbalancestream.AppVersion && m.Stage == "ready" && m.Category == "professional" && m.Risk == "privileged" &&
 		m.Delivery == (Delivery{Provider: "panel-module", Target: "load-balance", ManageRoute: "app-modules"}) &&

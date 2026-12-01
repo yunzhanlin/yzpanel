@@ -121,7 +121,7 @@ func panelFeatureAvailable(feature string) bool {
 		return runtime.GOOS == "linux"
 	}
 	if feature == LoadBalanceStreamFeature {
-		return runtime.GOOS == "linux" && officialCatalogChannel == "candidate"
+		return runtime.GOOS == "linux" && (runtime.GOARCH == "amd64" || runtime.GOARCH == "arm64")
 	}
 	return runtime.GOOS == "linux" && (feature == MemcachedUnixRetirementFeature || feature == MemcachedUnixFeature || feature == ApacheNativeBodySiteFeature || feature == PHPBoundedNativeBuildFeature || feature == PHPSecurity20261021Feature || feature == NativeMobileDeliveryFeature || feature == MobileWebFeature || feature == RuntimePackageVersionFeature || feature == WAFSharedRulesFeature || feature == WAFBoundHealthFeature || feature == StatisticsCursorRetirementFeature || feature == StatisticsRequestIdentityFeature || feature == StatisticsGeographyFeature || feature == PlatformMaintenanceFeature || feature == DiskInodeUsageFeature || feature == DiskHostJobsFeature || feature == DiskHostCancelSealFeature || feature == MemcachedDigestFeature || feature == AnalyticsSessionFeature || feature == HardeningJournalFeature || feature == IntrusionJournalFeature || feature == IntrusionUbuntu22Feature)
 }
