@@ -16,9 +16,11 @@ const AnalyticsCampaignAttributionFeature = "website-analytics-campaign-attribut
 const AnalyticsCampaignAttributionVersion = "2.4.7"
 const AnalyticsCollectionExclusionsFeature = "website-analytics-collection-exclusions-v1"
 const AnalyticsCollectionExclusionsVersion = "2.4.8"
+const AnalyticsAdvertisingFeature = "website-analytics-advertising-v1"
+const AnalyticsAdvertisingVersion = "2.4.9"
 
 func AnalyticsVersionSupportsSessionActivity(version string) bool {
-	return version == AnalyticsSessionActivityVersion || version == AnalyticsCampaignAttributionVersion || version == AnalyticsCollectionExclusionsVersion
+	return version == AnalyticsSessionActivityVersion || version == AnalyticsCampaignAttributionVersion || version == AnalyticsCollectionExclusionsVersion || version == AnalyticsAdvertisingVersion
 }
 
 func AnalyticsVersionSupportsGeography(version string) bool {
@@ -30,7 +32,7 @@ func AnalyticsVersionSupportsGeography(version string) bool {
 func validateAnalyticsQueryRequirement(m Manifest, available func(string) bool) (bool, error) {
 	mentions := false
 	for _, feature := range m.RequiredPanelFeatures {
-		mentions = mentions || feature == AnalyticsQueryContextFeature || feature == AnalyticsPeriodComparisonFeature || feature == AnalyticsLayoutHeatmapFeature || feature == AnalyticsGeographyFeature || feature == AnalyticsSessionActivityFeature || feature == AnalyticsCampaignAttributionFeature || feature == AnalyticsCollectionExclusionsFeature
+		mentions = mentions || feature == AnalyticsQueryContextFeature || feature == AnalyticsPeriodComparisonFeature || feature == AnalyticsLayoutHeatmapFeature || feature == AnalyticsGeographyFeature || feature == AnalyticsSessionActivityFeature || feature == AnalyticsCampaignAttributionFeature || feature == AnalyticsCollectionExclusionsFeature || feature == AnalyticsAdvertisingFeature
 	}
 	if m.ID != "website-analytics" {
 		if mentions {
@@ -48,7 +50,7 @@ func validateAnalyticsQueryRequirement(m Manifest, available func(string) bool) 
 	case "2.4.2":
 	case "2.4.3":
 		wanted[AnalyticsPeriodComparisonFeature] = false
-	case "2.4.4", AnalyticsGeographyVersion, AnalyticsSessionActivityVersion, AnalyticsCampaignAttributionVersion, AnalyticsCollectionExclusionsVersion:
+	case "2.4.4", AnalyticsGeographyVersion, AnalyticsSessionActivityVersion, AnalyticsCampaignAttributionVersion, AnalyticsCollectionExclusionsVersion, AnalyticsAdvertisingVersion:
 		wanted[AnalyticsPeriodComparisonFeature] = false
 		wanted[AnalyticsLayoutHeatmapFeature] = false
 		if AnalyticsVersionSupportsGeography(m.Version) {
@@ -57,11 +59,14 @@ func validateAnalyticsQueryRequirement(m Manifest, available func(string) bool) 
 		if AnalyticsVersionSupportsSessionActivity(m.Version) {
 			wanted[AnalyticsSessionActivityFeature] = false
 		}
-		if m.Version == AnalyticsCampaignAttributionVersion || m.Version == AnalyticsCollectionExclusionsVersion {
+		if m.Version == AnalyticsCampaignAttributionVersion || m.Version == AnalyticsCollectionExclusionsVersion || m.Version == AnalyticsAdvertisingVersion {
 			wanted[AnalyticsCampaignAttributionFeature] = false
 		}
-		if m.Version == AnalyticsCollectionExclusionsVersion {
+		if m.Version == AnalyticsCollectionExclusionsVersion || m.Version == AnalyticsAdvertisingVersion {
 			wanted[AnalyticsCollectionExclusionsFeature] = false
+		}
+		if m.Version == AnalyticsAdvertisingVersion {
+			wanted[AnalyticsAdvertisingFeature] = false
 		}
 	default:
 		return true, errors.New("网站分析须声明固定完整版本")

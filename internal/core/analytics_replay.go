@@ -129,7 +129,7 @@ func (a *Server) setAnalyticsReplayPolicy(w http.ResponseWriter, r *http.Request
 		fail(w, 400, "网站范围、设置版本或抽样比例无效")
 		return
 	}
-	if in.Enabled && !a.Store.analyticsHasReceipt(r.Context(), appcatalog.AnalyticsSessionActivityVersion, appcatalog.AnalyticsCampaignAttributionVersion, appcatalog.AnalyticsCollectionExclusionsVersion) {
+	if in.Enabled && !a.Store.analyticsHasReceipt(r.Context(), appcatalog.AnalyticsSessionActivityVersion, appcatalog.AnalyticsCampaignAttributionVersion, appcatalog.AnalyticsCollectionExclusionsVersion, appcatalog.AnalyticsAdvertisingVersion) {
 		fail(w, 409, "请先从签名应用商店安装支持会话回看的网站分析版本")
 		return
 	}
@@ -154,7 +154,7 @@ WHERE analytics_replay_policy.revision=?`,
 
 func (a *Server) analyticsReplaySample(ctx context.Context, site string) int {
 	p, err := a.Store.analyticsReplayPolicy(ctx, site)
-	if err != nil || !p.Enabled || !a.Store.analyticsHasReceipt(ctx, appcatalog.AnalyticsSessionActivityVersion, appcatalog.AnalyticsCampaignAttributionVersion, appcatalog.AnalyticsCollectionExclusionsVersion) {
+	if err != nil || !p.Enabled || !a.Store.analyticsHasReceipt(ctx, appcatalog.AnalyticsSessionActivityVersion, appcatalog.AnalyticsCampaignAttributionVersion, appcatalog.AnalyticsCollectionExclusionsVersion, appcatalog.AnalyticsAdvertisingVersion) {
 		return 0
 	}
 	return p.Sample
@@ -170,7 +170,7 @@ func (s *Store) storeAnalyticsReplay(ctx context.Context, site string, v Analyti
 		return err
 	}
 	defer tx.Rollback()
-	if !analyticsReceiptVerified(ctx, tx, appcatalog.AnalyticsSessionActivityVersion, appcatalog.AnalyticsCampaignAttributionVersion, appcatalog.AnalyticsCollectionExclusionsVersion) {
+	if !analyticsReceiptVerified(ctx, tx, appcatalog.AnalyticsSessionActivityVersion, appcatalog.AnalyticsCampaignAttributionVersion, appcatalog.AnalyticsCollectionExclusionsVersion, appcatalog.AnalyticsAdvertisingVersion) {
 		return errReplayNotActive
 	}
 	var enabled bool
@@ -255,7 +255,7 @@ func (a *Server) readAnalyticsReplay(w http.ResponseWriter, r *http.Request, _ i
 		fail(w, 400, err.Error())
 		return
 	}
-	if !a.Store.analyticsHasReceipt(r.Context(), appcatalog.AnalyticsSessionActivityVersion, appcatalog.AnalyticsCampaignAttributionVersion, appcatalog.AnalyticsCollectionExclusionsVersion) {
+	if !a.Store.analyticsHasReceipt(r.Context(), appcatalog.AnalyticsSessionActivityVersion, appcatalog.AnalyticsCampaignAttributionVersion, appcatalog.AnalyticsCollectionExclusionsVersion, appcatalog.AnalyticsAdvertisingVersion) {
 		fail(w, 409, "请先从签名应用商店安装支持会话回看的网站分析版本")
 		return
 	}

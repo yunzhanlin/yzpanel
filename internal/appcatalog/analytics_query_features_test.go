@@ -195,3 +195,26 @@ func TestAnalyticsCollectionExclusionsRequiresItsSignedCapability(t *testing.T) 
 		t.Fatal("historical version accepted a later capability")
 	}
 }
+
+func TestAnalyticsAdvertisingRequiresItsSignedCapability(t *testing.T) {
+	manifest := analyticsQueryManifestFixture()
+	manifest.Version = AnalyticsAdvertisingVersion
+	manifest.RequiredPanelFeatures = append(manifest.RequiredPanelFeatures, AnalyticsPeriodComparisonFeature,
+		AnalyticsLayoutHeatmapFeature, AnalyticsGeographyFeature, AnalyticsSessionActivityFeature,
+		AnalyticsCampaignAttributionFeature, AnalyticsCollectionExclusionsFeature)
+	all := func(string) bool { return true }
+	if validatePanelRequirements(manifest, all) == nil {
+		t.Fatal("advertising without its exact capability was accepted")
+	}
+	manifest.RequiredPanelFeatures = append(manifest.RequiredPanelFeatures, AnalyticsAdvertisingFeature)
+	if err := validatePanelRequirements(manifest, all); err != nil {
+		t.Fatal(err)
+	}
+	if validatePanelRequirements(manifest, func(feature string) bool { return feature != AnalyticsAdvertisingFeature }) == nil {
+		t.Fatal("an older programme accepted the advertising package")
+	}
+	manifest.Version = AnalyticsCollectionExclusionsVersion
+	if validatePanelRequirements(manifest, all) == nil {
+		t.Fatal("historical version reused a later capability")
+	}
+}
