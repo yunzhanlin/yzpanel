@@ -1041,6 +1041,20 @@ function openRegistryApp(app: RegistryApp) {
   else if (app.manage_route === "docker") void dockerManager.value?.open();
   else go(app.manage_route || "runtimes");
 }
+function openRegistryUpdateReview(app: RegistryApp) {
+  const status = registryStatus(app.id);
+  if (app.id !== "docker-manager" || status?.update_kind !== "runtime-host-review") {
+    openRegistryApp(app);
+    return;
+  }
+  const current = appRegistry.value.catalog.apps.find(row => row.id === app.id);
+  if (appRegistry.value.source.stale || !status.state_known || !status.update_available ||
+      current?.version !== app.version || current.sha256 !== app.sha256 || status.latest_version !== app.version) {
+    ElMessage.warning("请重新检查签名应用目录和 Docker 宿主状态");
+    return;
+  }
+  dockerManager.value?.openHostReview(app.version, status.target_runtime_version);
+}
 async function installRegistryApp(app: RegistryApp, parallel = false) {
   const status = registryStatus(app.id);
   if (parallel && (!status?.update_supported || status.update_kind !== "compose-parallel")) return;
@@ -3071,7 +3085,7 @@ onUnmounted(() => {
                   >{{ pendingRegistrySecurity(app.target) && !registryStatus(app.id)?.installed ? '等待原请求' : securityRecoveryBlocked(app.target) ? '等待恢复核对' : registryStatus(app.id)?.state_known === false ? '状态待核对' : registryInstalling.includes(app.id) ? '验签与提交中' : registryStatus(app.id)?.installed ? '打开管理' : registryStatus(app.id)?.supported === false && app.stage === 'ready' ? registryUnavailableLabel(registryStatus(app.id)) : app.stage === 'ready' ? (registryComposeNotice(app.provider, registryStatus(app.id))?.label || '安装') : app.stage === 'integration' ? '接入中' : '实现中' }}</el-button>
                   <el-button v-if="app.id === 'memcached'" @click="openMemcachedHistory(app)">实例与更新记录</el-button>
                   <el-button v-if="hasSecurityRecovery(app.target)" size="small" @click="openRegistryRecovery(app)">恢复记录</el-button>
-                  <el-button v-if="registryStatus(app.id)?.update_available" class="registry-update-button" type="warning" :disabled="(signedRegistrySecurityApp(app) && !registrySecurityReady) || pendingRegistrySecurity(app.target) || securityRecoveryBlocked(app.target) || registryInstalling.includes(app.id) || appRegistry.source.stale || (registryStatus(app.id)?.update_kind === 'compose-parallel' && !!registryComposeNotice(app.provider, registryStatus(app.id))) || ['package-incompatible','package-unverified','module-prerequisite'].includes(registryStatus(app.id)?.update_kind || '')" @click="registryStatus(app.id)?.update_supported ? updateRegistryApp(app) : (registryManualUpdateReview(registryStatus(app.id)) ? openRegistryApp(app) : ElMessage.warning(registryStatus(app.id)?.update_detail || '请先升级面板'))">{{ registryUpdateActionLabel(registryStatus(app.id)) }}</el-button>
+                  <el-button v-if="registryStatus(app.id)?.update_available" class="registry-update-button" type="warning" :disabled="(signedRegistrySecurityApp(app) && !registrySecurityReady) || pendingRegistrySecurity(app.target) || securityRecoveryBlocked(app.target) || registryInstalling.includes(app.id) || appRegistry.source.stale || (registryStatus(app.id)?.update_kind === 'compose-parallel' && !!registryComposeNotice(app.provider, registryStatus(app.id))) || ['package-incompatible','package-unverified','module-prerequisite'].includes(registryStatus(app.id)?.update_kind || '')" @click="registryStatus(app.id)?.update_supported ? updateRegistryApp(app) : (registryManualUpdateReview(registryStatus(app.id)) ? openRegistryUpdateReview(app) : ElMessage.warning(registryStatus(app.id)?.update_detail || '请先升级面板'))">{{ registryUpdateActionLabel(registryStatus(app.id)) }}</el-button>
                   </div>
                   <div class="runtime-note">
                     {{ app.provider === 'runtime' ? '受审核运行时' : app.provider === 'compose' ? '受限 Compose 应用' : '面板内置功能 · 仓库清单声明' }} · {{ app.risk === 'eol' ? '已停止维护，仅限隔离兼容迁移' : app.risk === 'privileged' ? '涉及系统权限' : 'SHA-256 固定包' }}<br />

@@ -1,14 +1,24 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {readFileSync} from 'node:fs';import {createHash} from 'node:crypto';
-import {beforeStoreComposeReadiness,composeReadinessBaseline,beforeStoreComposeNotice,composeNoticeBaseline,beforeStoreNginxIngress,nginxIngressBaseline,beforeStoreModulePrerequisite,modulePrerequisiteBaseline,reverseIntegration} from './integration-baseline.mjs';
+import {beforeStoreComposeReadiness,composeReadinessBaseline,beforeStoreComposeNotice,composeNoticeBaseline,beforeStoreNginxIngress,nginxIngressBaseline,beforeStoreModulePrerequisite,modulePrerequisiteBaseline,beforeStoreDockerHostReview,dockerHostReviewBaseline,reverseIntegration} from './integration-baseline.mjs';
 import {beforeLocalStoreApp} from './local-store-baseline.mjs';
 import {beforePHPNovemberRelease,phpNovemberBaseline} from './php-november-baseline.mjs';
 const record=JSON.parse(readFileSync(new URL('./integration-baseline-hunks.json',import.meta.url),'utf8'));
 const sha=s=>createHash('sha256').update(s).digest('hex');
 for(const [file,plan] of Object.entries(record.files))test('exact integrated source reverse preserves prior full pin and rejects altered hunks: '+file,()=>{
  const observed=readFileSync(new URL('../'+file,import.meta.url),'utf8');
- const prerequisitePrevious=beforeStoreModulePrerequisite(file,observed);
+ const dockerPrevious=beforeStoreDockerHostReview(file,observed);
+ if(file===dockerHostReviewBaseline.file){
+  assert.equal(sha(observed),dockerHostReviewBaseline.current_sha256);
+  assert.equal(sha(dockerPrevious),dockerHostReviewBaseline.previous_sha256);
+  assert.equal(beforeStoreDockerHostReview(file,observed+'\n// UNREVIEWED_EXTRA'),dockerPrevious+'\n// UNREVIEWED_EXTRA');
+  assert.throws(()=>beforeStoreDockerHostReview(file,observed+observed));
+  for(const fragment of dockerHostReviewBaseline.changes){
+   assert.throws(()=>beforeStoreDockerHostReview(file,observed.replace(fragment.current,'')));
+  }
+ }
+ const prerequisitePrevious=beforeStoreModulePrerequisite(file,dockerPrevious);
  if(file===modulePrerequisiteBaseline.file){
-  assert.equal(sha(observed),modulePrerequisiteBaseline.current_sha256);
+  assert.equal(sha(dockerPrevious),modulePrerequisiteBaseline.current_sha256);
   assert.equal(sha(prerequisitePrevious),modulePrerequisiteBaseline.previous_sha256);
   assert.equal(beforeStoreModulePrerequisite(file,observed+'\n// UNREVIEWED_EXTRA'),prerequisitePrevious+'\n// UNREVIEWED_EXTRA');
   assert.throws(()=>beforeStoreModulePrerequisite(file,observed+observed));

@@ -19,7 +19,7 @@ test('Socket protocol migration has a distinct manual-only label and cannot subm
  }
 });
 test('actual store template retains backend update, stale-source and navigation boundaries',()=>{
- const app=readFileSync(new URL('../web/src/App.vue',import.meta.url),'utf8');assert(app.includes('registryUpdateBadge(registryStatus(app.id))'));assert(app.includes('registryUpdateActionLabel(registryStatus(app.id))'));assert(app.includes('registryStatus(app.id)?.update_supported ? updateRegistryApp(app) : (registryManualUpdateReview(registryStatus(app.id)) ? openRegistryApp(app)'));assert(/registryInstalling\.includes\(app.id\) \|\| appRegistry.source.stale/.test(app));
+ const app=readFileSync(new URL('../web/src/App.vue',import.meta.url),'utf8');assert(app.includes('registryUpdateBadge(registryStatus(app.id))'));assert(app.includes('registryUpdateActionLabel(registryStatus(app.id))'));assert(app.includes('registryStatus(app.id)?.update_supported ? updateRegistryApp(app) : (registryManualUpdateReview(registryStatus(app.id)) ? openRegistryUpdateReview(app)'));assert(/registryInstalling\.includes\(app.id\) \|\| appRegistry.source.stale/.test(app));
 });
 
 function actualUpdate(status){

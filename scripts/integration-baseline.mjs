@@ -30,8 +30,12 @@ export function beforeStoreNginxIngress(file,text) {
  return beforeExactStoreChange(file,text,nginxIngressBaseline);
 }
 export const modulePrerequisiteBaseline=JSON.parse(readFileSync(new URL('./store-module-prerequisite-baseline.json',import.meta.url),'utf8'));
+export const dockerHostReviewBaseline=JSON.parse(readFileSync(new URL('./store-docker-host-review-baseline.json',import.meta.url),'utf8'));
+export function beforeStoreDockerHostReview(file,text) {
+ return beforeExactStoreChange(file,text,dockerHostReviewBaseline);
+}
 export function beforeStoreModulePrerequisite(file,text) {
- return beforeExactStoreChange(file,text,modulePrerequisiteBaseline);
+ return beforeExactStoreChange(file,beforeStoreDockerHostReview(file,text),modulePrerequisiteBaseline);
 }
 export function reverseIntegration(file,text) {
  text=beforeStoreModulePrerequisite(file,text);

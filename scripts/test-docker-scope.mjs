@@ -12,7 +12,7 @@ const source=readLegacyContractFile(new URL('../web/src/DockerManager.vue',impor
 const ast=ts.createSourceFile('DockerManager.ts',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);
 const statements=ast.statements.filter(n=>!ts.isImportDeclaration(n)&&!(ts.isExpressionStatement(n)&&n.expression.expression?.getText(ast)==='defineExpose'));
 const js=ts.transpileModule(statements.map(n=>n.getText(ast)).join('\n'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText;
-const names=['visible','busy','loading','inventoryState','inventoryFailures','credentials','credentialsOpen','credentialsLoading','credentialsError','passwordVisible','copyCredential','logs','logsName','logsOpen','overview','containers','images','projects','networks','volumes','templates','bindingProject','bindingForm','bindingOpen','projectOpen','projectForm','createProject','newProject','openTemplate','pendingCreate','originalCreateJob','createRecoveryError','createBlocked','checkOriginalCreate','acknowledgeFailedCreate','showCredentials','showLogs','showProjectLogs','removeContainer','removeImage','removeProject','removeNetwork','removeVolume','pull','createVolume','load','projectAction','bindProjectSite','waitJob','contextToken'];
+const names=['visible','busy','loading','inventoryState','inventoryFailures','credentials','credentialsOpen','credentialsLoading','credentialsError','passwordVisible','copyCredential','logs','logsName','logsOpen','overview','containers','images','projects','networks','volumes','templates','bindingProject','bindingForm','bindingOpen','projectOpen','projectForm','createProject','newProject','open','openTemplate','openHostReview','hostReview','pendingCreate','originalCreateJob','createRecoveryError','createBlocked','checkOriginalCreate','acknowledgeFailedCreate','showCredentials','showLogs','showProjectLogs','removeContainer','removeImage','removeProject','removeNetwork','removeVolume','pull','createVolume','load','projectAction','bindProjectSite','waitJob','contextToken'];
 const deferred=()=>{let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b});return{promise,resolve,reject};};
 const project={id:'a'.repeat(32),name:'fixture-project',engine_name:'panel_fixture',template_id:'rabbitmq',host_port:26571},container={Id:'b'.repeat(64),Names:['/fixture-container'],State:'exited',Labels:{}},image={Id:'sha256:'+'c'.repeat(64)},network={Id:'d'.repeat(64),Name:'fixture-network'},volume={Name:'fixture-volume'};
 function credentialResponse(item, password) {
@@ -221,4 +221,49 @@ test('only an explicit pre-dispatch rejection can release the same original pend
   const f=fixture(async()=>{const e=new Error('original validation rejection');Object.assign(e,{status:400,requestNotAccepted:definitive});throw e});
   try{f.x.projectOpen.value=true;await f.x.createProject();assert.equal(f.calls.length,1);assert.equal(f.saved.size,definitive?0:1);assert.equal(Boolean(f.x.pendingCreate.value),!definitive);}finally{f.close();}
  }
+});
+
+test('Docker host review reads inventory for the selected candidate and clears it on account or mode change', async () => {
+ const f=fixture(async url=>url==='/docker' ? {available:true,active:true,version:'26.1.5',running:1,containers:2} : response(url));
+ try {
+  f.x.openHostReview('29.10.1-compat1','29.10.1');
+  await flush();
+  assert.deepEqual(f.x.hostReview.value,{packageVersion:'29.10.1-compat1',engineVersion:'29.10.1'});
+  assert.equal(f.x.overview.value.version,'26.1.5');
+  assert.equal(f.calls.length,7);
+  assert(f.calls.every(([,method])=>method===undefined||method==='GET'));
+  f.props.csrf='replacement-session';
+  assert.equal(f.x.hostReview.value,undefined);
+  assert.equal(f.x.overview.value,null);
+  f.x.openHostReview('29.10.1-compat1','29.10.1');
+  f.x.open();
+  await flush();
+  assert.equal(f.x.hostReview.value,undefined);
+  assert(f.calls.every(([,method])=>method===undefined||method==='GET'));
+ } finally { f.close(); }
+});
+
+test('the real catalogue host review binds the current signed target and never enters it for a stale or mismatched package', () => {
+ const parent = readLegacyContractFile(new URL('../web/src/App.vue',import.meta.url),'utf8');
+ const start=parent.indexOf('function openRegistryUpdateReview(');
+ const end=parent.indexOf('\nasync function installRegistryApp',start);
+ assert(start>0&&end>start);
+ const compiled=ts.transpileModule(parent.slice(start,end),{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
+ const candidate={id:'docker-manager',version:'29.10.1-compat1',sha256:'d'.repeat(64)};
+ const appRegistry={value:{catalog:{apps:[candidate]},source:{stale:false}}};
+ const status={state_known:true,update_available:true,update_kind:'runtime-host-review',latest_version:candidate.version,target_runtime_version:'29.10.1'};
+ const observations=[],warnings=[],other=[];
+ const open=new Function('registryStatus','appRegistry','ElMessage','dockerManager','openRegistryApp',compiled+';return openRegistryUpdateReview;')(
+   ()=>status,appRegistry,{warning:message=>warnings.push(message)},{value:{openHostReview:(...args)=>observations.push(args)}},
+   app=>other.push(app.id),
+ );
+ open(candidate);
+ assert.deepEqual(observations,[[candidate.version,'29.10.1']]);
+ appRegistry.value.source.stale=true;open(candidate);
+ appRegistry.value.source.stale=false;open({...candidate,sha256:'e'.repeat(64)});
+ status.latest_version='99.0.0';open(candidate);
+ assert.equal(observations.length,1);
+ assert.equal(warnings.length,3);
+ open({id:'phpmyadmin'});
+ assert.deepEqual(other,['phpmyadmin']);
 });

@@ -230,6 +230,7 @@ const visible = ref(false),
   logs = ref(""),
   logsName = ref("");
 const managedTemplate = ref<"phpmyadmin">();
+const hostReview = ref<{ packageVersion: string; engineVersion?: string }>();
 const metricsContainer = ref<DockerContainer>();
 const rabbitQueues = ref<DockerProject>();
 const mongoDatabases = ref<DockerProject>();
@@ -607,7 +608,7 @@ function resetManager() {
   try {
     managerEpoch++; loadSequence++; logSequence++; credentialSequence++; bindingEpoch++; busySequence++;
     visible.value = false; inventoryState.value = {}; busy.value = false;
-    managedTemplate.value = undefined;
+    managedTemplate.value = undefined; hostReview.value = undefined;
     overview.value = null; containers.value = []; images.value = []; projects.value = []; networks.value = []; volumes.value = []; templates.value = [];
     credentialsOpen.value = false; clearCredentials(); logsOpen.value = false; logs.value = ""; logsName.value = ""; metricsContainer.value = undefined; rabbitQueues.value = undefined; rabbitMigration.value = undefined;
     mongoDatabases.value = undefined;
@@ -768,14 +769,23 @@ async function load() {
 
 function open(template?: "phpmyadmin") {
   if (!alive || !props.csrf || !canOpenAppModule(props.access, "docker-manager")) return;
+  hostReview.value = undefined;
   managedTemplate.value = template;
   if (template) tab.value = "projects";
   visible.value = true;
   restoreCreateRequest();
   void load();
 }
+function openHostReview(packageVersion: string, engineVersion?: string) {
+  if (!alive || !props.csrf || !canOpenAppModule(props.access, "docker-manager")) return;
+  resetManager();
+  hostReview.value = { packageVersion, engineVersion };
+  visible.value = true;
+  void load();
+}
 async function openTemplate(templateId: string) {
   if (!alive || !props.csrf || !canOpenAppModule(props.access, "docker-manager")) return;
+  hostReview.value = undefined;
   managedTemplate.value = undefined;
   visible.value = true;
   const token = contextToken();
@@ -799,7 +809,7 @@ async function openTemplate(templateId: string) {
   projectForm.value.hostPort = port <= ports.max ? String(port) : "";
   projectOpen.value = true;
 }
-defineExpose({ open, openTemplate });
+defineExpose({ open, openTemplate, openHostReview });
 
 async function waitJob(job: DockerJob, token: ReturnType<typeof contextToken>, compose = false, expectedProject?: string) {
   const api = contextAPI(token);
@@ -1382,11 +1392,39 @@ async function removeVolume(item: DockerVolume) {
 <template>
   <el-dialog
     v-model="visible"
-    :title="managedTemplate ? 'phpMyAdmin 管理' : 'Docker 管理'"
+    :title="hostReview ? 'Docker 宿主核对' : managedTemplate ? 'phpMyAdmin 管理' : 'Docker 管理'"
     width="min(1180px, 96vw)"
     :close-on-click-modal="false"
     class="docker-dialog"
   >
+    <template v-if="hostReview">
+      <div class="docker-summary">
+        <div>
+          <span>当前运行的 Engine</span>
+          <strong>{{ inventoryState.overview || !overview?.available || !overview.active ? "待核对" : overview.version }}</strong>
+          <small v-if="!inventoryState.overview && overview?.architecture">{{ overview.architecture }}</small>
+        </div>
+        <div>
+          <span>目标 Engine</span><strong>{{ hostReview.engineVersion || "待核对" }}</strong>
+          <small>签名应用包 {{ hostReview.packageVersion }}</small>
+        </div>
+        <div>
+          <span>运行中的容器</span>
+          <strong>{{ inventoryState.overview || !overview?.available || !overview.active ? "待核对" : overview.running }}</strong>
+          <small v-if="!inventoryState.overview && overview?.available && overview.active">共 {{ overview.containers }} 个容器</small>
+        </div>
+        <div>
+          <span>Compose 项目 / 数据卷</span>
+          <strong>{{ inventoryState.projects ? "待核对" : projects.length }} / {{ inventoryState.volumes ? "待核对" : volumes.length }}</strong>
+          <small v-if="!inventoryState.overview && overview?.storage_driver">{{ overview.storage_driver }}</small>
+        </div>
+      </div>
+      <el-alert v-if="inventoryFailures.length" :title="inventoryFailures.join('、') + '读取失败'" type="warning" :closable="false" />
+      <div class="docker-toolbar">
+        <el-button :icon="Refresh" :disabled="inventoryParts.some(part => inventoryState[part] === 'loading')" @click="load">刷新清单</el-button>
+      </div>
+    </template>
+    <template v-else>
     <div v-if="overview && !managedTemplate" class="docker-summary">
       <div>
         <span>Engine</span><strong>{{ overview.version }}</strong
@@ -1772,6 +1810,7 @@ async function removeVolume(item: DockerVolume) {
         />
       </template>
     </div>
+    </template>
     <template #footer
       ><el-button :disabled="busy" @click="visible = false"
         >关闭</el-button
