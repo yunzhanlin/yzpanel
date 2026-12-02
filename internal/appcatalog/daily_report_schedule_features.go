@@ -6,16 +6,18 @@ const DailyReportScheduleFeature = "daily-report-schedule-v1"
 const DailyReportScheduleVersion = "1.4.1"
 const DailyReportOutboundWorkspaceFeature = "daily-report-outbound-workspace-v1"
 const DailyReportOutboundWorkspaceVersion = "1.4.2"
+const DailyReportArchiveDateFeature = "daily-report-archive-date-range-v1"
+const DailyReportArchiveDateVersion = "1.4.3"
 
 func DailyReportScheduleSupported(version string) bool {
-	return version == DailyReportScheduleVersion || version == DailyReportOutboundWorkspaceVersion
+	return version == DailyReportScheduleVersion || version == DailyReportOutboundWorkspaceVersion || version == DailyReportArchiveDateVersion
 }
 
 func validateDailyReportScheduleRequirement(m Manifest, available func(string) bool) (bool, error) {
 	comparison, comparable := CompareVersions(m.Version, DailyReportScheduleVersion)
 	required := m.ID == "daily-report" && comparable && comparison >= 0
 	for _, feature := range m.RequiredPanelFeatures {
-		required = required || feature == DailyReportScheduleFeature || feature == DailyReportOutboundWorkspaceFeature
+		required = required || feature == DailyReportScheduleFeature || feature == DailyReportOutboundWorkspaceFeature || feature == DailyReportArchiveDateFeature
 	}
 	if !required {
 		return false, nil
@@ -25,8 +27,11 @@ func validateDailyReportScheduleRequirement(m Manifest, available func(string) b
 		return true, errors.New("日报生成时间须绑定完整版本和面板处理器")
 	}
 	requirements := []string{DailyReportScheduleFeature}
-	if m.Version == DailyReportOutboundWorkspaceVersion {
+	if m.Version == DailyReportOutboundWorkspaceVersion || m.Version == DailyReportArchiveDateVersion {
 		requirements = append(requirements, DailyReportOutboundWorkspaceFeature)
+	}
+	if m.Version == DailyReportArchiveDateVersion {
+		requirements = append(requirements, DailyReportArchiveDateFeature)
 	}
 	if len(m.RequiredPanelFeatures) != len(requirements) {
 		return true, errors.New("日报版本未绑定完整生成与推送能力")

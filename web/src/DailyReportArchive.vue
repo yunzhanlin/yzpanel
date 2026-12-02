@@ -1,15 +1,26 @@
 <script setup lang="ts">
-import {onBeforeUnmount,ref,watch} from 'vue';
+import {computed,onBeforeUnmount,ref,watch} from 'vue';
 import DailyReportSummary from './DailyReportSummary.vue';
-import {dailyArchivePage,dailyArchiveDetail,type DailyArchivePage,type DailyArchiveRow} from './dailyReportView';
-const props=defineProps<{api:<T>(path:string,method?:string,body?:unknown,key?:string,signal?:AbortSignal)=>Promise<T>;active:boolean;enabled:boolean}>();
+import {dailyArchivePage,dailyArchiveDetail,dailyArchiveRangeProblem,type DailyArchivePage,type DailyArchiveRow,type DailyArchiveRange} from './dailyReportView';
+const props=defineProps<{api:<T>(path:string,method?:string,body?:unknown,key?:string,signal?:AbortSignal)=>Promise<T>;active:boolean;enabled:boolean;dateRangeSupported?:boolean}>();
 const limit=ref(20),page=ref<DailyArchivePage>(),pending=ref(''),error=ref('');
 const selected=ref<DailyArchiveRow>(),detail=ref<Record<string,unknown>>();
+const emptyRange = ():DailyArchiveRange => ({from_day:'',to_day:''});
+const dates=ref(emptyRange()), applied=ref(emptyRange());
+const dateProblem=computed(()=>dailyArchiveRangeProblem(dates.value));
+const dateLabel=computed(()=>{
+ const {from_day,to_day}=applied.value;
+ if(from_day && to_day)return from_day===to_day?from_day:`${from_day} 至 ${to_day}`;
+ if(from_day)return `${from_day} 起`;
+ if(to_day)return `截至 ${to_day}`;
+ return '';
+});
 let controller:AbortController|undefined;
 function reset(){
  controller?.abort();
  controller=undefined;
  page.value=undefined;selected.value=undefined;detail.value=undefined;pending.value='';error.value='';
+ dates.value=emptyRange();applied.value=emptyRange();
 }
 async function read<T>(action:'archive'|'report-detail',body:Record<string,unknown>,verify:(value:unknown)=>T|undefined,apply:(value:T)=>void){
  if(!props.active||!props.enabled||pending.value)return;
@@ -26,9 +37,16 @@ async function read<T>(action:'archive'|'report-detail',body:Record<string,unkno
 }
 function load(offset=0){
  if(pending.value||offset<0||offset>100000)return;
- const size=limit.value;
+ const size=limit.value, range={...applied.value};
+ const filter=range.from_day||range.to_day?range:{};
  page.value=undefined;selected.value=undefined;detail.value=undefined;
- void read('archive',{offset,limit:size},v=>dailyArchivePage(v,offset,size),v=>{page.value=v;});
+ void read('archive',{offset,limit:size,...filter},v=>dailyArchivePage(v,offset,size,range),v=>{page.value=v;});
+}
+function filterDates(clear=false){
+ if(pending.value||!props.dateRangeSupported||!clear&&dateProblem.value)return;
+ if(clear)dates.value=emptyRange();
+ applied.value={...dates.value};
+ load();
 }
 function open(row:DailyArchiveRow){
  if(pending.value||!row.record_size_valid||!page.value?.reports.includes(row))return;
@@ -41,7 +59,7 @@ function download(){
  const a=document.createElement('a');a.href=url;a.download='daily-report-'+selected.value.day+'.json';a.click();
  window.setTimeout(()=>URL.revokeObjectURL(url),1000);
 }
-watch(()=>[props.active,props.enabled],()=>{
+watch(()=>[props.active,props.enabled,props.dateRangeSupported],()=>{
  reset();
  if(props.active&&props.enabled)load(0);
 },{flush:'sync',immediate:true});
@@ -49,9 +67,17 @@ onBeforeUnmount(reset);
 </script>
 <template>
  <section aria-label="已保存的日报目录" class="archive">
-  <p>按日期查找已保存的日报。目录只核对日期、生成时间和大小；打开一条记录时才核对正文。</p>
+  <p>打开一条已保存的日报后可以查看和下载正文。</p>
   <p v-if="!enabled" role="status">应用的安装状态尚未核对，暂不能读取历史日报。</p>
   <template v-else>
+   <form v-if="dateRangeSupported" class="controls" @submit.prevent="filterDates()">
+    <label>开始日期 <input v-model="dates.from_day" type="date" :max="dates.to_day || undefined" :disabled="!!pending" /></label>
+    <label>结束日期 <input v-model="dates.to_day" type="date" :min="dates.from_day || undefined" :disabled="!!pending" /></label>
+    <el-button type="primary" native-type="submit" :disabled="!!pending || !!dateProblem">筛选日报</el-button>
+    <el-button :disabled="!!pending || !dates.from_day && !dates.to_day && !dateLabel" @click="filterDates(true)">清除日期</el-button>
+   </form>
+   <p v-if="dateProblem" role="alert">{{dateProblem}}</p>
+   <p v-if="dateLabel">日期范围 {{dateLabel}}</p>
    <div class="controls">
     <label>每页条数 <select v-model.number="limit" :disabled="!!pending" @change="load(0)"><option :value="10">10</option><option :value="20">20</option><option :value="50">50</option></select></label>
     <el-button :disabled="!!pending" @click="load(page?.offset??0)">刷新历史日报</el-button>
@@ -82,6 +108,7 @@ onBeforeUnmount(reset);
 .archive p{margin:0}
 .controls,.days li{display:flex;align-items:center;justify-content:flex-start;flex-wrap:wrap;gap:8px}
 .controls label{display:flex;align-items:center;gap:6px}
+.controls input{min-height:32px;padding:0 8px;border:1px solid var(--panel-border,#dce5ed);border-radius:6px;background:var(--el-fill-color-blank);color:var(--el-text-color-primary);font:inherit}
 .controls :deep(.el-button+.el-button){margin-left:0}
 .days{list-style:none;padding:0;margin:0}
 .days li{justify-content:space-between;padding:10px 0;border-bottom:1px solid var(--panel-border,#dce5ed)}

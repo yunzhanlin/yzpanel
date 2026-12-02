@@ -44,12 +44,31 @@ func TestDailyOutboundWorkspaceRequiresNewProgrammeAndRetainsSchedule141(t *test
 			t.Fatal("foreign application borrowed workspace authority")
 		}
 	}
-	for _, version := range []string{DailyReportScheduleVersion, DailyReportOutboundWorkspaceVersion} {
+	for _, version := range []string{DailyReportScheduleVersion, DailyReportOutboundWorkspaceVersion, DailyReportArchiveDateVersion} {
 		if !DailyReportScheduleSupported(version) {
 			t.Fatal("supported schedule handler unavailable", version)
 		}
 	}
 	if DailyReportScheduleSupported("1.4.2-compat1") {
 		t.Fatal("alias borrowed schedule handler")
+	}
+}
+
+func TestDailyArchiveDateRangeRequiresExactSignedVersionAndHandlers(t *testing.T) {
+	m := Manifest{ID: "daily-report", Version: DailyReportArchiveDateVersion,
+		Delivery:              Delivery{Provider: "panel-module", Target: "daily-report", ManageRoute: "app-modules"},
+		RequiredPanelFeatures: []string{DailyReportScheduleFeature, DailyReportOutboundWorkspaceFeature, DailyReportArchiveDateFeature}}
+	available := func(string) bool { return true }
+	if err := validatePanelRequirements(m, available); err != nil {
+		t.Fatal(err)
+	}
+	for _, absent := range m.RequiredPanelFeatures {
+		if validatePanelRequirements(m, func(feature string) bool { return feature != absent }) == nil {
+			t.Fatal("missing required capability accepted", absent)
+		}
+	}
+	m.Version = DailyReportArchiveDateVersion + "+build"
+	if validatePanelRequirements(m, available) == nil {
+		t.Fatal("unreviewed version alias accepted")
 	}
 }

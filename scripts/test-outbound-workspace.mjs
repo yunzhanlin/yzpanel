@@ -26,17 +26,20 @@ test('shipping shell actually imports and mounts the outbound workspace within n
 });
 test('entering a verified Daily archive reads its first page; leaving cancels without reading another page',()=>{
   const archive=readFileSync(new URL('../web/src/DailyReportArchive.vue',import.meta.url),'utf8');
-  const begin=archive.indexOf('watch(()=>[props.active,props.enabled]');
+  const begin=archive.indexOf('watch(()=>[props.active,props.enabled,props.dateRangeSupported]');
   const end=archive.indexOf('onBeforeUnmount(reset);',begin);
   assert(begin>0&&end>begin);
   const actualWatch=ts.transpileModule(archive.slice(begin,end),{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
   for(const [active,enabled] of [[false,false],[false,true],[true,false],[true,true]]){
-    const props={active,enabled},events=[];let observe;
-    new Function('props','reset','load','watch',actualWatch)(props,()=>events.push(['reset']),offset=>events.push(['load',offset]),(getter,callback,options)=>{assert.equal(options.flush,'sync');assert.equal(options.immediate,true);observe=callback;callback();});
+    const props={active,enabled,dateRangeSupported:false},events=[];let observe,scope;
+    new Function('props','reset','load','watch',actualWatch)(props,()=>events.push(['reset']),offset=>events.push(['load',offset]),(getter,callback,options)=>{assert.equal(options.flush,'sync');assert.equal(options.immediate,true);observe=callback;scope=getter;callback();});
     assert.deepEqual(events,active&&enabled?[['reset'],['load',0]]:[['reset']]);
     events.length=0;props.active=false;observe();assert.deepEqual(events,[['reset']]);
     events.length=0;props.active=true;props.enabled=false;observe();assert.deepEqual(events,[['reset']]);
     events.length=0;props.enabled=true;observe();assert.deepEqual(events,[['reset'],['load',0]]);
+    assert.deepEqual(scope(),[true,true,false]);
+    events.length=0;props.dateRangeSupported=true;observe();
+    assert.deepEqual(scope(),[true,true,true]);assert.deepEqual(events,[['reset'],['load',0]]);
   }
 });
 test('only an administrator with the settings menu receives this workspace',async()=>{
@@ -65,7 +68,7 @@ test('an in-flight response cannot be adopted by another account or remounted co
 test('the Daily workspace has a permission checked route to the same real settings component',()=>{
   const manager=readFileSync(new URL('../web/src/AppModuleManager.vue',import.meta.url),'utf8');
   assert.match(manager,/@click="openOutboundSettings">配置日报推送/);
-  assert.match(manager,/:enabled="installed && !installedUnknown && \['1\.4\.1', '1\.4\.2'\]\.includes\(installedVersion\)"/);
+  assert.match(manager,/:enabled="installed && !installedUnknown && \['1\.4\.1', '1\.4\.2', '1\.4\.3'\]\.includes\(installedVersion\)"/);
   assert.match(manager,/definition\.value\?\.id !== "daily-report" \|\| !outboundSettingsAvailable\.value/);
   assert.match(source,/@outbound-settings="openOutboundSettings"/);
   for(const access of [{role:'admin',menu_ids:['panel-access']},{role:'admin',menu_ids:['audit']}]){

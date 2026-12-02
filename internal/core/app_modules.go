@@ -63,6 +63,8 @@ type AppModuleInput struct {
 	Confirm              string                          `json:"confirm,omitempty"`
 	DryRun               bool                            `json:"dry_run,omitempty"`
 	FromTime             string                          `json:"from_time,omitempty"`
+	FromDay              string                          `json:"from_day,omitempty"`
+	ToDay                string                          `json:"to_day,omitempty"`
 	ToTime               string                          `json:"to_time,omitempty"`
 	Search               string                          `json:"search,omitempty"`
 	StatusCode           int                             `json:"status_code,omitempty"`
@@ -406,6 +408,11 @@ func (a *Server) appModuleRoutes(m *http.ServeMux) {
 			send(w, 200, out)
 			return
 		}
+		if id == "daily-report" && action == "archive" && (in.FromDay != "" || in.ToDay != "") &&
+			module.Status.Version != appcatalog.DailyReportArchiveDateVersion {
+			fail(w, 409, "请更新每日运维报告后按日期筛选")
+			return
+		}
 		if id == "daily-report" && action == "run" && (!module.Status.Enabled || !module.Status.Healthy) {
 			fail(w, 409, "日报应用身份或运行状态待核对；未生成或覆盖日报")
 			return
@@ -505,7 +512,7 @@ func moduleSoftwareCatalog() []SoftwareAppCatalogItem {
 		case "files-sync":
 			version = appcatalog.FilesSyncUnpublishedStableRevision
 		case "daily-report":
-			version = appcatalog.DailyReportOutboundWorkspaceVersion
+			version = appcatalog.DailyReportArchiveDateVersion
 		case "mobile-pwa":
 			version = MobileWebAppVersion
 		case "php-code-security":
