@@ -35,3 +35,25 @@ func TestDiskHostCancelSealVersionRequiresExactCompiledCapability(t *testing.T) 
 		t.Fatal("original1.4.0 fixed contract changed", err)
 	}
 }
+
+func TestDiskHostFileAgeVersionRequiresAllFourExactFeatures(t *testing.T) {
+	m := diskHostRequirementFixture()
+	m.Version = "1.4.2"
+	m.RequiredPanelFeatures = []string{DiskInodeUsageFeature, DiskHostJobsFeature, DiskHostCancelSealFeature, DiskHostFileAgeFeature}
+	all := func(string) bool { return true }
+	if err := validatePanelRequirements(m, all); err != nil {
+		t.Fatal(err)
+	}
+	for _, absent := range m.RequiredPanelFeatures {
+		if validatePanelRequirements(m, func(feature string) bool { return feature != absent }) == nil {
+			t.Fatal("missing compiled disk handler accepted", absent)
+		}
+	}
+	for _, version := range []string{"1.4.1", "1.4.2-rc1", "1.4.2+build", "1.4.3"} {
+		changed := m
+		changed.Version = version
+		if validatePanelRequirements(changed, all) == nil {
+			t.Fatal("wrong disk version accepted", version)
+		}
+	}
+}

@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import * as h from '../web/src/hostDisk.ts';
 import {access,state,mount,selection,job,reply,finishedReply,capacity} from './host-disk-fixture.mjs';
-test('fixed original1.4.0 history remains unchanged while1.4.1 is available',()=>{
+test('old 1.4.0 and 1.4.1 results retain their original wire contract',()=>{
  for(const version of ['1.4.0','1.4.1']){const original=structuredClone(finishedReply);original.job.request.selection.app_version=version;original.result.request.selection.app_version=version;const before=JSON.stringify(original);assert(h.validHostReply(original,original.job));assert.equal(JSON.stringify(original),before);const current=structuredClone(state);current.app_version=version;assert(h.validHostState(current));assert.equal(h.hostSelection(current,'31','')?.app_version,version);}
- for(const version of ['1.4.0-compat1','1.4.1-rc1','1.4.2']){const original=structuredClone(job);original.request.selection.app_version=version;assert.equal(h.validHostJob(original),false);}
+ for(const version of ['1.4.0-compat1','1.4.1-rc1','1.4.2-rc1','1.4.3']){const original=structuredClone(job);original.request.selection.app_version=version;assert.equal(h.validHostJob(original),false);}
 });
 
 test('UI candidate capability matches both fixed program gates without claiming installation',()=>{
@@ -107,4 +107,22 @@ test('only complete sequential reports from the same original scope compare, wit
  assert.equal(h.compareHostReports(newer,old,newer.job,old.job),undefined);
  assert.equal(h.hostComparableJobs(old.job,{...newer.job,request:{...newer.job.request,actor_id:'9'.repeat(32)}}),false);
  assert.equal(h.hostComparableJobs(old.job,{...newer.job,request:{...newer.job.request,selection:{...newer.job.request.selection,relative_directory:'other'}}}),false);
+});
+
+test('new reports require exact file age counts and allocated byte sums with BigInt',()=>{
+ const v=structuredClone(finishedReply);
+ for(const request of [v.job.request,v.result.request]) request.selection.app_version='1.4.2';
+ const r=v.result.report;
+ r.unique_regular_files='2';
+ r.regular_allocated_bytes='9007199254740993';
+ r.file_age_by_mtime=[{files:'1',allocated_bytes:'9007199254740481'},{files:'0',allocated_bytes:'0'},
+  {files:'0',allocated_bytes:'0'},{files:'0',allocated_bytes:'0'},{files:'1',allocated_bytes:'512'}];
+ assert(h.validHostReply(v,v.job));
+ for(const change of [r=>delete r.file_age_by_mtime,r=>r.file_age_by_mtime.pop(),
+   r=>r.file_age_by_mtime[0].allocated_bytes='9007199254740480',
+   r=>r.file_age_by_mtime[4].files='0',r=>r.file_age_by_mtime[1].allocated_bytes='0x0']) {
+    const bad=structuredClone(v);change(bad.result.report);assert.equal(h.validHostReply(bad,bad.job),false);
+ }
+ for(const request of [v.job.request,v.result.request]) request.selection.app_version='1.4.1';
+ assert.equal(h.validHostReply(v,v.job),false);
 });

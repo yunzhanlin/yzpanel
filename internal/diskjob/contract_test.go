@@ -95,7 +95,7 @@ func TestHostLaunchIsFixedNoShellOrSandboxSubstitution(t *testing.T) {
 }
 
 func TestHostVersionPairRetainsOriginalRequestBytes(t *testing.T) {
-	for _, version := range []string{PreviousHostAppVersion, HostAppVersion} {
+	for _, version := range []string{PreviousHostAppVersion, HostCancelAppVersion, HostAppVersion} {
 		in := Request{Format: 1, JobID: strings.Repeat("d", 32), ActorID: strings.Repeat("e", 32), AccessRevision: "1", Selection: selectionFixture()}
 		in.Selection.AppVersion = version
 		raw, err := json.Marshal(in)
@@ -111,7 +111,7 @@ func TestHostVersionPairRetainsOriginalRequestBytes(t *testing.T) {
 			t.Fatal("original request bytes normalized during version compatibility", version)
 		}
 	}
-	for _, version := range []string{"1.3.0", "1.4", "1.4.0-compat1", "1.4.1-rc1", "1.4.1-compat1", "1.4.2", "2.0.0"} {
+	for _, version := range []string{"1.3.0", "1.4", "1.4.0-compat1", "1.4.1-rc1", "1.4.1-compat1", "1.4.2-rc1", "1.4.3", "2.0.0"} {
 		in := selectionFixture()
 		in.AppVersion = version
 		if ValidateSelection(in) == nil {

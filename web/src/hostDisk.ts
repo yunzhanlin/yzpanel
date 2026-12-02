@@ -1,7 +1,7 @@
 import { menuPermissionIDs, validAccessPlan, type AccessPlan } from './menuPermissions.ts';
 
-export const hostDiskVersion = '1.4.1';
-export const hostDiskSupportedVersion = (version: unknown): boolean => version === hostDiskVersion || version === '1.4.0';
+export const hostDiskVersion = '1.4.2';
+export const hostDiskSupportedVersion = (version: unknown): boolean => version === hostDiskVersion || version === '1.4.1' || version === '1.4.0';
 export const hostDiskBase = '/software/disk-analysis/host';
 export type HostDiskAPI = <T>(path: string, method?: string, body?: unknown, key?: string, signal?: AbortSignal) => Promise<T>;
 export interface HostMount {
@@ -22,6 +22,8 @@ export interface HostJob {
   state: string; cancel_state: string; created_at: string; updated_at: string;
 }
 export interface HostUsageRow { path: string; logical_bytes: string; allocated_bytes: string; path_actionable: boolean; link_count: number }
+export const hostFileAgeLabels = ['不足 7 天', '7 至 29 天', '30 至 89 天', '90 天及以上', '时间未知'] as const;
+interface HostFileAgeBucket { files: string; allocated_bytes: string }
 export interface HostReport {
   format: number; mount_id: string; mount_binding_sha256: string; selected_path: string; state: string;
   started_at: string; finished_at: string; enumeration_complete: boolean; snapshot_consistent: boolean;
@@ -33,6 +35,7 @@ export interface HostReport {
   allocation_below_logical_files: string; excluded_child_mounts: string; excluded_own_worker_directories: string;
   unavailable_metadata_entries: string; skipped_directories: string; duplicate_directory_inodes: string;
   partial_reasons: string[]; top_files: HostUsageRow[]; top_directories: HostUsageRow[];
+  file_age_by_mtime?: HostFileAgeBucket[];
 }
 export interface HostCapacity {
   state: string; total_bytes: string | null; free_bytes: string | null; available_bytes: string | null;
@@ -104,6 +107,21 @@ export function validHostJob(v: unknown): v is HostJob {
     && ['','requested','not_dispatched'].includes(v.cancel_state) && timestamp(v.created_at) && timestamp(v.updated_at);
 }
 const counters = ['metadata_entries_read','regular_file_entries','unique_regular_files','duplicate_regular_inodes','directory_entries','symbolic_links','special_nodes','regular_logical_entry_bytes','regular_unique_logical_bytes','regular_allocated_bytes','directory_allocated_bytes','symlink_allocated_bytes','special_allocated_bytes','inode_allocated_bytes','allocation_below_logical_files','excluded_child_mounts','excluded_own_worker_directories','unavailable_metadata_entries','skipped_directories','duplicate_directory_inodes'];
+function validFileAge(report: Record<string, unknown>, version: string): boolean {
+  const age = report.file_age_by_mtime;
+  if (version !== '1.4.2') return age === undefined;
+  if (!Array.isArray(age) || age.length !== hostFileAgeLabels.length ||
+      !hostInteger(report.unique_regular_files) || !hostInteger(report.regular_allocated_bytes)) return false;
+  let files = BigInt(report.unique_regular_files), allocated = BigInt(report.regular_allocated_bytes);
+  for (const bucket of age) {
+    if (!object(bucket) || !hostInteger(bucket.files) || !hostInteger(bucket.allocated_bytes) ||
+        bucket.files === '0' && bucket.allocated_bytes !== '0') return false;
+    files -= BigInt(bucket.files);
+    allocated -= BigInt(bucket.allocated_bytes);
+  }
+  return files === 0n && allocated === 0n;
+}
+
 function validReport(v: unknown, s: HostSelection): v is HostReport {
   const rows = (v: unknown) => Array.isArray(v) && v.length <= 100 && v.every(r => object(r) && typeof r.path === 'string' && r.path.startsWith('/') && new TextEncoder().encode(r.path).length <= 515 && hostInteger(r.logical_bytes) && hostInteger(r.allocated_bytes) && typeof r.path_actionable === 'boolean' && Number.isSafeInteger(r.link_count) && r.link_count >= 0 && r.link_count <= 4294967295);
   return object(v) && v.format === 1 && v.mount_id === s.mount_id && v.mount_binding_sha256 === s.mount_binding_sha256
@@ -113,7 +131,7 @@ function validReport(v: unknown, s: HostSelection): v is HostReport {
     && (['failed','canceled'].includes(v.state) || v.index_flushed === true)
     && v.accounting === 'st_blocks_512_per_inode_not_exclusive_extents' && v.directory_attribution === 'first_observed_inode_within_this_scan'
     && counters.every(k => hostInteger(v[k])) && Array.isArray(v.partial_reasons) && v.partial_reasons.length <= 64 && v.partial_reasons.every((r: unknown) => typeof r === 'string' && r.length < 128)
-    && rows(v.top_files) && rows(v.top_directories) && timestamp(v.started_at) && (v.state === 'running' ? v.finished_at === '' : timestamp(v.finished_at));
+    && validFileAge(v, s.app_version) && rows(v.top_files) && rows(v.top_directories) && timestamp(v.started_at) && (v.state === 'running' ? v.finished_at === '' : timestamp(v.finished_at));
 }
 function validResult(v: unknown, j: HostJob, terminal = true): v is HostResult {
   return object(v) && v.format === 1 && hostTerminal(v.state) && (!terminal || v.state === j.state) && typeof v.error_code === 'string'

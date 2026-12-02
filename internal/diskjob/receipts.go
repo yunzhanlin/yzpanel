@@ -224,6 +224,9 @@ func validateReport(r diskusage.ScanReport, in Request, started Started, final b
 		r.Reasons == nil || len(r.Reasons) > 64 || r.TopFiles == nil || r.TopDirectories == nil || len(r.TopFiles) > 100 || len(r.TopDirectories) > 100 {
 		return ErrReceipt
 	}
+	if err := validateFileAge(r, in.Selection.AppVersion); err != nil {
+		return err
+	}
 	for _, reason := range r.Reasons {
 		if len(reason) < 1 || len(reason) > 64 {
 			return ErrReceipt
@@ -264,6 +267,30 @@ func validateReport(r diskusage.ScanReport, in Request, started Started, final b
 			return ErrReceipt
 		}
 	default:
+		return ErrReceipt
+	}
+	return nil
+}
+
+func validateFileAge(r diskusage.ScanReport, version string) error {
+	if version != HostFileAgeAppVersion {
+		if r.FileAge != nil {
+			return ErrReceipt
+		}
+		return nil
+	}
+	if len(r.FileAge) != diskusage.FileAgeBucketCount {
+		return ErrReceipt
+	}
+	files, space := r.UniqueFiles, r.FileAllocatedBytes
+	for _, bucket := range r.FileAge {
+		if bucket.Files > files || bucket.AllocatedBytes > space || bucket.Files == 0 && bucket.AllocatedBytes != 0 {
+			return ErrReceipt
+		}
+		files -= bucket.Files
+		space -= bucket.AllocatedBytes
+	}
+	if files != 0 || space != 0 {
 		return ErrReceipt
 	}
 	return nil

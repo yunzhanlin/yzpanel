@@ -15,6 +15,7 @@ func receiptFixture() (Request, Dispatch, Started, Result) {
 	s := Started{1, in.JobID, d.RequestSHA, d.ExecutorSHA, "1234", "987654", "2026-10-15T00:00:00Z", Policy{Host: Host{in.Selection.BootID, in.Selection.NamespaceID}, Cgroup: "/system.slice/" + unit, Threads: 6, Capabilities: "CAP_DAC_READ_SEARCH", NoNewPrivileges: true, CPUQuota: "20000 100000", MemoryMax: "536870912", MemoryHigh: "402653184", MemorySwapMax: "0", TasksMax: "32", IOWeight: "default 10", FileDescriptorsMax: 2048, FileBytesMax: 1 << 30}}
 	r := Result{Format: 1, Request: in, RequestSHA: d.RequestSHA, Started: s, State: "complete", At: "2026-10-15T00:00:02Z", Capacity: diskusage.Capacity{State: "unavailable", InodeState: "unavailable", MayOverlap: true},
 		Report: &diskusage.ScanReport{Format: 1, MountID: in.Selection.MountID, BindingSHA: in.Selection.MountSHA, SelectedPath: "/srv/example", State: "complete", StartedAt: "2026-10-15T00:00:00.1Z", FinishedAt: "2026-10-15T00:00:01.9Z", Complete: true, IndexFlushed: true, Accounting: "st_blocks_512_per_inode_not_exclusive_extents", DirectoryAttribution: "first_observed_inode_within_this_scan", Budget: diskusage.DefaultScanBudget(), Reasons: []string{}, TopFiles: []diskusage.UsageRow{}, TopDirectories: []diskusage.UsageRow{}}}
+	r.Report.FileAge = make([]diskusage.FileAgeBucket, diskusage.FileAgeBucketCount)
 	return in, d, s, r
 }
 
@@ -149,5 +150,43 @@ func TestHostReceiptProgressIsNeverTerminalAndLongPathsFitBound(t *testing.T) {
 	got, err := DecodeResult(raw, s, d, in)
 	if err != nil || got.Report.TopFiles[0].LogicalBytes != 9007199254740993 {
 		t.Fatal("long paths or safe JSON integers lost", err)
+	}
+}
+
+func TestHostFileAgeReceiptBindsScopeAndReconcilesExactCounters(t *testing.T) {
+	in, d, started, r := receiptFixture()
+	r.Report.UniqueFiles, r.Report.FileAllocatedBytes = 2, 9007199254740993
+	r.Report.FileAge[0] = diskusage.FileAgeBucket{Files: 1, AllocatedBytes: 9007199254740481}
+	r.Report.FileAge[3] = diskusage.FileAgeBucket{Files: 1, AllocatedBytes: 512}
+	raw, err := json.Marshal(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = DecodeResult(raw, started, d, in); err != nil {
+		t.Fatal("correct file age receipt rejected", err)
+	}
+	for _, mutate := range []func(*diskusage.ScanReport){
+		func(r *diskusage.ScanReport) { r.FileAge = nil },
+		func(r *diskusage.ScanReport) { r.FileAge = append(r.FileAge, diskusage.FileAgeBucket{}) },
+		func(r *diskusage.ScanReport) { r.FileAge[0].Files = 2 },
+		func(r *diskusage.ScanReport) { r.FileAge[0].AllocatedBytes-- },
+		func(r *diskusage.ScanReport) { r.FileAge[3].Files = 0; r.FileAge[0].Files = 2 },
+	} {
+		bad := r
+		report := *r.Report
+		report.FileAge = append([]diskusage.FileAgeBucket{}, r.Report.FileAge...)
+		bad.Report = &report
+		mutate(&report)
+		if ValidateResult(bad, started, d, in) == nil {
+			t.Fatal("inconsistent file age receipt accepted")
+		}
+	}
+	if validateFileAge(*r.Report, HostCancelAppVersion) == nil {
+		t.Fatal("new fields adopted into a historical signed job")
+	}
+	legacy := *r.Report
+	legacy.FileAge = nil
+	if err := validateFileAge(legacy, HostCancelAppVersion); err != nil {
+		t.Fatal("original reports lost their wire format", err)
 	}
 }
