@@ -13,7 +13,10 @@ class FTPCompilerServiceTests(unittest.TestCase):
         parser.read_string(raw)
         service = parser['Service']
         self.assertEqual(service['ExecStart'], '/opt/panel/bin/panel-executor --build-ftp-runtime')
-        self.assertEqual(service['User'], 'root')
+        # An explicit User=root under systemd 255's PrivateDevices filter
+        # loses the capability required to switch to panel-build.
+        self.assertNotIn('User', service)
+        self.assertEqual(service['PrivateDevices'], 'true')
         self.assertEqual(service['Slice'], 'system.slice')
         self.assertEqual(service['Type'], 'oneshot')
         self.assertEqual(service['KillMode'], 'control-group')

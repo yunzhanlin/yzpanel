@@ -5,7 +5,8 @@ Wants=network-online.target
 [Service]
 Slice=system.slice
 Type=oneshot
-User=root
+# Use the system manager's default root identity. With an explicit User=
+# and PrivateDevices, systemd 255 can clear CAP_SETUID before ExecStart.
 ExecStart=/opt/panel/bin/panel-executor --build-ftp-runtime
 TimeoutStartSec=10min
 KillMode=control-group
