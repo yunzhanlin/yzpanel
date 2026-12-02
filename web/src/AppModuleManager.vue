@@ -23,6 +23,7 @@ import {remotePlanActions,remotePlanBody,remotePlanFields} from "./remoteSyncPla
 import RemoteSyncPreview from "./RemoteSyncPreview.vue";
 import {remotePreviewMatches, remoteSyncPreview} from "./remoteSyncPreview";
 import {siteDiagnosisBatch} from "./siteDiagnosisBatch";
+import SiteDiagnosisHistory from "./SiteDiagnosisHistory.vue";
 import {remoteBackupBody,remoteBackupFields} from "./remoteSyncBackups";
 import {remoteBackupArchiveActions,remoteBackupArchiveBody,remoteBackupArchiveFields} from "./remoteBackupArchive";
 import { canOpenAppModule, canOpenView, canReadPath, validAccessPlan, type AccessPlan } from "./menuPermissions";
@@ -1369,6 +1370,7 @@ defineExpose({ show });
           :closable="false"
         />
         <el-alert v-else-if="!installed" title="先安装并验证模块依赖，再执行下面的实际操作；此处参数属于当前应用，不使用其他软件的设置模板。" type="info" :closable="false" />
+        <el-alert v-if="definition.id==='site-diagnosis' && report?.history_saved===false" type="warning" :closable="false" title="本次诊断已返回，历史存储未确认保存。可导出当前报告，并检查历史容量。" />
         <el-alert v-if="reportStateUnknown && !installedUnknown" title="原报告的身份、权限或内容无法核对；保留原文件，未展示为正常结果或没有报告。请先核对原记录；只读历史查询不会自动修复或覆盖报告。" type="warning" :closable="false" />
         <template v-if="definition.id==='pm2-manager'">
           <el-alert title="更新共享运行库会保留原项目和运行进程。正在运行的项目需逐个明确重启后核对；运行库核对失败时仍可只读查看项目和停止服务。" type="info" :closable="false" />
@@ -1449,6 +1451,9 @@ defineExpose({ show });
         </el-tab-pane>
         <el-tab-pane v-if="definition.id==='platform-ops' && installed && !installedUnknown && installedInstance && access?.role==='admin' && access.menu_ids.includes('system-tools')" label="指标告警" name="platform-alerts">
           <PlatformResourceAlerts :key="geoActor" :api="api" :active="visible && activeTab==='platform-alerts'" :installation-id="installedInstance" :load-supported="installedVersion==='1.3.4'" />
+        </el-tab-pane>
+        <el-tab-pane v-if="definition.id==='site-diagnosis' && installed && !installedUnknown && installedVersion==='1.3.2'" label="诊断历史" name="site-diagnosis-history">
+          <SiteDiagnosisHistory :key="geoActor" :api="api" :active="visible && activeTab==='site-diagnosis-history'" :sites="sites" />
         </el-tab-pane>
         <el-tab-pane v-if="definition.id==='file-monitor'" label="实时文件事件" name="kernel-events">
           <FileMonitorKernel :key="geoActor" :api="api" :sites="sites" :active="visible && activeTab==='kernel-events'" :enabled="!installedUnknown" :installed="installed" />

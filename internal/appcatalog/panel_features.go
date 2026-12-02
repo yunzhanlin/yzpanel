@@ -68,9 +68,29 @@ const SiteDiagnosisFeature = "site-diagnosis-ingress-v1"
 const SiteDiagnosisVersion = "1.3.0"
 const SiteDiagnosisApacheFeature = "site-diagnosis-apache-v1"
 const SiteDiagnosisApacheVersion = "1.3.1"
+const SiteDiagnosisHistoryFeature = "site-diagnosis-history-v1"
+const SiteDiagnosisHistoryVersion = "1.3.2"
+
+func SiteDiagnosisApacheSupported(version string) bool {
+	return version == SiteDiagnosisApacheVersion || version == SiteDiagnosisHistoryVersion
+}
 
 func SiteDiagnosisSignedVersion(version string) bool {
-	return version == SiteDiagnosisVersion || version == SiteDiagnosisApacheVersion
+	return version == SiteDiagnosisVersion || SiteDiagnosisApacheSupported(version)
+}
+
+func validSiteDiagnosisRequirements(manifest Manifest) bool {
+	features := manifest.RequiredPanelFeatures
+	switch manifest.Version {
+	case SiteDiagnosisVersion:
+		return len(features) == 1 && features[0] == SiteDiagnosisFeature
+	case SiteDiagnosisApacheVersion:
+		return len(features) == 1 && features[0] == SiteDiagnosisApacheFeature
+	case SiteDiagnosisHistoryVersion:
+		return len(features) == 2 && features[0] == SiteDiagnosisApacheFeature && features[1] == SiteDiagnosisHistoryFeature
+	default:
+		return false
+	}
 }
 
 const UserAccessOverviewFeature = "user-access-overview-v1"
@@ -95,7 +115,7 @@ func panelFeatureAvailable(feature string) bool {
 	if feature == NetworkIDSDurableStopFeature || feature == NetworkIDSIndependentArchiveFeature || feature == NFSSiteArchivePreflightFeature || feature == NFSFixedServiceFeature {
 		return runtime.GOOS == "linux" && (runtime.GOARCH == "amd64" || runtime.GOARCH == "arm64")
 	}
-	if feature == IntrusionDebian12Feature || feature == DailyReportScheduleFeature || feature == DailyReportOutboundWorkspaceFeature || feature == DailyReportArchiveDateFeature || feature == DailyReportHeadingFeature || feature == FTPTransferHistoryFeature || feature == FTPConfinedBuildFeature || feature == DockerMetricsFeature || feature == DockerCurrentEngineFeature || feature == PHPProcessPolicyFeature || feature == SiteDiagnosisFeature || feature == SiteDiagnosisApacheFeature || feature == UserAccessOverviewFeature ||
+	if feature == IntrusionDebian12Feature || feature == DailyReportScheduleFeature || feature == DailyReportOutboundWorkspaceFeature || feature == DailyReportArchiveDateFeature || feature == DailyReportHeadingFeature || feature == FTPTransferHistoryFeature || feature == FTPConfinedBuildFeature || feature == DockerMetricsFeature || feature == DockerCurrentEngineFeature || feature == PHPProcessPolicyFeature || feature == SiteDiagnosisFeature || feature == SiteDiagnosisApacheFeature || feature == SiteDiagnosisHistoryFeature || feature == UserAccessOverviewFeature ||
 		feature == TaskInventoryFeature || feature == TaskSysVStartupFeature || feature == TaskOpenSSHInventoryFeature {
 		return runtime.GOOS == "linux" && (runtime.GOARCH == "amd64" || runtime.GOARCH == "arm64")
 	}
@@ -275,10 +295,8 @@ func validatePanelRequirements(manifest Manifest, available func(string) bool) e
 	if manifest.ID == "site-diagnosis" {
 		base, _, _ := strings.Cut(manifest.Version, "-")
 		comparison, valid := CompareVersions(base, SiteDiagnosisVersion)
-		if !valid || comparison >= 0 && (len(manifest.RequiredPanelFeatures) != 1 ||
-			!(manifest.Version == SiteDiagnosisVersion && manifest.RequiredPanelFeatures[0] == SiteDiagnosisFeature ||
-				manifest.Version == SiteDiagnosisApacheVersion && manifest.RequiredPanelFeatures[0] == SiteDiagnosisApacheFeature)) {
-			return errors.New("网站诊断须声明对应版本的检查处理器")
+		if !valid || comparison >= 0 && !validSiteDiagnosisRequirements(manifest) {
+			return errors.New("网站诊断须声明固定版本的检查和历史处理器")
 		}
 	}
 	if manifest.ID == "php-code-security" {
@@ -482,8 +500,12 @@ func validatePanelRequirements(manifest Manifest, available func(string) bool) e
 		if feature == SiteDiagnosisFeature && (manifest.ID != "site-diagnosis" || manifest.Version != SiteDiagnosisVersion || manifest.Delivery.Target != manifest.ID || manifest.Delivery.ManageRoute != "app-modules") {
 			return errors.New("站点入口检查处理器仅属于网站诊断 1.3.0")
 		}
-		if feature == SiteDiagnosisApacheFeature && (manifest.ID != "site-diagnosis" || manifest.Version != SiteDiagnosisApacheVersion || manifest.Delivery.Target != manifest.ID || manifest.Delivery.ManageRoute != "app-modules") {
-			return errors.New("Apache 诊断处理器仅属于网站诊断 1.3.1")
+		if feature == SiteDiagnosisApacheFeature && (manifest.ID != "site-diagnosis" || !SiteDiagnosisApacheSupported(manifest.Version) || manifest.Delivery.Target != manifest.ID || manifest.Delivery.ManageRoute != "app-modules") {
+			return errors.New("Apache 诊断须绑定受支持的网站诊断版本")
+		}
+		if feature == SiteDiagnosisHistoryFeature && (manifest.ID != "site-diagnosis" || manifest.Version != SiteDiagnosisHistoryVersion ||
+			manifest.Delivery.Provider != "panel-module" || manifest.Delivery.Target != manifest.ID || manifest.Delivery.ManageRoute != "app-modules") {
+			return errors.New("历史报告须绑定网站诊断 1.3.2")
 		}
 		if feature == PHPProcessPolicyFeature && (manifest.ID != "php-code-security" || manifest.Version != PHPProcessPolicyVersion || manifest.Delivery.Target != manifest.ID || manifest.Delivery.ManageRoute != "app-modules") {
 			return errors.New("站点 PHP-FPM 进程限制处理器仅属于 PHP 代码安全 1.3.1")

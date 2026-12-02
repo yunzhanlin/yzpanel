@@ -304,3 +304,20 @@ func TestStatisticsIdentityVersionRequiresBothBoundHandlersAndRejectsOldAvailabi
 		t.Fatal("2.5 did not use actual compiled availability and bound manifest", err)
 	}
 }
+
+func TestSiteDiagnosisHistoryHasItsOwnSignedCapability(t *testing.T) {
+	manifest := Manifest{ID: "site-diagnosis", Version: SiteDiagnosisHistoryVersion,
+		Delivery:              Delivery{Provider: "panel-module", Target: "site-diagnosis", ManageRoute: "app-modules"},
+		RequiredPanelFeatures: []string{SiteDiagnosisApacheFeature, SiteDiagnosisHistoryFeature}}
+	available := func(string) bool { return true }
+	if err := validatePanelRequirements(manifest, available); err != nil {
+		t.Fatal(err)
+	}
+	if err := validatePanelRequirements(manifest, func(feature string) bool { return feature != SiteDiagnosisHistoryFeature }); err == nil {
+		t.Fatal("previous programme accepted a history-capable package")
+	}
+	manifest.RequiredPanelFeatures[0], manifest.RequiredPanelFeatures[1] = manifest.RequiredPanelFeatures[1], manifest.RequiredPanelFeatures[0]
+	if err := validatePanelRequirements(manifest, available); err == nil {
+		t.Fatal("reordered signed capability set accepted")
+	}
+}

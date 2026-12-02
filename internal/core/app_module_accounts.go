@@ -36,7 +36,10 @@ func (s *Store) migrateAppModules() error {
 	if e = s.migratePlatformMaintenance(); e != nil {
 		return e
 	}
-	return s.migratePlatformResourceAlerts()
+	if e = s.migratePlatformResourceAlerts(); e != nil {
+		return e
+	}
+	return s.migrateSiteDiagnosisHistory()
 }
 func (s *Store) appUserRole(id string) (string, []string, error) {
 	access, e := s.UserAccess(id)

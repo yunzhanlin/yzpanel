@@ -234,6 +234,7 @@ func (a *Server) appModuleRoutes(m *http.ServeMux) {
 	a.pm2ProjectsRoutes(m)
 	a.loadBalanceReportExportRoutes(m)
 	a.dailyReportScheduleRoutes(m)
+	a.siteDiagnosisHistoryRoutes(m)
 	a.ftpTransferHistoryRoutes(m)
 	a.networkIDSOperationRoutes(m)
 	a.networkIDSRuleFeedRoutes(m)
@@ -377,7 +378,7 @@ func (a *Server) appModuleRoutes(m *http.ServeMux) {
 		if id == "site-diagnosis" {
 			// Only the stored site type and domain can select the Apache checks.
 			in.DiagnosisApacheSites = nil
-			if module.Status.Version == appcatalog.SiteDiagnosisApacheVersion {
+			if appcatalog.SiteDiagnosisApacheSupported(module.Status.Version) {
 				siteIDs := []string{in.SiteID}
 				if action == "diagnosis-batch" {
 					siteIDs = in.SiteIDs
@@ -490,6 +491,9 @@ func (a *Server) appModuleRoutes(m *http.ServeMux) {
 		if id == "load-balance" {
 			out = a.withLoadBalanceReportExport(u, action, out, time.Now())
 		}
+		if id == "site-diagnosis" && module.Status.Version == appcatalog.SiteDiagnosisHistoryVersion {
+			out = a.withSiteDiagnosisHistory(ctx, action, in, out)
+		}
 		send(w, 200, out)
 	}))
 }
@@ -518,7 +522,7 @@ func moduleSoftwareCatalog() []SoftwareAppCatalogItem {
 		case "php-code-security":
 			version = appcatalog.PHPProcessPolicyVersion
 		case "site-diagnosis":
-			version = appcatalog.SiteDiagnosisApacheVersion
+			version = appcatalog.SiteDiagnosisHistoryVersion
 		case "load-balance":
 			version = "1.8.5"
 		case "user-manager":
