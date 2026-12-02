@@ -72,3 +72,22 @@ func TestDailyArchiveDateRangeRequiresExactSignedVersionAndHandlers(t *testing.T
 		t.Fatal("unreviewed version alias accepted")
 	}
 }
+
+func TestDailyReportHeadingRequiresFourExactSignedFeatures(t *testing.T) {
+	m := Manifest{
+		ID: "daily-report", Version: DailyReportHeadingVersion,
+		Delivery: Delivery{Provider: "panel-module", Target: "daily-report", ManageRoute: "app-modules"},
+		RequiredPanelFeatures: []string{DailyReportScheduleFeature, DailyReportOutboundWorkspaceFeature,
+			DailyReportArchiveDateFeature, DailyReportHeadingFeature},
+	}
+	if err := validatePanelRequirements(m, func(string) bool { return true }); err != nil {
+		t.Fatal(err)
+	}
+	if err := validatePanelRequirements(m, func(feature string) bool { return feature != DailyReportHeadingFeature }); err == nil {
+		t.Fatal("previous programme accepted the heading update")
+	}
+	m.RequiredPanelFeatures = m.RequiredPanelFeatures[:3]
+	if err := validatePanelRequirements(m, func(string) bool { return true }); err == nil {
+		t.Fatal("incomplete manifest accepted")
+	}
+}

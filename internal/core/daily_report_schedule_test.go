@@ -2,7 +2,9 @@ package core
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -69,5 +71,84 @@ func TestDailyWorkerRespectsConfiguredLocalTimeAndDeduplicates(t *testing.T) {
 	var count int
 	if err := a.Store.DB.QueryRow(`SELECT count(*) FROM notifications WHERE source='daily-report'`).Scan(&count); err != nil || count != 1 {
 		t.Fatalf("unexpected notification rows: %d, %v", count, err)
+	}
+}
+
+func TestDailyReportHeadingSnapshotsKeepOriginalReportsAndOutboundSummary(t *testing.T) {
+	rows := dailyWorkerInstalled()
+	rows[0].Version = appcatalog.DailyReportHeadingVersion
+	a, _ := dailyWorkerFixture(t, rows, false)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	previous := `{"created_at":"2026-11-11T13:30:00Z","sites":4}`
+	if _, err := a.Store.DB.Exec(`INSERT INTO app_daily_reports VALUES('2026-11-11',?,?)`, previous, Now()); err != nil {
+		t.Fatal(err)
+	}
+	revision := int64(0)
+	save := func(heading *string, revision *int64) (dailyReportSchedule, error) {
+		return a.Store.updateDailyReportSchedule(ctx, dailyReportScheduleUpdate{
+			TimeZone: "UTC", LocalTime: "08:30", Heading: heading, ExpectedRevision: revision,
+		}, "qa")
+	}
+	first := " 云栈运维 & Services "
+	schedule, err := save(&first, &revision)
+	if err != nil || schedule.Revision != 1 || schedule.Heading != strings.TrimSpace(first) {
+		t.Fatalf("initial heading did not persist: %+v, %v", schedule, err)
+	}
+
+	manualDay := time.Date(2026, 11, 12, 8, 29, 0, 0, time.UTC)
+	if _, err := a.configuredDailyReportNow(ctx, manualDay, true); err != nil {
+		t.Fatal(err)
+	}
+	second := "新名称"
+	if _, err := save(&second, &revision); !errors.Is(err, errDailyReportScheduleChanged) {
+		t.Fatalf("stale heading update accepted: %v", err)
+	}
+	for _, invalid := range []string{"抬头\n二行", "抬头\u202e", strings.Repeat("云", 97)} {
+		if _, err := save(&invalid, &schedule.Revision); err == nil {
+			t.Fatalf("invalid heading accepted: %q", invalid)
+		}
+	}
+	next, err := save(&second, &schedule.Revision)
+	if err != nil || next.Revision != 2 || next.Heading != second {
+		t.Fatalf("heading revision did not advance: %+v, %v", next, err)
+	}
+	unchanged, err := save(nil, &next.Revision)
+	if err != nil || unchanged != next {
+		t.Fatalf("legacy schedule edit dropped heading: %+v, %v", unchanged, err)
+	}
+	a.dailyWorkerTick(ctx, manualDay.Add(25*time.Hour))
+	for day, want := range map[string]string{"2026-11-12": schedule.Heading, "2026-11-13": second} {
+		_, record, err := readDailyReportRecord(ctx, a.Store.DB, day)
+		if err != nil || record["organization_heading"] != want {
+			t.Fatalf("report %s heading differs: %+v, %v", day, record, err)
+		}
+		summary, err := outboundDailyReportSummary(day, record)
+		if err != nil {
+			t.Fatal(err)
+		}
+		encoded, err := json.Marshal(summary)
+		var roundtrip OutboundDailySummary
+		if err != nil || json.Unmarshal(encoded, &roundtrip) != nil || roundtrip.OrganizationHeading != want {
+			t.Fatalf("outbound summary dropped the snapshot: %s, %v", encoded, err)
+		}
+	}
+
+	empty := ""
+	removed, err := save(&empty, &next.Revision)
+	if err != nil || removed.Revision != 3 || removed.Heading != "" {
+		t.Fatalf("heading could not be cleared: %+v, %v", removed, err)
+	}
+	if _, err := a.configuredDailyReportNow(ctx, manualDay.Add(48*time.Hour), true); err != nil {
+		t.Fatal(err)
+	}
+	_, record, err := readDailyReportRecord(ctx, a.Store.DB, "2026-11-14")
+	if _, present := record["organization_heading"]; err != nil || present {
+		t.Fatalf("cleared heading appears on new report: %+v, %v", record, err)
+	}
+	var raw string
+	if err := a.Store.DB.QueryRow(`SELECT report FROM app_daily_reports WHERE day='2026-11-11'`).Scan(&raw); err != nil || raw != previous {
+		t.Fatalf("legacy report changed: %s, %v", raw, err)
 	}
 }

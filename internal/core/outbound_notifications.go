@@ -69,15 +69,16 @@ type OutboundMessage struct {
 	Test          bool                  `json:"test,omitempty"`
 }
 type OutboundDailySummary struct {
-	Day               string          `json:"day"`
-	Sites             int             `json:"sites"`
-	RunningSites      int             `json:"running_sites"`
-	FailedSiteJobs    int             `json:"failed_site_jobs"`
-	FailedRuntimeJobs int             `json:"failed_runtime_jobs"`
-	AuditEvents       int             `json:"audit_events_24h"`
-	CertificatesDue   int             `json:"certificates_due_14_days"`
-	CountAvailable    map[string]bool `json:"count_available,omitempty"`
-	Resources         struct {
+	OrganizationHeading string          `json:"organization_heading,omitempty"`
+	Day                 string          `json:"day"`
+	Sites               int             `json:"sites"`
+	RunningSites        int             `json:"running_sites"`
+	FailedSiteJobs      int             `json:"failed_site_jobs"`
+	FailedRuntimeJobs   int             `json:"failed_runtime_jobs"`
+	AuditEvents         int             `json:"audit_events_24h"`
+	CertificatesDue     int             `json:"certificates_due_14_days"`
+	CountAvailable      map[string]bool `json:"count_available,omitempty"`
+	Resources           struct {
 		CPU    *float64 `json:"cpu_percent,omitempty"`
 		Memory *float64 `json:"memory_percent,omitempty"`
 		Disk   *float64 `json:"disk_percent,omitempty"`

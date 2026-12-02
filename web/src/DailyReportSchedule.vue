@@ -5,29 +5,36 @@ const props = defineProps<{
   api: <T>(path: string, method?: string, body?: unknown) => Promise<T>;
   active: boolean;
   enabled: boolean;
+  headingSupported: boolean;
 }>();
 
 type Schedule = {
   time_zone: string;
   local_time: string;
   revision: number;
+  organization_heading?: string;
 };
 
 const route = "/app-modules/daily-report/schedule";
 const schedule = ref<Schedule>();
-const draft = reactive({ time_zone: "", local_time: "" });
+const draft = reactive({ time_zone: "", local_time: "", organization_heading: "" });
 const pending = ref(false);
 const error = ref("");
 const saved = ref(false);
 let epoch = 0;
-const valid = computed(() => draft.time_zone.length > 0 && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(draft.local_time));
+const headingLength = computed(() => Array.from(draft.organization_heading.trim()).length);
+const valid = computed(() => draft.time_zone.length > 0 &&
+  /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(draft.local_time) &&
+  (!props.headingSupported || headingLength.value <= 96));
 const dirty = computed(() => Boolean(schedule.value &&
-  (draft.time_zone !== schedule.value.time_zone || draft.local_time !== schedule.value.local_time)));
+  (draft.time_zone !== schedule.value.time_zone || draft.local_time !== schedule.value.local_time ||
+    (props.headingSupported && draft.organization_heading.trim() !== (schedule.value.organization_heading ?? "")))));
 
 function display(value: Schedule) {
   schedule.value = value;
   draft.time_zone = value.time_zone;
   draft.local_time = value.local_time;
+  draft.organization_heading = value.organization_heading ?? "";
 }
 
 async function reload() {
@@ -54,7 +61,13 @@ async function save() {
   error.value = "";
   saved.value = false;
   try {
-    const value = await props.api<Schedule>(route, "POST", { ...draft, expected_revision: schedule.value.revision });
+    const body: Omit<Schedule, "revision"> & {expected_revision: number} = {
+      time_zone: draft.time_zone,
+      local_time: draft.local_time,
+      expected_revision: schedule.value.revision,
+    };
+    if (props.headingSupported) body.organization_heading = draft.organization_heading.trim();
+    const value = await props.api<Schedule>(route, "POST", body);
     if (current === epoch) {
       display(value);
       saved.value = true;
@@ -69,7 +82,7 @@ async function save() {
   }
 }
 
-watch(() => [props.active, props.enabled], () => {
+watch(() => [props.active, props.enabled, props.headingSupported], () => {
   epoch++;
   pending.value = false;
   error.value = "";
@@ -92,7 +105,11 @@ onBeforeUnmount(() => { epoch++; });
         <el-form-item label="当地生成时间">
           <el-input v-model="draft.local_time" type="time" aria-label="当地生成时间" :disabled="pending" />
         </el-form-item>
-        <el-button native-type="submit" type="primary" :disabled="!dirty || !valid" :loading="pending">保存生成时间</el-button>
+        <el-form-item v-if="headingSupported" class="heading-field" label="单位抬头">
+          <el-input v-model="draft.organization_heading" aria-label="单位抬头" placeholder="选填" :disabled="pending" />
+          <span class="heading-hint">用于新生成的报告。{{ headingLength }} / 96</span>
+        </el-form-item>
+        <el-button native-type="submit" type="primary" :disabled="!dirty || !valid" :loading="pending">{{ headingSupported ? "保存日报设置" : "保存生成时间" }}</el-button>
       </el-form>
       <el-alert v-if="error" :title="error" type="error" :closable="false" role="alert" />
       <p v-if="saved && schedule" role="status">已保存 {{ schedule.time_zone }} {{ schedule.local_time }}。</p>
@@ -104,4 +121,6 @@ onBeforeUnmount(() => { epoch++; });
 <style scoped>
 .schedule-form { display: flex; align-items: end; flex-wrap: wrap; gap: 12px; margin-bottom: 12px; }
 .schedule-form :deep(.el-form-item) { margin-bottom: 0; }
+.heading-field { flex: 1 1 220px; min-width: 0; }
+.heading-hint { color: var(--muted); font-size: 12px; line-height: 1.4; margin-top: 5px; }
 </style>

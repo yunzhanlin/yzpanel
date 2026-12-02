@@ -7,6 +7,7 @@ const bytes=(n:number)=>{let v=n,i=0;const units=['B','KiB','MiB','GiB','TiB'];w
 </script>
 <template>
  <section class="daily-summary" aria-label="保存的每日运维报告">
+  <h4 v-if="summary.organizationHeading" class="daily-heading">{{summary.organizationHeading}}</h4>
   <p class="daily-asof">保存时刻：{{summary.createdAt || '未记录'}}。以下为保存快照，不是当前实时状态。</p>
   <el-alert v-if="summary.counts.some(v=>v.value===null)" type="warning" :closable="false" :title="`此日报未记录或无法核对：${summary.counts.filter(v=>v.value===null).map(v=>v.label).join('、')}。缺失数据不表示零值，不据此认定系统正常。`" />
   <div class="report-metrics daily-counts">
@@ -26,5 +27,6 @@ const bytes=(n:number)=>{let v=n,i=0;const units=['B','KiB','MiB','GiB','TiB'];w
  </section>
 </template>
 <style scoped>
+.daily-heading { margin: 0; overflow-wrap: anywhere; }
 .daily-summary{display:grid;gap:16px;min-width:0}.daily-asof,.daily-summary p{color:var(--muted);overflow-wrap:anywhere}.daily-counts,.daily-resources{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}.daily-counts article,.daily-resources article{display:grid;gap:8px;padding:16px;border:1px solid var(--border);border-radius:8px;min-width:0}.daily-counts strong,.daily-resources strong{font-size:24px}.daily-counts .attention{border-color:#f2c7a4;background:#fff9f3}.daily-counts span,.daily-resources span{color:var(--muted)}h4{margin:0 0 12px;font-size:16px}@media(max-width:640px){.daily-counts,.daily-resources{grid-template-columns:repeat(2,minmax(0,1fr))}.daily-resources article:last-child{grid-column:1 / -1}}
 </style>

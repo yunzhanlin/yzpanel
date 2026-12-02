@@ -93,6 +93,7 @@ func outboundDailyReportSummary(day string, record map[string]any) (OutboundDail
 		return summary, err
 	}
 	summary.Day = day
+	summary.OrganizationHeading, _ = validated["organization_heading"].(string)
 	summary.CountAvailable = map[string]bool{}
 	for _, field := range []struct {
 		key    string
@@ -139,6 +140,9 @@ func outboundDailyReportSummary(day string, record map[string]any) (OutboundDail
 // their zero defaults are unknown, not certified observed zero measurements.
 func (r OutboundDailySummary) MarshalJSON() ([]byte, error) {
 	value := map[string]any{"day": r.Day, "resources": r.Resources}
+	if r.OrganizationHeading != "" {
+		value["organization_heading"] = r.OrganizationHeading
+	}
 	for _, item := range []struct {
 		key   string
 		value int
@@ -217,6 +221,13 @@ func decodeDailyReportRecord(raw []byte) (map[string]any, error) {
 	var report map[string]any
 	if err := json.Unmarshal(raw, &report); err != nil || report == nil {
 		return nil, errors.New("日报内容无法解码")
+	}
+	if value, exists := report["organization_heading"]; exists {
+		heading, ok := value.(string)
+		normalized, err := normalizeDailyReportHeading(heading)
+		if !ok || err != nil || heading == "" || heading != normalized {
+			return nil, errors.New("日报单位抬头无法核对")
+		}
 	}
 	for _, key := range []string{"sites", "running_sites", "failed_site_jobs", "failed_runtime_jobs", "audit_events_24h", "certificates_due_14_days"} {
 		if value, exists := report[key]; exists {

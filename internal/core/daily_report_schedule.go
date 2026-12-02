@@ -8,6 +8,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"local/panel/internal/appcatalog"
 )
@@ -20,14 +22,16 @@ var errDailyReportScheduleChanged = errors.New("日报生成时间已变化，�
 type dailyReportSchedule struct {
 	TimeZone  string `json:"time_zone"`
 	LocalTime string `json:"local_time"`
+	Heading   string `json:"organization_heading,omitempty"`
 	Revision  int64  `json:"revision"`
 	UpdatedAt string `json:"updated_at,omitempty"`
 }
 
 type dailyReportScheduleUpdate struct {
-	TimeZone         string `json:"time_zone"`
-	LocalTime        string `json:"local_time"`
-	ExpectedRevision *int64 `json:"expected_revision"`
+	TimeZone         string  `json:"time_zone"`
+	LocalTime        string  `json:"local_time"`
+	Heading          *string `json:"organization_heading"`
+	ExpectedRevision *int64  `json:"expected_revision"`
 }
 
 type dailyReportScheduleReader interface {
@@ -54,10 +58,28 @@ func (s dailyReportSchedule) location() (*time.Location, error) {
 	return location, nil
 }
 
+func normalizeDailyReportHeading(value string) (string, error) {
+	if !utf8.ValidString(value) {
+		return "", errors.New("单位抬头须使用有效文本")
+	}
+	for _, char := range value {
+		if !unicode.IsPrint(char) {
+			return "", errors.New("单位抬头须为单行可显示文本")
+		}
+	}
+	value = strings.TrimSpace(value)
+	if utf8.RuneCountInString(value) > 96 {
+		return "", errors.New("单位抬头最多 96 个字符")
+	}
+	return value, nil
+}
+
 func readDailyReportSchedule(ctx context.Context, db dailyReportScheduleReader) (dailyReportSchedule, error) {
 	var schedule dailyReportSchedule
-	err := db.QueryRowContext(ctx, `SELECT time_zone,local_time,revision,updated_at
-		FROM app_daily_report_schedule WHERE singleton=1`).Scan(&schedule.TimeZone, &schedule.LocalTime, &schedule.Revision, &schedule.UpdatedAt)
+	err := db.QueryRowContext(ctx, `SELECT s.time_zone,s.local_time,s.revision,s.updated_at,
+		CASE WHEN length(CAST(h.heading AS BLOB))>384 THEN NULL ELSE COALESCE(h.heading,'') END
+		FROM app_daily_report_schedule s LEFT JOIN app_daily_report_heading h USING(singleton) WHERE s.singleton=1`).
+		Scan(&schedule.TimeZone, &schedule.LocalTime, &schedule.Revision, &schedule.UpdatedAt, &schedule.Heading)
 	if errors.Is(err, sql.ErrNoRows) {
 		return defaultDailyReportSchedule(), nil
 	}
@@ -67,6 +89,9 @@ func readDailyReportSchedule(ctx context.Context, db dailyReportScheduleReader) 
 	}
 	if _, err := schedule.location(); err != nil {
 		return dailyReportSchedule{}, err
+	}
+	if normalized, err := normalizeDailyReportHeading(schedule.Heading); err != nil || normalized != schedule.Heading {
+		return dailyReportSchedule{}, errors.New("无法核对已保存的单位抬头")
 	}
 	return schedule, nil
 }
@@ -91,7 +116,14 @@ func (s *Store) updateDailyReportSchedule(ctx context.Context, input dailyReport
 	if old.Revision != *input.ExpectedRevision {
 		return next, errDailyReportScheduleChanged
 	}
-	if old.TimeZone == next.TimeZone && old.LocalTime == next.LocalTime {
+	next.Heading = old.Heading
+	if input.Heading != nil {
+		next.Heading, err = normalizeDailyReportHeading(*input.Heading)
+		if err != nil {
+			return next, err
+		}
+	}
+	if old.TimeZone == next.TimeZone && old.LocalTime == next.LocalTime && old.Heading == next.Heading {
 		return old, nil
 	}
 	next.Revision, next.UpdatedAt = old.Revision+1, Now()
@@ -106,6 +138,12 @@ func (s *Store) updateDailyReportSchedule(ctx context.Context, input dailyReport
 	if err != nil || count != 1 {
 		return next, errDailyReportScheduleChanged
 	}
+	if old.Heading != next.Heading {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO app_daily_report_heading(singleton,heading) VALUES(1,?)
+			ON CONFLICT(singleton) DO UPDATE SET heading=excluded.heading`, next.Heading); err != nil {
+			return next, err
+		}
+	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO audit_logs(actor,action,target,result,created_at)
 		VALUES(?,'daily-report.schedule','daily-report','updated',?)`, actor, next.UpdatedAt); err != nil {
 		return next, err
@@ -113,7 +151,7 @@ func (s *Store) updateDailyReportSchedule(ctx context.Context, input dailyReport
 	return next, tx.Commit()
 }
 
-func (a *Server) configuredDailyReportNow(ctx context.Context, at time.Time) (any, error) {
+func (a *Server) configuredDailyReportNow(ctx context.Context, at time.Time, withHeading bool) (any, error) {
 	schedule, err := readDailyReportSchedule(ctx, a.Store.DB)
 	if err != nil {
 		return nil, err
@@ -122,24 +160,28 @@ func (a *Server) configuredDailyReportNow(ctx context.Context, at time.Time) (an
 	if err != nil {
 		return nil, err
 	}
-	return a.appDailyReportForDay(ctx, at, at.In(location).Format("2006-01-02"), &schedule.Revision, false)
+	if !withHeading {
+		schedule.Heading = ""
+	}
+	return a.appDailyReportForDay(ctx, at, at.In(location).Format("2006-01-02"), &schedule.Revision, schedule.Heading, false)
 }
 
 func (a *Server) dailyReportScheduleRoutes(m *http.ServeMux) {
 	const route = "/api/app-modules/daily-report/schedule"
-	installed := func(w http.ResponseWriter, r *http.Request) bool {
+	installed := func(w http.ResponseWriter, r *http.Request) (string, bool) {
 		var module struct {
 			Status SoftwareAppStatus `json:"status"`
 		}
 		if err := a.Executor.Call(r.Context(), http.MethodGet, "/v1/app-modules/daily-report", nil, &module); err != nil ||
 			!knownInstalledAppModule("daily-report", module.Status) || !appcatalog.DailyReportScheduleSupported(module.Status.Version) {
 			fail(w, http.StatusConflict, "请先签名安装或更新支持日报生成时间的应用")
-			return false
+			return "", false
 		}
-		return true
+		return module.Status.Version, true
 	}
 	m.HandleFunc("GET "+route, a.authorize(func(w http.ResponseWriter, r *http.Request, _ identity) {
-		if !installed(w, r) {
+		version, ok := installed(w, r)
+		if !ok {
 			return
 		}
 		schedule, err := readDailyReportSchedule(r.Context(), a.Store.DB)
@@ -147,20 +189,31 @@ func (a *Server) dailyReportScheduleRoutes(m *http.ServeMux) {
 			fail(w, http.StatusConflict, err.Error())
 			return
 		}
+		if version != appcatalog.DailyReportHeadingVersion {
+			schedule.Heading = ""
+		}
 		send(w, http.StatusOK, schedule)
 	}))
 	m.HandleFunc("POST "+route, a.authorize(func(w http.ResponseWriter, r *http.Request, user identity) {
-		if !installed(w, r) {
+		version, ok := installed(w, r)
+		if !ok {
 			return
 		}
 		var input dailyReportScheduleUpdate
 		if !decode(w, r, &input) {
 			return
 		}
+		if input.Heading != nil && version != appcatalog.DailyReportHeadingVersion {
+			fail(w, http.StatusConflict, "请更新每日运维报告后设置单位抬头")
+			return
+		}
 		schedule, err := a.Store.updateDailyReportSchedule(r.Context(), input, user.Username)
 		if err != nil {
 			fail(w, http.StatusConflict, err.Error())
 			return
+		}
+		if version != appcatalog.DailyReportHeadingVersion {
+			schedule.Heading = ""
 		}
 		send(w, http.StatusOK, schedule)
 	}))

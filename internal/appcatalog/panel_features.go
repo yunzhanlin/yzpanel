@@ -93,7 +93,7 @@ func panelFeatureAvailable(feature string) bool {
 	if feature == NetworkIDSDurableStopFeature || feature == NetworkIDSIndependentArchiveFeature || feature == NFSSiteArchivePreflightFeature || feature == NFSFixedServiceFeature {
 		return runtime.GOOS == "linux" && (runtime.GOARCH == "amd64" || runtime.GOARCH == "arm64")
 	}
-	if feature == IntrusionDebian12Feature || feature == DailyReportScheduleFeature || feature == DailyReportOutboundWorkspaceFeature || feature == DailyReportArchiveDateFeature || feature == FTPTransferHistoryFeature || feature == FTPConfinedBuildFeature || feature == DockerMetricsFeature || feature == DockerCurrentEngineFeature || feature == PHPProcessPolicyFeature || feature == SiteDiagnosisFeature || feature == SiteDiagnosisApacheFeature || feature == UserAccessOverviewFeature ||
+	if feature == IntrusionDebian12Feature || feature == DailyReportScheduleFeature || feature == DailyReportOutboundWorkspaceFeature || feature == DailyReportArchiveDateFeature || feature == DailyReportHeadingFeature || feature == FTPTransferHistoryFeature || feature == FTPConfinedBuildFeature || feature == DockerMetricsFeature || feature == DockerCurrentEngineFeature || feature == PHPProcessPolicyFeature || feature == SiteDiagnosisFeature || feature == SiteDiagnosisApacheFeature || feature == UserAccessOverviewFeature ||
 		feature == TaskInventoryFeature || feature == TaskSysVStartupFeature || feature == TaskOpenSSHInventoryFeature {
 		return runtime.GOOS == "linux" && (runtime.GOARCH == "amd64" || runtime.GOARCH == "arm64")
 	}

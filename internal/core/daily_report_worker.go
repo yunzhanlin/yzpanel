@@ -99,7 +99,10 @@ func (a *Server) dailyWorkerTick(parent context.Context, at time.Time) {
 		a.dailyWorkerObserved(at, "waiting_schedule", day, "")
 		return
 	}
-	_, err = a.appDailyReportForDay(ctx, at, day, revision, true)
+	if status.Version != appcatalog.DailyReportHeadingVersion {
+		schedule.Heading = ""
+	}
+	_, err = a.appDailyReportForDay(ctx, at, day, revision, schedule.Heading, true)
 	if errors.Is(err, errDailyReportScheduleChanged) {
 		a.dailyWorkerObserved(at, "schedule_changed", day, "")
 		return

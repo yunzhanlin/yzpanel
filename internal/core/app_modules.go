@@ -409,7 +409,7 @@ func (a *Server) appModuleRoutes(m *http.ServeMux) {
 			return
 		}
 		if id == "daily-report" && action == "archive" && (in.FromDay != "" || in.ToDay != "") &&
-			module.Status.Version != appcatalog.DailyReportArchiveDateVersion {
+			!appcatalog.DailyReportArchiveDateSupported(module.Status.Version) {
 			fail(w, 409, "请更新每日运维报告后按日期筛选")
 			return
 		}
@@ -422,7 +422,7 @@ func (a *Server) appModuleRoutes(m *http.ServeMux) {
 		} else if id == "platform-ops" {
 			out, err = a.platformOperation(ctx, u, action, in)
 		} else if id == "daily-report" && action == "run" && appcatalog.DailyReportScheduleSupported(module.Status.Version) {
-			out, err = a.configuredDailyReportNow(ctx, time.Now())
+			out, err = a.configuredDailyReportNow(ctx, time.Now(), module.Status.Version == appcatalog.DailyReportHeadingVersion)
 		} else if id == "daily-report" {
 			out, err = a.dailyReportOperation(ctx, action, in)
 		} else {
@@ -512,7 +512,7 @@ func moduleSoftwareCatalog() []SoftwareAppCatalogItem {
 		case "files-sync":
 			version = appcatalog.FilesSyncUnpublishedStableRevision
 		case "daily-report":
-			version = appcatalog.DailyReportArchiveDateVersion
+			version = appcatalog.DailyReportHeadingVersion
 		case "mobile-pwa":
 			version = MobileWebAppVersion
 		case "php-code-security":

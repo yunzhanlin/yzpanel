@@ -22,6 +22,7 @@ func (s *Store) migrateAppModules() error {
  CREATE TABLE IF NOT EXISTS app_daily_report_schedule(
    singleton INTEGER PRIMARY KEY CHECK(singleton=1),time_zone TEXT NOT NULL,local_time TEXT NOT NULL,
    revision INTEGER NOT NULL CHECK(revision>0),updated_at TEXT NOT NULL);
+ CREATE TABLE IF NOT EXISTS app_daily_report_heading(singleton INTEGER PRIMARY KEY CHECK(singleton=1), heading TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS app_module_events(id TEXT PRIMARY KEY,module_id TEXT NOT NULL,action TEXT NOT NULL,actor TEXT NOT NULL,outcome TEXT NOT NULL,created_at TEXT NOT NULL);
  CREATE INDEX IF NOT EXISTS app_module_events_module ON app_module_events(module_id);
  INSERT OR IGNORE INTO schema_migrations VALUES(38,strftime('%Y-%m-%dT%H:%M:%SZ','now'));
@@ -326,11 +327,14 @@ func (a *Server) appDailyReport(ctx context.Context) (any, error) {
 
 func (a *Server) appDailyReportAt(ctx context.Context, at time.Time) (any, error) {
 	day := at.In(time.FixedZone("Asia/Shanghai", 8*3600)).Format("2006-01-02")
-	return a.appDailyReportForDay(ctx, at, day, nil, false)
+	return a.appDailyReportForDay(ctx, at, day, nil, "", false)
 }
 
-func (a *Server) appDailyReportForDay(ctx context.Context, at time.Time, day string, scheduleRevision *int64, automatic bool) (any, error) {
+func (a *Server) appDailyReportForDay(ctx context.Context, at time.Time, day string, scheduleRevision *int64, heading string, automatic bool) (any, error) {
 	out := map[string]any{"created_at": at.UTC().Format(time.RFC3339)}
+	if heading != "" {
+		out["organization_heading"] = heading
+	}
 	var overview map[string]any
 	if e := a.Executor.Call(ctx, "GET", "/v1/overview", nil, &overview); e != nil {
 		return nil, e
