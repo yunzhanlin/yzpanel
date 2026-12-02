@@ -731,6 +731,7 @@ func (s *Service) dockerComposeRoutes(m *http.ServeMux) {
 	s.dockerJobObservationRoutes(m)
 	dockerRabbitMQRoutes(m)
 	dockerMongoDBRoutes(m)
+	dockerOpenLiteSpeedRoutes(m)
 	dockerElasticsearchRoutes(m)
 	m.HandleFunc("GET /v1/docker/project-requests/{id}", func(w http.ResponseWriter, r *http.Request) {
 		out, err := composeCreateStatus(dockerJobs, r.PathValue("id"), readDockerJobResult)

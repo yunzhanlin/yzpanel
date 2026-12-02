@@ -1,9 +1,12 @@
 package core
 
 import (
+	"context"
 	"fmt"
+	"net/http"
 	"strconv"
 	"strings"
+	"time"
 )
 
 const (
@@ -32,6 +35,53 @@ func openLiteSpeedTemplateImage(template string) string {
 		return dockerOpenLiteSpeed194PHP8337Image
 	}
 	return ""
+}
+
+func MatchesPanelOpenLiteSpeedImage(template, image string) bool {
+	return IsOpenLiteSpeedTemplate(template) && image == openLiteSpeedTemplateImage(template)
+}
+
+type OpenLiteSpeedListenerStatus struct {
+	Port          int   `json:"port"`
+	HTTPStatus    int   `json:"http_status"`
+	ElapsedMillis int64 `json:"elapsed_ms"`
+}
+
+type OpenLiteSpeedListenerReport struct {
+	ProjectID  string                      `json:"project_id"`
+	ObservedAt string                      `json:"observed_at"`
+	Website    OpenLiteSpeedListenerStatus `json:"website"`
+	WebAdmin   OpenLiteSpeedListenerStatus `json:"webadmin"`
+}
+
+func validOpenLiteSpeedListener(status OpenLiteSpeedListenerStatus) bool {
+	return status.Port >= 1024 && status.Port <= 65535 && status.ElapsedMillis >= 0 &&
+		(status.HTTPStatus == 0 || status.HTTPStatus >= 200 && status.HTTPStatus <= 599)
+}
+
+func (a *Server) dockerOpenLiteSpeedRoutes(m *http.ServeMux) {
+	m.HandleFunc("GET /api/docker/projects/{id}/openlitespeed-listeners", a.authorize(func(w http.ResponseWriter, r *http.Request, _ identity) {
+		w.Header().Set("Cache-Control", "no-store")
+		id := r.PathValue("id")
+		if !ValidID(id) || r.URL.RawQuery != "" {
+			fail(w, http.StatusBadRequest, "OpenLiteSpeed 项目标识或查询参数无效")
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 17*time.Second)
+		defer cancel()
+		var result OpenLiteSpeedListenerReport
+		if err := a.Executor.Call(ctx, http.MethodGet, "/v1/docker/projects/"+id+"/openlitespeed-listeners", nil, &result); err != nil {
+			fail(w, http.StatusConflict, err.Error())
+			return
+		}
+		_, timeErr := time.Parse(time.RFC3339Nano, result.ObservedAt)
+		if result.ProjectID != id || timeErr != nil || !validOpenLiteSpeedListener(result.Website) ||
+			!validOpenLiteSpeedListener(result.WebAdmin) || result.WebAdmin.Port != result.Website.Port+1 {
+			fail(w, http.StatusBadGateway, "OpenLiteSpeed 监听检查结果无法核对")
+			return
+		}
+		send(w, http.StatusOK, result)
+	}))
 }
 
 func openLiteSpeedTemplateAppVersion(template string) string {

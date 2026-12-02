@@ -3,6 +3,7 @@ import { formatPanelDateTime } from "./panelTime";
 import DockerContainerMetrics from "./DockerContainerMetrics.vue";
 import RabbitMQQueues from "./RabbitMQQueues.vue";
 import MongoDBDatabases from "./MongoDBDatabases.vue";
+import OpenLiteSpeedListeners from "./OpenLiteSpeedListeners.vue";
 import RabbitMQMigrationPreflight from "./RabbitMQMigrationPreflight.vue";
 import { randomId } from "./randomId";
 import { composeHostPortSettings, isComposeHostPort, isPhpMyAdminTemplate } from "./composeHostPorts";
@@ -232,6 +233,7 @@ const managedTemplate = ref<"phpmyadmin">();
 const metricsContainer = ref<DockerContainer>();
 const rabbitQueues = ref<DockerProject>();
 const mongoDatabases = ref<DockerProject>();
+const openLiteSpeedListeners = ref<DockerProject>();
 const rabbitMigration = ref<DockerProject>();
 type ElasticSnapshotRow = {
   snapshot: string;
@@ -322,6 +324,16 @@ function isMongoDBTemplate(template?: string) {
 function openMongoDatabases(item: DockerProject) {
   if (contextCurrent(contextToken()) && isMongoDBTemplate(item.template_id) && item.state === "running" && /^[a-f0-9]{32}$/.test(item.id)) {
     mongoDatabases.value = item;
+  }
+}
+
+function isOpenLiteSpeedTemplate(template?: string) {
+  return template === "openlitespeed" || template === "openlitespeed-194" || template === "openlitespeed-194-php8337";
+}
+
+function openListenerCheck(item: DockerProject) {
+  if (contextCurrent(contextToken()) && isOpenLiteSpeedTemplate(item.template_id) && item.state === "running" && /^[a-f0-9]{32}$/.test(item.id)) {
+    openLiteSpeedListeners.value = item;
   }
 }
 
@@ -546,6 +558,7 @@ function resetManager() {
     overview.value = null; containers.value = []; images.value = []; projects.value = []; networks.value = []; volumes.value = []; templates.value = [];
     credentialsOpen.value = false; clearCredentials(); logsOpen.value = false; logs.value = ""; logsName.value = ""; metricsContainer.value = undefined; rabbitQueues.value = undefined; rabbitMigration.value = undefined;
     mongoDatabases.value = undefined;
+    openLiteSpeedListeners.value = undefined;
     closeElasticSnapshots();
     createOpen.value = false; projectOpen.value = false; bindingOpen.value = false; networkOpen.value = false; bindingProject.value = null;
     form.value = { name: "", image: "", restart: "unless-stopped", hostPort: "", containerPort: "", protocol: "tcp", command: "", environment: "" };
@@ -1457,6 +1470,8 @@ async function removeVolume(item: DockerVolume) {
               @click="openRabbitQueues(item)">查看队列</el-button>
             <el-button v-if="isMongoDBTemplate(item.template_id)" link type="primary" :disabled="busy || item.state !== 'running'"
               @click="openMongoDatabases(item)">查看数据库</el-button>
+            <el-button v-if="isOpenLiteSpeedTemplate(item.template_id)" link type="primary" :disabled="busy || item.state !== 'running'"
+              @click="openListenerCheck(item)">检查监听</el-button>
             <el-button v-if="item.template_id === 'rabbitmq' || item.template_id === 'rabbitmq-440' && canMigrateRabbitMQ" link type="primary"
               :disabled="busy" @click="openRabbitMigration(item)">RabbitMQ 迁移</el-button>
             <el-link v-if="phpMyAdminURL(item)" type="primary" :href="phpMyAdminURL(item)" target="_blank" rel="noopener noreferrer">打开 phpMyAdmin</el-link>
@@ -2035,6 +2050,8 @@ async function removeVolume(item: DockerVolume) {
     @close="rabbitQueues = undefined" />
   <MongoDBDatabases v-if="mongoDatabases" :key="mongoDatabases.id" :api="api" :project="mongoDatabases"
     @close="mongoDatabases = undefined" />
+  <OpenLiteSpeedListeners v-if="openLiteSpeedListeners" :key="openLiteSpeedListeners.id" :api="api" :project="openLiteSpeedListeners"
+    @close="openLiteSpeedListeners = undefined" />
   <RabbitMQMigrationPreflight v-if="rabbitMigration" :key="rabbitMigration.id" :api="api" :project="rabbitMigration"
     :targetSHA="rabbitMQTargetSHA || ''" :can-migrate="canMigrateRabbitMQ === true"
     @changed="load(); emit('rabbitmq-changed')" @close="rabbitMigration = undefined" />
