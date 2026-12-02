@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, reactive, ref, watch } from "vue";
 import { formatPanelDateTime } from "./panelTime";
+import { ftpTransferCsv, type Transfer } from "./ftpTransferCsv";
 
 const props = defineProps<{
   api: <T>(path: string, method?: string, body?: unknown, idempotencyKey?: string, signal?: AbortSignal) => Promise<T>;
@@ -8,17 +9,6 @@ const props = defineProps<{
   enabled: boolean;
   sites: { id: string; name: string; domain: string }[];
 }>();
-
-type Transfer = {
-  time: string;
-  site_id: string;
-  username: string;
-  client_ip: string;
-  direction: "upload" | "download";
-  path: string;
-  bytes: string;
-  kib_per_second: number;
-};
 
 type History = {
   from: string;
@@ -73,6 +63,23 @@ async function refresh() {
   }
 }
 
+function exportCurrent() {
+  const result = history.value;
+  if (!props.active || !props.enabled || busy.value || !result?.events.length) return;
+  const content = ftpTransferCsv(result.events, siteLabels.value);
+  const url = URL.createObjectURL(new Blob([content], { type: "text/csv;charset=utf-8" }));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = "ftp-transfers-" + new Date(result.to).toISOString().slice(0, 19).replaceAll(":", "-") + "Z.csv";
+  document.body.append(link);
+  try {
+    link.click();
+  } finally {
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+}
+
 watch(() => [props.active, props.enabled], () => {
   reset();
   if (props.active && props.enabled) void refresh();
@@ -118,9 +125,12 @@ onBeforeUnmount(reset);
       </el-form>
       <el-alert v-if="error" :title="error" type="error" :closable="false" role="alert" />
       <template v-if="history">
-        <p role="status">{{ formatPanelDateTime(history.from) }} 至 {{ formatPanelDateTime(history.to) }}，当前日志返回 {{ history.events.length }} 条。</p>
+        <div class="transfer-results">
+          <p role="status">{{ formatPanelDateTime(history.from) }} 至 {{ formatPanelDateTime(history.to) }}，当前日志返回 {{ history.events.length }} 条。</p>
+          <el-button v-if="history.events.length" @click="exportCurrent">导出当前结果（CSV）</el-button>
+        </div>
         <el-alert v-if="history.has_more" type="warning" :closable="false"
-          :title="'已达到结果或源日志扫描上限（最多 ' + history.source_limit + ' 条源记录）。可调整结束时间，或缩短查询时段。'" />
+          :title="'已达到结果或源日志扫描上限（最多 ' + history.source_limit + ' 条源记录）。导出仅包含当前结果。可调整结束时间，或缩短查询时段。'" />
         <el-table :data="history.events" empty-text="当前保留的日志中没有符合条件的传输" aria-label="FTP 传输记录">
           <el-table-column label="时间" min-width="175">
             <template #default="{ row }">{{ formatPanelDateTime(row.time) }}</template>
@@ -145,6 +155,14 @@ onBeforeUnmount(reset);
 </template>
 
 <style scoped>
+.transfer-results {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+}
+.transfer-results p { margin: 0; }
 .transfer-filters {
   display: grid;
   align-items: end;

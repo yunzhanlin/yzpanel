@@ -67,3 +67,30 @@ test('the delivered FTP log tab follows the actual module detail without a secon
     assert.equal(enabled(true, false, available.value), false);
   }
 });
+
+test("FTP transfer CSV encodes the selected rows without rounding exact bytes", async () => {
+  const { ftpTransferCsv } = await import("../web/src/ftpTransferCsv.ts");
+  const results = [{
+    time: "2026-12-02T10:05:49.123456Z",
+    site_id: "first",
+    username: "qa-ftp",
+    client_ip: "2001:db8::1",
+    direction: "download",
+    path: '日志,"完成".txt',
+    bytes: "9007199254740993",
+    kib_per_second: 123.5,
+  }, {
+    time: "2026-12-02T09:11:17Z",
+    site_id: "archived",
+    username: "qa-ftp",
+    client_ip: "192.0.2.12",
+    direction: "upload",
+    path: "  =1+1.txt",
+    bytes: "0",
+    kib_per_second: 0,
+  }];
+  const csv = ftpTransferCsv(results, new Map([["first", "站点一"]]));
+  assert.equal(csv, '\uFEFF"时间（UTC）","站点","账户","客户端 IP","方向","站点内文件","字节","KiB/s"\r\n' +
+    '"2026-12-02T10:05:49.123456Z","站点一","qa-ftp","2001:db8::1","下载","日志,""完成"".txt","9007199254740993","123.5"\r\n' +
+    '"2026-12-02T09:11:17Z","archived","qa-ftp","192.0.2.12","上传","\'  =1+1.txt","0","0"\r\n');
+});
