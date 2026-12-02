@@ -116,7 +116,7 @@ func TestRemoteUnpublishedOfflineReviewRejectsStaleScopeAndUnsafeInventory(t *te
 			if kind == "old-version" {
 				version = "1.9.0"
 			} else if kind == "future-version" {
-				version = "2.0.2"
+				version = "2.0.4"
 			}
 			s, _, in, base := offlineUnpublishedFixture(t, version)
 			switch kind {
