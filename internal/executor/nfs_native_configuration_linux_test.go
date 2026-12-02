@@ -166,7 +166,7 @@ func TestNFSNativeAppUpdatePreservesIdleStateAndUnfinishedEvidence(t *testing.T)
 	if !reflect.DeepEqual(current, data) || len(calls) != 0 {
 		t.Fatal("pending evidence or stopped state changed", calls)
 	}
-	if err := s.prepareNFSNativeAppUpdate(context.Background(), "1.3.2"); err != nil || len(calls) != 0 {
+	if err := s.prepareNFSNativeAppUpdate(context.Background(), "1.3.2", true); err != nil || len(calls) != 0 {
 		t.Fatal("historical update changed")
 	}
 }
