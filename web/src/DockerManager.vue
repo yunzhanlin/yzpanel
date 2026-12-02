@@ -2,6 +2,7 @@
 import { formatPanelDateTime } from "./panelTime";
 import DockerContainerMetrics from "./DockerContainerMetrics.vue";
 import RabbitMQQueues from "./RabbitMQQueues.vue";
+import MongoDBDatabases from "./MongoDBDatabases.vue";
 import RabbitMQMigrationPreflight from "./RabbitMQMigrationPreflight.vue";
 import { randomId } from "./randomId";
 import { composeHostPortSettings, isComposeHostPort, isPhpMyAdminTemplate } from "./composeHostPorts";
@@ -230,6 +231,7 @@ const visible = ref(false),
 const managedTemplate = ref<"phpmyadmin">();
 const metricsContainer = ref<DockerContainer>();
 const rabbitQueues = ref<DockerProject>();
+const mongoDatabases = ref<DockerProject>();
 const rabbitMigration = ref<DockerProject>();
 type ElasticSnapshotRow = {
   snapshot: string;
@@ -310,6 +312,16 @@ const visibleProjects = computed(() =>
 function openRabbitQueues(item: DockerProject) {
   if (contextCurrent(contextToken()) && isRabbitMQTemplate(item.template_id) && item.state === "running" && /^[a-f0-9]{32}$/.test(item.id)) {
     rabbitQueues.value = item;
+  }
+}
+
+function isMongoDBTemplate(template?: string) {
+  return template === "mongodb" || template === "mongodb-8038";
+}
+
+function openMongoDatabases(item: DockerProject) {
+  if (contextCurrent(contextToken()) && isMongoDBTemplate(item.template_id) && item.state === "running" && /^[a-f0-9]{32}$/.test(item.id)) {
+    mongoDatabases.value = item;
   }
 }
 
@@ -533,6 +545,7 @@ function resetManager() {
     managedTemplate.value = undefined;
     overview.value = null; containers.value = []; images.value = []; projects.value = []; networks.value = []; volumes.value = []; templates.value = [];
     credentialsOpen.value = false; clearCredentials(); logsOpen.value = false; logs.value = ""; logsName.value = ""; metricsContainer.value = undefined; rabbitQueues.value = undefined; rabbitMigration.value = undefined;
+    mongoDatabases.value = undefined;
     closeElasticSnapshots();
     createOpen.value = false; projectOpen.value = false; bindingOpen.value = false; networkOpen.value = false; bindingProject.value = null;
     form.value = { name: "", image: "", restart: "unless-stopped", hostPort: "", containerPort: "", protocol: "tcp", command: "", environment: "" };
@@ -1442,6 +1455,8 @@ async function removeVolume(item: DockerVolume) {
               :disabled="busy || item.state !== 'running'" @click="openElasticSnapshots(item)">索引快照</el-button>
             <el-button v-if="isRabbitMQTemplate(item.template_id)" link type="primary" :disabled="busy || item.state !== 'running'"
               @click="openRabbitQueues(item)">查看队列</el-button>
+            <el-button v-if="isMongoDBTemplate(item.template_id)" link type="primary" :disabled="busy || item.state !== 'running'"
+              @click="openMongoDatabases(item)">查看数据库</el-button>
             <el-button v-if="item.template_id === 'rabbitmq' || item.template_id === 'rabbitmq-440' && canMigrateRabbitMQ" link type="primary"
               :disabled="busy" @click="openRabbitMigration(item)">RabbitMQ 迁移</el-button>
             <el-link v-if="phpMyAdminURL(item)" type="primary" :href="phpMyAdminURL(item)" target="_blank" rel="noopener noreferrer">打开 phpMyAdmin</el-link>
@@ -2018,6 +2033,8 @@ async function removeVolume(item: DockerVolume) {
   </el-dialog>
   <RabbitMQQueues v-if="rabbitQueues" :key="rabbitQueues.id" :api="api" :project="rabbitQueues"
     @close="rabbitQueues = undefined" />
+  <MongoDBDatabases v-if="mongoDatabases" :key="mongoDatabases.id" :api="api" :project="mongoDatabases"
+    @close="mongoDatabases = undefined" />
   <RabbitMQMigrationPreflight v-if="rabbitMigration" :key="rabbitMigration.id" :api="api" :project="rabbitMigration"
     :targetSHA="rabbitMQTargetSHA || ''" :can-migrate="canMigrateRabbitMQ === true"
     @changed="load(); emit('rabbitmq-changed')" @close="rabbitMigration = undefined" />
@@ -2044,7 +2061,7 @@ async function removeVolume(item: DockerVolume) {
           <dt>{{ endpoint.label }}</dt>
           <dd><code>{{ endpoint.address }}</code></dd>
         </template>
-        <template v-if="credentials.template === 'mongodb' || credentials.template === 'mongodb-8038'">
+        <template v-if="isMongoDBTemplate(credentials.template)">
           <dt>认证数据库</dt>
           <dd><code>admin</code></dd>
         </template>

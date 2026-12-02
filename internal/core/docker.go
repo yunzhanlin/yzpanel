@@ -285,6 +285,7 @@ func ValidDockerContainerAction(id, action string) bool {
 func (a *Server) dockerRoutes(m *http.ServeMux) {
 	a.dockerJobObservationRoutes(m)
 	a.dockerRabbitMQRoutes(m)
+	a.dockerMongoDBRoutes(m)
 	a.dockerElasticsearchRoutes(m)
 	m.HandleFunc("POST /api/docker/projects/{id}/credentials", a.authorize(func(w http.ResponseWriter, r *http.Request, u identity) {
 		var out any

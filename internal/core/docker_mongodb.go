@@ -1,11 +1,14 @@
 package core
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"strconv"
 	"strings"
+	"time"
 )
 
 const (
@@ -105,4 +108,46 @@ volumes:
 func MongoDB8038ComposeMatches(source string, port int, password string) bool {
 	return len(password) == 64 && ValidID(password[:32]) && ValidID(password[32:]) &&
 		source == mongoDBCompose(MongoDB8038Template, port, password)
+}
+
+func MatchesPanelMongoDBImage(template, image string) bool {
+	return IsMongoDBTemplate(template) && image == mongoDBTemplateImage(template)
+}
+
+const MongoDBDatabaseLimit = 2048
+
+type MongoDBDatabase struct {
+	Name            string `json:"name"`
+	SizeOnDiskBytes string `json:"size_on_disk_bytes"`
+	Empty           *bool  `json:"empty"`
+}
+
+type MongoDBDatabaseReport struct {
+	ProjectID  string            `json:"project_id"`
+	ObservedAt string            `json:"observed_at"`
+	Databases  []MongoDBDatabase `json:"databases"`
+}
+
+func (a *Server) dockerMongoDBRoutes(m *http.ServeMux) {
+	m.HandleFunc("GET /api/docker/projects/{id}/mongodb-databases", a.authorize(func(w http.ResponseWriter, r *http.Request, _ identity) {
+		w.Header().Set("Cache-Control", "no-store")
+		id := r.PathValue("id")
+		if !ValidID(id) || r.URL.RawQuery != "" {
+			fail(w, http.StatusBadRequest, "MongoDB 项目标识或查询参数无效")
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
+		defer cancel()
+		var report MongoDBDatabaseReport
+		if err := a.Executor.Call(ctx, http.MethodGet, "/v1/docker/projects/"+id+"/mongodb-databases", nil, &report); err != nil {
+			fail(w, http.StatusConflict, err.Error())
+			return
+		}
+		_, timeErr := time.Parse(time.RFC3339Nano, report.ObservedAt)
+		if report.ProjectID != id || timeErr != nil || report.Databases == nil || len(report.Databases) > MongoDBDatabaseLimit {
+			fail(w, http.StatusBadGateway, "MongoDB 数据库清单身份无法核对")
+			return
+		}
+		send(w, http.StatusOK, report)
+	}))
 }
