@@ -50,6 +50,7 @@ interface Actual {
   port: number;
   authenticated?: boolean;
   inspection_deferred?: boolean;
+  expected_version?: string;
   version?: string;
   socket: string;
   data_dir: string;

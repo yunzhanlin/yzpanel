@@ -54,3 +54,15 @@ test('an inspection deferred during an instance task offers no service controls'
   assert.match(view.detail, /实例任务结束后刷新/);
   assert.deepEqual(view.actions, []);
 });
+
+test('Oracle security patch uses the executor expected SQL label for the exact release', () => {
+  const record = {...server(), release_id:'mysql-8.4.13.1'};
+  const observation = {...actual(), release_id:record.release_id, expected_version:'8.4.13', version:'8.4.13'};
+  assert.equal(databaseServiceView(record,observation,true).state,'running');
+  for (const changed of [
+    {...observation,expected_version:undefined},
+    {...observation,release_id:'mysql-8.4.13'},
+    {...observation,version:'8.4.11'},
+    {...observation,authenticated:false},
+  ]) assert.equal(databaseServiceView(record,changed,true).state,'attention');
+});

@@ -1044,6 +1044,9 @@ func mysqlRoutes(m *http.ServeMux) {
 			}
 			status, _ := RunCommand(r.Context(), "/usr/bin/systemctl", "is-active", mysqlUnit(m.Server.ID))
 			item := map[string]any{"id": m.Server.ID, "service_state": strings.TrimSpace(status), "port": m.Server.Port, "release_id": m.Server.ReleaseID, "data_dir": mysqlDir(m.Server.ID) + "/data", "socket": mysqlSocket(m.Server.ID), "system_user": mysqlUser(m.Server.ID)}
+			if release, ok := runtimecatalog.Find(m.Server.ReleaseID); ok {
+				item["expected_version"] = runtimecatalog.MySQLReportedVersion(release.Version)
+			}
 			if strings.TrimSpace(status) == "active" && m.Ready {
 				q, e := mysqlInspectionQuery(r.Context(), m.Server, "SELECT @@version,@@port;\n")
 				switch {

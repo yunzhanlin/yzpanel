@@ -11,6 +11,7 @@ export interface DatabaseServiceObservation {
   service_state: string;
   authenticated?: boolean;
   inspection_deferred?: boolean;
+  expected_version?: string;
   version?: string;
 }
 export interface DatabaseServiceView {
@@ -36,7 +37,8 @@ export function databaseServiceView(
   if (actual.service_state === "active") {
     if (actual.inspection_deferred)
       return attention("暂无法核对 SQL 状态，请在实例任务结束后刷新。");
-    if (actual.authenticated !== true || actual.version !== server.release_id.replace("mysql-", ""))
+    const expectedVersion = actual.expected_version ?? server.release_id.replace("mysql-", "");
+    if (actual.authenticated !== true || actual.version !== expectedVersion)
       return attention("服务运行中，但 SQL 认证或精确版本核对未通过；可先停止实例。", [stop]);
     return server.status === "running"
       ? { state: "running", detail: "", actions: [stop] }
