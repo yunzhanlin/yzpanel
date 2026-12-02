@@ -248,3 +248,16 @@ test('file monitor policy row controls bind the exact site and revision through 
   await change(next);
   assert.equal(calls.length, 3);
 });
+
+test('a date-filtered archive is bound to the active inclusive dates and matched rows',()=>{
+ const range={from_day:'2026-10-31',to_day:'2026-11-01'};
+ const row=day=>({day,resource_id:day,created_at:'2026-11-03T00:00:00Z',bytes:11,record_size_valid:true});
+ const scoped={...range,reports:[row('2026-11-01'),row('2026-10-31')],total:2,offset:0,limit:10,
+  read_only:true,report_contents_verified:false};
+ assert.deepEqual(dailyArchivePage(scoped,0,10,range).reports.map(item=>item.day),['2026-11-01','2026-10-31']);
+ assert.equal(dailyArchivePage(scoped,0,10),undefined);
+ assert.equal(dailyArchivePage({...scoped,to_day:'2026-11-02'},0,10,range),undefined);
+ assert.equal(dailyArchivePage({...scoped,reports:[row('2026-11-02'),row('2026-10-31')]},0,10,range),undefined);
+ assert.equal(dailyArchivePage({...scoped,reports:[row('2026-11-01'),row('2026-10-30')]},0,10,range),undefined);
+ assert.equal(dailyArchivePage(scoped,0,10,{from_day:'2026-11-31',to_day:''}),undefined);
+});

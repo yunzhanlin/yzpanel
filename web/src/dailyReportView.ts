@@ -36,12 +36,22 @@ function reportTime(value:unknown):value is string {
  if(typeof value!=='string' || !/^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,9})?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/.test(value)) return false;
  return validDay(value.slice(0,10)) && Number.isFinite(Date.parse(value));
 }
-export function dailyArchivePage(value:unknown,offset:number,limit:number):DailyArchivePage|undefined {
+export type DailyArchiveRange = {from_day:string;to_day:string};
+export function dailyArchiveRangeProblem({from_day,to_day}:DailyArchiveRange):string {
+ if ((from_day && !validDay(from_day)) || (to_day && !validDay(to_day))) return '请选择有效日期。';
+ if (from_day && to_day && from_day > to_day) return '结束日期须等于或晚于开始日期。';
+ return '';
+}
+export function dailyArchivePage(value:unknown,offset:number,limit:number,range:DailyArchiveRange={from_day:'',to_day:''}):DailyArchivePage|undefined {
  const page=object(value);
  if(!page || page.read_only!==true || page.report_contents_verified!==false
    || !Number.isSafeInteger(offset) || offset<0 || offset>100000
    || !Number.isSafeInteger(limit) || limit<1 || limit>100
    || page.offset!==offset || page.limit!==limit || count(page.total)===null || !Array.isArray(page.reports)) return;
+ if (dailyArchiveRangeProblem(range)) return;
+ if (range.from_day || range.to_day) {
+  if (page.from_day !== range.from_day || page.to_day !== range.to_day) return;
+ } else if (page.from_day !== undefined || page.to_day !== undefined) return;
  const total=page.total as number;
  if(page.reports.length!==Math.min(limit,Math.max(0,total-offset)))return;
  let last='';
@@ -51,6 +61,7 @@ export function dailyArchivePage(value:unknown,offset:number,limit:number):Daily
   if(!row || !validDay(row.day) || row.resource_id!==row.day || last && last<=row.day ||
     !reportTime(row.created_at) || typeof row.bytes!=='number' || !Number.isSafeInteger(row.bytes) || row.bytes<0 ||
     row.record_size_valid!==(row.bytes>0 && row.bytes<=archiveLimitBytes)) return;
+  if ((range.from_day && row.day < range.from_day) || (range.to_day && row.day > range.to_day)) return;
   last=row.day;
   reports.push({day:row.day,created_at:row.created_at,bytes:row.bytes,record_size_valid:row.record_size_valid as boolean});
  }

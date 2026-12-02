@@ -459,3 +459,52 @@ func TestDailyReportAuthenticatedPageDoesNotLeakStaleFallbackOrGenerate(t *testi
 		t.Fatal("revoked audit grant reached executor or disclosed daily report", w.Code, reads)
 	}
 }
+
+func TestDailyReportArchiveRangeIncludesBoundariesAndPreservesOriginals(t *testing.T) {
+	s := testStore(t)
+	a := &Server{Store: s}
+	for _, day := range []string{"2026-10-28", "2026-10-30", "2026-10-31", "2026-11-01", "2026-11-03"} {
+		if _, err := s.DB.Exec(`INSERT INTO app_daily_reports VALUES(?,?,?)`, day, `{"sites":5}`, "2026-11-05T00:00:00Z"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(in AppModuleInput, total int, days ...string) {
+		t.Helper()
+		out, err := a.dailyReportOperation(t.Context(), "archive", in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		page := out.(map[string]any)
+		reports := page["reports"].([]map[string]any)
+		if page["total"] != total || page["from_day"] != in.FromDay || page["to_day"] != in.ToDay ||
+			page["offset"] != in.Offset || len(reports) != len(days) {
+			t.Fatal("unexpected filtered page", page)
+		}
+		for i, day := range days {
+			if reports[i]["day"] != day {
+				t.Fatal("date outside selected scope", reports)
+			}
+		}
+	}
+	rangeInput := AppModuleInput{Limit: 2, FromDay: "2026-10-30", ToDay: "2026-11-01"}
+	check(rangeInput, 3, "2026-11-01", "2026-10-31")
+	rangeInput.Offset = 2
+	check(rangeInput, 3, "2026-10-30")
+	check(AppModuleInput{FromDay: "2026-11-01", ToDay: "2026-11-01"}, 1, "2026-11-01")
+	check(AppModuleInput{FromDay: "2026-12-01"}, 0)
+	check(AppModuleInput{ToDay: "2026-10-28"}, 1, "2026-10-28")
+	for _, in := range []AppModuleInput{
+		{FromDay: "2026-11-31"},
+		{ToDay: "2026-11-01T00:00:00Z"},
+		{FromDay: "2026-11-01", ToDay: "2026-10-28"},
+	} {
+		if out, err := a.dailyReportOperation(t.Context(), "archive", in); err == nil || out != nil {
+			t.Fatal("invalid date scope accepted", in)
+		}
+	}
+	var original int
+	if err := s.DB.QueryRow(`SELECT count(*) FROM app_daily_reports WHERE report=? AND created_at=?`,
+		`{"sites":5}`, "2026-11-05T00:00:00Z").Scan(&original); err != nil || original != 5 {
+		t.Fatal("a read altered the original archive", original, err)
+	}
+}

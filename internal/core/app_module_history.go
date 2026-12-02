@@ -188,15 +188,38 @@ func (a *Server) dailyReportOperation(ctx context.Context, action string, in App
 	if in.Limit < 0 || in.Limit > 100 || in.Offset < 0 || in.Offset > 100000 {
 		return nil, errors.New("日报目录分页无效；每页最多 100 条，起点最多 100000")
 	}
+	if in.FromDay != "" && !validDailyReportDay(in.FromDay) || in.ToDay != "" && !validDailyReportDay(in.ToDay) ||
+		in.FromDay != "" && in.ToDay != "" && in.FromDay > in.ToDay {
+		return nil, errors.New("请选择有效的起止日期，结束日期须等于或晚于开始日期")
+	}
 	limit := in.Limit
 	if limit == 0 {
 		limit = 90
 	}
-	var total int
-	if err := a.Store.DB.QueryRowContext(ctx, `SELECT count(*) FROM app_daily_reports`).Scan(&total); err != nil {
+	query := " FROM app_daily_reports"
+	var args []any
+	var where []string
+	if in.FromDay != "" {
+		where = append(where, "day>=?")
+		args = append(args, in.FromDay)
+	}
+	if in.ToDay != "" {
+		where = append(where, "day<=?")
+		args = append(args, in.ToDay)
+	}
+	if len(where) > 0 {
+		query += " WHERE " + strings.Join(where, " AND ")
+	}
+	tx, err := a.Store.DB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
 		return nil, err
 	}
-	rows, err := a.Store.DB.QueryContext(ctx, `SELECT day,created_at,length(CAST(report AS BLOB)) FROM app_daily_reports ORDER BY day DESC LIMIT ? OFFSET ?`, limit, in.Offset)
+	defer tx.Rollback()
+	var total int
+	if err := tx.QueryRowContext(ctx, "SELECT count(*)"+query, args...).Scan(&total); err != nil {
+		return nil, err
+	}
+	rows, err := tx.QueryContext(ctx, "SELECT day,created_at,length(CAST(report AS BLOB))"+query+" ORDER BY day DESC LIMIT ? OFFSET ?", append(args, limit, in.Offset)...)
 	if err != nil {
 		return nil, err
 	}
@@ -216,5 +239,19 @@ func (a *Server) dailyReportOperation(ctx context.Context, action string, in App
 		}
 		reports = append(reports, map[string]any{"day": day, "resource_id": day, "created_at": at, "bytes": bytes, "record_size_valid": bytes > 0 && bytes <= dailyReportRecordBytes})
 	}
-	return map[string]any{"reports": reports, "total": total, "limit": limit, "offset": in.Offset, "read_only": true, "report_contents_verified": false, "scope": "只读分页实际保存日期，默认每页 90 条、最多 100 条；字节数不等于内容已校验，选择日期后才严格核对原报告。不删除、修复或重写更早记录。"}, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	result := map[string]any{"reports": reports, "total": total, "limit": limit, "offset": in.Offset, "read_only": true, "report_contents_verified": false,
+		"scope": "只读分页实际保存日期，默认每页 90 条、最多 100 条；字节数不等于内容已校验，选择日期后才严格核对原报告。不删除、修复或重写更早记录。"}
+	if len(where) > 0 {
+		result["from_day"], result["to_day"] = in.FromDay, in.ToDay
+	}
+	return result, nil
 }

@@ -1459,10 +1459,10 @@ defineExpose({ show });
         <RemoteIndependentBackups v-else-if="definition.id==='files-sync' && section.id==='independent-copy'" :api="api" :actor="geoActor" :access="access" :active="visible && activeTab==='independent-copy'" :installed="installed && !installedUnknown" :installed-version="installedVersion" />
         <DailyReportArchive v-else-if="definition.id === 'daily-report' && section.id === 'archive'"
           :key="'daily-archive/'+geoActor" :api="api" :active="visible && activeTab==='archive'"
-          :enabled="installed && !installedUnknown" />
+          :enabled="installed && !installedUnknown" :date-range-supported="installedVersion==='1.4.3'" />
         <DailyReportSchedule v-else-if="definition.id === 'daily-report' && section.id === 'schedule'"
           :key="'daily-schedule/' + geoActor" :api="api" :active="visible && activeTab === 'schedule'"
-          :enabled="installed && !installedUnknown && ['1.4.1', '1.4.2'].includes(installedVersion)" />
+          :enabled="installed && !installedUnknown && ['1.4.1', '1.4.2', '1.4.3'].includes(installedVersion)" />
         <FTPTransferHistory v-else-if="definition.id === 'pure-ftpd' && section.id === 'transfers'"
           :key="'ftp-transfers/' + geoActor" :api="api" :sites="sites" :active="visible && activeTab === 'transfers'"
           :enabled="ftpTransferHistoryAvailable && installed && !installedUnknown" />
