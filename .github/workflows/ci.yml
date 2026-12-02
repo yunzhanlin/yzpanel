@@ -106,10 +106,41 @@ jobs:
           python3 - "$RUNNER_TEMP/nfs-native-config.jsonl" <<'PYTHON'
           import json, pathlib, sys
           rows = [json.loads(line) for line in pathlib.Path(sys.argv[1]).read_text().splitlines() if line.strip()]
-          required = {'TestNFSIPv6HostMaskNativeGrammarPreservesExactPolicy', 'TestNFSNativeConfigurationJournalRequiresCompleteCurrentNativeStartup', 'TestNFSNativeConfigurationReadBindsExactInvocationAndDetectsRestart', 'TestNFSNativeAppUpdatePreservesIdleStateAndUnfinishedEvidence', 'TestNFSStoreUpdateCommitsNativeApplyBeforeVersionReceipt'}
+          required = {
+              'TestNFSAuthenticatedMetadataSelectsCandidateNotOtherVersions',
+              'TestNFSClientSourceIPv6AndInjectionBounds',
+              'TestNFSDBusAlternativeRecognitionDoesNotAdmitOtherServiceChoices',
+              'TestNFSDaemonDropsBootstrapPrivilegesWithoutLosingSquashIdentity',
+              'TestNFSIPv6HostMaskNativeGrammarPreservesExactPolicy',
+              'TestNFSKernelMountActualIdentityNotUnitState',
+              'TestNFSKernelMountKeepsVFSAndSuperblockModesSeparate',
+              'TestNFSKernelMountModeUpdateKeepsServerAndPendingTransaction',
+              'TestNFSLiveApplyProbeFailureRollsBackAndStoppedStateRemainsStopped',
+              'TestNFSNamespaceDetachesOnlyNFSChildrenBeforeParents',
+              'TestNFSNativeAppUpdatePreservesIdleStateAndUnfinishedEvidence',
+              'TestNFSNativeConfigurationJournalRequiresCompleteCurrentNativeStartup',
+              'TestNFSNativeConfigurationReadBindsExactInvocationAndDetectsRestart',
+              'TestNFSOnlineCandidateHasLiveOwnerAndCompleteConfig',
+              'TestNFSPrivateClientAuthenticatedPackageIdentity',
+              'TestNFSPrivateClientCommandIsBoundToRuntimeAndMountIdentity',
+              'TestNFSPrivateClientDependenciesExcludeServiceAndUnrelatedUtilities',
+              'TestNFSPrivateClientExtractionRejectsAmbiguousAndLinkedPaths',
+              'TestNFSPrivateClientInstallerLockIsAllowedExclusiveAndPrivate',
+              'TestNFSPrivateClientNativeCopyModesIndependentOfServiceUmask',
+              'TestNFSPrivateClientServerCopyRequiresOriginalDigest',
+              'TestNFSPrivateClientUpgradeDependenciesKeepOriginalServer',
+              'TestNFSRecoveryRestoresCompleteConfigurationButNotExternalChanges',
+              'TestNFSServerStrictBoundsAndAnonymousWebsiteIdentity',
+              'TestNFSSiteArchivePreflightMatchesExecutionAndPreservesData',
+              'TestNFSStoreUpdateCommitsNativeApplyBeforeVersionReceipt',
+              'TestNFSUbuntu26ReviewedDBusAlternativePreservesPrivateDependencyPlan',
+          }
           ran = {row['Test'] for row in rows if row.get('Action') == 'run' and '/' not in row.get('Test', '') and row.get('Test')}
           passed = {row['Test'] for row in rows if row.get('Action') == 'pass' and '/' not in row.get('Test', '') and row.get('Test')}
-          assert required <= ran and len(ran) == 25 and ran == passed, 'Missing original or new NFS native model execution'
+          missing = required - ran
+          incomplete = ran - passed
+          assert not missing and not incomplete, f'Incomplete NFS model execution: {sorted(missing | incomplete)}'
+          assert ran == passed, 'Unexpected NFS test pass without a recorded run'
           assert not any(row.get('Action') in {'fail', 'skip'} for row in rows), 'Failed or skipped Root NFS model'
           PYTHON
       - name: Root complete delivered unit inventory and interrupted recovery
