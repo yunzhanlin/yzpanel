@@ -641,6 +641,7 @@ func (s *Service) dockerManagementRoutes(m *http.ServeMux) {
 		}
 		respond(w, 200, map[string]bool{"ok": true})
 	})
+	s.dockerVolumeReferenceRoutes(m)
 	s.dockerComposeRoutes(m)
 }
 

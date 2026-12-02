@@ -48,3 +48,21 @@ func TestDockerCurrentEnginePackageRequiresBothHandlers(t *testing.T) {
 		t.Fatal("application may not omit the compiled runtime requirement")
 	}
 }
+
+func TestDockerVolumeReferencesPackageRequiresItsHandler(t *testing.T) {
+	m := panelRequirementFixture()
+	m.ID, m.Version = "docker-manager", DockerVolumeReferencesPackage
+	m.Delivery = Delivery{Provider: "runtime", Target: "docker-auto", ManageRoute: "docker"}
+	m.RequiredPanelFeatures = []string{DockerMetricsFeature, DockerCurrentEngineFeature, DockerVolumeReferencesFeature}
+	available := func(feature string) bool { return feature != DockerVolumeReferencesFeature }
+	if validatePanelRequirements(m, available) == nil {
+		t.Fatal("an older panel admitted the volume reference package")
+	}
+	if err := validatePanelRequirements(m, func(string) bool { return true }); err != nil {
+		t.Fatal(err)
+	}
+	m.Version = DockerCurrentEnginePackage
+	if validatePanelRequirements(m, func(string) bool { return true }) == nil {
+		t.Fatal("the previous package borrowed a new management capability")
+	}
+}

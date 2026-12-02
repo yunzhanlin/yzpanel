@@ -2,6 +2,7 @@ package appcatalog
 
 import (
 	"errors"
+	"slices"
 	"strings"
 )
 
@@ -9,21 +10,33 @@ const DockerMetricsFeature = "docker-container-metrics-v1"
 const DockerMetricsVersion = "1-compat2"
 const DockerCurrentEngineFeature = "docker-engine-29101-v1"
 const DockerCurrentEnginePackage = "29.10.1-compat1"
+const DockerVolumeReferencesPackage = "29.10.1-compat2"
+const DockerVolumeReferencesFeature = "docker-volume-references-v1"
 
 func validateDockerMetricsRequirement(m Manifest, available func(string) bool) (bool, error) {
 	current := m.ID == "docker-manager" && (m.Version == DockerCurrentEnginePackage ||
-		strings.HasPrefix(m.Version, DockerCurrentEnginePackage+"-") || strings.HasPrefix(m.Version, DockerCurrentEnginePackage+"+"))
-	for _, feature := range m.RequiredPanelFeatures {
-		current = current || feature == DockerCurrentEngineFeature
-	}
+		m.Version == DockerVolumeReferencesPackage ||
+		strings.HasPrefix(m.Version, DockerCurrentEnginePackage+"-") || strings.HasPrefix(m.Version, DockerCurrentEnginePackage+"+") ||
+		strings.HasPrefix(m.Version, DockerVolumeReferencesPackage+"-") || strings.HasPrefix(m.Version, DockerVolumeReferencesPackage+"+"))
+	current = current || slices.Contains(m.RequiredPanelFeatures, DockerCurrentEngineFeature) ||
+		slices.Contains(m.RequiredPanelFeatures, DockerVolumeReferencesFeature)
 	if current {
-		if m.ID != "docker-manager" || m.Version != DockerCurrentEnginePackage || m.Delivery.Provider != "runtime" ||
-			m.Delivery.Target != "docker-auto" || m.Delivery.ManageRoute != "docker" || len(m.RequiredPanelFeatures) != 2 ||
-			m.RequiredPanelFeatures[0] != DockerMetricsFeature || m.RequiredPanelFeatures[1] != DockerCurrentEngineFeature {
-			return true, errors.New("Docker 29.10.1 应用包须同时绑定观察处理器与已审核的固定引擎")
+		required := []string{DockerMetricsFeature, DockerCurrentEngineFeature}
+		switch m.Version {
+		case DockerCurrentEnginePackage:
+		case DockerVolumeReferencesPackage:
+			required = append(required, DockerVolumeReferencesFeature)
+		default:
+			return true, errors.New("Docker 应用包版本不是当前面板支持的完整版本")
 		}
-		if available == nil || !available(DockerMetricsFeature) || !available(DockerCurrentEngineFeature) {
-			return true, errors.New("当前面板缺少 Docker 29.10.1 固定引擎处理器，请先升级面板")
+		if m.ID != "docker-manager" || m.Delivery.Provider != "runtime" || m.Delivery.Target != "docker-auto" ||
+			m.Delivery.ManageRoute != "docker" || !slices.Equal(m.RequiredPanelFeatures, required) {
+			return true, errors.New("Docker 应用包须绑定固定引擎和对应版本的管理能力")
+		}
+		for _, feature := range required {
+			if available == nil || !available(feature) {
+				return true, errors.New("当前面板缺少 Docker 版本要求的管理处理器，请先升级面板")
+			}
 		}
 		return true, nil
 	}

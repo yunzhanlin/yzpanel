@@ -70,7 +70,7 @@ func registryUpdateReplayAt(q registryQueryRow, appID, actorID, key string, in r
 			return out, false, errors.New("原应用更新任务内容不一致，未重发")
 		}
 	} else if out.Provider == "runtime" && oldApp == "docker-manager" &&
-		(version == appcatalog.DockerMetricsVersion || version == appcatalog.DockerCurrentEnginePackage) {
+		(version == appcatalog.DockerMetricsVersion || version == appcatalog.DockerCurrentEnginePackage || version == appcatalog.DockerVolumeReferencesPackage) {
 		if kind != dockerMetricsReviewJob || payload != "{}" {
 			return out, false, errors.New("原 Docker 应用包核对任务身份不一致")
 		}

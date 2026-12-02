@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { formatPanelDateTime } from "./panelTime";
 import DockerContainerMetrics from "./DockerContainerMetrics.vue";
+import DockerVolumeReferences from "./DockerVolumeReferences.vue";
 import RabbitMQQueues from "./RabbitMQQueues.vue";
 import MongoDBDatabases from "./MongoDBDatabases.vue";
 import OpenLiteSpeedListeners from "./OpenLiteSpeedListeners.vue";
@@ -232,6 +233,8 @@ const visible = ref(false),
 const managedTemplate = ref<"phpmyadmin">();
 const hostReview = ref<{ packageVersion: string; engineVersion?: string }>();
 const metricsContainer = ref<DockerContainer>();
+const volumeReference = ref("");
+const hostVolume = ref("");
 const rabbitQueues = ref<DockerProject>();
 const mongoDatabases = ref<DockerProject>();
 const openLiteSpeedListeners = ref<DockerProject>();
@@ -597,6 +600,17 @@ function contextAPI(token: ReturnType<typeof contextToken>, current = () => true
     return value;
   };
 }
+const validVolumeReferenceName = (name: string) => /^[A-Za-z0-9][A-Za-z0-9_.-]{0,254}$/.test(name);
+const referenceableVolumes = computed(() => volumes.value.filter(item => validVolumeReferenceName(item.Name)));
+function openVolumeReference(name: string) {
+  if (!contextCurrent(contextToken()) || inventoryState.value.volumes ||
+      !referenceableVolumes.value.some(item => item.Name === name)) return;
+  volumeReference.value = name;
+}
+async function volumeReferenceAPI<T>(path: string): Promise<T> {
+  const volume = volumeReference.value;
+  return contextAPI(contextToken(), () => volume !== "" && volume === volumeReference.value)<T>(path);
+}
 function startBusy() { busy.value = true; return ++busySequence; }
 function finishBusy(token: ReturnType<typeof contextToken>, ticket: number) { if (contextCurrent(token) && ticket === busySequence) busy.value = false; }
 function reportError(token: ReturnType<typeof contextToken>, error: unknown) {
@@ -609,6 +623,7 @@ function resetManager() {
     managerEpoch++; loadSequence++; logSequence++; credentialSequence++; bindingEpoch++; busySequence++;
     visible.value = false; inventoryState.value = {}; busy.value = false;
     managedTemplate.value = undefined; hostReview.value = undefined;
+    volumeReference.value = ""; hostVolume.value = "";
     overview.value = null; containers.value = []; images.value = []; projects.value = []; networks.value = []; volumes.value = []; templates.value = [];
     credentialsOpen.value = false; clearCredentials(); logsOpen.value = false; logs.value = ""; logsName.value = ""; metricsContainer.value = undefined; rabbitQueues.value = undefined; rabbitMigration.value = undefined;
     mongoDatabases.value = undefined;
@@ -1422,6 +1437,17 @@ async function removeVolume(item: DockerVolume) {
       <el-alert v-if="inventoryFailures.length" :title="inventoryFailures.join('、') + '读取失败'" type="warning" :closable="false" />
       <div class="docker-toolbar">
         <el-button :icon="Refresh" :disabled="inventoryParts.some(part => inventoryState[part] === 'loading')" @click="load">刷新清单</el-button>
+        <div v-if="referenceableVolumes.length && !inventoryState.volumes" class="host-volume-reference">
+          <label>
+            数据卷
+            <select v-model="hostVolume">
+              <option value="">请选择数据卷</option>
+              <option v-for="item in referenceableVolumes" :key="item.Name" :value="item.Name">{{ item.Name }}</option>
+            </select>
+          </label>
+          <el-button :disabled="!hostVolume || !referenceableVolumes.some(item => item.Name === hostVolume)"
+            @click="openVolumeReference(hostVolume)">查看卷引用</el-button>
+        </div>
       </div>
     </template>
     <template v-else>
@@ -1790,6 +1816,8 @@ async function removeVolume(item: DockerVolume) {
           ><span>{{ item.Scope }}</span
           ><code>{{ item.Mountpoint }}</code>
           <div class="docker-actions">
+            <el-button v-if="validVolumeReferenceName(item.Name)" link type="primary"
+              :disabled="busy || !!inventoryState.volumes" @click="openVolumeReference(item.Name)">使用情况</el-button>
             <el-button
               v-if="deletableVolume(item)"
               link
@@ -2225,9 +2253,16 @@ async function removeVolume(item: DockerVolume) {
       <el-button @click="credentialsOpen = false">关闭</el-button>
     </template>
   </el-dialog>
+  <el-dialog :model-value="!!volumeReference" title="Docker 卷使用情况" width="min(620px, 94vw)"
+    append-to-body destroy-on-close @update:model-value="(open: boolean) => { if (!open) volumeReference = ''; }">
+    <DockerVolumeReferences v-if="volumeReference" :volume="volumeReference" :api="volumeReferenceAPI" />
+  </el-dialog>
 </template>
 
 <style scoped>
+.host-volume-reference,.host-volume-reference label{display:flex;align-items:center;gap:8px;min-width:0}
+.host-volume-reference{flex-wrap:wrap}
+.host-volume-reference select{min-width:0;max-width:min(54vw,300px);height:30px;border:1px solid var(--el-border-color);border-radius:4px;background:var(--el-bg-color);color:var(--el-text-color-primary)}
 .credential-project {
   margin-top: 0;
   overflow-wrap: anywhere;

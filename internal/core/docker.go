@@ -283,6 +283,7 @@ func ValidDockerContainerAction(id, action string) bool {
 }
 
 func (a *Server) dockerRoutes(m *http.ServeMux) {
+	a.dockerVolumeReferenceRoutes(m)
 	a.dockerJobObservationRoutes(m)
 	a.dockerRabbitMQRoutes(m)
 	a.dockerMongoDBRoutes(m)

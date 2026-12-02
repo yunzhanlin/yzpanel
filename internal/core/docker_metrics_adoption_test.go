@@ -25,7 +25,7 @@ func TestDockerMetricsReviewRequiresExactInstalledEngine(t *testing.T) {
 		Provider: "runtime", Target: "docker-auto", ManageRoute: "docker", SHA256: strings.Repeat("a", 64)}
 	row := registryInstalledRuntime{ID: release.ID, Status: "installed", Family: release.Family, Version: release.Version}
 	prior := registryReceipt{AppID: app.ID, Scope: release.ID, Version: "1-compat1", Target: app.Target, SHA256: strings.Repeat("b", 64)}
-	for _, version := range []string{appcatalog.DockerMetricsVersion, appcatalog.DockerCurrentEnginePackage} {
+	for _, version := range []string{appcatalog.DockerMetricsVersion, appcatalog.DockerCurrentEnginePackage, appcatalog.DockerVolumeReferencesPackage} {
 		app.Version = version
 		for _, receipts := range []map[string]registryReceipt{nil, {app.ID + ":" + release.ID: prior}} {
 			status := AppRegistryStatus{StateKnown: true}
@@ -56,7 +56,7 @@ func TestDockerMetricsReviewRecordsOnlyBoundObservation(t *testing.T) {
 	if !ok {
 		t.Fatal("missing Docker release")
 	}
-	for _, version := range []string{appcatalog.DockerMetricsVersion, appcatalog.DockerCurrentEnginePackage} {
+	for _, version := range []string{appcatalog.DockerMetricsVersion, appcatalog.DockerCurrentEnginePackage, appcatalog.DockerVolumeReferencesPackage} {
 		t.Run(version, func(t *testing.T) {
 			store := testStore(t)
 			var active atomic.Bool

@@ -16,7 +16,8 @@ const dockerMetricsReviewJob = "docker_metrics_review"
 func dockerReviewablePackage(app appcatalog.CatalogItem, engineVersion string) bool {
 	return app.ID == "docker-manager" && app.Provider == "runtime" && app.Target == "docker-auto" &&
 		app.ManageRoute == "docker" && (app.Version == appcatalog.DockerMetricsVersion ||
-		app.Version == appcatalog.DockerCurrentEnginePackage && app.Version == engineVersion+"-compat1")
+		app.Version == appcatalog.DockerCurrentEnginePackage && app.Version == engineVersion+"-compat1" ||
+		app.Version == appcatalog.DockerVolumeReferencesPackage && app.Version == engineVersion+"-compat2")
 }
 
 // A reviewed Docker application package can advance after observing the existing Engine.
