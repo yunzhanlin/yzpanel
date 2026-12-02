@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"testing"
 
+	"golang.org/x/sys/unix"
+
 	"local/panel/internal/appcatalog"
 	"local/panel/internal/core"
 )
@@ -102,6 +104,23 @@ func TestFileMonitorRestoreActualFilesAndGuardedReceipts(t *testing.T) {
 	request("restore-file", "keep.txt", modeOnly.ExpectedSHA, http.StatusOK)
 	if match := request("restore-preview", "keep.txt", "", http.StatusOK); match.State != "matches" {
 		t.Fatal("baseline mode was not restored")
+	}
+
+	attributePath := filepath.Join(root, "keep.txt")
+	attributeName := "user.file_monitor_test"
+	attributeValue := []byte("preserve this metadata")
+	if err := unix.Setxattr(attributePath, attributeName, attributeValue, 0); err != nil {
+		t.Fatal(err)
+	}
+	request("restore-preview", "keep.txt", "", http.StatusConflict)
+	attributeRead := make([]byte, len(attributeValue))
+	n, err := unix.Getxattr(attributePath, attributeName, attributeRead)
+	if err != nil || n != len(attributeValue) || !bytes.Equal(attributeRead, attributeValue) ||
+		fixtureRead(t, svc, site, "keep.txt") != "signed-keep.txt" {
+		t.Fatalf("unsupported file metadata was modified: %q %v", attributeRead, err)
+	}
+	if err := unix.Removexattr(attributePath, attributeName); err != nil {
+		t.Fatal(err)
 	}
 
 	if err := os.Remove(filepath.Join(root, "missing.txt")); err != nil {

@@ -49,6 +49,15 @@ func fileMonitorCurrentFile(root *os.File, path string, uid, gid int) (*moduleFi
 		info.Mode()&(os.ModeSetuid|os.ModeSetgid|os.ModeSticky) != 0 {
 		return nil, nil, fileMonitorRestoreWitness{}, errors.New("目标必须是网站账户拥有的普通单链接文件，且没有特殊权限")
 	}
+	// The signed baseline records bytes and mode only. Replacing an inode
+	// with other metadata could silently discard an ACL or security label.
+	attributesSize, err := unix.Flistxattr(int(file.Fd()), nil)
+	if err != nil && !errors.Is(err, unix.ENOTSUP) {
+		return nil, nil, fileMonitorRestoreWitness{}, errors.New("无法核对目标文件的扩展属性")
+	}
+	if attributesSize > 0 {
+		return nil, nil, fileMonitorRestoreWitness{}, errors.New("目标含扩展属性或访问控制列表，签名基线无法安全恢复这些属性")
+	}
 	body, err := readModuleFileContents(file)
 	if err != nil {
 		return nil, nil, fileMonitorRestoreWitness{}, err
