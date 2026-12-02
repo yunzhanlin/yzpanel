@@ -284,7 +284,7 @@ interface RegistryApp {
   package_url: string;
   sha256: string;
 }
-interface RegistryStatus { compose_ready?: boolean; waf_package_review?: boolean; installed_runtime_version?: string; installed_package_version?: string; target_runtime_version?: string; package_verified?: boolean; package_state?: string; id: string; state_known?: boolean; installed: boolean; healthy: boolean; detail: string; supported?: boolean; compatibility_detail?: string; installed_version?: string; latest_version?: string; version_known?: boolean; update_available?: boolean; update_supported?: boolean; update_kind?: string; update_detail?: string
+interface RegistryStatus { compose_ready?: boolean; compose_stopped?: boolean; waf_package_review?: boolean; installed_runtime_version?: string; installed_package_version?: string; target_runtime_version?: string; package_verified?: boolean; package_state?: string; id: string; state_known?: boolean; installed: boolean; healthy: boolean; detail: string; supported?: boolean; compatibility_detail?: string; installed_version?: string; latest_version?: string; version_known?: boolean; update_available?: boolean; update_supported?: boolean; update_kind?: string; update_detail?: string
 version_source?: string;
 instances?: { id: string; version?: string; version_source?: string; update_available?: boolean }[];
 }
@@ -886,6 +886,20 @@ const filteredSoftwareApps = computed(() => {
 });
 const registryStatus = (id: string) => appRegistry.value.status.find((item) => item.id === id);
 const registryName = (app: RegistryApp) => registryModuleName(app, softwareApps.value.catalog);
+function registryCardLabel(app: RegistryApp) {
+  const status = registryStatus(app.id);
+  if (securityRecoveryBlocked(app.target)) return securityRecoveryLabel(app.target);
+  if (status?.state_known === false) return '状态待核对';
+  if (status?.installed) {
+    if (status.healthy) return '已安装';
+    return status.compose_stopped ? '已停止' : '待核对';
+  }
+  if (app.stage === 'ready') {
+    if (status?.supported === false) return registryUnavailableLabel(status);
+    return registryComposeNotice(app.provider, status)?.label || '可安装';
+  }
+  return app.stage === 'integration' ? '接入中' : '实现中';
+}
 const registryVerifiedPackages = computed(() => appRegistry.value.status.filter(item => item.package_verified).length);
 const registryChecking = ref(false);
 const registryUpdates = computed(() => appRegistry.value.status.filter(item => item.update_available).length);
@@ -3062,7 +3076,7 @@ onUnmounted(() => {
                       disable-transitions
                       :type="securityRecoveryBlocked(app.target) ? 'warning' : registryStatus(app.id)?.installed ? (registryStatus(app.id)?.healthy ? 'success' : 'warning') : app.stage === 'ready' ? 'info' : app.stage === 'integration' ? 'warning' : 'info'"
                       size="small"
-                    >{{ securityRecoveryBlocked(app.target) ? securityRecoveryLabel(app.target) : registryStatus(app.id)?.state_known === false ? '状态待核对' : registryStatus(app.id)?.installed ? (registryStatus(app.id)?.healthy ? '已安装' : '待核对') : registryStatus(app.id)?.supported === false && app.stage === 'ready' ? registryUnavailableLabel(registryStatus(app.id)) : app.stage === 'ready' ? (registryComposeNotice(app.provider, registryStatus(app.id))?.label || '可安装') : app.stage === 'integration' ? '接入中' : '实现中' }}</el-tag>
+                    >{{ registryCardLabel(app) }}</el-tag>
                   </div>
                   <div v-if="registryStatus(app.id)?.installed" class="registry-version-line"><span>{{ registryStatus(app.id)?.installed_runtime_version || registryStatus(app.id)?.installed_package_version || registryStatus(app.id)?.waf_package_review ? registryInstalledVersionLabel(registryStatus(app.id), app.version) : registryVersionLabel(app.provider, app.version, registryStatus(app.id)) }}</span><el-tag v-if="registryStatus(app.id)?.update_available" size="small" type="warning">{{ registryUpdateBadge(registryStatus(app.id)) }}</el-tag></div>
                   <div v-if="app.id === 'nginx' && app.provider === 'runtime' && canReadPath(accessPlan, '/runtimes')" class="registry-version-line" data-testid="registry-nginx-ingress">

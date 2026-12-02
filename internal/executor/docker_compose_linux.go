@@ -690,8 +690,10 @@ func listComposeProjects(ctx context.Context) ([]map[string]any, error) {
 			return nil, requestErr
 		}
 		running, healthy := 0, 0
+		allExited := len(containers) > 0
 		images := []string{}
 		for _, container := range containers {
+			allExited = allExited && container.State == "exited"
 			if container.Image != "" {
 				images = append(images, container.Image)
 			}
@@ -709,7 +711,7 @@ func listComposeProjects(ctx context.Context) ([]map[string]any, error) {
 		if running > 0 {
 			state = "running"
 		}
-		out = append(out, map[string]any{"id": metadata.ID, "name": metadata.Name, "engine_name": metadata.Engine, "template_id": metadata.TemplateID, "host_port": metadata.HostPort, "services": metadata.Services, "containers": len(containers), "running": running, "healthy": healthy, "state": state, "created_at": metadata.CreatedAt, "images": images, "initial_credentials": metadata.InitialCredentials, "mysql_server_id": metadata.MySQLServerID})
+		out = append(out, map[string]any{"id": metadata.ID, "name": metadata.Name, "engine_name": metadata.Engine, "template_id": metadata.TemplateID, "host_port": metadata.HostPort, "services": metadata.Services, "containers": len(containers), "running": running, "healthy": healthy, "state": state, "all_containers_exited": allExited, "created_at": metadata.CreatedAt, "images": images, "initial_credentials": metadata.InitialCredentials, "mysql_server_id": metadata.MySQLServerID})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i]["created_at"].(string) > out[j]["created_at"].(string) })
 	return out, nil

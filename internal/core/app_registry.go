@@ -23,6 +23,7 @@ type AppRegistryStatus struct {
 	Detail                  string                    `json:"detail"`
 	Supported               bool                      `json:"supported"`
 	ComposeReady            *bool                     `json:"compose_ready,omitempty"`
+	ComposeStopped          bool                      `json:"compose_stopped,omitempty"`
 	CompatibilityDetail     string                    `json:"compatibility_detail,omitempty"`
 	InstalledVersion        string                    `json:"installed_version,omitempty"`
 	VersionSource           string                    `json:"version_source,omitempty"`
@@ -191,15 +192,16 @@ func (a *Server) appRegistryStatuses(ctx context.Context, catalog appcatalog.Cat
 	var projects struct {
 		ComposeReady *bool `json:"compose_ready"`
 		Projects     []struct {
-			ID              string   `json:"id"`
-			TemplateID      string   `json:"template_id"`
-			TemplateProfile string   `json:"template_profile,omitempty"`
-			State           string   `json:"state"`
-			StateKnown      *bool    `json:"state_known,omitempty"`
-			Services        int      `json:"services"`
-			Running         int      `json:"running"`
-			Healthy         int      `json:"healthy"`
-			Images          []string `json:"images"`
+			ID                  string   `json:"id"`
+			TemplateID          string   `json:"template_id"`
+			TemplateProfile     string   `json:"template_profile,omitempty"`
+			State               string   `json:"state"`
+			AllContainersExited bool     `json:"all_containers_exited"`
+			StateKnown          *bool    `json:"state_known,omitempty"`
+			Services            int      `json:"services"`
+			Running             int      `json:"running"`
+			Healthy             int      `json:"healthy"`
+			Images              []string `json:"images"`
 		} `json:"projects"`
 	}
 	// Independent probes must not inherit time already spent by a slow earlier probe.
@@ -324,6 +326,7 @@ func (a *Server) appRegistryStatuses(ctx context.Context, catalog appcatalog.Cat
 					}
 				}
 			}
+			exitedInstances := 0
 			for _, project := range projects.Projects {
 				if project.TemplateID != app.Target && !(previousComposeInstalled && slices.Contains(previousComposeTargets, project.TemplateID)) {
 					continue
@@ -337,6 +340,9 @@ func (a *Server) appRegistryStatuses(ctx context.Context, catalog appcatalog.Cat
 				if project.StateKnown != nil && !*project.StateKnown {
 					status.StateKnown = false
 					continue
+				}
+				if project.AllContainersExited && project.State == "stopped" && project.Running == 0 && project.Healthy == 0 {
+					exitedInstances++
 				}
 				instance := AppRegistryInstance{ID: project.ID}
 				instance.Version = registryImageVersion(app, project.Images)
@@ -354,6 +360,7 @@ func (a *Server) appRegistryStatuses(ctx context.Context, catalog appcatalog.Cat
 				status.Instances = append(status.Instances, instance)
 				status.UpdateAvailable = status.UpdateAvailable || instance.UpdateAvailable
 			}
+			status.ComposeStopped = status.Installed && status.StateKnown && exitedInstances > 0 && exitedInstances == len(status.Instances)
 			if len(status.Instances) == 1 {
 				status.InstalledVersion = status.Instances[0].Version
 				status.VersionSource = status.Instances[0].VersionSource
@@ -468,9 +475,12 @@ func (a *Server) appRegistryStatuses(ctx context.Context, catalog appcatalog.Cat
 			status.Detail = "状态暂未确认，请刷新；不会据此重复安装"
 		}
 		if status.Installed && status.Detail == "未安装" {
-			if status.Healthy {
+			switch {
+			case status.Healthy:
 				status.Detail = "已安装且健康探针通过"
-			} else {
+			case status.ComposeStopped:
+				status.Detail = "应用实例均已停止，可在管理页查看或启动"
+			default:
 				status.Detail = "已安装，需要核对运行状态"
 			}
 		}
