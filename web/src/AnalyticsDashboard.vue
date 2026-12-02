@@ -336,7 +336,7 @@ onBeforeUnmount(() => {
 .screen-metrics dd { margin: 8px 0 0; font-size: clamp(22px, 4vw, 52px); font-weight: 700; overflow-wrap: anywhere; }
 .screen-card h3 { margin: 0 0 12px; font-size: 1rem; }
 .screen-trend { display: flex; gap: 4px; min-height: 165px; margin: 0; padding: 0; list-style: none; }
-.screen-trend li { flex: 1; min-width: 0; display: grid; grid-template-rows: 135px 26px; align-items: end; }
+.screen-trend li { flex: 1; min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: 135px 26px; align-items: end; }
 .screen-trend span { display: block; background: #70dfce; border-radius: 3px 3px 0 0; }
 .screen-trend time { min-height: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .74rem; color: #bfd0dc; }
 .screen-rankings { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-top: 12px; }
