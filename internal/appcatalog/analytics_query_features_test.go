@@ -243,3 +243,28 @@ func TestAnalyticsSavedFunnelsRequiresNewAndInheritedHandlers(t *testing.T) {
 		t.Fatal("saved funnels accepted an aliased release")
 	}
 }
+
+func TestAnalyticsDashboardRequiresVerifiedHandlerAndPredecessors(t *testing.T) {
+	m := analyticsQueryManifestFixture()
+	m.Version = AnalyticsDashboardVersion
+	m.RequiredPanelFeatures = append(m.RequiredPanelFeatures, AnalyticsPeriodComparisonFeature, AnalyticsLayoutHeatmapFeature,
+		AnalyticsGeographyFeature, AnalyticsSessionActivityFeature, AnalyticsCampaignAttributionFeature,
+		AnalyticsCollectionExclusionsFeature, AnalyticsAdvertisingFeature, AnalyticsSavedFunnelsFeature)
+	available := func(string) bool { return true }
+	if validatePanelRequirements(m, available) == nil {
+		t.Fatal("dashboard package accepted the preceding version's requirements")
+	}
+	m.RequiredPanelFeatures = append(m.RequiredPanelFeatures, AnalyticsDashboardFeature)
+	if err := validatePanelRequirements(m, available); err != nil {
+		t.Fatal(err)
+	}
+	for _, absent := range m.RequiredPanelFeatures {
+		if validatePanelRequirements(m, func(feature string) bool { return feature != absent }) == nil {
+			t.Fatal("dashboard lost a required handler", absent)
+		}
+	}
+	m.Version = AnalyticsSavedFunnelsVersion
+	if validatePanelRequirements(m, available) == nil {
+		t.Fatal("preceding version accepted a dashboard declaration")
+	}
+}

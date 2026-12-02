@@ -20,9 +20,15 @@ const AnalyticsAdvertisingFeature = "website-analytics-advertising-v1"
 const AnalyticsAdvertisingVersion = "2.4.9"
 const AnalyticsSavedFunnelsFeature = "website-analytics-saved-funnels-v1"
 const AnalyticsSavedFunnelsVersion = "2.4.10"
+const AnalyticsDashboardFeature = "website-analytics-dashboard-v1"
+const AnalyticsDashboardVersion = "2.4.11"
+
+func AnalyticsVersionSupportsSavedFunnels(version string) bool {
+	return version == AnalyticsSavedFunnelsVersion || version == AnalyticsDashboardVersion
+}
 
 func AnalyticsVersionSupportsSessionActivity(version string) bool {
-	return version == AnalyticsSessionActivityVersion || version == AnalyticsCampaignAttributionVersion || version == AnalyticsCollectionExclusionsVersion || version == AnalyticsAdvertisingVersion || version == AnalyticsSavedFunnelsVersion
+	return version == AnalyticsSessionActivityVersion || version == AnalyticsCampaignAttributionVersion || version == AnalyticsCollectionExclusionsVersion || version == AnalyticsAdvertisingVersion || AnalyticsVersionSupportsSavedFunnels(version)
 }
 
 func AnalyticsVersionSupportsGeography(version string) bool {
@@ -34,7 +40,7 @@ func AnalyticsVersionSupportsGeography(version string) bool {
 func validateAnalyticsQueryRequirement(m Manifest, available func(string) bool) (bool, error) {
 	mentions := false
 	for _, feature := range m.RequiredPanelFeatures {
-		mentions = mentions || feature == AnalyticsQueryContextFeature || feature == AnalyticsPeriodComparisonFeature || feature == AnalyticsLayoutHeatmapFeature || feature == AnalyticsGeographyFeature || feature == AnalyticsSessionActivityFeature || feature == AnalyticsCampaignAttributionFeature || feature == AnalyticsCollectionExclusionsFeature || feature == AnalyticsAdvertisingFeature || feature == AnalyticsSavedFunnelsFeature
+		mentions = mentions || feature == AnalyticsQueryContextFeature || feature == AnalyticsPeriodComparisonFeature || feature == AnalyticsLayoutHeatmapFeature || feature == AnalyticsGeographyFeature || feature == AnalyticsSessionActivityFeature || feature == AnalyticsCampaignAttributionFeature || feature == AnalyticsCollectionExclusionsFeature || feature == AnalyticsAdvertisingFeature || feature == AnalyticsSavedFunnelsFeature || feature == AnalyticsDashboardFeature
 	}
 	if m.ID != "website-analytics" {
 		if mentions {
@@ -52,7 +58,7 @@ func validateAnalyticsQueryRequirement(m Manifest, available func(string) bool) 
 	case "2.4.2":
 	case "2.4.3":
 		wanted[AnalyticsPeriodComparisonFeature] = false
-	case "2.4.4", AnalyticsGeographyVersion, AnalyticsSessionActivityVersion, AnalyticsCampaignAttributionVersion, AnalyticsCollectionExclusionsVersion, AnalyticsAdvertisingVersion, AnalyticsSavedFunnelsVersion:
+	case "2.4.4", AnalyticsGeographyVersion, AnalyticsSessionActivityVersion, AnalyticsCampaignAttributionVersion, AnalyticsCollectionExclusionsVersion, AnalyticsAdvertisingVersion, AnalyticsSavedFunnelsVersion, AnalyticsDashboardVersion:
 		wanted[AnalyticsPeriodComparisonFeature] = false
 		wanted[AnalyticsLayoutHeatmapFeature] = false
 		if AnalyticsVersionSupportsGeography(m.Version) {
@@ -61,17 +67,20 @@ func validateAnalyticsQueryRequirement(m Manifest, available func(string) bool) 
 		if AnalyticsVersionSupportsSessionActivity(m.Version) {
 			wanted[AnalyticsSessionActivityFeature] = false
 		}
-		if m.Version == AnalyticsCampaignAttributionVersion || m.Version == AnalyticsCollectionExclusionsVersion || m.Version == AnalyticsAdvertisingVersion || m.Version == AnalyticsSavedFunnelsVersion {
+		if m.Version == AnalyticsCampaignAttributionVersion || m.Version == AnalyticsCollectionExclusionsVersion || m.Version == AnalyticsAdvertisingVersion || AnalyticsVersionSupportsSavedFunnels(m.Version) {
 			wanted[AnalyticsCampaignAttributionFeature] = false
 		}
-		if m.Version == AnalyticsCollectionExclusionsVersion || m.Version == AnalyticsAdvertisingVersion || m.Version == AnalyticsSavedFunnelsVersion {
+		if m.Version == AnalyticsCollectionExclusionsVersion || m.Version == AnalyticsAdvertisingVersion || AnalyticsVersionSupportsSavedFunnels(m.Version) {
 			wanted[AnalyticsCollectionExclusionsFeature] = false
 		}
-		if m.Version == AnalyticsAdvertisingVersion || m.Version == AnalyticsSavedFunnelsVersion {
+		if m.Version == AnalyticsAdvertisingVersion || AnalyticsVersionSupportsSavedFunnels(m.Version) {
 			wanted[AnalyticsAdvertisingFeature] = false
 		}
-		if m.Version == AnalyticsSavedFunnelsVersion {
+		if AnalyticsVersionSupportsSavedFunnels(m.Version) {
 			wanted[AnalyticsSavedFunnelsFeature] = false
+		}
+		if m.Version == AnalyticsDashboardVersion {
+			wanted[AnalyticsDashboardFeature] = false
 		}
 	default:
 		return true, errors.New("网站分析须声明固定完整版本")

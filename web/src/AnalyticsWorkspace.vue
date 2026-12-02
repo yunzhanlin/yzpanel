@@ -11,6 +11,7 @@ import AnalyticsCampaignAttribution from "./AnalyticsCampaignAttribution.vue";
 import AnalyticsCollectionExclusions from "./AnalyticsCollectionExclusions.vue";
 import AnalyticsAdvertising from "./AnalyticsAdvertising.vue";
 import AnalyticsSavedFunnels from "./AnalyticsSavedFunnels.vue";
+import AnalyticsDashboard from "./AnalyticsDashboard.vue";
 import type { CampaignAttribution } from "./AnalyticsCampaignAttribution.vue";
 import type {AnalyticsPerformancePages} from "./analyticsPerformance";
 import { analyticsCollectorEnabled } from "./analyticsHTMLState";
@@ -44,7 +45,7 @@ const props=defineProps<{api:API;installed:boolean;installedVersion?:string;site
 const selected=ref(""),tab=ref("overview"),busy=ref(false),error=ref(""),saved=ref("");
 const settings=ref<Settings>(),reportValue=ref<Report>();
 const htmlEngineReady=ref(false);
-const htmlSupported=computed(()=>props.installed && ["2.3.0","2.3.1","2.3.2","2.4.0","2.4.1","2.4.2","2.4.3","2.4.4","2.4.5","2.4.6","2.4.7","2.4.8","2.4.9","2.4.10"].includes(props.installedVersion||""));
+const htmlSupported=computed(()=>props.installed && ["2.3.0","2.3.1","2.3.2","2.4.0","2.4.1","2.4.2","2.4.3","2.4.4","2.4.5","2.4.6","2.4.7","2.4.8","2.4.9","2.4.10","2.4.11"].includes(props.installedVersion||""));
 const rangeStart=ref<Date|null>(),rangeEnd=ref<Date|null>(),heatPath=ref(""),heatPage=ref(1),heatViewport=ref<HeatViewport>();
 const query=computed(()=>browserAnalyticsQuery(selected.value,rangeStart.value,rangeEnd.value));
 const reportFence=browserAnalyticsQueryFence(),reportTicket=ref<BrowserAnalyticsQueryTicket>();
@@ -56,7 +57,8 @@ let funnelSequence=0;
 let sequence=0;
 let disposed=false;
 const site=computed(()=>props.sites.find(s=>s.id===selected.value));
-const savedFunnelsSupported = computed(() => props.installed && props.installedVersion === "2.4.10");
+const dashboardSupported = computed(() => props.installed && props.installedVersion === "2.4.11");
+const savedFunnelsSupported = computed(() => dashboardSupported.value || (props.installed && props.installedVersion === "2.4.10"));
 const advertisingSupported = computed(() => savedFunnelsSupported.value || (props.installed && props.installedVersion === "2.4.9"));
 const exclusionsSupported = computed(() => props.installed && (props.installedVersion === "2.4.8" || advertisingSupported.value));
 const campaignSupported = computed(() => props.installedVersion === "2.4.7" || exclusionsSupported.value);
@@ -218,6 +220,10 @@ const dimensions=[{key:"pages",label:"访问页面"},{key:"entry_pages",label:"�
       <el-tab-pane label="页面与来源" name="dimensions">
         <template v-if="report"><section v-for="d in dimensions" :key="d.key" class="analytics-dimension"><h4>{{d.label}}</h4><el-table :data="report[d.key]" empty-text="尚无数据" max-height="230"><el-table-column prop="name" label="项目" show-overflow-tooltip /><el-table-column prop="count" label="浏览量" width="100" /></el-table></section></template>
         <el-empty v-else :description="selected ? '刷新统计后查看当前范围的分布。' : '选择网站后查看分布'" />
+      </el-tab-pane>
+      <el-tab-pane v-if="dashboardSupported" label="访问大屏" name="dashboard" lazy>
+        <AnalyticsDashboard v-if="site" :key="site.id" :api="api" :site-id="site.id" :site-name="site.name || site.domain" :active="tab === 'dashboard'" />
+        <el-empty v-else description="选择需要展示的网站" />
       </el-tab-pane>
       <el-tab-pane v-if="advertisingSupported" label="广告追踪" name="advertising" lazy>
         <AnalyticsAdvertising v-if="!query.problem" :key="query.key" :api="api" :query="query" />

@@ -34,7 +34,7 @@ func (g AnalyticsGeography) Valid() bool {
 }
 
 func (s *Store) analyticsGeographyInstalled(ctx context.Context) bool {
-	return s.analyticsHasReceipt(ctx, appcatalog.AnalyticsGeographyVersion, appcatalog.AnalyticsSessionActivityVersion, appcatalog.AnalyticsCampaignAttributionVersion, appcatalog.AnalyticsCollectionExclusionsVersion, appcatalog.AnalyticsAdvertisingVersion, appcatalog.AnalyticsSavedFunnelsVersion)
+	return s.analyticsHasReceipt(ctx, appcatalog.AnalyticsGeographyVersion, appcatalog.AnalyticsSessionActivityVersion, appcatalog.AnalyticsCampaignAttributionVersion, appcatalog.AnalyticsCollectionExclusionsVersion, appcatalog.AnalyticsAdvertisingVersion, appcatalog.AnalyticsSavedFunnelsVersion, appcatalog.AnalyticsDashboardVersion)
 }
 
 func (a *Server) analyticsPageGeography(ctx context.Context, siteID, address string) *AnalyticsGeography {

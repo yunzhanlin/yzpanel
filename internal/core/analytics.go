@@ -123,7 +123,10 @@ CREATE TRIGGER IF NOT EXISTS analytics_event_delete AFTER DELETE ON analytics_ev
 	if e = s.migrateAnalyticsExclusions(); e != nil {
 		return e
 	}
-	return s.migrateAnalyticsSavedFunnels()
+	if e = s.migrateAnalyticsSavedFunnels(); e != nil {
+		return e
+	}
+	return s.migrateAnalyticsDashboard()
 }
 
 func (s *Store) analyticsConfig(id string) (AnalyticsConfig, error) {
@@ -354,6 +357,7 @@ func (a *Server) analyticsRoutes(m *http.ServeMux) {
 	a.analyticsReplayRoutes(m)
 	a.analyticsExclusionRoutes(m)
 	a.analyticsSavedFunnelRoutes(m)
+	a.analyticsDashboardRoutes(m)
 	m.HandleFunc("GET /api/analytics/sites/{id}/advertising", a.authorize(a.analyticsAdvertisingReport))
 	m.HandleFunc("GET /api/analytics/sites/{id}/compare", a.authorize(a.analyticsComparePeriods))
 	m.HandleFunc("GET /api/analytics/sites/{id}/config", a.authorize(func(w http.ResponseWriter, r *http.Request, u identity) {
@@ -453,7 +457,7 @@ func (a *Server) serveAnalyticsTracker(w http.ResponseWriter, r *http.Request, c
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	configuration := map[string]any{"site": c.SiteID, "key": c.Key, "clicks": c.Clicks, "clickViewport": c.Clicks && a.Store.analyticsLayoutInstalled(r.Context())}
-	if a.Store.analyticsHasReceipt(r.Context(), appcatalog.AnalyticsAdvertisingVersion, appcatalog.AnalyticsSavedFunnelsVersion) {
+	if a.Store.analyticsHasReceipt(r.Context(), appcatalog.AnalyticsAdvertisingVersion, appcatalog.AnalyticsSavedFunnelsVersion, appcatalog.AnalyticsDashboardVersion) {
 		configuration["advertisingUTM"] = true
 	}
 	replay := ""
@@ -659,7 +663,7 @@ func (s *Store) storeAnalyticsEvent(ctx context.Context, id string, retention in
 		e = tx.QueryRowContext(ctx, `SELECT c.enabled AND json_type(s.settings_json,'$.analytics_geography') IS 'true'
 			FROM analytics_config c JOIN sites s ON s.id=c.site_id
 			JOIN app_registry_receipts r ON r.app_id='website-analytics' AND r.scope=r.app_id AND r.target=r.app_id
-			WHERE c.site_id=? AND r.version IN (?,?,?,?,?,?) AND length(r.sha256)=64 AND r.sha256 NOT GLOB '*[^0-9a-f]*'`, id, appcatalog.AnalyticsGeographyVersion, appcatalog.AnalyticsSessionActivityVersion, appcatalog.AnalyticsCampaignAttributionVersion, appcatalog.AnalyticsCollectionExclusionsVersion, appcatalog.AnalyticsAdvertisingVersion, appcatalog.AnalyticsSavedFunnelsVersion).Scan(&allowed)
+			WHERE c.site_id=? AND r.version IN (?,?,?,?,?,?,?) AND length(r.sha256)=64 AND r.sha256 NOT GLOB '*[^0-9a-f]*'`, id, appcatalog.AnalyticsGeographyVersion, appcatalog.AnalyticsSessionActivityVersion, appcatalog.AnalyticsCampaignAttributionVersion, appcatalog.AnalyticsCollectionExclusionsVersion, appcatalog.AnalyticsAdvertisingVersion, appcatalog.AnalyticsSavedFunnelsVersion, appcatalog.AnalyticsDashboardVersion).Scan(&allowed)
 		if e != nil && !errors.Is(e, sql.ErrNoRows) {
 			return e
 		}
@@ -667,7 +671,7 @@ func (s *Store) storeAnalyticsEvent(ctx context.Context, id string, retention in
 			v.Geography = nil
 		}
 	}
-	if v.UTM != nil && !analyticsReceiptVerified(ctx, tx, appcatalog.AnalyticsAdvertisingVersion, appcatalog.AnalyticsSavedFunnelsVersion) {
+	if v.UTM != nil && !analyticsReceiptVerified(ctx, tx, appcatalog.AnalyticsAdvertisingVersion, appcatalog.AnalyticsSavedFunnelsVersion, appcatalog.AnalyticsDashboardVersion) {
 		v.UTM = nil
 	}
 	data, e := json.Marshal(v)
@@ -817,7 +821,7 @@ func (s *Store) analyticsReport(ctx context.Context, id, rawFrom, rawTo string, 
 	layoutEnabled := s.analyticsLayoutInstalled(ctx)
 	geographyEnabled := s.analyticsGeographyInstalled(ctx)
 	var geography analyticsGeographyReport
-	campaignEnabled := s.analyticsHasReceipt(ctx, appcatalog.AnalyticsCampaignAttributionVersion, appcatalog.AnalyticsCollectionExclusionsVersion, appcatalog.AnalyticsAdvertisingVersion, appcatalog.AnalyticsSavedFunnelsVersion)
+	campaignEnabled := s.analyticsHasReceipt(ctx, appcatalog.AnalyticsCampaignAttributionVersion, appcatalog.AnalyticsCollectionExclusionsVersion, appcatalog.AnalyticsAdvertisingVersion, appcatalog.AnalyticsSavedFunnelsVersion, appcatalog.AnalyticsDashboardVersion)
 	var attribution analyticsCampaigns
 	// Multiple lifecycle beacons for one navigation are updates, not independent
 	// performance samples. Keep the newest sample per visitor/page navigation.

@@ -84,7 +84,7 @@ func (a *Server) savedFunnelScope(w http.ResponseWriter, r *http.Request) (site,
 		fail(w, 400, "网站或漏斗标识无效")
 		return site, funnel, false
 	}
-	if !a.Store.analyticsHasReceipt(r.Context(), appcatalog.AnalyticsSavedFunnelsVersion) {
+	if !a.Store.analyticsHasReceipt(r.Context(), appcatalog.AnalyticsSavedFunnelsVersion, appcatalog.AnalyticsDashboardVersion) {
 		fail(w, 409, "请先从应用商店更新网站分析")
 		return site, funnel, false
 	}
@@ -151,7 +151,7 @@ func (a *Server) writeAnalyticsSavedFunnel(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	defer tx.Rollback()
-	if !analyticsReceiptVerified(ctx, tx, appcatalog.AnalyticsSavedFunnelsVersion) {
+	if !analyticsReceiptVerified(ctx, tx, appcatalog.AnalyticsSavedFunnelsVersion, appcatalog.AnalyticsDashboardVersion) {
 		fail(w, 409, "网站分析版本已变更，请重新读取")
 		return
 	}
@@ -231,7 +231,7 @@ func (a *Server) deleteAnalyticsSavedFunnel(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	defer tx.Rollback()
-	if !analyticsReceiptVerified(ctx, tx, appcatalog.AnalyticsSavedFunnelsVersion) {
+	if !analyticsReceiptVerified(ctx, tx, appcatalog.AnalyticsSavedFunnelsVersion, appcatalog.AnalyticsDashboardVersion) {
 		fail(w, 409, "网站分析版本已变更")
 		return
 	}
