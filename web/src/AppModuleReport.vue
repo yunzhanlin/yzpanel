@@ -300,6 +300,8 @@ const names: Record<string, string> = {
   not_after: "到期时间",
   tls_version: "协商协议",
   reason_code: "诊断代码",
+  redirect_status: "初始 HTTP 状态",
+  response_protocol: "最终响应协议",
   issuer: "签发者",
   checked_at: "检查时间（UTC）",
   site_count: "网站数",

@@ -66,8 +66,12 @@ func diagnosisOrder(symptom string) ([]string, error) {
 	return ordered, nil
 }
 
-func diagnosisHTTP(ctx context.Context, client *http.Client, domain, probePath string) (*http.Response, int64, error) {
+func diagnosisHTTP(ctx context.Context, client *http.Client, domain, probePath string, secure bool) (*http.Response, int64, error) {
 	endpoint := url.URL{Scheme: "http", Host: "127.0.0.1:19101", Path: probePath}
+	if secure {
+		endpoint.Scheme = "https"
+		endpoint.Host = "127.0.0.1:19102"
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint.String(), nil)
 	if err != nil {
 		return nil, 0, err
@@ -108,6 +112,66 @@ func diagnosisHTTPResult(status int, elapsed int64, err error) map[string]any {
 		detail = "站点拒绝了测试请求。请核对路径和访问策略。"
 	}
 	return map[string]any{"ok": verdict == "pass", "verdict": verdict, "status": status, "response_ms": elapsed, "detail": detail}
+}
+
+func diagnosisHealthIdentity(response *http.Response, siteID string) string {
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return ""
+	}
+	body, err := io.ReadAll(io.LimitReader(response.Body, 129))
+	identity := string(body)
+	digest, found := strings.CutPrefix(identity, "panel:"+siteID+":")
+	decoded, digestErr := hex.DecodeString(digest)
+	if err != nil || !found || digestErr != nil || len(decoded) != 32 ||
+		response.Header.Get("X-Panel-Config") != core.Hash(identity) {
+		return ""
+	}
+	return identity
+}
+
+func diagnosisSiteHTTP(ctx context.Context, client *http.Client, site core.Site, probePath, bindingIdentity string) map[string]any {
+	response, elapsed, err := diagnosisHTTP(ctx, client, site.Domain, probePath, false)
+	if err != nil {
+		return diagnosisHTTPResult(0, elapsed, err)
+	}
+	response.Body.Close()
+	status := response.StatusCode
+	if site.Settings.TLS == nil || bindingIdentity == "" || status < 200 || status >= 400 {
+		return diagnosisHTTPResult(status, elapsed, nil)
+	}
+	pathURL := url.URL{Path: probePath}
+	expected := siteHTTPSRedirect(site, site.Domain, pathURL.EscapedPath())
+	if status != http.StatusMovedPermanently || response.Header.Get("Location") != expected {
+		return map[string]any{"ok": false, "verdict": "fail", "status": status, "response_ms": elapsed,
+			"detail": "HTTP 响应与站点配置的 HTTPS 跳转不一致。请检查域名、端口和路径。"}
+	}
+
+	// The redirect is only compared. The second request always goes to the
+	// panel's fixed HTTPS listener using the selected certificate and site name.
+	failed := func(detail string) map[string]any {
+		return map[string]any{"ok": false, "verdict": "fail", "redirect_status": status, "response_ms": elapsed, "detail": detail}
+	}
+	secure, err := siteHTTPSClient(site, site.Domain)
+	if err != nil {
+		return failed("HTTP 按配置跳转，但站点绑定的 HTTPS 证书无法验证。")
+	}
+	defer secure.CloseIdleConnections()
+	health, _, err := diagnosisHTTP(ctx, secure, site.Domain, siteHealthPath(site), true)
+	if err != nil || diagnosisHealthIdentity(health, site.ID) != bindingIdentity {
+		return failed("HTTP 按配置跳转，但 HTTPS 入口无法通过证书与站点身份校验。")
+	}
+	secureResponse, secureElapsed, err := diagnosisHTTP(ctx, secure, site.Domain, probePath, true)
+	elapsed += secureElapsed
+	if err != nil {
+		return failed("HTTP 按配置跳转，但 HTTPS 路径未返回响应。")
+	}
+	secureResponse.Body.Close()
+	result := diagnosisHTTPResult(secureResponse.StatusCode, elapsed, nil)
+	result["detail"] = "HTTP 按配置跳转。HTTPS 结果：" + result["detail"].(string)
+	result["redirect_status"] = status
+	result["response_protocol"] = "HTTPS"
+	return result
 }
 
 func diagnosisTLS(ctx context.Context, domain string) map[string]any {
@@ -252,30 +316,26 @@ func (s *Service) diagnoseSite(ctx context.Context, input core.AppModuleInput, n
 	client := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	defer client.CloseIdleConnections()
-	health, _, healthErr := diagnosisHTTP(ctx, client, marker.Domain, siteHealthPath(core.Site{ID: marker.ID}))
+	site := core.Site{ID: marker.ID, Domain: marker.Domain}
+	if redirect, ok := input.DiagnosisRedirects[site.ID]; ok &&
+		strings.EqualFold(redirect.Domain, site.Domain) && core.ValidID(redirect.CertificateID) {
+		site.Settings.TLS = &core.SiteTLS{CertificateID: redirect.CertificateID, Redirect: true}
+		site.Settings.PublicIngress = redirect.PublicIngress
+	}
+
+	health, _, healthErr := diagnosisHTTP(ctx, client, site.Domain, siteHealthPath(site), false)
 	bindingVerdict, bindingDetail := "fail", "入口未返回此站点的身份校验响应。请核对域名绑定、站点状态和当前配置。"
+	var bindingIdentity string
 	if healthErr == nil {
-		body, readErr := io.ReadAll(io.LimitReader(health.Body, 129))
-		health.Body.Close()
-		prefix := "panel:" + marker.ID + ":"
-		identity := string(body)
-		digest, found := strings.CutPrefix(identity, prefix)
-		decoded, digestErr := hex.DecodeString(digest)
-		if readErr == nil && health.StatusCode == http.StatusOK && found && digestErr == nil &&
-			len(decoded) == 32 && health.Header.Get("X-Panel-Config") == core.Hash(identity) {
+		bindingIdentity = diagnosisHealthIdentity(health, site.ID)
+		if bindingIdentity != "" {
 			bindingVerdict, bindingDetail = "pass", "实际入口响应与该受管站点的标识一致。"
 		} else if health.StatusCode == http.StatusNotFound {
 			bindingVerdict, bindingDetail = "warn", "入口未返回站点校验标记。站点可能停用，或仍使用旧配置。"
 		}
 	}
 	checks["binding"] = map[string]any{"ok": bindingVerdict == "pass", "verdict": bindingVerdict, "detail": bindingDetail}
-	response, elapsed, httpErr := diagnosisHTTP(ctx, client, marker.Domain, probePath)
-	var code int
-	if httpErr == nil {
-		code = response.StatusCode
-		response.Body.Close()
-	}
-	checks["http"] = diagnosisHTTPResult(code, elapsed, httpErr)
+	checks["http"] = diagnosisSiteHTTP(ctx, client, site, probePath, bindingIdentity)
 
 	checks["nginx"] = nginxCheck()
 	if apache {
@@ -294,6 +354,9 @@ func (s *Service) diagnoseSite(ctx context.Context, input core.AppModuleInput, n
 	checks["files"] = map[string]any{"ok": fileVerdict == "pass", "verdict": fileVerdict, "detail": fileDetail, "scan": scan}
 	passed := 0
 	scope := "HTTP 与域名绑定由面板服务器在本机入口验证，TLS 使用该服务器解析到的域名地址。"
+	if site.Settings.TLS != nil {
+		scope += " 受管 HTTPS 跳转使用本机 HTTPS 入口和站点绑定证书验证。"
+	}
 	if _, apache := checks["apache_config"]; apache {
 		scope += " Apache 检查读取磁盘上的受管配置并核对进程监听。所选路径通过 Nginx 入口请求。"
 	}
@@ -343,7 +406,7 @@ func (s *Service) moduleDiagnosisBatch(ctx context.Context, input core.AppModule
 			workers.Go(func() {
 				id := input.SiteIDs[i]
 				report, err := s.diagnoseSite(ctx, core.AppModuleInput{SiteID: id, Path: input.Path, DiagnosisSymptom: input.DiagnosisSymptom,
-					DiagnosisApacheSites: input.DiagnosisApacheSites}, nginxCheck)
+					DiagnosisApacheSites: input.DiagnosisApacheSites, DiagnosisRedirects: input.DiagnosisRedirects}, nginxCheck)
 				rows[i] = batchRow{SiteID: id, Report: report}
 				if err != nil {
 					rows[i].Error = err.Error()

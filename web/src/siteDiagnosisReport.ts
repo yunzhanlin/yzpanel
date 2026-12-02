@@ -33,7 +33,9 @@ function diagnosisSection(report: Record<string, unknown>): string {
     const verdict = typeof check.verdict === "string" && Object.hasOwn(verdicts, check.verdict)
       ? verdicts[check.verdict]
       : (check.ok ?? check.valid) === true ? "通过" : "需核对";
-    const http = typeof check.status === "number" ? `HTTP ${html(check.status)}` : "";
+    const protocol = check.response_protocol === "HTTPS" ? "HTTPS" : "HTTP";
+    const http = typeof check.status === "number" ? `${protocol} ${html(check.status)}` : "";
+    const redirect = check.redirect_status === 301 ? "HTTP 301 跳转" : "";
     const milliseconds = typeof check.response_ms === "number" ? `${html(check.response_ms)} 毫秒` : "";
     const tlsFields = key === "tls_certificate"
       ? ([
@@ -44,7 +46,7 @@ function diagnosisSection(report: Record<string, unknown>): string {
           return typeof value === "string" && value.length <= 1024 ? [`${label} ${html(value)}`] : [];
         })
       : [];
-    const metadata = [http, milliseconds, ...tlsFields].filter(Boolean).join(" · ");
+    const metadata = [redirect, http, milliseconds, ...tlsFields].filter(Boolean).join(" · ");
     return `<tr><th scope="row">${siteDiagnosisCheckLabels[key]}</th><td>${verdict}</td><td>${html(check.detail)}${metadata ? `<p>${metadata}</p>` : ""}</td></tr>`;
   });
   return `<section><h2>${html(report.domain)}${html(report.path)}</h2><p>${html(report.checked_at)}</p>

@@ -23,6 +23,12 @@ type AppModuleField struct {
 	Label string `json:"label"`
 	Kind  string `json:"kind"`
 }
+type DiagnosisRedirect struct {
+	Domain        string `json:"domain"`
+	CertificateID string `json:"certificate_id"`
+	PublicIngress bool   `json:"public_ingress"`
+}
+
 type AppModuleInput struct {
 	SiteID               string                          `json:"site_id,omitempty"`
 	TargetSiteID         string                          `json:"target_site_id,omitempty"`
@@ -36,6 +42,7 @@ type AppModuleInput struct {
 	MenuIDs              []string                        `json:"menu_ids"`
 	Path                 string                          `json:"path,omitempty"`
 	DiagnosisApacheSites map[string]string               `json:"diagnosis_apache_sites,omitempty"`
+	DiagnosisRedirects   map[string]DiagnosisRedirect    `json:"diagnosis_https_redirects,omitempty"`
 	DiagnosisSymptom     string                          `json:"diagnosis_symptom,omitempty"`
 	Excludes             []string                        `json:"excludes,omitempty"`
 	ExpectedSHA          string                          `json:"expected_sha,omitempty"`
@@ -376,8 +383,9 @@ func (a *Server) appModuleRoutes(m *http.ServeMux) {
 			return
 		}
 		if id == "site-diagnosis" {
-			// Only the stored site type and domain can select the Apache checks.
+			// Only Core's saved site settings can supply Apache and TLS authority.
 			in.DiagnosisApacheSites = nil
+			in.DiagnosisRedirects = nil
 			if appcatalog.SiteDiagnosisApacheSupported(module.Status.Version) {
 				siteIDs := []string{in.SiteID}
 				if action == "diagnosis-batch" {
@@ -388,10 +396,23 @@ func (a *Server) appModuleRoutes(m *http.ServeMux) {
 					}
 				}
 				in.DiagnosisApacheSites = make(map[string]string, len(siteIDs))
+				readHTTPS := module.Status.Version == appcatalog.SiteDiagnosisHTTPSRedirectVersion
+				if readHTTPS {
+					in.DiagnosisRedirects = make(map[string]DiagnosisRedirect, len(siteIDs))
+				}
 				for _, siteID := range siteIDs {
 					site, siteErr := a.Store.Site(siteID)
-					if siteErr == nil && site.Settings.WebServer == "apache" {
+					if siteErr != nil {
+						continue
+					}
+					if site.Settings.WebServer == "apache" {
 						in.DiagnosisApacheSites[site.ID] = site.Domain
+					}
+					if tls := site.Settings.TLS; readHTTPS && site.Status == "running" && tls != nil &&
+						tls.Redirect && ValidID(tls.CertificateID) {
+						in.DiagnosisRedirects[site.ID] = DiagnosisRedirect{
+							Domain: site.Domain, CertificateID: tls.CertificateID, PublicIngress: site.Settings.PublicIngress,
+						}
 					}
 				}
 			}
@@ -491,7 +512,7 @@ func (a *Server) appModuleRoutes(m *http.ServeMux) {
 		if id == "load-balance" {
 			out = a.withLoadBalanceReportExport(u, action, out, time.Now())
 		}
-		if id == "site-diagnosis" && module.Status.Version == appcatalog.SiteDiagnosisHistoryVersion {
+		if id == "site-diagnosis" && appcatalog.SiteDiagnosisHistorySupported(module.Status.Version) {
 			out = a.withSiteDiagnosisHistory(ctx, action, in, out)
 		}
 		send(w, 200, out)
@@ -522,7 +543,7 @@ func moduleSoftwareCatalog() []SoftwareAppCatalogItem {
 		case "php-code-security":
 			version = appcatalog.PHPProcessPolicyVersion
 		case "site-diagnosis":
-			version = appcatalog.SiteDiagnosisHistoryVersion
+			version = appcatalog.SiteDiagnosisHTTPSRedirectVersion
 		case "load-balance":
 			version = "1.8.5"
 		case "user-manager":

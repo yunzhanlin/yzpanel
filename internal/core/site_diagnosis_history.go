@@ -276,7 +276,7 @@ func (a *Server) siteDiagnosisHistoryRoutes(m *http.ServeMux) {
 			Status SoftwareAppStatus `json:"status"`
 		}
 		if a.Executor.Call(r.Context(), http.MethodGet, "/v1/app-modules/site-diagnosis", nil, &module) != nil ||
-			!knownInstalledAppModule("site-diagnosis", module.Status) || module.Status.Version != appcatalog.SiteDiagnosisHistoryVersion {
+			!knownInstalledAppModule("site-diagnosis", module.Status) || !appcatalog.SiteDiagnosisHistorySupported(module.Status.Version) {
 			fail(w, http.StatusConflict, "请先从签名商店更新网站诊断")
 			return false
 		}

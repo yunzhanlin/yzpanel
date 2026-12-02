@@ -321,3 +321,20 @@ func TestSiteDiagnosisHistoryHasItsOwnSignedCapability(t *testing.T) {
 		t.Fatal("reordered signed capability set accepted")
 	}
 }
+
+func TestSiteDiagnosisHTTPSRedirectCapabilityRequiresNewProgramme(t *testing.T) {
+	manifest := Manifest{ID: "site-diagnosis", Version: SiteDiagnosisHTTPSRedirectVersion,
+		Delivery:              Delivery{Provider: "panel-module", Target: "site-diagnosis", ManageRoute: "app-modules"},
+		RequiredPanelFeatures: []string{SiteDiagnosisApacheFeature, SiteDiagnosisHistoryFeature, SiteDiagnosisHTTPSRedirectFeature}}
+	available := func(string) bool { return true }
+	if err := validatePanelRequirements(manifest, available); err != nil {
+		t.Fatal(err)
+	}
+	if err := validatePanelRequirements(manifest, func(feature string) bool { return feature != SiteDiagnosisHTTPSRedirectFeature }); err == nil {
+		t.Fatal("older programme accepted the new redirect capability")
+	}
+	manifest.RequiredPanelFeatures = manifest.RequiredPanelFeatures[:2]
+	if err := validatePanelRequirements(manifest, available); err == nil {
+		t.Fatal("the published version omitted its required redirect capability")
+	}
+}

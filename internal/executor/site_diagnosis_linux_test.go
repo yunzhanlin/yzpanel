@@ -10,12 +10,14 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/json"
+	"fmt"
 	"local/panel/internal/core"
 	"math/big"
 	"net"
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -329,4 +331,116 @@ func TestSiteDiagnosisApacheNative(t *testing.T) {
 	if checks["apache_config"] != nil || checks["apache_listener"] != nil {
 		t.Fatal("the legacy report contains new Apache checks")
 	}
+}
+
+func TestSiteDiagnosisManagedHTTPSRedirectNative(t *testing.T) {
+	if os.Getenv("PANEL_SITE_DIAGNOSIS_HTTPS_NATIVE") != "owned-isolated" {
+		t.Skip("requires a disposable Linux guest and an isolated network namespace")
+	}
+	parent, parentErr := os.Readlink("/proc/1/ns/net")
+	current, currentErr := os.Readlink("/proc/self/ns/net")
+	if os.Geteuid() != 0 || parentErr != nil || currentErr != nil || parent == current {
+		t.Fatal("expected root in an isolated network namespace")
+	}
+	material := executorCertificate(t)
+	if _, err := (certificateFS{root: certificateRoot}).install(material); err != nil {
+		t.Fatal(err)
+	}
+	certDir := filepath.Join(certificateRoot, material.ID)
+	t.Cleanup(func() {
+		if err := os.RemoveAll(certDir); err != nil {
+			t.Error(err)
+		}
+	})
+	site := core.Site{ID: core.ID(), Domain: "tls.localhost"}
+	site.Settings.TLS = &core.SiteTLS{CertificateID: material.ID, Redirect: true}
+	identity := siteHealthBody(site)
+	root := t.TempDir()
+	config := fmt.Sprintf(`pid %s;
+error_log stderr;
+events {}
+http {
+  access_log off;
+  server {
+    listen 127.0.0.1:19101;
+    server_name tls.localhost;
+    location = %s { add_header X-Panel-Config "%s"; return 200 "%s"; }
+    location = /other-origin { return 301 https://other-origin.invalid/other-origin; }
+    location = /unexpected-plain { return 200 "plain"; }
+    location /public-found { return 301 https://$host$request_uri; }
+    location / { return 301 https://$host:19102$request_uri; }
+  }
+  server {
+    listen 127.0.0.1:19102 ssl;
+    server_name tls.localhost;
+    ssl_certificate %s/chain.pem;
+    ssl_certificate_key %s/key.pem;
+    location = %s { add_header X-Panel-Config "%s"; return 200 "%s"; }
+    location / { return 404; }
+    location /found { return 200 "secure application"; }
+    location /public-found { return 200 "standard HTTPS port"; }
+  }
+}`, filepath.Join(root, "nginx.pid"), siteHealthPath(site), core.Hash(identity), identity,
+		certDir, certDir, siteHealthPath(site), core.Hash(identity), identity)
+	configPath := filepath.Join(root, "nginx.conf")
+	if err := os.WriteFile(configPath, []byte(config), 0600); err != nil {
+		t.Fatal(err)
+	}
+	nginx := exec.CommandContext(t.Context(), "/usr/sbin/nginx", "-p", root, "-c", configPath, "-g", "daemon off; master_process off;")
+	nginx.Stderr = os.Stderr
+	if err := nginx.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = nginx.Process.Kill(); _ = nginx.Wait() })
+	client := &http.Client{Timeout: 2 * time.Second, Transport: &http.Transport{},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	defer client.CloseIdleConnections()
+	ctx, stop := context.WithTimeout(t.Context(), 20*time.Second)
+	defer stop()
+	for {
+		health, _, err := diagnosisHTTP(ctx, client, site.Domain, siteHealthPath(site), false)
+		if err == nil && diagnosisHealthIdentity(health, site.ID) == identity {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal("isolated Nginx site did not become ready")
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+	for _, check := range []struct {
+		path, verdict string
+		status        int
+		checkedHTTPS  bool
+	}{
+		{"/found", "pass", 200, true},
+		{"/found/中文", "pass", 200, true},
+		{"/missing", "fail", 404, true},
+		{"/other-origin", "fail", 301, false},
+		{"/unexpected-plain", "fail", 200, false},
+	} {
+		result := diagnosisSiteHTTP(ctx, client, site, check.path, identity)
+		if result["verdict"] != check.verdict || result["status"] != check.status ||
+			(result["response_protocol"] == "HTTPS") != check.checkedHTTPS ||
+			(result["redirect_status"] == 301) != check.checkedHTTPS {
+			t.Errorf("%s: %v", check.path, result)
+		}
+	}
+	if got := diagnosisSiteHTTP(ctx, client, site, "/found", ""); got["verdict"] != "warn" || got["status"] != 301 {
+		t.Errorf("unverified HTTP binding did not stop the follow-up: %v", got)
+	}
+	if got := diagnosisSiteHTTP(ctx, client, site, "/found", "changed"); got["verdict"] != "fail" ||
+		got["status"] != nil || got["redirect_status"] != 301 {
+		t.Errorf("mismatched HTTPS site identity was accepted: %v", got)
+	}
+	site.Settings.PublicIngress = true
+	if got := diagnosisSiteHTTP(ctx, client, site, "/public-found", identity); got["verdict"] != "pass" ||
+		got["status"] != 200 || got["redirect_status"] != 301 {
+		t.Errorf("managed redirect to standard HTTPS port did not work: %v", got)
+	}
+	site.Settings.TLS = nil
+	if got := diagnosisSiteHTTP(ctx, client, site, "/found", identity); got["verdict"] != "warn" || got["status"] != 301 {
+		t.Errorf("legacy app behavior changed: %v", got)
+	}
+	t.Log("real Nginx returned initial 301, verified HTTPS 200/404, and preserved the non-managed redirect boundary")
 }

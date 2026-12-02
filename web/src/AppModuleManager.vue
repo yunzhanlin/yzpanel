@@ -1453,7 +1453,7 @@ defineExpose({ show });
         <el-tab-pane v-if="definition.id==='platform-ops' && installed && !installedUnknown && installedInstance && access?.role==='admin' && access.menu_ids.includes('system-tools')" label="指标告警" name="platform-alerts">
           <PlatformResourceAlerts :key="geoActor" :api="api" :active="visible && activeTab==='platform-alerts'" :installation-id="installedInstance" :load-supported="['1.3.4','1.3.5'].includes(installedVersion)" :swap-supported="installedVersion==='1.3.5'" />
         </el-tab-pane>
-        <el-tab-pane v-if="definition.id==='site-diagnosis' && installed && !installedUnknown && installedVersion==='1.3.2'" label="诊断历史" name="site-diagnosis-history">
+        <el-tab-pane v-if="definition.id==='site-diagnosis' && installed && !installedUnknown && ['1.3.2','1.3.3'].includes(installedVersion)" label="诊断历史" name="site-diagnosis-history">
           <SiteDiagnosisHistory :key="geoActor" :api="api" :active="visible && activeTab==='site-diagnosis-history'" :sites="sites" />
         </el-tab-pane>
         <el-tab-pane v-if="definition.id==='file-monitor'" label="实时文件事件" name="kernel-events">

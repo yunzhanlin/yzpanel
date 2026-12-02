@@ -1002,6 +1002,9 @@ func (s *Service) runAppModule(ctx context.Context, id, action string, in core.A
 		if err != nil || !appcatalog.SiteDiagnosisApacheSupported(version) {
 			in.DiagnosisApacheSites = nil
 		}
+		if err != nil || version != appcatalog.SiteDiagnosisHTTPSRedirectVersion {
+			in.DiagnosisRedirects = nil
+		}
 		if action == "diagnosis-batch" {
 			return s.moduleDiagnosisBatch(ctx, in)
 		}
