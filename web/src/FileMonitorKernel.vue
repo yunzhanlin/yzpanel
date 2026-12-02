@@ -2,30 +2,37 @@
 import {ref,watch,onUnmounted} from 'vue';
 import {formatPanelDateTime} from './panelTime';
 import {kernelPage,kernelEventLabel,kernelMoves,kernelTimeRange,type KernelBatch,type KernelPage} from './fileMonitorKernel';
-const props=defineProps<{api:<T>(path:string,method?:string,body?:unknown)=>Promise<T>;sites:{id:string;name:string;domain:string}[];active:boolean;enabled:boolean;installed:boolean}>();
+const props=defineProps<{api:<T>(path:string,method?:string,body?:unknown)=>Promise<T>;sites:{id:string;name:string;domain:string}[];active:boolean;enabled:boolean;installed:boolean;snapshots?:boolean}>();
 const fromTime=ref(''),toTime=ref('');
 const site=ref(''),search=ref(''),page=ref<KernelPage>(),selected=ref<KernelBatch>(),pending=ref(false),error=ref(''),checkedAt=ref('');
+const followingLatest=ref(true);
 let generation=0;const limit=20;let applied={site:'',search:'',from_time:'',to_time:''};const offsets=ref([0]);
-function reset(){generation++;page.value=undefined;selected.value=undefined;pending.value=false;error.value='';checkedAt.value='';offsets.value=[0];}
+function reset(){generation++;page.value=undefined;selected.value=undefined;pending.value=false;error.value='';checkedAt.value='';offsets.value=[0];followingLatest.value=true;}
 async function load(offset=0,direction:'refresh'|'next'|'previous'='refresh'){
  if(!props.active||!props.enabled||pending.value)return;
  const epoch=++generation;const filters={...applied};pending.value=true;error.value='';
+ const snapshot=props.snapshots?(followingLatest.value?'new':page.value?.snapshot):undefined;
  try{
-  const query=new URLSearchParams({limit:String(limit),offset:String(offset)});if(filters.site)query.set('site_id',filters.site);if(filters.search)query.set('search',filters.search);if(filters.from_time)query.set('from_time',filters.from_time);if(filters.to_time)query.set('to_time',filters.to_time);
+  const query=new URLSearchParams({limit:String(limit),offset:String(offset)});if(filters.site)query.set('site_id',filters.site);if(filters.search)query.set('search',filters.search);if(filters.from_time)query.set('from_time',filters.from_time);if(filters.to_time)query.set('to_time',filters.to_time);if(snapshot)query.set('snapshot',snapshot);
   const value=await props.api('/app-modules/file-monitor/events?'+query);
   if(epoch!==generation||!props.active||!props.enabled)return;
-  const checked=kernelPage(value,offset,limit,filters.site);if(!checked)throw Error('实时事件的分页或网站身份无法核对，未显示未验证记录。');page.value=checked;checkedAt.value=new Date().toISOString();
+  const checked=kernelPage(value,offset,limit,filters.site,snapshot);if(!checked)throw Error('实时事件的分页或网站身份无法核对，未显示未验证记录。');page.value=checked;checkedAt.value=new Date().toISOString();
   if(direction==='next')offsets.value.push(offset);else if(direction==='previous')offsets.value.pop();else if(offset===0)offsets.value=[0];
  }catch(cause){if(epoch===generation&&props.active)error.value=(cause instanceof Error?cause.message:'事件读取失败。')+(page.value?' 下方保留的是上次成功读取的记录。':'');}
  finally{if(epoch===generation)pending.value=false;}
 }
 function query(){if(pending.value)return;try{const times=kernelTimeRange(fromTime.value,toTime.value);applied={site:site.value,search:search.value.trim(),...times};reset();void load(0);}catch(cause){error.value=(cause instanceof Error?cause.message:'时间范围无效。')+(page.value?' 下方保留的是上次查询结果。':'');}}
 function previous(){if(offsets.value.length>1)void load(offsets.value[offsets.value.length-2],'previous');}
-function next(){if(page.value?.has_more)void load(page.value.next_offset,'next');}
+function next(){
+ if(pending.value||!page.value?.has_more)return;
+ if(props.snapshots)followingLatest.value=false;
+ void load(page.value.next_offset,'next');
+}
+function showLatest(){if(!pending.value){reset();void load(0);}}
 function siteName(id:string){const found=props.sites.find(v=>v.id===id);return found?`${found.name} · ${found.domain}`:id;}
 function download(){if(!selected.value)return;const value={source:'linux-inotify',batch:selected.value,scope:'只包含文件事件元数据，不包含文件内容或内容摘要。'};const url=URL.createObjectURL(new Blob([JSON.stringify(value,null,2)+'\n'],{type:'application/json'}));const a=document.createElement('a');a.href=url;a.download='file-events-'+selected.value.id+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
-watch(()=>[props.active,props.enabled],()=>{reset();if(props.active&&props.enabled)void load(0);},{immediate:true});
-const timer=setInterval(()=>{if(props.active&&props.enabled&&!pending.value&&page.value?.offset===0&&document.visibilityState==='visible')void load(0);},5000);
+watch(()=>[props.active,props.enabled,props.snapshots],()=>{reset();if(props.active&&props.enabled)void load(0);},{immediate:true});
+const timer=setInterval(()=>{if(props.active&&props.enabled&&!pending.value&&page.value?.offset===0&&followingLatest.value&&document.visibilityState==='visible')void load(0);},5000);
 onUnmounted(()=>{clearInterval(timer);reset();});
 </script>
 <template>
@@ -37,7 +44,11 @@ onUnmounted(()=>{clearInterval(timer);reset();});
    <div class="filters"><label>网站<select v-model="site" aria-label="实时文件事件网站"><option value="">所有网站</option><option v-for="s in sites" :key="s.id" :value="s.id">{{s.name}} · {{s.domain}}</option></select></label><label>关键词<input v-model="search" maxlength="128" aria-label="实时文件事件关键词" placeholder="相对路径或移动关联号" @keyup.enter="query" /></label><label>开始时间<input v-model="fromTime" type="datetime-local" step="1" aria-label="实时文件事件开始时间" /></label><label>结束时间<input v-model="toTime" type="datetime-local" step="1" aria-label="实时文件事件结束时间" /></label><el-button :disabled="pending" @click="query">查询事件</el-button><el-button :disabled="pending" @click="load(page?.offset??0)">刷新事件</el-button></div>
    <p v-if="pending" role="status">正在读取实时文件事件…</p><p v-if="error" role="alert">{{error}}</p>
    <p class="muted">筛选时间按浏览器本地时区输入。</p>
-   <p v-if="checkedAt" class="muted">最近成功读取：{{formatPanelDateTime(checkedAt)}}。第一页每 5 秒自动读取，离开本页后停止。</p>
+   <p v-if="checkedAt" class="muted" role="status">
+    最近成功读取：{{formatPanelDateTime(checkedAt)}}。
+    {{snapshots && !followingLatest ? '正在浏览同一次查询的事件。' : '第一页每 5 秒读取最新事件。'}}
+   </p>
+   <el-button v-if="snapshots && !followingLatest" :disabled="pending" @click="showLatest">查看最新事件</el-button>
    <template v-if="page">
     <p v-if="!page.available" role="status">尚未保存实时事件。请先为网站启用实时监控；原有基线核查历史仍保留。</p>
     <p v-else-if="!page.total">当前筛选条件下没有实时事件批次。</p>

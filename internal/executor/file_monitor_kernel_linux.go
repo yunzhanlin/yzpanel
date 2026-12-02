@@ -16,11 +16,12 @@ import (
 	"path"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 	"unicode/utf8"
 )
 
-const fileMonitorKernelRecords = 8192
+const fileMonitorKernelRecords = core.FileMonitorEventHistoryLimit
 const fileMonitorKernelBudget = 32 << 20
 const fileMonitorKernelBatchBytes = 256 << 10
 const fileMonitorKernelBatchRows = 200
@@ -272,7 +273,12 @@ func (w *integrityWatcher) flushFileMonitorKernel(parent context.Context, now ti
 func fileMonitorKernelResponse(rows []fileMonitorKernelBatch, total, offset, limit int, available bool) map[string]any {
 	return map[string]any{"source": "linux-inotify", "read_only": true, "available": available, "batches": rows, "total": total, "offset": offset, "requested_limit": limit, "next_offset": offset + len(rows), "has_more": offset+len(rows) < total, "retained_byte_limit": fileMonitorKernelBudget, "retained_batch_limit": fileMonitorKernelRecords, "scope": "只保存内核事件元数据，不读取或修改事件路径指向的文件；时间为事件消费时间，不包含文件内容或内容摘要。事件溢出、采样限制和新目录补查明确标记；停用或程序退出期间的瞬时操作不能由基线补查还原。"}
 }
-func (s *Service) readFileMonitorKernel(in core.AppModuleInput) (any, error) {
+func fileMonitorKernelSnapshotDigest(in core.AppModuleInput, fingerprint string, sequence int64, total, limit int) string {
+	scope, _ := json.Marshal([]any{fingerprint, sequence, total, limit, in.SiteID, in.Search, in.FromTime, in.ToTime})
+	return core.Hash(string(scope))
+}
+
+func (s *Service) readFileMonitorKernel(in core.AppModuleInput, snapshot core.FileMonitorEventSnapshot) (any, error) {
 	if err := core.ValidateModuleHistoryInput(in); err != nil || in.ResourceID != "" {
 		return nil, errors.New("文件事件筛选无效")
 	}
@@ -287,7 +293,7 @@ func (s *Service) readFileMonitorKernel(in core.AppModuleInput) (any, error) {
 	defer cancel()
 	db, dir, pinned, before, err := s.openModuleLedgerReadOnly(ctx, "file-monitor")
 	if errors.Is(err, os.ErrNotExist) {
-		return fileMonitorKernelResponse([]fileMonitorKernelBatch{}, 0, in.Offset, limit, false), nil
+		return scopedFileMonitorKernelResponse(in, snapshot, []fileMonitorKernelBatch{}, 0, limit, false, "absent", 0)
 	}
 	if err != nil {
 		return nil, err
@@ -306,6 +312,18 @@ func (s *Service) readFileMonitorKernel(in core.AppModuleInput) (any, error) {
 	}
 	batches := []fileMonitorKernelBatch{}
 	total := 0
+	anchor := snapshot.Sequence
+	fingerprint := ""
+	if snapshot.Requested {
+		st, ok := before.Sys().(*syscall.Stat_t)
+		if !ok {
+			return nil, errors.New("文件事件快照缺少数据库身份")
+		}
+		fingerprint = fmt.Sprintf("%d:%d", st.Dev, st.Ino)
+		if snapshot.Bound && snapshot.Digest != fileMonitorKernelSnapshotDigest(in, fingerprint, anchor, snapshot.Count, limit) {
+			return nil, core.ErrFileMonitorEventSnapshotExpired
+		}
+	}
 	if exists == 0 {
 		var markers int
 		if err = tx.QueryRowContext(ctx, `SELECT count(*) FROM metadata WHERE key='file-monitor-kernel-established'`).Scan(&markers); err != nil || markers != 0 {
@@ -315,6 +333,16 @@ func (s *Service) readFileMonitorKernel(in core.AppModuleInput) (any, error) {
 	if exists == 1 {
 		clauses := []string{"1=1"}
 		args := []any{}
+		if snapshot.Requested {
+			if !snapshot.Bound {
+				err = tx.QueryRowContext(ctx, "SELECT COALESCE(MAX(seq),0) FROM file_monitor_kernel_events").Scan(&anchor)
+				if err != nil {
+					return nil, err
+				}
+			}
+			clauses = append(clauses, "seq<=?")
+			args = append(args, anchor)
+		}
 		if in.SiteID != "" {
 			clauses = append(clauses, "site_id=?")
 			args = append(args, in.SiteID)
@@ -334,11 +362,15 @@ func (s *Service) readFileMonitorKernel(in core.AppModuleInput) (any, error) {
 		if err = tx.QueryRowContext(ctx, `SELECT count(*) FROM file_monitor_kernel_events WHERE `+where, args...).Scan(&total); err != nil {
 			return nil, err
 		}
+		if snapshot.Bound && total != snapshot.Count {
+			return nil, core.ErrFileMonitorEventSnapshotExpired
+		}
 		rows, err := tx.QueryContext(ctx, `SELECT event_id,created_at,site_id,payload FROM file_monitor_kernel_events WHERE `+where+` ORDER BY seq DESC LIMIT ? OFFSET ?`, append(args, limit, in.Offset)...)
 		if err != nil {
 			return nil, err
 		}
-		budget := 1 << 20
+		// Leave room for the JSON envelope within the executor client's read limit.
+		budget := (1 << 20) - 2048
 		for rows.Next() {
 			var id, site, raw string
 			var at int64
@@ -381,18 +413,39 @@ func (s *Service) readFileMonitorKernel(in core.AppModuleInput) (any, error) {
 	if !moduleLedgerReadUnchanged(dir, pinned, before) {
 		return nil, errors.New("文件事件读取期间变化，未返回混合结果")
 	}
-	return fileMonitorKernelResponse(batches, total, in.Offset, limit, exists == 1), nil
+	return scopedFileMonitorKernelResponse(in, snapshot, batches, total, limit, exists == 1, fingerprint, anchor)
 }
+
+func scopedFileMonitorKernelResponse(in core.AppModuleInput, snapshot core.FileMonitorEventSnapshot, rows []fileMonitorKernelBatch,
+	total, limit int, available bool, fingerprint string, anchor int64) (map[string]any, error) {
+	out := fileMonitorKernelResponse(rows, total, in.Offset, limit, available)
+	if snapshot.Requested {
+		digest := fileMonitorKernelSnapshotDigest(in, fingerprint, anchor, total, limit)
+		if snapshot.Bound && (total != snapshot.Count || snapshot.Digest != digest) {
+			return nil, core.ErrFileMonitorEventSnapshotExpired
+		}
+		if total > fileMonitorKernelRecords {
+			return nil, errors.New("文件事件快照超出保留容量")
+		}
+		out["snapshot"] = fmt.Sprintf("%d.%d.%s", anchor, total, digest)
+	}
+	return out, nil
+}
+
 func (s *Service) fileMonitorKernelRoutes(m *http.ServeMux) {
 	m.HandleFunc("GET /v1/app-modules/file-monitor/events", func(w http.ResponseWriter, r *http.Request) {
-		in, err := core.ParseModuleHistoryQuery(r.URL.Query())
-		if err != nil || in.ResourceID != "" {
+		in, snapshot, err := core.ParseFileMonitorEventQuery(r.URL.Query())
+		if err != nil {
 			respond(w, 400, map[string]string{"error": "事件筛选无效"})
 			return
 		}
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		out, err := s.readFileMonitorKernel(in)
+		out, err := s.readFileMonitorKernel(in, snapshot)
+		if errors.Is(err, core.ErrFileMonitorEventSnapshotExpired) {
+			respond(w, 409, map[string]string{"error": err.Error(), "code": core.FileMonitorEventSnapshotExpiredCode, "operation_id": ""})
+			return
+		}
 		if err != nil {
 			respond(w, 409, map[string]string{"error": fmt.Sprint(err)})
 			return

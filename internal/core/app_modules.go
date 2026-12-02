@@ -510,7 +510,7 @@ func moduleSoftwareCatalog() []SoftwareAppCatalogItem {
 		case "task-manager":
 			version = TaskOpenSSHInventoryAppVersion
 		case "file-monitor":
-			version = appcatalog.FileMonitorPolicyWorkspaceVersion
+			version = appcatalog.FileMonitorSnapshotVersion
 		case "website-tamper-proof", "enterprise-tamper-proof":
 			version = IntegrityKernelAppVersion
 		case "files-sync":

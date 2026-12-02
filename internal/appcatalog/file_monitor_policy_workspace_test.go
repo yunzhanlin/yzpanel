@@ -33,3 +33,24 @@ func TestFileMonitorPolicyWorkspaceRequiresExactVersionAndFeature(t *testing.T) 
 		t.Fatal("new version admitted without an explicit workspace requirement")
 	}
 }
+
+func TestFileMonitorSnapshotRequiresBothExactCapabilities(t *testing.T) {
+	m := Manifest{
+		ID: "file-monitor", Version: FileMonitorSnapshotVersion,
+		Delivery:              Delivery{Provider: "panel-module", Target: "file-monitor", ManageRoute: "app-modules"},
+		Health:                Health{Probe: "panel-api", Target: "/api/app-modules/file-monitor"},
+		RequiredPanelFeatures: []string{FileMonitorPolicyWorkspaceFeature, FileMonitorSnapshotFeature},
+	}
+	if err := validatePanelRequirements(m, func(string) bool { return true }); err != nil {
+		t.Fatal(err)
+	}
+	for _, missing := range m.RequiredPanelFeatures {
+		if err := validatePanelRequirements(m, func(feature string) bool { return feature != missing }); err == nil {
+			t.Fatal("older panel admitted the new package without", missing)
+		}
+	}
+	m.Version = FileMonitorPolicyWorkspaceVersion
+	if err := validatePanelRequirements(m, func(string) bool { return true }); err == nil {
+		t.Fatal("historical package could claim the new handler")
+	}
+}

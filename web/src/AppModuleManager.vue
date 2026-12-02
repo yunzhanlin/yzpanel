@@ -1456,7 +1456,7 @@ defineExpose({ show });
           <SiteDiagnosisHistory :key="geoActor" :api="api" :active="visible && activeTab==='site-diagnosis-history'" :sites="sites" />
         </el-tab-pane>
         <el-tab-pane v-if="definition.id==='file-monitor'" label="实时文件事件" name="kernel-events">
-          <FileMonitorKernel :key="geoActor" :api="api" :sites="sites" :active="visible && activeTab==='kernel-events'" :enabled="!installedUnknown" :installed="installed" />
+          <FileMonitorKernel :key="geoActor" :api="api" :sites="sites" :active="visible && activeTab==='kernel-events'" :enabled="!installedUnknown" :installed="installed" :snapshots="installed && installedVersion==='1.4.3'" />
         </el-tab-pane>
         <el-tab-pane v-for="section in workspace" :key="section.id" :label="section.label" :name="section.id">
         <MobileWebWorkspace v-if="definition.id==='mobile-pwa' && section.id==='mobile-web'" :active="visible && activeTab==='mobile-web'" :available="installed && installedVersion==='1.4.0' && !installedUnknown" />

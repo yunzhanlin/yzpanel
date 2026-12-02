@@ -168,8 +168,9 @@ func NginxWAFReleaseSupported(version string) bool {
 func ValidateSoftwareUpdate(id, version string) error {
 	if id == "file-monitor" {
 		base, _, _ := strings.Cut(version, "-")
-		if cmp, valid := appcatalog.CompareVersions(base, appcatalog.FileMonitorPolicyWorkspaceVersion); valid && cmp >= 0 && version != appcatalog.FileMonitorPolicyWorkspaceVersion {
-			return errors.New("文件监控策略操作仅支持完整的 1.4.2 版本")
+		if cmp, valid := appcatalog.CompareVersions(base, appcatalog.FileMonitorPolicyWorkspaceVersion); valid && cmp >= 0 &&
+			version != appcatalog.FileMonitorPolicyWorkspaceVersion && version != appcatalog.FileMonitorSnapshotVersion {
+			return errors.New("文件监控仅支持已核对的完整版本")
 		}
 	}
 

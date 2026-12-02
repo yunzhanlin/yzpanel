@@ -3862,7 +3862,7 @@ onUnmounted(() => {
           <template #footer><el-button @click="cancelAppModuleLoad">{{appModuleLoading ? '取消界面加载' : '关闭加载提示'}}</el-button><el-button v-if="appModuleLoadError && appModuleReloadRequired" type="primary" @click="reloadAppModuleWorkspace">刷新面板</el-button><el-button v-else-if="appModuleLoadError" type="primary" @click="openAppModule(appModuleLoadTarget)">重试打开界面</el-button></template>
         </el-dialog>
         <footer class="page-footer">
-          <span>自有面板 · 本地开发版</span
+          <span>云栈面板 · {{ panelVersion }}</span
           ><span>数据来自实际 Linux 服务 <span class="live-dot"></span></span>
         </footer>
       </div>

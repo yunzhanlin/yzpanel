@@ -6,8 +6,10 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"golang.org/x/sys/unix"
 	"local/panel/internal/core"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,7 +19,7 @@ import (
 
 func kernelRows(t *testing.T, s *Service, site string) []fileMonitorKernelBatch {
 	t.Helper()
-	out, err := s.readFileMonitorKernel(core.AppModuleInput{SiteID: site})
+	out, err := s.readFileMonitorKernel(core.AppModuleInput{SiteID: site}, core.FileMonitorEventSnapshot{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -54,7 +56,7 @@ func TestFileMonitorKernelActualTransientCreateDeleteRenameAndExcludes(t *testin
 	realtimeEventually(t, "transient lifecycle and rename metadata persisted", func() bool {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		out, err := s.readFileMonitorKernel(core.AppModuleInput{SiteID: site})
+		out, err := s.readFileMonitorKernel(core.AppModuleInput{SiteID: site}, core.FileMonitorEventSnapshot{})
 		if err != nil {
 			return false
 		}
@@ -206,7 +208,7 @@ func TestFileMonitorKernelLedgerReadOnlyRestartCorruptionAndMissingTable(t *test
 				t.Fatal(err)
 			}
 			info, _ := os.Stat(path)
-			out, readErr := New(s.Config).readFileMonitorKernel(core.AppModuleInput{SiteID: site})
+			out, readErr := New(s.Config).readFileMonitorKernel(core.AppModuleInput{SiteID: site}, core.FileMonitorEventSnapshot{})
 			if kind == "normal" {
 				if readErr != nil || len(out.(map[string]any)["batches"].([]fileMonitorKernelBatch)) != 1 {
 					t.Fatal(out, readErr)
@@ -258,7 +260,7 @@ func TestFileMonitorKernelByteBoundedPagingUsesReturnedCursor(t *testing.T) {
 	seen := map[string]bool{}
 	short := false
 	for pages := 0; pages < 20; pages++ {
-		out, err := s.readFileMonitorKernel(core.AppModuleInput{SiteID: site, Limit: 20, Offset: cursor})
+		out, err := s.readFileMonitorKernel(core.AppModuleInput{SiteID: site, Limit: 20, Offset: cursor}, core.FileMonitorEventSnapshot{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -346,4 +348,96 @@ func TestFileMonitorKernelStorageBudgetKeepsOriginalSummaries(t *testing.T) {
 	if len(rows) != 1 || rows[0] != original {
 		t.Fatal("kernel event retention changed old summary", after)
 	}
+}
+
+func TestFileMonitorKernelSnapshotSurvivesActualWritesAndDetectsRetention(t *testing.T) {
+	s, site, _ := appReliabilityFixture(t)
+	realtimeBaseline(t, s, "file-monitor", site, false, nil)
+	realtimeWorker(t, s)
+	realtimeReady(t, s, "file-monitor", site, 1)
+
+	query := func(offset, snapshot string) (map[string]any, error) {
+		t.Helper()
+		values := url.Values{"site_id": {site}, "search": {"snapshot-probe-"}, "limit": {"1"}, "offset": {offset}}
+		if snapshot != "" {
+			values.Set("snapshot", snapshot)
+		}
+		input, selection, err := core.ParseFileMonitorEventQuery(values)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		value, err := s.readFileMonitorKernel(input, selection)
+		if err != nil {
+			return nil, err
+		}
+		return value.(map[string]any), nil
+	}
+	only := func(page map[string]any) fileMonitorKernelBatch {
+		t.Helper()
+		batches := page["batches"].([]fileMonitorKernelBatch)
+		if len(batches) != 1 {
+			t.Fatal("expected a single recorded batch", page)
+		}
+		return batches[0]
+	}
+	writeAndRead := func(name string) {
+		t.Helper()
+		fixtureWrite(t, s, site, name, "owned test content")
+		realtimeEventually(t, "real inotify batch for "+name, func() bool {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			out, err := s.readFileMonitorKernel(core.AppModuleInput{SiteID: site}, core.FileMonitorEventSnapshot{})
+			return err == nil && kernelRowFound(out.(map[string]any)["batches"].([]fileMonitorKernelBatch), name, "created")
+		})
+	}
+	writeAndRead("snapshot-probe-one")
+	writeAndRead("snapshot-probe-two")
+	first, err := query("0", "new")
+	if err != nil {
+		t.Fatal(err)
+	}
+	firstID := only(first).ID
+	token := first["snapshot"].(string)
+
+	writeAndRead("snapshot-probe-three")
+	ordinary, err := query("1", "")
+	if err != nil || only(ordinary).ID != firstID {
+		t.Fatal("fixture did not reproduce drifting offset pagination", err)
+	}
+	older, err := query("1", token)
+	if err != nil || only(older).ID == firstID || !kernelRowFound([]fileMonitorKernelBatch{only(older)}, "snapshot-probe-one", "created") || older["snapshot"] != token {
+		t.Fatal("snapshot skipped or repeated an older actual event", err, older)
+	}
+	again, err := query("0", token)
+	if err != nil || only(again).ID != firstID || again["snapshot"] != token {
+		t.Fatal("returning to the first snapshot page changed the observed list", err, again)
+	}
+	latest, err := query("0", "new")
+	if err != nil || latest["snapshot"] == token || !kernelRowFound([]fileMonitorKernelBatch{only(latest)}, "snapshot-probe-three", "created") {
+		t.Fatal("newly recorded actual event was unavailable from the latest page", err, latest)
+	}
+
+	// Age just the oldest owned fixture record; the next real inotify write
+	// exercises the existing retention deletion, without touching another DB.
+	s.mu.Lock()
+	db, err := s.openModuleLedger(context.Background(), "file-monitor")
+	if err == nil {
+		_, err = db.Exec("UPDATE file_monitor_kernel_events SET created_at=? WHERE event_id=?", time.Now().AddDate(0, 0, -366).Unix(), only(older).ID)
+		db.Close()
+	}
+	s.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeAndRead("snapshot-probe-four")
+	if _, err := query("1", token); !errors.Is(err, core.ErrFileMonitorEventSnapshotExpired) {
+		t.Fatal("retention shifted an already issued snapshot", err)
+	}
+	fresh, err := query("0", "new")
+	if err != nil || !kernelRowFound([]fileMonitorKernelBatch{only(fresh)}, "snapshot-probe-four", "created") {
+		t.Fatal("starting a fresh snapshot after retention failed", err)
+	}
+	t.Log("real inotify: reproduced the legacy repeated batch, traversed the stable snapshot, and detected retention pruning")
 }

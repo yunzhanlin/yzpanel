@@ -149,6 +149,11 @@ test('kernel event view accepts an actual transient lifecycle and only genuine c
 test('kernel event page binds the requested site and uses actual returned offsets without skipping large batches',()=>{
  const batch=kernelBatchFixture();const page={source:'linux-inotify',read_only:true,available:true,batches:[batch],total:30,offset:0,requested_limit:20,next_offset:1,has_more:true};
  assert(kernelView.kernelPage(page,0,20,batch.site_id));
+ const snapshot='45.30.'+'a'.repeat(64);
+ assert.equal(kernelView.kernelPage({...page,snapshot},0,20,batch.site_id,'new')?.snapshot,snapshot);
+ assert.equal(kernelView.kernelPage(page,0,20,batch.site_id,'new'),undefined);
+ assert.equal(kernelView.kernelPage({...page,snapshot:'45.31.'+'a'.repeat(64)},0,20,batch.site_id,'new'),undefined);
+ assert.equal(kernelView.kernelPage({...page,snapshot},0,20,batch.site_id,'46.30.'+'b'.repeat(64)),undefined);
  for(const edit of [{offset:1},{next_offset:20},{has_more:false},{batches:[batch,batch]},{read_only:false},{available:false}])assert.equal(kernelView.kernelPage({...page,...edit},0,20,batch.site_id),undefined);
  assert.equal(kernelView.kernelPage(page,0,20,'3'.repeat(32)),undefined);
  assert(kernelView.kernelPage({...page,total:0,batches:[],next_offset:0,has_more:false,available:false},0,20,''));
@@ -160,7 +165,7 @@ test('actual kernel event loader drops late account replies and a short server p
  const b={props:{active:true,enabled:true,api:async()=>response},pending:{value:false},error:{value:''},generation:1,applied:{site:'',search:''},page:{value:undefined},checkedAt:{value:''},offsets:{value:[0]},limit:20,kernelPage:kernelView.kernelPage};
  const load=new Function('bindings','with(bindings){'+js+';return load;}')(b);await load(0);assert.equal(b.page.value.next_offset,1);
  let resolve;b.props.api=()=>new Promise(r=>resolve=r);const pending=load(0);b.generation++;b.props.active=false;resolve(response);await pending;assert.equal(b.page.value.next_offset,1);
- const next=source.slice(source.indexOf('function next('),source.indexOf('\nfunction siteName('));const nextJS=ts.transpileModule(next,{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;const calls=[];new Function('page','load',nextJS+';return next;')({value:b.page.value},(...args)=>calls.push(args))();assert.deepEqual(calls,[[1,'next']]);
+ const next=source.slice(source.indexOf('function next('),source.indexOf('\nfunction siteName('));const nextJS=ts.transpileModule(next,{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;const calls=[];const followingLatest={value:true};new Function('page','load','pending','props','followingLatest',nextJS+';return next;')({value:b.page.value},(...args)=>calls.push(args),{value:false},{snapshots:true},followingLatest)();assert.deepEqual(calls,[[1,'next']]);assert.equal(followingLatest.value,false);
 });
 test('actual file monitor export handler cannot export cached policy data from its independent event or history panes',()=>{
  const source=readFileSync(new URL('../web/src/AppModuleManager.vue',import.meta.url),'utf8');
