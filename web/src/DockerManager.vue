@@ -193,10 +193,25 @@ const props = defineProps<{
   canMigrateRabbitMQ?: boolean;
 }>();
 const emit = defineEmits<{ "rabbitmq-changed": [] }>();
+const inventoryNames = {
+  overview: "引擎概览",
+  containers: "容器",
+  images: "镜像",
+  projects: "Compose 项目",
+  networks: "网络",
+  volumes: "卷",
+  templates: "应用模板",
+};
+type InventoryPart = keyof typeof inventoryNames;
+const inventoryParts = Object.keys(inventoryNames) as InventoryPart[];
+const inventoryState = ref<Partial<Record<InventoryPart, "loading" | "unavailable">>>({});
+const inventoryFailures = computed(() =>
+  inventoryParts.filter(part => inventoryState.value[part] === "unavailable").map(part => inventoryNames[part]),
+);
 const visible = ref(false),
-  loading = ref(false),
   busy = ref(false),
-  tab = ref("projects"),
+  tab = ref<Exclude<InventoryPart, "overview" | "templates">>("projects"),
+  loading = computed(() => inventoryState.value[tab.value] === "loading"),
   overview = ref<Overview | null>(null),
   containers = ref<DockerContainer[]>([]),
   images = ref<DockerImage[]>([]),
@@ -514,7 +529,7 @@ function resetManager() {
   resetting = true;
   try {
     managerEpoch++; loadSequence++; logSequence++; credentialSequence++; bindingEpoch++; busySequence++;
-    visible.value = false; loading.value = false; busy.value = false;
+    visible.value = false; inventoryState.value = {}; busy.value = false;
     managedTemplate.value = undefined;
     overview.value = null; containers.value = []; images.value = []; projects.value = []; networks.value = []; volumes.value = []; templates.value = [];
     credentialsOpen.value = false; clearCredentials(); logsOpen.value = false; logs.value = ""; logsName.value = ""; metricsContainer.value = undefined; rabbitQueues.value = undefined; rabbitMigration.value = undefined;
@@ -643,41 +658,35 @@ const date = (seconds: number) =>
 
 async function load() {
   const token = contextToken(), sequence = ++loadSequence;
-  if (!contextCurrent(token)) return;
-  const api = contextAPI(token, () => sequence === loadSequence);
-  loading.value = true;
-  try {
-    const [
-      status,
-      containerData,
-      imageData,
-      projectData,
-      networkData,
-      volumeData,
-      templateData,
-    ] = await Promise.all([
-      api<Overview>("/docker"),
-      api<{ containers: DockerContainer[] }>("/docker/containers"),
-      api<{ images: DockerImage[] }>("/docker/images"),
-      api<{ projects: DockerProject[] }>("/docker/projects"),
-      api<{ networks: DockerNetwork[] }>("/docker/networks"),
-      api<{ volumes: DockerVolume[] }>("/docker/volumes"),
-      api<{ templates: DockerTemplate[] }>("/docker/templates"),
-    ]);
-    if (!contextCurrent(token) || sequence !== loadSequence) return;
-    overview.value = status;
-    containers.value = containerData.containers || [];
-    images.value = imageData.images || [];
-    projects.value = projectData.projects || [];
-    networks.value = networkData.networks || [];
-    volumes.value = volumeData.volumes || [];
-    templates.value = templateData.templates || [];
-  } catch (e) {
-    if (sequence === loadSequence) reportError(token, e);
-  } finally {
-    if (contextCurrent(token) && sequence === loadSequence) loading.value = false;
+  const current = () => contextCurrent(token) && sequence === loadSequence;
+  if (!current()) return;
+  const api = contextAPI(token, current);
+  for (const part of inventoryParts) inventoryState.value[part] = "loading";
+
+  async function readPart<T>(part: InventoryPart, path: string, apply: (value?: T) => void) {
+    try {
+      const value = await api<T>(path);
+      if (!current()) return;
+      apply(value);
+      delete inventoryState.value[part];
+    } catch {
+      if (!current()) return;
+      apply(undefined);
+      inventoryState.value[part] = "unavailable";
+    }
   }
+
+  await Promise.all([
+    readPart<Overview>("overview", "/docker", value => { overview.value = value ?? null; }),
+    readPart<{ containers: DockerContainer[] }>("containers", "/docker/containers", value => { containers.value = value?.containers ?? []; }),
+    readPart<{ images: DockerImage[] }>("images", "/docker/images", value => { images.value = value?.images ?? []; }),
+    readPart<{ projects: DockerProject[] }>("projects", "/docker/projects", value => { projects.value = value?.projects ?? []; }),
+    readPart<{ networks: DockerNetwork[] }>("networks", "/docker/networks", value => { networks.value = value?.networks ?? []; }),
+    readPart<{ volumes: DockerVolume[] }>("volumes", "/docker/volumes", value => { volumes.value = value?.volumes ?? []; }),
+    readPart<{ templates: DockerTemplate[] }>("templates", "/docker/templates", value => { templates.value = value?.templates ?? []; }),
+  ]);
 }
+
 function open(template?: "phpmyadmin") {
   if (!alive || !props.csrf || !canOpenAppModule(props.access, "docker-manager")) return;
   managedTemplate.value = template;
@@ -693,6 +702,10 @@ async function openTemplate(templateId: string) {
   const token = contextToken();
   await load();
   if (!contextCurrent(token)) return;
+  if (inventoryState.value.templates || inventoryState.value.containers) {
+    ElMessage.error("应用模板或容器端口清单尚未核对，请刷新后重试");
+    return;
+  }
   const template = templates.value.find((item) => item.id === templateId);
   if (!template || template.compatibility_detail) {
     ElMessage.error(template?.compatibility_detail || "应用模板暂不可用");
@@ -1329,7 +1342,7 @@ async function removeVolume(item: DockerVolume) {
           v-if="tab === 'images'"
           type="primary"
           :icon="Plus"
-          :disabled="busy"
+          :disabled="busy || !!inventoryState[tab]"
           @click="pull"
           >拉取镜像</el-button
         >
@@ -1337,7 +1350,7 @@ async function removeVolume(item: DockerVolume) {
           v-if="tab === 'containers'"
           type="primary"
           :icon="Plus"
-          :disabled="busy || !images.length"
+          :disabled="busy || !!inventoryState.containers || !!inventoryState.images || !images.length"
           data-docker-create
           @click="newContainer"
           >创建容器</el-button
@@ -1346,7 +1359,7 @@ async function removeVolume(item: DockerVolume) {
           v-if="tab === 'projects' && !managedTemplate"
           type="primary"
           :icon="Plus"
-          :disabled="busy"
+          :disabled="busy || (!pendingCreate && !!inventoryState.projects)"
           data-compose-create
           @click="newProject"
           >{{ pendingCreate ? "核对原创建" : "创建项目" }}</el-button
@@ -1355,7 +1368,7 @@ async function removeVolume(item: DockerVolume) {
           v-if="tab === 'networks'"
           type="primary"
           :icon="Plus"
-          :disabled="busy"
+          :disabled="busy || !!inventoryState[tab]"
           @click="newNetwork"
           >创建网络</el-button
         >
@@ -1363,14 +1376,24 @@ async function removeVolume(item: DockerVolume) {
           v-if="tab === 'volumes'"
           type="primary"
           :icon="Plus"
-          :disabled="busy"
+          :disabled="busy || !!inventoryState[tab]"
           @click="createVolume"
           >创建卷</el-button
         >
       </div>
     </div>
+    <el-alert
+      v-if="inventoryFailures.length"
+      title="部分 Docker 清单暂时不可用"
+      :description="inventoryFailures.join('、') + '。可刷新重试。'"
+      type="warning"
+      :closable="false"
+    />
     <div v-loading="loading" class="docker-list">
-      <template v-if="tab === 'projects'">
+      <p v-if="inventoryState[tab] === 'unavailable'" role="status">
+        {{ inventoryNames[tab] }}清单读取失败，请刷新重试。
+      </p>
+      <template v-else-if="tab === 'projects'">
         <p v-if="managedTemplate && visibleProjects.some(project => phpMyAdminURL(project))">
           管理地址只监听服务器回环端口。远程浏览时，请先将该端口转发到本机，再用数据库账号登录。
         </p>

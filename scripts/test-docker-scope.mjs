@@ -12,7 +12,7 @@ const source=readLegacyContractFile(new URL('../web/src/DockerManager.vue',impor
 const ast=ts.createSourceFile('DockerManager.ts',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);
 const statements=ast.statements.filter(n=>!ts.isImportDeclaration(n)&&!(ts.isExpressionStatement(n)&&n.expression.expression?.getText(ast)==='defineExpose'));
 const js=ts.transpileModule(statements.map(n=>n.getText(ast)).join('\n'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText;
-const names=['visible','busy','loading','credentials','credentialsOpen','credentialsLoading','credentialsError','passwordVisible','copyCredential','logs','logsName','logsOpen','overview','containers','images','projects','networks','volumes','templates','bindingProject','bindingForm','bindingOpen','projectOpen','projectForm','createProject','newProject','openTemplate','pendingCreate','originalCreateJob','createRecoveryError','createBlocked','checkOriginalCreate','acknowledgeFailedCreate','showCredentials','showLogs','showProjectLogs','removeContainer','removeImage','removeProject','removeNetwork','removeVolume','pull','createVolume','load','projectAction','bindProjectSite','waitJob','contextToken'];
+const names=['visible','busy','loading','inventoryState','inventoryFailures','credentials','credentialsOpen','credentialsLoading','credentialsError','passwordVisible','copyCredential','logs','logsName','logsOpen','overview','containers','images','projects','networks','volumes','templates','bindingProject','bindingForm','bindingOpen','projectOpen','projectForm','createProject','newProject','openTemplate','pendingCreate','originalCreateJob','createRecoveryError','createBlocked','checkOriginalCreate','acknowledgeFailedCreate','showCredentials','showLogs','showProjectLogs','removeContainer','removeImage','removeProject','removeNetwork','removeVolume','pull','createVolume','load','projectAction','bindProjectSite','waitJob','contextToken'];
 const deferred=()=>{let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b});return{promise,resolve,reject};};
 const project={id:'a'.repeat(32),name:'fixture-project',engine_name:'panel_fixture',template_id:'rabbitmq',host_port:26571},container={Id:'b'.repeat(64),Names:['/fixture-container'],State:'exited',Labels:{}},image={Id:'sha256:'+'c'.repeat(64)},network={Id:'d'.repeat(64),Name:'fixture-network'},volume={Name:'fixture-volume'};
 function credentialResponse(item, password) {
@@ -27,6 +27,51 @@ function fixture(api=async url=>response(url),prompt=async()=>({value:'fixture'}
 }
 const flush=async()=>{for(let i=0;i<8;i++)await Promise.resolve();};
 const until=async(predicate)=>{const deadline=Date.now()+5000;while(!predicate()&&Date.now()<deadline)await new Promise(resolve=>setTimeout(resolve,5));assert(predicate(),'actual asynchronous fingerprint did not settle');};
+test('an unavailable Docker volume list leaves live containers and images visible and clears stale volumes', async () => {
+ const unavailable = deferred(), freshVolume = { Name: 'fresh-volume' };
+ let volumeReads = 0, settled = false;
+ const f = fixture(async (url) => {
+  if (url === '/docker/volumes') return ++volumeReads === 1 ? unavailable.promise : { volumes: [freshVolume] };
+  if (url === '/docker/containers') return { containers: [container] };
+  if (url === '/docker/images') return { images: [image] };
+  return response(url);
+ });
+ try {
+  f.x.volumes.value = [volume];
+  const loading = f.x.load().then(() => { settled = true; });
+  await until(() => f.x.containers.value.length === 1 && f.x.images.value.length === 1);
+  assert.equal(settled, false);
+  assert.equal(f.x.inventoryState.value.volumes, 'loading');
+  assert.equal(f.x.inventoryState.value.containers, undefined);
+  unavailable.reject(new Error('owned fixture volume driver unavailable'));
+  await loading;
+  assert.deepEqual(f.x.containers.value, [container]);
+  assert.deepEqual(f.x.images.value, [image]);
+  assert.deepEqual(f.x.volumes.value, []);
+  assert.deepEqual(f.x.inventoryFailures.value, ['卷']);
+  await f.x.load();
+  assert.deepEqual(f.x.volumes.value, [freshVolume]);
+  assert.deepEqual(f.x.inventoryFailures.value, []);
+ } finally { f.close(); }
+});
+
+test('a superseded Docker inventory failure cannot erase the newest result', async () => {
+ const obsolete = deferred();
+ let volumeReads = 0;
+ const f = fixture(async (url) => {
+  if (url !== '/docker/volumes') return response(url);
+  return ++volumeReads === 1 ? obsolete.promise : { volumes: [volume] };
+ });
+ try {
+  const first = f.x.load();
+  await f.x.load();
+  obsolete.reject(new Error('obsolete inventory failure'));
+  await first;
+  assert.deepEqual(f.x.volumes.value, [volume]);
+  assert.deepEqual(f.x.inventoryFailures.value, []);
+ } finally { f.close(); }
+});
+
 test('actual Docker credentials are cleared and late private replies cannot reopen a closed, replaced or unmounted manager',async()=>{
  for(const change of [f=>f.x.visible.value=false,f=>f.props.csrf='replacement-session',f=>f.props.access=null,f=>f.close()]){const d=deferred(),f=fixture(()=>d.promise);try{f.x.credentials.value={password:'previous-private'};f.x.credentialsOpen.value=true;const pending=f.x.showCredentials(project);change(f);d.resolve(credentialResponse(project,'late-private'));await pending;assert.equal(f.x.credentials.value,undefined);assert.equal(f.x.credentialsOpen.value,false);assert.equal(f.calls.length,1);}finally{f.close();}}
 });
@@ -40,7 +85,7 @@ test('all actual Docker prompt actions stop before mutation when the account cha
  for(const [method,item] of [['removeContainer',container],['removeImage',image],['removeProject',project],['removeNetwork',network],['removeVolume',volume],['pull',undefined],['createVolume',undefined]])for(const change of [f=>f.props.csrf='replacement-session',f=>f.x.visible.value=false,f=>f.close()]){const d=deferred(),f=fixture(async()=>assert.fail('obsolete confirmation submitted'),()=>d.promise);try{const pending=f.x[method](item);change(f);d.resolve({value:'fixture'});await pending;assert.equal(f.calls.length,0);}finally{f.close();}}
 });
 test('late list data and finalizers cannot populate or clear replacement manager state',async()=>{
- const d=deferred(),f=fixture(()=>d.promise);try{const pending=f.x.load();f.props.csrf='replacement-session';f.x.loading.value=true;d.resolve({available:true,containers:[container],images:[image],projects:[project],networks:[network],volumes:[volume],templates:[{id:'old-private'}]});await pending;assert.equal(f.x.overview.value,null);for(const name of ['containers','images','projects','networks','volumes','templates'])assert.deepEqual(f.x[name].value,[]);assert.equal(f.x.loading.value,true);}finally{f.close();}
+ const d=deferred(),f=fixture(()=>d.promise);try{const pending=f.x.load();f.props.csrf='replacement-session';f.x.inventoryState.value.projects='loading';d.resolve({available:true,containers:[container],images:[image],projects:[project],networks:[network],volumes:[volume],templates:[{id:'old-private'}]});await pending;assert.equal(f.x.overview.value,null);for(const name of ['containers','images','projects','networks','volumes','templates'])assert.deepEqual(f.x[name].value,[]);assert.equal(f.x.loading.value,true);}finally{f.close();}
 });
 test('latest actual credential and log request wins, without cross-resource private display',async()=>{
  for(const method of ['showCredentials','showLogs','showProjectLogs']){const a=deferred(),z=deferred();let n=0;const f=fixture(()=>++n===1?a.promise:z.promise);try{const item=method==='showLogs'?container:project,next={...item,id:'f'.repeat(32),Id:'f'.repeat(64),name:'new-project',Names:['/new-container']},p=f.x[method](item),q=f.x[method](next);z.resolve(method==='showCredentials'?credentialResponse(next,'new-private'):{logs:'new-private'});await q;a.resolve(method==='showCredentials'?credentialResponse(item,'old-private'):{logs:'old-private'});await p;assert.equal(method==='showCredentials'?f.x.credentials.value.password:f.x.logs.value,'new-private');}finally{f.close();}}
