@@ -997,7 +997,9 @@ func (s *Service) runAppModule(ctx context.Context, id, action string, in core.A
 	case "disk-analysis":
 		return s.moduleDiskAt(ctx, in.SiteID, in.Path)
 	case "site-diagnosis":
-		if record, err := s.moduleInstalledRecord(id); err != nil || !appcatalog.SiteDiagnosisApacheSupported(record["version"]) {
+		record, err := s.moduleInstalledRecord(id)
+		version, _ := record["version"].(string)
+		if err != nil || !appcatalog.SiteDiagnosisApacheSupported(version) {
 			in.DiagnosisApacheSites = nil
 		}
 		if action == "diagnosis-batch" {
