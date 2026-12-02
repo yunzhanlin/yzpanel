@@ -833,6 +833,29 @@ func statisticsHistoryReport(ctx context.Context, db *sql.DB, in core.AppModuleI
 	return out, nil
 }
 
+// A tick resumes after the last site it attempted, even when that site uses
+// the whole budget. Resume by identity because directory enumeration order
+// and the set of sites can change between ticks.
+func runStatisticsHistoryBatch(ctx context.Context, ids []string, lastSite string, collect func(string) error) (string, error) {
+	sort.Strings(ids)
+	start := sort.Search(len(ids), func(i int) bool { return ids[i] > lastSite })
+	failed := false
+	for i := 0; i < min(len(ids), 4); i++ {
+		if ctx.Err() != nil {
+			failed = true
+			break
+		}
+		lastSite = ids[(start+i)%len(ids)]
+		if err := collect(lastSite); err != nil {
+			failed = true
+		}
+	}
+	if failed {
+		return lastSite, errors.New("历史采集未完成；原数据及进度保留，请刷新网站报告核对")
+	}
+	return lastSite, nil
+}
+
 // Closed browsers do not stop collection. This bounded worker holds the same
 // lock as application uninstall and log rotation; it never installs/enables
 // the application. Errors persist as private, non-secret state and are not
@@ -840,7 +863,7 @@ func statisticsHistoryReport(ctx context.Context, db *sql.DB, in core.AppModuleI
 func (s *Service) runStatisticsHistoryWorker(ctx context.Context) {
 	ticker := time.NewTicker(15 * time.Second)
 	defer ticker.Stop()
-	cursor := 0
+	lastSite := ""
 	for {
 		select {
 		case <-ctx.Done():
@@ -883,20 +906,11 @@ func (s *Service) runStatisticsHistoryWorker(ctx context.Context) {
 				db, openErr := s.openStatisticsHistory(bounded)
 				err = openErr
 				if err == nil {
-					for i := 0; i < min(len(ids), 4); i++ {
-						id := ids[(cursor+i)%len(ids)]
-						_, e = s.ingestStatisticsHistory(bounded, db, id, time.Now())
-						if e != nil {
-							err = errors.New("历史采集未完成；原数据及进度保留，请刷新网站报告核对")
-							// Continue other sites while the budget remains. A single
-							// broken website cannot monopolize every future batch.
-							if bounded.Err() != nil {
-								break
-							}
-						}
-					}
+					lastSite, err = runStatisticsHistoryBatch(bounded, ids, lastSite, func(id string) error {
+						_, err := s.ingestStatisticsHistory(bounded, db, id, time.Now())
+						return err
+					})
 					db.Close()
-					cursor = (cursor + 4) % len(ids)
 				}
 				lock.Close()
 			}

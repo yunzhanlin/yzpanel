@@ -666,6 +666,45 @@ func TestStatisticsHistoryRetirementAndRowsAreOneTransaction(t *testing.T) {
 	}
 }
 
+func TestStatisticsHistoryBatchResumesAfterBudgetExhaustion(t *testing.T) {
+	last := ""
+	for tick, want := range []string{"a", "b", "c", "d", "e", "f", "g", "h", "a"} {
+		// The busy site uses the full batch many ticks in a row. Change the
+		// enumeration order each time to verify resume is independent of it.
+		ids := []string{"d", "h", "a", "g", "b", "c", "e", "f"}
+		if tick%2 != 0 {
+			ids[0], ids[7] = ids[7], ids[0]
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		called := []string{}
+		next, err := runStatisticsHistoryBatch(ctx, ids, last, func(id string) error {
+			called = append(called, id)
+			cancel()
+			return ctx.Err()
+		})
+		cancel()
+		if err == nil || next != want || len(called) != 1 || called[0] != want {
+			t.Fatalf("after %q wanted one attempt at %q, got %v cursor %q error %v", last, want, called, next, err)
+		}
+		last = next
+	}
+}
+
+func TestStatisticsHistoryBatchSurvivesSiteChangesAndCollectionErrors(t *testing.T) {
+	ctx := context.Background()
+	called := []string{}
+	last, err := runStatisticsHistoryBatch(ctx, []string{"f", "d", "b", "a", "e"}, "c", func(id string) error {
+		called = append(called, id)
+		if id == "d" {
+			return fmt.Errorf("owned fixture collection error")
+		}
+		return nil
+	})
+	if err == nil || last != "a" || strings.Join(called, ",") != "d,e,f,a" {
+		t.Fatalf("expected four visits after removed site c and wrap, got %v cursor %q error %v", called, last, err)
+	}
+}
+
 func TestStatisticsHistoryBackgroundCollectionAndUninstallFence(t *testing.T) {
 	s, db, _, path, now := statisticsHistoryFixture(t)
 	manifest := filepath.Join(s.moduleDir("website-statistics-v2"), "installed.json")
