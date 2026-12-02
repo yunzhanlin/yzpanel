@@ -71,7 +71,7 @@ func readLoadBalanceStreamCommittedInstallationWithEngine(ctx context.Context, j
 	if err != nil || seed.JobID != job {
 		return empty, errLoadBalanceStreamInstallationJournal
 	}
-	if _, err := j.officialAuthority(ctx); err != nil {
+	if err := j.checkRetainedRelease(ctx); err != nil {
 		return empty, err
 	}
 	root, err := openLoadBalanceStreamFixedRoot(loadBalanceStreamInstallationsRoot, false)

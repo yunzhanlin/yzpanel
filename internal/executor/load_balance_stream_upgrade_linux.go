@@ -363,7 +363,12 @@ func checkLoadBalanceStreamRootUpgrade(ctx context.Context, jobs []core.LoadBala
 					if err != nil || !loadBalanceStreamInstallationGrantMatches(seed, job.Authority) {
 						return errLoadBalanceStreamInstallationJournal
 					}
-					if _, err = j.officialAuthority(ctx); err != nil {
+					if job.State == "succeeded" {
+						err = j.checkRetainedRelease(ctx)
+					} else {
+						_, err = j.officialAuthority(ctx)
+					}
+					if err != nil {
 						return err
 					}
 					if !legacyExit {

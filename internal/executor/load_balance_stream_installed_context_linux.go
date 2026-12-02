@@ -169,7 +169,7 @@ func (w *loadBalanceStreamInstalledContext) current(ctx context.Context) error {
 	if err != nil || !chain.Complete || chain.OriginalUnknown || len(records) != 6 || !bytes.Equal(seed, w.seedRaw) || core.Hash(string(seed)) != w.receipt.SeedSHA256 || core.Hash(string(records[5])) != w.receipt.FinalEventSHA256 {
 		return errLoadBalanceStreamInstallationGate
 	}
-	if _, err = w.journal.officialAuthority(ctx); err != nil {
+	if err = w.journal.checkRetainedRelease(ctx); err != nil {
 		return errLoadBalanceStreamInstallationGate
 	}
 	if !streamModulePublicationMatches(w.receiptRoot, w.receipt.InstallationID+".json", w.receiptRaw) || !streamModulePublicationMatches(w.observationRoot, w.receipt.JobID+".json", w.observationRaw) || core.Hash(string(w.installed.raw)) != w.receipt.PublishedModuleSHA256 {

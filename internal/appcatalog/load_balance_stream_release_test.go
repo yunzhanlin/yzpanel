@@ -80,6 +80,39 @@ func TestLoadBalanceStreamEnvelopeDistinctOfflineImmutableAndNotCompiledAvailabl
 	}
 }
 
+func TestRetainedLoadBalanceStreamReleaseEnvelopeKeepsOriginalChannelsSeparate(t *testing.T) {
+	ctx := t.Context()
+	for _, base := range []string{DefaultBaseURL, CandidateBaseURL, "https://foreign.invalid/release"} {
+		t.Run(base, func(t *testing.T) {
+			client, envelope := streamReleaseFixture(t, base, nil)
+			digest := hashRuleFeedFile(envelope.AppManifest)
+			recordedSHA, err := verifyRetainedLoadBalanceStreamReleaseEnvelope(ctx, client.PublicKey,
+				envelope, loadbalancestream.AppVersion, digest, streamReleaseFixtureAvailable)
+			if base != DefaultBaseURL && base != CandidateBaseURL {
+				if err == nil || recordedSHA != "" {
+					t.Fatal("retained verification accepted a foreign repository")
+				}
+				return
+			}
+			if err != nil || recordedSHA != hashRuleFeedFile(envelope.Catalog) {
+				t.Fatal("closed history lost the original signed catalogue digest", err)
+			}
+			active := &Client{BaseURL: DefaultBaseURL, PublicKey: client.PublicKey}
+			authority, err := verifyLoadBalanceStreamReleaseEnvelope(ctx, active, envelope,
+				loadbalancestream.AppVersion, digest, streamReleaseFixtureAvailable)
+			if base == CandidateBaseURL && (err == nil || authority.Matches(loadbalancestream.AppVersion, digest)) {
+				t.Fatal("candidate metadata authorized a new stable installation")
+			}
+			envelope.Signature[0] ^= 1
+			tamperedSHA, err := verifyRetainedLoadBalanceStreamReleaseEnvelope(ctx, client.PublicKey,
+				envelope, loadbalancestream.AppVersion, digest, streamReleaseFixtureAvailable)
+			if err == nil || tamperedSHA != "" {
+				t.Fatal("closed history admitted a changed signature")
+			}
+		})
+	}
+}
+
 func TestLoadBalanceStreamEnvelopeCorrectSignatureCannotBorrowLegacyOrForeignContract(t *testing.T) {
 	changes := map[string]func(*Manifest){
 		"legacy-version": func(m *Manifest) { m.Version = "1.8.5" }, "future-version": func(m *Manifest) { m.Version = "1.9.1" }, "foreign-app": func(m *Manifest) { m.ID = "memcached" },

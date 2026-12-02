@@ -462,10 +462,24 @@ func createLoadBalanceStreamInstallationJournalAt(ctx context.Context, path stri
 // Offline signed metadata is an independent prerequisite, NEVER the Core grant,
 // original parent run lease, account ownership or permission to execute an effect.
 func (j *loadBalanceStreamInstallationJournal) officialAuthority(ctx context.Context) (appcatalog.LoadBalanceStreamReleaseAuthority, error) {
+	return j.verifyRelease(ctx, false)
+}
+
+func (j *loadBalanceStreamInstallationJournal) checkRetainedRelease(ctx context.Context) error {
+	_, err := j.verifyRelease(ctx, true)
+	return err
+}
+
+func (j *loadBalanceStreamInstallationJournal) verifyRelease(ctx context.Context, retained bool) (appcatalog.LoadBalanceStreamReleaseAuthority, error) {
 	var empty appcatalog.LoadBalanceStreamReleaseAuthority
-	seedRaw, _, _, err := j.original(ctx)
+	seedRaw, records, chain, err := j.original(ctx)
 	if err != nil {
 		return empty, err
+	}
+	// Only the read-only six-stage closed journal may use historical metadata.
+	// Running or unconfirmed originals keep the compiled active channel.
+	if retained && (j.lock != nil || !chain.Complete || chain.OriginalUnknown || len(records) != 6) {
+		return empty, errLoadBalanceStreamInstallationJournal
 	}
 	seed, err := loadbalancestream.DecodeInstallationSeed(seedRaw)
 	if err != nil {
@@ -483,12 +497,23 @@ func (j *loadBalanceStreamInstallationJournal) officialAuthority(ctx context.Con
 	if err != nil {
 		return empty, err
 	}
-	authority, err := appcatalog.VerifyLoadBalanceStreamReleaseEnvelope(ctx, envelope, seed.AppVersion, seed.ManifestSHA256)
-	if err != nil || !authority.Matches(seed.AppVersion, seed.ManifestSHA256) || authority.CatalogSHA256() != seed.CatalogSHA256 || !submission.current() {
+	var authority appcatalog.LoadBalanceStreamReleaseAuthority
+	var catalogSHA string
+	if retained {
+		catalogSHA, err = appcatalog.VerifyRetainedLoadBalanceStreamReleaseEnvelope(ctx, envelope, seed.AppVersion, seed.ManifestSHA256)
+	} else {
+		authority, err = appcatalog.VerifyLoadBalanceStreamReleaseEnvelope(ctx, envelope, seed.AppVersion, seed.ManifestSHA256)
+		if err != nil || !authority.Matches(seed.AppVersion, seed.ManifestSHA256) {
+			return empty, errLoadBalanceStreamInstallationJournal
+		}
+		catalogSHA = authority.CatalogSHA256()
+	}
+	if err != nil || catalogSHA != seed.CatalogSHA256 || !submission.current() {
 		return empty, errLoadBalanceStreamInstallationJournal
 	}
-	after, _, _, err := j.original(ctx)
-	if err != nil || !bytes.Equal(seedRaw, after) {
+	after, laterRecords, laterChain, err := j.original(ctx)
+	if err != nil || !bytes.Equal(seedRaw, after) ||
+		retained && (!laterChain.Complete || laterChain.OriginalUnknown || len(laterRecords) != len(records) || !bytes.Equal(records[5], laterRecords[5])) {
 		return empty, errLoadBalanceStreamInstallationJournal
 	}
 	return authority, nil

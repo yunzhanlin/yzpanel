@@ -100,6 +100,20 @@ func VerifyLoadBalanceStreamReleaseEnvelope(ctx context.Context, in LoadBalanceS
 	return verifyLoadBalanceStreamReleaseEnvelope(ctx, client, in, version, manifestSHA, panelFeatureAvailable)
 }
 
+// VerifyRetainedLoadBalanceStreamReleaseEnvelope reads the publisher signature
+// of an already closed Root installation. CandidateBaseURL validates either
+// complete official namespace and rejects mixed paths. Return only the
+// catalogue digest so this check cannot furnish live installation authority.
+func VerifyRetainedLoadBalanceStreamReleaseEnvelope(ctx context.Context, in LoadBalanceStreamReleaseEnvelope, version, manifestSHA string) (string, error) {
+	return verifyRetainedLoadBalanceStreamReleaseEnvelope(ctx, Default().PublicKey, in, version, manifestSHA, panelFeatureAvailable)
+}
+
+func verifyRetainedLoadBalanceStreamReleaseEnvelope(ctx context.Context, key ed25519.PublicKey, in LoadBalanceStreamReleaseEnvelope, version, manifestSHA string, available func(string) bool) (string, error) {
+	history := &Client{BaseURL: CandidateBaseURL, PublicKey: key}
+	verified, err := verifyLoadBalanceStreamReleaseEnvelope(ctx, history, in, version, manifestSHA, available)
+	return verified.CatalogSHA256(), err
+}
+
 // Private crypto fixture seam only. Not a production key/capability override.
 func verifyLoadBalanceStreamReleaseEnvelope(ctx context.Context, client *Client, in LoadBalanceStreamReleaseEnvelope, version, manifestSHA string, available func(string) bool) (LoadBalanceStreamReleaseAuthority, error) {
 	var empty LoadBalanceStreamReleaseAuthority
