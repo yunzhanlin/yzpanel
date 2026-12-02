@@ -12,6 +12,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"local/panel/internal/appcatalog"
 )
 
 func TestPlatformResourceRuleSustainedAlarmRecoveryAndReplacement(t *testing.T) {
@@ -24,7 +26,7 @@ func TestPlatformResourceRuleSustainedAlarmRecoveryAndReplacement(t *testing.T) 
 		t.Fatal(err)
 	}
 	get := func() platformResourceRule {
-		rules, err := s.platformResourceRules(ctx, installation)
+		rules, err := s.platformResourceRules(ctx, installation, false)
 		if err != nil || len(rules) != 1 {
 			t.Fatal(rules, err)
 		}
@@ -44,7 +46,7 @@ func TestPlatformResourceRuleSustainedAlarmRecoveryAndReplacement(t *testing.T) 
 	}
 	alerts := func(state string, peak float64) {
 		t.Helper()
-		history, err := s.platformResourceHistory(ctx, installation, 0)
+		history, err := s.platformResourceHistory(ctx, installation, 0, false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -93,6 +95,7 @@ func TestPlatformResourceAPISavesAndPollsRegisteredHTTPSHost(t *testing.T) {
 	installation := ID()
 	ctx := context.Background()
 	var calls atomic.Int32
+	var loadRelease atomic.Bool
 	peer := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
 		if r.Method != "GET" || r.URL.Path != "/api/platform/agent" || r.Header.Get("Authorization") != "Bearer "+strings.Repeat("1", 64) {
@@ -104,6 +107,8 @@ func TestPlatformResourceAPISavesAndPollsRegisteredHTTPSHost(t *testing.T) {
 		health := report["health"].(map[string]any)
 		health["cpu_percent"] = 96.5
 		health["cpu_available"] = true
+		health["load"] = "1.25 / 2.50 / 104.75"
+		health["load_1"] = 1.25
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(report)
 	}))
@@ -126,8 +131,12 @@ func TestPlatformResourceAPISavesAndPollsRegisteredHTTPSHost(t *testing.T) {
 		if r.Method != "GET" || r.URL.Path != "/v1/app-modules/platform-ops" {
 			return nil, fmt.Errorf("unexpected executor operation %s %s", r.Method, r.URL.Path)
 		}
+		version := PlatformMaintenanceFleetAppVersion
+		if loadRelease.Load() {
+			version = appcatalog.PlatformLoadAlertsVersion
+		}
 		raw, _ := json.Marshal(map[string]any{"status": SoftwareAppStatus{ID: "platform-ops",
-			Installed: true, Healthy: true, Version: PlatformMaintenanceFleetAppVersion, InstallationID: installation}})
+			Installed: true, Healthy: true, Version: version, InstallationID: installation}})
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(raw))}, nil
 	})}}
 	request := func(method, path string, input []byte, cookie *http.Cookie, csrf string) *httptest.ResponseRecorder {
@@ -156,6 +165,15 @@ func TestPlatformResourceAPISavesAndPollsRegisteredHTTPSHost(t *testing.T) {
 		Installation string `json:"installation_id"`
 		platformResourceRuleInput
 	}{installation, in})
+	loadInput := in
+	loadInput.Metric, loadInput.Threshold = "load_15", 104
+	loadBody, _ := json.Marshal(struct {
+		Installation string `json:"installation_id"`
+		platformResourceRuleInput
+	}{installation, loadInput})
+	if w := request("POST", path, loadBody, cookie, session.CSRF); w.Code != 409 {
+		t.Fatal("older installed app accepted a load rule", w.Code)
+	}
 	if w := request("POST", path, body, cookie, "wrong-csrf"); w.Code != 403 {
 		t.Fatal("missing CSRF rejection", w.Code)
 	}
@@ -172,11 +190,29 @@ func TestPlatformResourceAPISavesAndPollsRegisteredHTTPSHost(t *testing.T) {
 		len(snapshot.History) != 0 || !snapshot.Rules[0].Bound || calls.Load() != 1 {
 		t.Fatal("actual registered sample not preserved or unconfigured peer was read", res.Code, res.Body.String(), calls.Load())
 	}
+	loadRelease.Store(true)
+	if w := request("POST", path, loadBody, cookie, session.CSRF); w.Code != 200 {
+		t.Fatal("signed load capability could not save", w.Code, w.Body.String())
+	}
+	if err := a.pollPlatformResourceAlerts(ctx); err != nil {
+		t.Fatal(err)
+	}
+	res = request("GET", path, nil, cookie, session.CSRF)
+	if res.Code != 200 || json.Unmarshal(res.Body.Bytes(), &snapshot) != nil || len(snapshot.Rules) != 2 ||
+		snapshot.Rules[1].Metric != "load_15" || snapshot.Rules[1].Value == nil || *snapshot.Rules[1].Value != 104.75 ||
+		calls.Load() != 2 {
+		t.Fatal("raw load did not reach the rule from the registered HTTPS peer", res.Code, res.Body.String(), calls.Load())
+	}
+	loadRelease.Store(false)
+	res = request("GET", path, nil, cookie, session.CSRF)
+	if res.Code != 200 || json.Unmarshal(res.Body.Bytes(), &snapshot) != nil || len(snapshot.Rules) != 1 || snapshot.Rules[0].Metric != "cpu" {
+		t.Fatal("older version exposed newer rules", res.Code, res.Body.String())
+	}
 	rm := platformInput(t, a, "remove")
 	if _, err := a.platformOperation(ctx, actor, "remove", rm); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.pollPlatformResourceAlerts(ctx); err != nil || calls.Load() != 1 {
+	if err := a.pollPlatformResourceAlerts(ctx); err != nil || calls.Load() != 2 {
 		t.Fatal("removed host was read by a retained rule", calls.Load(), err)
 	}
 }

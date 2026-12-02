@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"strconv"
 	"time"
+
+	"local/panel/internal/appcatalog"
 )
 
 type platformResourceHostView struct {
@@ -21,7 +23,7 @@ type platformResourcePage struct {
 	HistoryMore  bool                       `json:"history_has_more"`
 }
 
-func (a *Server) platformResourcePage(ctx context.Context, installation string, offset int64) (platformResourcePage, error) {
+func (a *Server) platformResourcePage(ctx context.Context, installation string, offset int64, withLoad bool) (platformResourcePage, error) {
 	out := platformResourcePage{Installation: installation, Hosts: []platformResourceHostView{}}
 	hosts, err := a.Store.platformHealthHosts(ctx)
 	if err != nil {
@@ -33,7 +35,7 @@ func (a *Server) platformResourcePage(ctx context.Context, installation string, 
 		identities[host.id] = sha
 		out.Hosts = append(out.Hosts, platformResourceHostView{host.id, sha})
 	}
-	out.Rules, err = a.Store.platformResourceRules(ctx, installation)
+	out.Rules, err = a.Store.platformResourceRules(ctx, installation, withLoad)
 	if err != nil {
 		return out, err
 	}
@@ -45,7 +47,7 @@ func (a *Server) platformResourcePage(ctx context.Context, installation string, 
 			rule.Value = nil
 		}
 	}
-	out.History, err = a.Store.platformResourceHistory(ctx, installation, offset)
+	out.History, err = a.Store.platformResourceHistory(ctx, installation, offset, withLoad)
 	if len(out.History) > platformResourceHistoryLimit {
 		out.History = out.History[:platformResourceHistoryLimit]
 		out.HistoryMore = true
@@ -63,11 +65,13 @@ func (a *Server) platformResourceRoutes(m *http.ServeMux) {
 				fail(w, 403, err.Error())
 				return
 			}
-			installation, err := a.platformMaintenanceInstallation(ctx)
+			status, err := a.platformMaintenanceStatus(ctx)
 			if err != nil {
 				fail(w, 409, "请先核对运维平台的安装状态")
 				return
 			}
+			installation := status.InstallationID
+			withLoad := status.Version == appcatalog.PlatformLoadAlertsVersion
 			if r.Method != http.MethodGet {
 				var in struct {
 					Installation string `json:"installation_id"`
@@ -78,6 +82,10 @@ func (a *Server) platformResourceRoutes(m *http.ServeMux) {
 				}
 				if in.Installation != installation {
 					fail(w, 409, "运维平台安装实例已变化，请刷新")
+					return
+				}
+				if platformLoadWindow(in.Metric) >= 0 && !withLoad {
+					fail(w, 409, "请更新运维平台签名应用后配置负载告警")
 					return
 				}
 				if err = a.Store.savePlatformResourceRule(ctx, u, installation, in.platformResourceRuleInput, r.Method == http.MethodDelete); err != nil {
@@ -96,7 +104,7 @@ func (a *Server) platformResourceRoutes(m *http.ServeMux) {
 				}
 				offset = int64(n)
 			}
-			out, err := a.platformResourcePage(ctx, installation, offset)
+			out, err := a.platformResourcePage(ctx, installation, offset, withLoad)
 			if err != nil {
 				fail(w, 503, "无法读取指标告警规则或历史")
 				return
@@ -115,17 +123,27 @@ func platformResourceValue(row map[string]any, metric string) (*float64, int64) 
 	if !ok {
 		return nil, 0
 	}
+	stamp, _ := health["sampled_at"].(string)
+	at, err := time.Parse(time.RFC3339Nano, stamp)
+	if err != nil {
+		return nil, 0
+	}
+	if window := platformLoadWindow(metric); window >= 0 {
+		value, valid := platformHealthLoadAverage(health, window)
+		if !valid {
+			return nil, 0
+		}
+		return &value, at.Unix()
+	}
 	key, flag := metric+"_percent", metric+"_available"
 	if metric == "disk" {
 		flag = "disk_percent_available"
 	}
-	v, valid := health[key].(float64)
-	stamp, _ := health["sampled_at"].(string)
-	at, err := time.Parse(time.RFC3339Nano, stamp)
-	if !valid || v < 0 || v > 100 || health[flag] != true || err != nil {
+	value, valid := health[key].(float64)
+	if !valid || value < 0 || value > 100 || health[flag] != true {
 		return nil, 0
 	}
-	return &v, at.Unix()
+	return &value, at.Unix()
 }
 
 func (a *Server) pollPlatformResourceAlerts(ctx context.Context) error {
@@ -133,11 +151,12 @@ func (a *Server) pollPlatformResourceAlerts(ctx context.Context) error {
 	if err := a.Store.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM platform_resource_rules WHERE enabled=1)`).Scan(&enabled); err != nil || !enabled {
 		return err
 	}
-	installation, err := a.platformMaintenanceInstallation(ctx)
+	status, err := a.platformMaintenanceStatus(ctx)
 	if err != nil {
 		return nil
 	}
-	rules, err := a.Store.platformResourceRules(ctx, installation)
+	installation := status.InstallationID
+	rules, err := a.Store.platformResourceRules(ctx, installation, status.Version == appcatalog.PlatformLoadAlertsVersion)
 	if err != nil {
 		return err
 	}
@@ -166,8 +185,8 @@ func (a *Server) pollPlatformResourceAlerts(ctx context.Context) error {
 		return err
 	}
 	// A lifecycle job can replace the installation while the remote read runs.
-	verified, err := a.platformMaintenanceInstallation(ctx)
-	if err != nil || verified != installation {
+	verified, err := a.platformMaintenanceStatus(ctx)
+	if err != nil || verified.InstallationID != installation || verified.Version != status.Version {
 		return nil
 	}
 	snapshot := map[string]map[string]any{}

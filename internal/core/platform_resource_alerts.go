@@ -11,7 +11,7 @@ import (
 )
 
 const platformResourceInterval = 30 * time.Second
-const platformResourceRuleLimit = platformHealthHostLimit * 3
+const platformResourceRuleLimit = platformHealthHostLimit * 6
 const platformResourceHistoryLimit = 100
 
 type platformResourceRuleInput struct {
@@ -63,19 +63,23 @@ CREATE TABLE IF NOT EXISTS platform_resource_alerts(
  opened_at INTEGER NOT NULL,closed_at INTEGER NOT NULL DEFAULT 0);
 CREATE UNIQUE INDEX IF NOT EXISTS platform_resource_active ON platform_resource_alerts(installation_id,host_id,metric) WHERE state='active';
 CREATE INDEX IF NOT EXISTS platform_resource_recent ON platform_resource_alerts(installation_id,opened_at DESC,id);`)
-	return err
+	if err != nil {
+		return err
+	}
+	return s.migratePlatformLoadRules()
 }
 
 func validPlatformResourceRule(in platformResourceRuleInput) bool {
+	minimum, maximum := platformResourceThresholdBounds(in.Metric)
 	return in.Host != "" && len(in.Host) <= 32 && platformMaintenanceSHA.MatchString(in.HostSHA) &&
-		(in.Metric == "cpu" || in.Metric == "memory" || in.Metric == "disk") &&
-		in.Threshold >= 1 && in.Threshold <= 100 && in.Hold >= 30 && in.Hold <= 3600 &&
+		maximum > 0 && in.Threshold >= minimum && in.Threshold <= maximum && in.Hold >= 30 && in.Hold <= 3600 &&
 		(in.Revision == 0 && in.ID == "" || in.Revision > 0 && ValidID(in.ID))
 }
 
-func (s *Store) platformResourceRules(ctx context.Context, installation string) ([]platformResourceRule, error) {
+func (s *Store) platformResourceRules(ctx context.Context, installation string, withLoad bool) ([]platformResourceRule, error) {
 	rows, err := s.DB.QueryContext(ctx, `SELECT `+platformResourceRuleFields+` FROM platform_resource_rules
-WHERE installation_id=? ORDER BY host_id,metric LIMIT ?`, installation, platformResourceRuleLimit+1)
+WHERE installation_id=? AND (? OR metric IN ('cpu','memory','disk'))
+ORDER BY host_id,metric LIMIT ?`, installation, withLoad, platformResourceRuleLimit+1)
 	if err != nil {
 		return nil, err
 	}
@@ -94,9 +98,10 @@ WHERE installation_id=? ORDER BY host_id,metric LIMIT ?`, installation, platform
 	return rules, rows.Err()
 }
 
-func (s *Store) platformResourceHistory(ctx context.Context, installation string, offset int64) ([]platformResourceAlert, error) {
+func (s *Store) platformResourceHistory(ctx context.Context, installation string, offset int64, withLoad bool) ([]platformResourceAlert, error) {
 	rows, err := s.DB.QueryContext(ctx, `SELECT `+platformResourceAlertFields+` FROM platform_resource_alerts
-WHERE installation_id=? ORDER BY state='active' DESC,opened_at DESC,id LIMIT ? OFFSET ?`, installation, platformResourceHistoryLimit+1, offset)
+WHERE installation_id=? AND (? OR metric IN ('cpu','memory','disk'))
+ORDER BY state='active' DESC,opened_at DESC,id LIMIT ? OFFSET ?`, installation, withLoad, platformResourceHistoryLimit+1, offset)
 	if err != nil {
 		return nil, err
 	}
@@ -123,7 +128,7 @@ func platformResourceHostSHA(ctx context.Context, tx *sql.Tx, host string) (stri
 
 func (s *Store) savePlatformResourceRule(ctx context.Context, actor identity, installation string, in platformResourceRuleInput, remove bool) error {
 	if !ValidID(installation) || !validPlatformResourceRule(in) {
-		return errors.New("主机、指标、百分比或持续时间无效")
+		return errors.New("主机、指标、阈值或持续时间无效")
 	}
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
@@ -162,7 +167,7 @@ WHERE installation_id=? AND host_id=? AND metric=?`, installation, in.Host, in.M
 			return err
 		}
 		if total >= platformResourceRuleLimit {
-			return errors.New("告警规则达到 36 条")
+			return fmt.Errorf("告警规则达到 %d 条", platformResourceRuleLimit)
 		}
 	}
 	now := time.Now().Unix()
@@ -218,7 +223,8 @@ WHERE installation_id=? AND host_id=? AND metric=? AND host_sha=? AND id=? AND r
 	if err != nil {
 		return err
 	}
-	if value == nil || *value < 0 || *value > 100 || math.IsNaN(*value) || sampledAt <= 0 || sampledAt > now+30 || now-sampledAt > 90 || now < observed {
+	_, maximum := platformResourceThresholdBounds(rule.Metric)
+	if value == nil || maximum == 0 || *value < 0 || *value > maximum || math.IsNaN(*value) || sampledAt <= 0 || sampledAt > now+30 || now-sampledAt > 90 || now < observed {
 		_, err = tx.ExecContext(ctx, `UPDATE platform_resource_rules SET observed_value=NULL,above_since=0,clear_since=0,above_peak=0
 WHERE installation_id=? AND host_id=? AND metric=?`, installation, rule.Host, rule.Metric)
 		if err != nil {
@@ -251,7 +257,11 @@ WHERE installation_id=? AND host_id=? AND metric=?`, installation, rule.Host, ru
 		}
 	} else {
 		above, abovePeak = 0, 0
-		if active == "" || *value > monitorRecoveryThreshold(rule.Metric, rule.Threshold) {
+		recoveryMetric := rule.Metric
+		if platformLoadWindow(rule.Metric) >= 0 {
+			recoveryMetric = "load"
+		}
+		if active == "" || *value > monitorRecoveryThreshold(recoveryMetric, rule.Threshold) {
 			clear = 0
 		} else {
 			if clear == 0 {
@@ -288,6 +298,9 @@ VALUES(?,?,?,?,?,?,?,'active',?)`, id, installation, rule.Host, rule.HostSHA, ru
 		readAt = now
 	}
 	message := fmt.Sprintf("%s 的 %s 达到 %.1f%%，阈值 %.1f%%", rule.Host, rule.Metric, value, rule.Threshold)
+	if window := platformLoadWindow(rule.Metric); window >= 0 {
+		message = fmt.Sprintf("%s 的 %d 分钟平均负载达到 %.2f，阈值 %.2f", rule.Host, [3]int{1, 5, 15}[window], value, rule.Threshold)
+	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO notifications(id,kind,title,message,severity,source,source_id,created_at,in_app,read_at)
 VALUES(?,'monitor','远端主机资源告警',?,'warning','app:platform-resource',?,?,?,?)`, ID(), message, id, now, settings.InApp, readAt)
 	return err

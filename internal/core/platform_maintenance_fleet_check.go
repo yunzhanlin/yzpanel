@@ -167,7 +167,7 @@ func (a *Server) platformMaintenanceFleetCheckHandler(w http.ResponseWriter, r *
 		!knownInstalledAppModule("platform-ops", m.Status) || !PlatformMaintenanceFleetVersionSupported(m.Status.Version) ||
 		!ValidID(m.Status.InstallationID) ||
 		!a.Store.platformMaintenanceFleetReceipt(r.Context(), m.Status.Version) {
-		fail(w, 409, "请先核对平台运维 1.3.1 或 1.3.2 的签名安装回执")
+		fail(w, 409, "请先核对支持批量检查的平台运维签名安装回执")
 		return
 	}
 	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, (platformMaintenanceFleetLimit*4096)+128))

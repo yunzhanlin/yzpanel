@@ -151,13 +151,18 @@ func (a *Server) platformMaintenanceInstalled(ctx context.Context) error {
 	return err
 }
 func (a *Server) platformMaintenanceInstallation(ctx context.Context) (string, error) {
+	status, err := a.platformMaintenanceStatus(ctx)
+	return status.InstallationID, err
+}
+
+func (a *Server) platformMaintenanceStatus(ctx context.Context) (SoftwareAppStatus, error) {
 	var m struct {
 		Status SoftwareAppStatus `json:"status"`
 	}
 	if a.Executor.Call(ctx, "GET", "/v1/app-modules/platform-ops", nil, &m) != nil || !knownInstalledAppModule("platform-ops", m.Status) || !PlatformMaintenanceVersionSupported(m.Status.Version) || !ValidID(m.Status.InstallationID) {
-		return "", errors.New("需明确更新并核对平台运维1.3.0及安装实例；旧版仅保留健康读取，不签发或执行维护")
+		return SoftwareAppStatus{}, errors.New("需明确更新并核对平台运维签名版本及安装实例")
 	}
-	return m.Status.InstallationID, nil
+	return m.Status, nil
 }
 func (a *Server) platformMaintenanceBearer(r *http.Request) (platformMaintenanceGrant, error) {
 	var out platformMaintenanceGrant

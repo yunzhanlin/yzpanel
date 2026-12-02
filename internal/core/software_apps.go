@@ -301,7 +301,7 @@ func ValidateSoftwareUpdate(id, version string) error {
 	if id == "platform-ops" {
 		base, _, _ := strings.Cut(version, "-")
 		if comparison, valid := appcatalog.CompareVersions(base, PlatformMaintenanceAppVersion); valid && comparison >= 0 && !PlatformMaintenanceVersionSupported(version) {
-			return errors.New("维护新版本仅允许固定完整版本 1.3.0、1.3.1 或 1.3.2")
+			return errors.New("维护新版本须使用已支持的完整签名版本")
 		}
 	}
 	if id == "website-statistics-v2" {

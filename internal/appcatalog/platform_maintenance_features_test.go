@@ -133,3 +133,20 @@ func TestPlatformResourceAlertsPackageRequiresAllHandlers(t *testing.T) {
 		}
 	}
 }
+
+func TestPlatformLoadAlertsRequiresExactSignedFeatures(t *testing.T) {
+	m := Manifest{ID: "platform-ops", Version: PlatformLoadAlertsVersion,
+		Delivery:              Delivery{Provider: "panel-module", Target: "platform-ops", ManageRoute: "app-modules"},
+		RequiredPanelFeatures: []string{PlatformMaintenanceFeature, PlatformMaintenanceFleetFeature, PlatformResourceAlertsFeature, PlatformLoadAlertsFeature}}
+	available := func(string) bool { return true }
+	if err := validatePanelRequirements(m, available); err != nil {
+		t.Fatal(err)
+	}
+	if err := validatePanelRequirements(m, func(name string) bool { return name != PlatformLoadAlertsFeature }); err == nil {
+		t.Fatal("previous programme accepted the load alert update")
+	}
+	m.Version = PlatformResourceAlertsVersion
+	if err := validatePanelRequirements(m, available); err == nil {
+		t.Fatal("the new load capability accepted the previous version label")
+	}
+}

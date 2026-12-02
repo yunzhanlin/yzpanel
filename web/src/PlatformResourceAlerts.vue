@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
 
 type API = <T>(path: string, method?: string, body?: unknown) => Promise<T>;
-type Metric = 'cpu' | 'memory' | 'disk';
+type Metric = 'cpu' | 'memory' | 'disk' | 'load_1' | 'load_5' | 'load_15';
 type Host = { id: string; sha: string };
 type RuleInput = {
   id: string; host: string; host_sha: string; metric: Metric;
@@ -15,9 +15,14 @@ type Alert = {
 };
 type Page = { installation_id: string; hosts: Host[]; rules: Rule[]; history: Alert[]; history_has_more: boolean };
 
-const props = defineProps<{ api: API; active: boolean; installationId: string }>();
+const props = defineProps<{ api: API; active: boolean; installationId: string; loadSupported: boolean }>();
 const base = '/app-modules/platform-ops/resource-alerts';
-const metrics: Record<Metric, string> = { cpu: 'CPU', memory: '内存', disk: '磁盘' };
+const percentageMetrics = { cpu: 'CPU', memory: '内存', disk: '磁盘' };
+const loadMetrics = { load_1: '1 分钟负载', load_5: '5 分钟负载', load_15: '15 分钟负载' };
+const metrics: Record<Metric, string> = { ...percentageMetrics, ...loadMetrics };
+const options = computed(() => props.loadSupported ? metrics : percentageMetrics);
+const isLoad = (metric: Metric) => Object.hasOwn(loadMetrics, metric);
+const formatValue = (metric: Metric, value: number) => isLoad(metric) ? value.toFixed(2) : value.toFixed(1) + '%';
 const states: Record<Alert['state'], string> = { active: '告警中', resolved: '已恢复', retired: '规则已变更或删除' };
 const page = ref<Page>();
 const busy = ref(false);
@@ -32,8 +37,11 @@ let epoch = 0;
 let timer: ReturnType<typeof setInterval> | undefined;
 const host = computed(() => page.value?.hosts.find(item => item.id === form.value.host));
 const existing = computed(() => !form.value.id && page.value?.rules.some(row => row.host === form.value.host && row.metric === form.value.metric));
-const canSave = computed(() => !!host.value && !existing.value &&
-  Number.isFinite(form.value.threshold) && form.value.threshold >= 1 && form.value.threshold <= 100 &&
+const loadRule = computed(() => isLoad(form.value.metric));
+const minimumThreshold = computed(() => loadRule.value ? .01 : 1);
+const maximumThreshold = computed(() => loadRule.value ? 1000000 : 100);
+const canSave = computed(() => !!host.value && !existing.value && (!loadRule.value || props.loadSupported) &&
+  Number.isFinite(form.value.threshold) && form.value.threshold >= minimumThreshold.value && form.value.threshold <= maximumThreshold.value &&
   Number.isInteger(form.value.hold_seconds) && form.value.hold_seconds >= 30 && form.value.hold_seconds <= 3600);
 
 function resetForm() {
@@ -114,7 +122,10 @@ function resetWorkspace() {
   busy.value = false;
   resetForm();
 }
-watch(() => [props.active, props.installationId], () => {
+watch(loadRule, value => {
+  if (!form.value.id) form.value.threshold = value ? 1 : 90;
+}, { flush: 'sync' });
+watch(() => [props.active, props.installationId, props.loadSupported], () => {
   resetWorkspace();
   if (props.active) {
     void refresh();
@@ -141,6 +152,7 @@ function ruleState(row: Rule) {
     <p v-if="notice" role="status">{{ notice }}</p>
     <template v-if="page">
       <p>每 30 秒读取登记主机指标。指标持续达到阈值后触发告警。恢复线为阈值减 5 个百分点，最低为 0%。</p>
+      <p v-if="loadSupported">平均负载以 Linux 负载值计，恢复线为阈值的 90%。</p>
       <p v-if="!page.hosts.length">请先登记主机，再添加告警规则。</p>
       <form v-else class="resource-form" @submit.prevent="apply()">
         <label>主机
@@ -150,10 +162,10 @@ function ruleState(row: Rule) {
         </label>
         <label>指标
           <select v-model="form.metric" :disabled="!!form.id || busy">
-            <option v-for="(label, key) in metrics" :key="key" :value="key">{{ label }}</option>
+            <option v-for="(label, key) in options" :key="key" :value="key">{{ label }}</option>
           </select>
         </label>
-        <label>阈值（%）<input v-model.number="form.threshold" type="number" min="1" max="100" step="0.1" required :disabled="busy" /></label>
+        <label>{{ loadRule ? "负载阈值" : "阈值（%）" }}<input v-model.number="form.threshold" type="number" :min="minimumThreshold" :max="maximumThreshold" :step="loadRule ? 0.01 : 0.1" required :disabled="busy" /></label>
         <label>持续时间（秒）<input v-model.number="form.hold_seconds" type="number" min="30" max="3600" required :disabled="busy" /></label>
         <label class="resource-checkbox"><input v-model="form.enabled" type="checkbox" :disabled="busy" />启用后台采样</label>
         <div class="resource-actions">
@@ -166,8 +178,8 @@ function ruleState(row: Rule) {
       <el-table :data="page.rules" empty-text="暂无告警规则">
         <el-table-column prop="host" label="主机" min-width="125" />
         <el-table-column label="指标" width="80"><template #default="{ row }">{{ metrics[row.metric as Metric] }}</template></el-table-column>
-        <el-table-column label="阈值 / 持续时间" min-width="132"><template #default="{ row }">{{ row.threshold }}% / {{ row.hold_seconds }} 秒</template></el-table-column>
-        <el-table-column label="最新值" width="100"><template #default="{ row }">{{ row.value === null ? '待采样' : row.value.toFixed(1) + '%' }}</template></el-table-column>
+        <el-table-column label="阈值 / 持续时间" min-width="132"><template #default="{ row }">{{ formatValue(row.metric, row.threshold) }} / {{ row.hold_seconds }} 秒</template></el-table-column>
+        <el-table-column label="最新值" width="100"><template #default="{ row }">{{ row.value === null ? '待采样' : formatValue(row.metric, row.value) }}</template></el-table-column>
         <el-table-column label="规则状态" min-width="132"><template #default="{ row }">{{ ruleState(row) }}</template></el-table-column>
         <el-table-column label="操作" width="126"><template #default="{ row }">
           <el-button link :disabled="busy || !page?.hosts.some(item => item.id === row.host)" @click="edit(row)">编辑</el-button>
@@ -184,7 +196,7 @@ function ruleState(row: Rule) {
       <el-table :data="page.history" empty-text="暂无告警记录">
         <el-table-column prop="host" label="主机" min-width="125" />
         <el-table-column label="指标" width="80"><template #default="{ row }">{{ metrics[row.metric as Metric] }}</template></el-table-column>
-        <el-table-column label="阈值 / 峰值" min-width="112"><template #default="{ row }">{{ row.threshold }}% / {{ row.peak.toFixed(1) }}%</template></el-table-column>
+        <el-table-column label="阈值 / 峰值" min-width="112"><template #default="{ row }">{{ formatValue(row.metric, row.threshold) }} / {{ formatValue(row.metric, row.peak) }}</template></el-table-column>
         <el-table-column label="状态" min-width="145"><template #default="{ row }">{{ states[row.state as Alert['state']] }}</template></el-table-column>
         <el-table-column label="触发起点" min-width="165"><template #default="{ row }">{{ timeLabel(row.opened_at) }}</template></el-table-column>
         <el-table-column label="结束时间" min-width="165"><template #default="{ row }">{{ timeLabel(row.closed_at) }}</template></el-table-column>
