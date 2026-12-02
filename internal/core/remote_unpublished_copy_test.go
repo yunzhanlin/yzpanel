@@ -116,7 +116,7 @@ func TestRemoteUnpublishedCopyHTTPRequiresSupportedVersionAndFullAdministrator(t
 				}
 			}
 			cookie, csrf := login(admin.Username)
-			for _, old := range []string{appcatalog.FilesSyncIndependentBackupVersion, "2.0.1-compat1", "2.0.3"} {
+			for _, old := range []string{appcatalog.FilesSyncIndependentBackupVersion, "2.0.1-compat1", "2.0.4"} {
 				version = old
 				before := posts
 				w := request(path, body, csrf, cookie)
@@ -130,7 +130,7 @@ func TestRemoteUnpublishedCopyHTTPRequiresSupportedVersionAndFullAdministrator(t
 			if w.Code != 403 || calls != before {
 				t.Fatal("CSRF failed to fence forensic action", w.Code)
 			}
-			for _, supported := range []string{appcatalog.FilesSyncUnpublishedRetentionVersion, appcatalog.FilesSyncUnpublishedStableRevision} {
+			for _, supported := range []string{appcatalog.FilesSyncUnpublishedRetentionVersion, appcatalog.FilesSyncUnpublishedStableRevision, appcatalog.FilesSyncPlanPreviewVersion} {
 				version = supported
 				w = request(path, body, csrf, cookie)
 				if w.Code != 200 || lastPath != "/v1/app-modules/files-sync/"+action || lastBody != body {
