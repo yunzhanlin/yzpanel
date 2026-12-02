@@ -15,14 +15,16 @@ import (
 	"local/panel/internal/diskusage"
 )
 
-const HostAppVersion = "1.4.1" // Fixed host capability; never proof of an installed signed app.
+const HostAppVersion = "1.4.2" // Fixed host capability; never proof of an installed signed app.
+const HostFileAgeAppVersion = "1.4.2"
+const HostCancelAppVersion = "1.4.1"
 const PreviousHostAppVersion = "1.4.0"
 const HostFeature = "disk-host-jobs-v1"
 
 // The original1.4.0 request bytes and closed receipts remain readable. This
 // exact pair does not admit aliases, future labels or a new installation.
 func HostAppVersionSupported(version string) bool {
-	return version == HostAppVersion || version == PreviousHostAppVersion
+	return version == HostFileAgeAppVersion || version == HostCancelAppVersion || version == PreviousHostAppVersion
 }
 
 const ActiveJobsMax = 128

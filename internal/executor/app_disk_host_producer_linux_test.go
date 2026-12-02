@@ -100,7 +100,7 @@ func TestHostProducerInstalledEpochIsVersionSpecificAndNeverRepaired(t *testing.
 		{"1.4.0", "", false}, {"1.4.0", "invalid", false}, {"1.4.0", strings.Repeat("a", 32), true},
 		{"1.4.1", "", false}, {"1.4.1", "invalid", false}, {"1.4.1", strings.Repeat("a", 32), true},
 		{"1.4.0-rc1", strings.Repeat("a", 32), false},
-		{"1.4.1-rc1", strings.Repeat("a", 32), false}, {"1.4.2", strings.Repeat("a", 32), false},
+		{"1.4.1-rc1", strings.Repeat("a", 32), false}, {"1.4.2", strings.Repeat("a", 32), true}, {"1.4.3", strings.Repeat("a", 32), false},
 	} {
 		record := map[string]any{"id": "disk-analysis", "version": item.version, "settings": map[string]any{}}
 		if item.epoch != "" {

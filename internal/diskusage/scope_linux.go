@@ -56,6 +56,8 @@ type Metadata struct {
 	Mode          uint16
 	Bytes, Blocks uint64
 	Links         uint32
+	Modified      unix.StatxTimestamp
+	HasModified   bool
 }
 
 func metadataFD(fd int, regular bool) (Metadata, error) {
@@ -64,7 +66,7 @@ func metadataFD(fd int, regular bool) (Metadata, error) {
 	if regular {
 		wanted |= unix.STATX_SIZE | unix.STATX_BLOCKS | unix.STATX_NLINK
 	}
-	if err := unix.Statx(fd, "", unix.AT_EMPTY_PATH|unix.AT_SYMLINK_NOFOLLOW, wanted, &st); err != nil {
+	if err := unix.Statx(fd, "", unix.AT_EMPTY_PATH|unix.AT_SYMLINK_NOFOLLOW, wanted|unix.STATX_MTIME, &st); err != nil {
 		if errors.Is(err, unix.ENOSYS) || errors.Is(err, unix.EINVAL) {
 			return Metadata{}, ErrKernelBoundaryUnavailable
 		}
@@ -76,7 +78,7 @@ func metadataFD(fd int, regular bool) (Metadata, error) {
 	if st.Mask&uint32(wanted) != uint32(wanted) {
 		return Metadata{}, ErrPathUnavailable
 	}
-	return Metadata{Identity: Identity{st.Mnt_id, st.Dev_major, st.Dev_minor, st.Ino}, Mode: st.Mode, Bytes: st.Size, Blocks: st.Blocks, Links: st.Nlink}, nil
+	return Metadata{Identity: Identity{st.Mnt_id, st.Dev_major, st.Dev_minor, st.Ino}, Mode: st.Mode, Bytes: st.Size, Blocks: st.Blocks, Links: st.Nlink, Modified: st.Mtime, HasModified: st.Mask&unix.STATX_MTIME != 0}, nil
 }
 
 func resolutionError(err error) error {

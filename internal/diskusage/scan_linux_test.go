@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -351,5 +352,89 @@ func TestHostUsageRowsAndOverflowRemainBounded(t *testing.T) {
 	}
 	if _, err := allocation(Metadata{Blocks: math.MaxUint64}); !errors.Is(err, ErrUsageOverflow) {
 		t.Fatal("512-byte block conversion overflow accepted")
+	}
+}
+
+func TestHostScanFileAgeUsesNativeMtimeAndUniqueAllocatedInodes(t *testing.T) {
+	ctx := t.Context()
+	base := nativeHostFixture(t)
+	now := time.Now().UTC()
+	files := []struct {
+		name string
+		days int
+	}{
+		{"current", -1}, {"week", -12}, {"month", -42}, {"older", -122}, {"future", 2},
+	}
+	var expected [FileAgeBucketCount]FileAgeBucket
+	for i, file := range files {
+		p := filepath.Join(base, file.name)
+		nativeWrite(t, p, []byte(strings.Repeat("x", (i+1)*4096)))
+		stamp := now.AddDate(0, 0, file.days)
+		if err := os.Chtimes(p, stamp, stamp); err != nil {
+			t.Fatal(err)
+		}
+		var st unix.Stat_t
+		if err := unix.Lstat(p, &st); err != nil {
+			t.Fatal(err)
+		}
+		expected[i] = FileAgeBucket{Files: 1, AllocatedBytes: uint64(st.Blocks) * 512}
+	}
+	if err := os.Link(filepath.Join(base, "older"), filepath.Join(base, "older-link")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("older", filepath.Join(base, "skip-link")); err != nil {
+		t.Fatal(err)
+	}
+	_, before := independentNativeUsage(t, base)
+	i, m, relative := nativeMountFor(t, base)
+	s, err := i.OpenMount(ctx, m.ID, m.BindingSHA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	l, _ := nativeLedgerAt(t, nativeHostFixture(t), 1024)
+	report, err := ScanObservedWithFileAge(ctx, s, relative, l, DefaultScanBudget(), func(progress ScanReport) error {
+		// Progress observers must not mutate the scanner's bucket storage.
+		progress.FileAge[0].Files = 9000
+		return nil
+	})
+	if err != nil || !report.Complete || report.UniqueFiles != 5 || report.Hardlinks != 1 || report.Links != 1 || len(report.FileAge) != len(expected) {
+		t.Fatalf("incorrect native file age report: %+v %v", report, err)
+	}
+	var allocated uint64
+	for i, want := range expected {
+		allocated += want.AllocatedBytes
+		if report.FileAge[i] != want {
+			t.Fatalf("bucket %d got %+v want %+v", i, report.FileAge[i], want)
+		}
+	}
+	if report.FileAllocatedBytes != allocated {
+		t.Fatal("allocated space was counted more than once", report.FileAllocatedBytes)
+	}
+	_, after := independentNativeUsage(t, base)
+	for name, original := range before {
+		if after[name] != original {
+			t.Fatal("file age scan changed a physical file", name)
+		}
+	}
+}
+
+func TestHostFileAgeExactElapsedDayBoundaries(t *testing.T) {
+	start := time.Date(2026, 12, 1, 8, 0, 0, 123, time.UTC)
+	for _, pair := range []struct {
+		age  time.Duration
+		want int
+	}{
+		{0, 0}, {-1, 4}, {7*24*time.Hour - 1, 0}, {7 * 24 * time.Hour, 1},
+		{30*24*time.Hour - 1, 1}, {30 * 24 * time.Hour, 2}, {90*24*time.Hour - 1, 2}, {90 * 24 * time.Hour, 3},
+	} {
+		mtime := start.Add(-pair.age)
+		m := Metadata{HasModified: true, Modified: unix.StatxTimestamp{Sec: mtime.Unix(), Nsec: uint32(mtime.Nanosecond())}}
+		if got := fileAgeBucket(start, m); got != pair.want {
+			t.Fatalf("age %v got bucket %d want %d", pair.age, got, pair.want)
+		}
+	}
+	if fileAgeBucket(start, Metadata{}) != 4 {
+		t.Fatal("missing mtime became a known bucket")
 	}
 }

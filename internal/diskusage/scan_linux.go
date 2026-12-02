@@ -36,6 +36,7 @@ type scanner struct {
 	observer         func(ScanReport) error
 	published        time.Time
 	publishedEntries uint64
+	startedAt        time.Time
 }
 
 // Persisted progress is published only after its inode-index transaction is
@@ -55,6 +56,9 @@ func (w *scanner) checkpoint(force bool) error {
 	r.IndexFlushed = true
 	r.TopFiles = append([]UsageRow{}, r.TopFiles...)
 	r.TopDirectories = append([]UsageRow{}, r.TopDirectories...)
+	if r.FileAge != nil {
+		r.FileAge = append([]FileAgeBucket{}, r.FileAge...)
+	}
 	r.Reasons = make([]string, 0, len(w.reasons))
 	for reason := range w.reasons {
 		r.Reasons = append(r.Reasons, reason)
@@ -167,20 +171,45 @@ func (w *scanner) file(m Metadata, raw string) (uint64, uint64, error) {
 		w.report.Hardlinks++
 		return 0, 0, nil
 	}
+	// Keep the unique-inode totals and their age partition in step even if a
+	// malformed file size or block count exhausts a report counter.
+	if m.Bytes > math.MaxUint64-w.report.UniqueLogicalBytes || a > math.MaxUint64-w.report.FileAllocatedBytes ||
+		a > math.MaxUint64-w.report.AllocatedBytes {
+		return 0, 0, ErrUsageOverflow
+	}
 	w.report.UniqueFiles++
 	if a < m.Bytes {
 		w.report.Sparse++
 	}
-	if err := addUsage(&w.report.UniqueLogicalBytes, m.Bytes); err != nil {
-		return 0, 0, err
-	}
-	if err := addUsage(&w.report.FileAllocatedBytes, a); err != nil {
-		return 0, 0, err
-	}
-	if err := addUsage(&w.report.AllocatedBytes, a); err != nil {
-		return 0, 0, err
+	w.report.UniqueLogicalBytes += m.Bytes
+	w.report.FileAllocatedBytes += a
+	w.report.AllocatedBytes += a
+	if w.report.FileAge != nil {
+		bucket := &w.report.FileAge[fileAgeBucket(w.startedAt, m)]
+		bucket.Files++
+		bucket.AllocatedBytes += a
 	}
 	return m.Bytes, a, nil
+}
+
+func fileAgeBucket(start time.Time, m Metadata) int {
+	if !m.HasModified || m.Modified.Nsec >= 1_000_000_000 {
+		return 4
+	}
+	atLeast := func(t time.Time) bool {
+		return m.Modified.Sec > t.Unix() || m.Modified.Sec == t.Unix() && m.Modified.Nsec >= uint32(t.Nanosecond())
+	}
+	if atLeast(start.Add(time.Nanosecond)) {
+		return 4
+	}
+	// Each lower boundary is inclusive in age, so exactly 7, 30 or 90
+	// elapsed days belong to the older interval.
+	for i, days := range [...]time.Duration{7, 30, 90} {
+		if atLeast(start.Add(-days*24*time.Hour + time.Nanosecond)) {
+			return i
+		}
+	}
+	return 3
 }
 
 func (w *scanner) other(m Metadata, kind uint16) (uint64, error) {
@@ -352,6 +381,14 @@ func Scan(ctx context.Context, s *Scope, relative string, ledger *Ledger, budget
 }
 
 func ScanObserved(ctx context.Context, s *Scope, relative string, ledger *Ledger, budget ScanBudget, observer func(ScanReport) error) (ScanReport, error) {
+	return scanObserved(ctx, s, relative, ledger, budget, observer, false)
+}
+
+func ScanObservedWithFileAge(ctx context.Context, s *Scope, relative string, ledger *Ledger, budget ScanBudget, observer func(ScanReport) error) (ScanReport, error) {
+	return scanObserved(ctx, s, relative, ledger, budget, observer, true)
+}
+
+func scanObserved(ctx context.Context, s *Scope, relative string, ledger *Ledger, budget ScanBudget, observer func(ScanReport) error, fileAge bool) (ScanReport, error) {
 	if s == nil || ledger == nil || budget.Entries < 1 || budget.Entries > 100000000 || budget.Depth < 1 || budget.Depth > 1024 || !validRelativeDirectory(relative) {
 		return ScanReport{}, ErrScanBudget
 	}
@@ -360,8 +397,12 @@ func ScanObserved(ctx context.Context, s *Scope, relative string, ledger *Ledger
 		raw = path.Join(raw, relative)
 	}
 	display, _ := boundedUsagePath(raw)
-	w := scanner{ctx: ctx, scope: s, ledger: ledger, reasons: map[string]bool{}, report: ScanReport{Format: 1, MountID: s.mount.ID, BindingSHA: s.mount.BindingSHA, SelectedPath: display, State: "running", StartedAt: time.Now().UTC().Format(time.RFC3339Nano), Budget: budget, Accounting: "st_blocks_512_per_inode_not_exclusive_extents", DirectoryAttribution: "first_observed_inode_within_this_scan", Reasons: []string{}, TopFiles: []UsageRow{}, TopDirectories: []UsageRow{}}}
+	startedAt := time.Now().UTC()
+	w := scanner{ctx: ctx, scope: s, ledger: ledger, startedAt: startedAt, reasons: map[string]bool{}, report: ScanReport{Format: 1, MountID: s.mount.ID, BindingSHA: s.mount.BindingSHA, SelectedPath: display, State: "running", StartedAt: startedAt.Format(time.RFC3339Nano), Budget: budget, Accounting: "st_blocks_512_per_inode_not_exclusive_extents", DirectoryAttribution: "first_observed_inode_within_this_scan", Reasons: []string{}, TopFiles: []UsageRow{}, TopDirectories: []UsageRow{}}}
 	w.observer = observer
+	if fileAge {
+		w.report.FileAge = make([]FileAgeBucket, FileAgeBucketCount)
+	}
 	d, err := s.OpenDirectory(ctx, relative)
 	if err == nil {
 		if d.identity == ledger.OwnDirectory() {

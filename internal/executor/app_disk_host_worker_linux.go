@@ -305,7 +305,11 @@ func RunDiskHostJob(id string) error {
 			}
 			return diskHostFailure(diskHostProgressPublish, ctx, j.WriteProgress(raw))
 		}
-		report, err := diskusage.ScanObserved(ctx, scope, request.Selection.Directory, index, diskusage.DefaultScanBudget(), observer)
+		scan := diskusage.ScanObserved
+		if request.Selection.AppVersion == diskjob.HostFileAgeAppVersion {
+			scan = diskusage.ScanObservedWithFileAge
+		}
+		report, err := scan(ctx, scope, request.Selection.Directory, index, diskusage.DefaultScanBudget(), observer)
 		result.Report = &report
 		if err != nil {
 			return err

@@ -16,6 +16,14 @@ type UsageRow struct {
 	Links          uint32 `json:"link_count"`
 }
 
+const FileAgeBucketCount = 5
+
+// FileAge order is fixed at <7d, [7,30)d, [30,90)d, >=90d, and unknown.
+type FileAgeBucket struct {
+	Files          uint64 `json:"files,string"`
+	AllocatedBytes uint64 `json:"allocated_bytes,string"`
+}
+
 // Complete is single-subtree enumeration, never an atomic or exclusive-space claim.
 type ScanReport struct {
 	Format                  int        `json:"format"`
@@ -55,6 +63,8 @@ type ScanReport struct {
 	Reasons                 []string   `json:"partial_reasons"`
 	TopFiles                []UsageRow `json:"top_files"`
 	TopDirectories          []UsageRow `json:"top_directories"`
+
+	FileAge []FileAgeBucket `json:"file_age_by_mtime,omitempty"`
 }
 
 // Decimal strings preserve browser precision. Unknown values are null, not zero.
