@@ -60,3 +60,9 @@ test('the component saves before dispatch and restored rows invoke only the fixe
   assert.match(inspect, /base \+ '\/commands\/status'/);
   assert.doesNotMatch(inspect, /\/fleet\/checks/);
 });
+
+test('the signed load-alert successor keeps the existing fleet check entry', () => {
+  const manager = readFileSync(new URL('../web/src/AppModuleManager.vue', import.meta.url), 'utf8');
+  assert.match(manager, /:fleet-enabled="installed && \['1\.3\.1','1\.3\.2','1\.3\.4'\]\.includes\(installedVersion\) && !!installedInstance"/);
+  assert.match(manager, /:load-supported="installedVersion==='1\.3\.4'"/);
+});

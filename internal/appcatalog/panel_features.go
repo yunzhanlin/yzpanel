@@ -24,8 +24,8 @@ const PlatformMaintenanceFeature = "platform-maintenance-v1"
 const PlatformMaintenanceFleetFeature = "platform-maintenance-fleet-check-v1"
 const PlatformResourceAlertsFeature = "platform-resource-alerts-v1"
 const PlatformResourceAlertsVersion = "1.3.2"
-const PlatformLoadAlertsFeature = "platform-load-alerts-v1"
-const PlatformLoadAlertsVersion = "1.3.3"
+const PlatformLoadAlertsFeature = "platform-load-alerts-v2"
+const PlatformLoadAlertsVersion = "1.3.4"
 
 // Includes bounded FD-relative nofollow traversal, inode-deduplicated block
 // accounting and truthful unknown/partial reporting. Logical-only handlers do
@@ -525,7 +525,7 @@ func validatePanelRequirements(manifest Manifest, available func(string) bool) e
 		}
 		if feature == PlatformLoadAlertsFeature && (manifest.ID != "platform-ops" || manifest.Version != PlatformLoadAlertsVersion ||
 			manifest.Delivery.Provider != "panel-module" || manifest.Delivery.Target != manifest.ID || manifest.Delivery.ManageRoute != "app-modules") {
-			return errors.New("负载告警处理器须绑定平台运维 1.3.3")
+			return errors.New("负载告警处理器须绑定平台运维 1.3.4")
 		}
 		if (feature == StatisticsCursorRetirementFeature || feature == StatisticsRequestIdentityFeature || feature == StatisticsGeographyFeature) && (manifest.ID != "website-statistics-v2" || manifest.Delivery.Target != manifest.ID) {
 			return errors.New("统计历史处理器要求不属于该应用")
