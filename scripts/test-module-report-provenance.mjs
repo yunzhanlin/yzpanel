@@ -21,6 +21,9 @@ test('missing malformed impossible offset fractional and oversized timestamps re
  }
 });
 test('both actual stored-report reads and remembered snapshot use explicit origin, with visible accessible warning and scope clearing',()=>{
- assert.equal((source.match(/setReport\(page\.report, 'stored'\)/g)||[]).length,2);assert(source.includes("setReport(previous, 'retained')"));assert(source.includes('role="status"'));assert.equal((source.match(/v-if="report && !reportStateUnknown && reportProvenanceNotice"/g)||[]).length,2);assert(source.includes("reportProvenance.value = undefined; }, {flush:'sync'}"));
+ assert.equal((source.match(/setReport\(page\.report, 'stored'\)/g)||[]).length,2);assert(source.includes("setReport(previous, 'retained')"));assert(source.includes('role="status"'));const alerts = source.match(/v-if="report && !reportStateUnknown && reportProvenanceNotice[^"]*" :title="reportProvenanceNotice" type="info" :closable="false" role="status"/g) || [];
+ assert.equal(alerts.length, 2);
+ assert.equal(alerts.filter(alert => alert.includes("definition.id === 'file-monitor' && section.id === 'policies'")).length, 1);
+ assert(source.includes("reportProvenance.value = undefined; }, {flush:'sync'}"));
  assert(source.indexOf(':title="reportProvenanceNotice"')>source.indexOf('class="workflow-result"'),'Stored parent report must not label independently read analytics/WAF or geodata workspaces');
 });
