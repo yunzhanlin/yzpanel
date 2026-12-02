@@ -75,8 +75,10 @@ test('the real compiled show function refuses automatic actions after page, site
  const projectsStart=manager.indexOf('async function readPM2Projects('),projectsEnd=manager.indexOf('async function cancelUnacceptedPM2Configuration(',projectsStart);assert(projectsStart>=0&&projectsEnd>projectsStart);
  const js=ts.transpileModule(manager.slice(activateStart,activateEnd)+'\n'+manager.slice(cancelStart,cancelEnd)+'\n'+manager.slice(projectsStart,projectsEnd)+'\n'+source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText;
  async function open(id,failedPath,actions=['run'],fields=null,unknown=false,reportUnknown=false,pageChange={}){
-  const refs=Object.fromEntries(['workspaceReady','busy','error','visible','report','reportStateUnknown','definition','guidance','dailyWorker','installed','installedVersion','ftpTransferHistoryAvailable','installedInstance','installedUnknown','healthy','form','sites','certificates','selectedPlanID','selectedQuarantineState','workspace','history','historyFilter','historyOffset','activeTab','localVersions','userMutationObservation','userMutationMarkerUnreadable','platformMutationObservation','platformReadNotice','pm2ProjectOffset'].map(key=>[key,{value:undefined}]));
+  const refs=Object.fromEntries(['workspaceReady','busy','error','visible','report','reportStateUnknown','fileMonitorPolicyPage','fileMonitorPolicyStateUnknown','definition','guidance','dailyWorker','installed','installedVersion','ftpTransferHistoryAvailable','installedInstance','installedUnknown','healthy','form','sites','certificates','selectedPlanID','selectedQuarantineState','workspace','history','historyFilter','historyOffset','activeTab','localVersions','userMutationObservation','userMutationMarkerUnreadable','platformMutationObservation','platformReadNotice','pm2ProjectOffset'].map(key=>[key,{value:undefined}]));
   refs.installedVersion.value='old-version';refs.installedInstance.value='a'.repeat(32);
+  refs.fileMonitorPolicyPage.value={offset:100,policies:[{site_id:'old-site'}]};
+  refs.fileMonitorPolicyStateUnknown.value=true;
   refs.phpProtectionSite={value:'previous-site'};
   refs.userMutationObservation.value={action:'update',username:'old-account',state:'unverified'};
   refs.platformMutationObservation.value={action:'issue-token',state:'unverified',requiredRead:'token-list'};
@@ -96,6 +98,8 @@ test('the real compiled show function refuses automatic actions after page, site
    execute:async action=>{executed.push(action);}};
   const view=new Function(...Object.keys(bindings),js+'\nreturn {show,nfsState:()=>({ready:nfsPageReady,kind:nfsNavigationKind})};')(...Object.values(bindings));await view.show(id);
   assert(previousNFSController.signal.aborted,'opening must cancel the previous NFS read through the actual cancellation function');
+  assert.equal(refs.fileMonitorPolicyPage.value,undefined,'a reopened workspace adopted an old file monitor page');
+  assert.equal(refs.fileMonitorPolicyStateUnknown.value,false);
   assert.equal(refs.nfsSectionRead.value,undefined);assert.equal(refs.nfsSectionReadError.value,'');
   assert.deepEqual(refs.userMutationObservation.value,pageChange.recoveryMarker ? {action:'update',state:'unverified'} : undefined,'only the current actor recovery marker may survive opening');
   assert.equal(refs.platformMutationObservation.value,undefined,'new module view adopted an old platform observation');
