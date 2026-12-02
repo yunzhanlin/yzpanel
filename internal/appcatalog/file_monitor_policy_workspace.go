@@ -1,34 +1,41 @@
 package appcatalog
 
-import "errors"
+import (
+	"errors"
+	"slices"
+)
 
 const FileMonitorPolicyWorkspaceVersion = "1.4.2"
 const FileMonitorPolicyWorkspaceFeature = "file-monitor-policy-workspace-v1"
 const FileMonitorSnapshotVersion = "1.4.3"
 const FileMonitorSnapshotFeature = "file-monitor-event-snapshot-v1"
+const FileMonitorPolicyPageVersion = "1.4.4"
+const FileMonitorPolicyPageFeature = "file-monitor-policy-pagination-v1"
 
 func validateFileMonitorPolicyWorkspaceRequirement(m Manifest, available func(string) bool) (bool, error) {
-	required := m.ID == "file-monitor" && (m.Version == FileMonitorPolicyWorkspaceVersion || m.Version == FileMonitorSnapshotVersion)
-	for _, feature := range m.RequiredPanelFeatures {
-		required = required || feature == FileMonitorPolicyWorkspaceFeature || feature == FileMonitorSnapshotFeature
+	var required []string
+	if m.ID == "file-monitor" {
+		switch m.Version {
+		case FileMonitorPolicyWorkspaceVersion:
+			required = []string{FileMonitorPolicyWorkspaceFeature}
+		case FileMonitorSnapshotVersion:
+			required = []string{FileMonitorPolicyWorkspaceFeature, FileMonitorSnapshotFeature}
+		case FileMonitorPolicyPageVersion:
+			required = []string{FileMonitorPolicyWorkspaceFeature, FileMonitorSnapshotFeature, FileMonitorPolicyPageFeature}
+		}
 	}
-	if !required {
+	if len(required) == 0 && !slices.Contains(m.RequiredPanelFeatures, FileMonitorPolicyWorkspaceFeature) &&
+		!slices.Contains(m.RequiredPanelFeatures, FileMonitorSnapshotFeature) && !slices.Contains(m.RequiredPanelFeatures, FileMonitorPolicyPageFeature) {
 		return false, nil
 	}
-	if m.ID != "file-monitor" || m.Version != FileMonitorPolicyWorkspaceVersion && m.Version != FileMonitorSnapshotVersion ||
-		m.Delivery.Provider != "panel-module" || m.Delivery.Target != "file-monitor" || m.Delivery.ManageRoute != "app-modules" ||
-		m.Health.Probe != "panel-api" || m.Health.Target != "/api/app-modules/file-monitor" {
+	if len(required) == 0 || m.Delivery.Provider != "panel-module" || m.Delivery.Target != "file-monitor" ||
+		m.Delivery.ManageRoute != "app-modules" || m.Health.Probe != "panel-api" || m.Health.Target != "/api/app-modules/file-monitor" {
 		return true, errors.New("文件监控需要对应版本的策略操作处理器")
 	}
-	features := m.RequiredPanelFeatures
-	if m.Version == FileMonitorSnapshotVersion {
-		if len(features) != 2 || features[0] != FileMonitorPolicyWorkspaceFeature || features[1] != FileMonitorSnapshotFeature {
-			return true, errors.New("文件监控 1.4.3 需要事件快照和原有策略操作处理器")
-		}
-	} else if len(features) != 1 || features[0] != FileMonitorPolicyWorkspaceFeature {
-		return true, errors.New("文件监控 1.4.2 需要对应版本的策略操作处理器")
+	if !slices.Equal(m.RequiredPanelFeatures, required) {
+		return true, errors.New("文件监控签名包缺少该版本的完整处理器要求")
 	}
-	for _, feature := range features {
+	for _, feature := range required {
 		if available == nil || !available(feature) {
 			return true, errors.New("当前面板缺少文件监控版本要求的处理器，请先升级面板")
 		}

@@ -135,10 +135,12 @@ func (w *integrityWatcher) desired() map[string][]integrityWatchPlan {
 		if !s.moduleInstalled(id) {
 			continue
 		}
-		paths, _ := filepath.Glob(filepath.Join(s.moduleDir(id), "baselines", "*", "baseline.json"))
-		sort.Strings(paths)
-		if len(paths) > 100 {
-			paths = paths[:100]
+		var paths []string
+		if id == "file-monitor" {
+			paths, _ = s.fileMonitorPolicyPaths("")
+		} else {
+			paths, _ = filepath.Glob(filepath.Join(s.moduleDir(id), "baselines", "*", "baseline.json"))
+			paths = paths[:min(len(paths), 100)]
 		}
 		for _, path := range paths {
 			site := filepath.Base(filepath.Dir(path))

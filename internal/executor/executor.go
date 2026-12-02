@@ -54,6 +54,7 @@ type Service struct {
 	siteApplyQueueStarted       bool
 	siteApplyQueueWake          chan struct{}
 	moduleAutoBlocked           map[string]bool // Guarded by mu; persistence failures stop automatic writes.
+	fileMonitorScheduleCursor   string          // Guarded by mu; next scheduled batch advances past this path.
 	statisticsArchiveScanCursor map[string]int  // Guarded by mu; bounded scheduling only, never history authority.
 	moduleWorkers               workerLifecycle
 	integrityKernelRunning      sync.Map

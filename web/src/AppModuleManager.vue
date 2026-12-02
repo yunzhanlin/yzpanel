@@ -171,6 +171,17 @@ const definition = ref<Definition>(),
   healthy = ref(false),
   report = ref<Record<string, any>>();
 const reportStateUnknown = ref(false);
+type FileMonitorPolicyPage = {
+  policies: Record<string, any>[];
+  scope: string;
+  offset: number;
+  limit: number;
+  total: number;
+  site_id: string;
+  read_only: boolean;
+};
+const fileMonitorPolicyPage = ref<FileMonitorPolicyPage>();
+const fileMonitorPolicyStateUnknown = ref(false);
 const workspaceReady = ref(false);
 interface NFSSectionRead { kind: NFSReportKind; accessGeneration: number; installationID: string; installedVersion: string; attempted: boolean }
 const nfsSectionRead = shallowRef<NFSSectionRead>();
@@ -319,7 +330,13 @@ async function previewSavedSyncPlan() {
 }
 
 function sectionReport(section:string) {
-  if (definition.value?.id === 'file-monitor' && ['kernel-events', 'history'].includes(section)) return undefined;
+  if (definition.value?.id === 'file-monitor') {
+    if (['kernel-events', 'history'].includes(section)) return undefined;
+    if (section === 'policies') {
+      const page = fileMonitorPolicyPage.value;
+      return page && { policies: page.policies, scope: page.scope };
+    }
+  }
   if (definition.value?.id === 'mobile-pwa' && section === 'mobile-web') return undefined;
   if (definition.value?.id === 'daily-report' && section === 'archive') return undefined;
   if (definition.value?.id === 'task-manager' && section.startsWith('inventory-')) return undefined;
@@ -384,7 +401,7 @@ function clearWriteOnlyFields() {
 }
 watch([() => props.access, () => visible.value, () => definition.value?.id], cancelVersionRead, {deep:true, flush:'sync'});
 onBeforeUnmount(cancelVersionRead);
-watch(() => props.access, () => { idsAccessGeneration++;cancelDiskScan();cancelPlatformHealthRead();platformHealthSnapshot.clear();platformReadNotice.value="";diskScanNotice.value="";idsOperationID.value=""; idsOperationPending.value=false; idsPendingSubmission=undefined; clearWriteOnlyFields(); report.value=undefined;history.value=undefined;reportStateUnknown.value=false;userMutationObservation.value=undefined;userMutationMarkerUnreadable.value=false;platformMutationObservation.value=undefined;pm2ConfigurationObservation.value=undefined;pm2ConfigurationAbsent.value=false; remoteRequestIdentity.bind((props.access as (AccessPlan & {user_id?:string})|undefined)?.user_id || ""); }, {deep:true,immediate:true});
+watch(() => props.access, () => { idsAccessGeneration++;cancelDiskScan();cancelPlatformHealthRead();platformHealthSnapshot.clear();platformReadNotice.value="";diskScanNotice.value="";idsOperationID.value=""; idsOperationPending.value=false; idsPendingSubmission=undefined; clearWriteOnlyFields(); fileMonitorPolicyPage.value=undefined;fileMonitorPolicyStateUnknown.value=false;report.value=undefined;history.value=undefined;reportStateUnknown.value=false;userMutationObservation.value=undefined;userMutationMarkerUnreadable.value=false;platformMutationObservation.value=undefined;pm2ConfigurationObservation.value=undefined;pm2ConfigurationAbsent.value=false; remoteRequestIdentity.bind((props.access as (AccessPlan & {user_id?:string})|undefined)?.user_id || ""); }, {deep:true,immediate:true});
 watch(visible, value => { if (!value) { cancelDiskScan(); cancelPlatformHealthRead(); clearWriteOnlyFields(); } });
 watch([() => props.access, () => visible.value, () => definition.value?.id], () => { pm2StopOutcome.value=undefined; }, {deep:true,flush:'sync'});
 watch(() => definition.value?.id, () => { cancelDiskScan(); cancelPlatformHealthRead(); platformReadNotice.value=""; diskScanNotice.value=""; });
@@ -593,6 +610,8 @@ async function show(id: string) {
   error.value = "";
   workspaceReady.value = false;
   visible.value = true;
+  fileMonitorPolicyPage.value = undefined;
+  fileMonitorPolicyStateUnknown.value = false;
   report.value = undefined;
   reportStateUnknown.value = false;
   definition.value = undefined;
@@ -902,13 +921,48 @@ async function executePlatformHealthRead() {
     if(platformReadRequest.value===request){platformReadRequest.value=undefined;busy.value=false;}
   }
 }
+async function fetchFileMonitorPolicies(offset: number, siteID = '') {
+  const limit = siteID ? 1 : 50;
+  const query = new URLSearchParams({ limit: String(limit), offset: String(offset) });
+  if (siteID) query.set('site_id', siteID);
+  const page = await props.api<FileMonitorPolicyPage>(`/app-modules/file-monitor/policies?${query}`, 'GET');
+  if (page?.read_only !== true || page.site_id !== siteID || page.limit !== limit ||
+      typeof page.scope !== 'string' || !Number.isSafeInteger(page.total) || page.total < 0 ||
+      !Array.isArray(page.policies)) throw Error('监控策略清单无法核对，请刷新。');
+  const actualOffset = page.total === 0 ? 0 : offset < page.total ? offset : Math.floor((page.total - 1) / limit) * limit;
+  if (page.offset !== actualOffset || page.policies.length !== Math.min(limit, page.total - page.offset) ||
+      page.policies.some((row, index) => !/^[0-9a-f]{32}$/.test(row?.site_id) ||
+        (siteID !== '' && row.site_id !== siteID) || (index > 0 && row.site_id <= page.policies[index - 1].site_id)))
+    throw Error('监控策略清单的分页或站点无法核对，请刷新。');
+  return page;
+}
+
+async function refreshFileMonitorPolicies(offset = fileMonitorPolicyPage.value?.offset ?? 0) {
+  if (definition.value?.id !== 'file-monitor' || !visible.value || !installed.value || installedUnknown.value || busy.value) return;
+  const generation = idsAccessGeneration;
+  busy.value = true;
+  error.value = '';
+  try {
+    const page = await fetchFileMonitorPolicies(offset);
+    if (generation !== idsAccessGeneration || !visible.value || definition.value?.id !== 'file-monitor') return;
+    fileMonitorPolicyPage.value = page;
+    fileMonitorPolicyStateUnknown.value = false;
+  } catch (failure) {
+    if (generation !== idsAccessGeneration || !visible.value || definition.value?.id !== 'file-monitor') return;
+    fileMonitorPolicyStateUnknown.value = true;
+    error.value = failure instanceof Error ? failure.message : '监控策略清单无法核对，请刷新。';
+  } finally {
+    busy.value = false;
+  }
+}
+
 async function changeFileMonitorPolicy(row: Record<string, any>) {
   if (definition.value?.id !== 'file-monitor' || activeTab.value !== 'policies' || !visible.value ||
-      !installed.value || installedUnknown.value || busy.value || reportStateUnknown.value ||
+      !installed.value || installedUnknown.value || busy.value || fileMonitorPolicyStateUnknown.value ||
       !/^[0-9a-f]{32}$/.test(row.site_id) || !Number.isSafeInteger(row.revision) || row.revision < 1 ||
       typeof row.enabled !== 'boolean' || !row.enabled && row.signature_verified !== true) return;
-  const current = report.value;
-  if (!Array.isArray(current?.policies) ||
+  const current = fileMonitorPolicyPage.value;
+  if (!current ||
       !current.policies.some((policy: Record<string, unknown>) => policy.site_id === row.site_id &&
         policy.revision === row.revision && policy.enabled === row.enabled)) return;
   const generation = idsAccessGeneration;
@@ -925,7 +979,7 @@ async function changeFileMonitorPolicy(row: Record<string, any>) {
       confirmButtonText: label, cancelButtonText: '取消', type: 'warning',
     });
     if (generation !== idsAccessGeneration || !visible.value || activeTab.value !== 'policies' ||
-        definition.value?.id !== 'file-monitor' || current !== report.value || installedUnknown.value || !installed.value) return;
+        definition.value?.id !== 'file-monitor' || current !== fileMonitorPolicyPage.value || installedUnknown.value || !installed.value) return;
     submitted = true;
     const reply = await props.api<Record<string, any>>(`/app-modules/file-monitor/${action}`, 'POST', {
       site_id: row.site_id, expected_revision: row.revision,
@@ -934,17 +988,20 @@ async function changeFileMonitorPolicy(row: Record<string, any>) {
     const result = reply?.result ?? reply;
     if (result?.site_id !== row.site_id || result.revision !== row.revision + 1 || result.enabled !== expectedEnabled)
       throw Error('策略变更回执与所选网站不符。请刷新监控策略核对。');
-    const refreshed = await props.api<Record<string, any>>('/app-modules/file-monitor/policies', 'POST', {});
+    const page = await fetchFileMonitorPolicies(current.offset);
     if (generation !== idsAccessGeneration || !visible.value || definition.value?.id !== 'file-monitor') return;
-    const inventory = refreshed?.result ?? refreshed;
-    if (!Array.isArray(inventory?.policies) || !inventory.policies.some((policy: Record<string, unknown>) =>
-      policy.site_id === row.site_id && policy.revision === result.revision && policy.enabled === expectedEnabled))
+    const inventory = page.policies.some(policy => policy.site_id === row.site_id)
+      ? page : await fetchFileMonitorPolicies(0, row.site_id);
+    if (generation !== idsAccessGeneration || !visible.value || definition.value?.id !== 'file-monitor') return;
+    if (!inventory.policies.some(policy => policy.site_id === row.site_id &&
+      policy.revision === result.revision && policy.enabled === expectedEnabled))
       throw Error('策略变更已收到回执，但最新状态无法核对。请刷新监控策略。');
-    setReport(refreshed);
+    fileMonitorPolicyPage.value = page;
+    fileMonitorPolicyStateUnknown.value = false;
     ElMessage.success(`已${label} · ${siteName}`);
   } catch (failure) {
     if (submitted && generation === idsAccessGeneration && visible.value && definition.value?.id === 'file-monitor') {
-      reportStateUnknown.value = true;
+      fileMonitorPolicyStateUnknown.value = true;
       error.value = failure instanceof Error ? failure.message : '未能核对策略变更结果，请刷新监控策略。';
     }
   } finally {
@@ -957,6 +1014,7 @@ async function execute(action: string, ruleChoice?: IDSRuleProfile) {
   if(definition.value.id==='pm2-manager' && action==='run'){await readPM2Projects();return;}
   if (definition.value.id === 'disk-analysis' && action === 'run') { await executeDiskScan(); return; }
   if (definition.value.id === 'platform-ops' && action === 'run') { await executePlatformHealthRead(); return; }
+  if (definition.value.id === 'file-monitor' && action === 'policies') { await refreshFileMonitorPolicies(); return; }
   const userMutation = definition.value.id === 'user-manager' && isUserMutation(action);
   if (userMutation && userMutationBlocked(action)) return;
   if (definition.value.id === 'files-sync' && action === 'run-plan' && !expectedRevision.value) return;
@@ -1222,14 +1280,17 @@ async function execute(action: string, ruleChoice?: IDSRuleProfile) {
     if (
       ["pause", "resume", "baseline", "watch-mode"].includes(action) &&
       definition.value.actions.includes("policies")
-    )
-      setReport(
-        await props.api(
-          `/app-modules/${definition.value.id}/policies`,
-          "POST",
-          {},
-        ),
-      );
+    ) {
+      if (definition.value.id === 'file-monitor') {
+        fileMonitorPolicyStateUnknown.value = true;
+        const page = await fetchFileMonitorPolicies(fileMonitorPolicyPage.value?.offset ?? 0);
+        if (accessGeneration !== idsAccessGeneration || !visible.value || definition.value?.id !== 'file-monitor') return;
+        fileMonitorPolicyPage.value = page;
+        fileMonitorPolicyStateUnknown.value = false;
+      } else {
+        setReport(await props.api(`/app-modules/${definition.value.id}/policies`, 'POST', {}));
+      }
+    }
   } catch (e) {
     if(accessGeneration!==idsAccessGeneration)return;
     error.value = e instanceof Error ? e.message : String(e);
@@ -1803,7 +1864,7 @@ defineExpose({ show });
         </section>
         <section v-if="sectionReport(section.id) !== undefined" class="workflow-result" aria-label="实际执行结果">
           <h3>服务器返回的实际结果</h3>
-          <el-alert v-if="report && !reportStateUnknown && reportProvenanceNotice" :title="reportProvenanceNotice" type="info" :closable="false" role="status" />
+          <el-alert v-if="report && !reportStateUnknown && reportProvenanceNotice && !(definition.id === 'file-monitor' && section.id === 'policies')" :title="reportProvenanceNotice" type="info" :closable="false" role="status" />
           <template v-if="definition.id === 'website-statistics-v2'">
             <el-alert v-if="statisticsDraftChanged" type="warning" :closable="false" title="筛选条件已修改，尚未刷新：下方仍是已返回查询范围的报告，不是当前表单的结果。" />
             <AnalyticsQueryContext :report="report" />
@@ -1812,10 +1873,19 @@ defineExpose({ show });
           <RemoteSyncPreview v-if="section.id === 'remote-transfer' && syncPreview" :preview="syncPreview" :stale="syncPreviewStale || reportStateUnknown" />
           <UserAccessOverview v-else-if="definition.id === 'user-manager' && section.id === 'users'"
             :report="sectionReport(section.id)" :sites="sites" :busy="busy" @select="selected" />
-          <AppModuleReport v-else-if="definition.id === 'file-monitor' && section.id === 'policies'"
-            :id="definition.id" :report="sectionReport(section.id)!" :sites="sites"
-            :policy-controls="installed && !installedUnknown && !busy && !reportStateUnknown"
-            @select="selected" @change-policy="changeFileMonitorPolicy" />
+          <template v-else-if="definition.id === 'file-monitor' && section.id === 'policies' && fileMonitorPolicyPage">
+            <AppModuleReport :id="definition.id" :report="sectionReport(section.id)!" :sites="sites"
+              :policy-controls="installed && !installedUnknown && !busy && !fileMonitorPolicyStateUnknown"
+              @select="selected" @change-policy="changeFileMonitorPolicy" />
+            <nav class="module-actions" aria-label="监控策略分页">
+              <el-button :disabled="busy || fileMonitorPolicyPage.offset === 0"
+                @click="refreshFileMonitorPolicies(Math.max(0, fileMonitorPolicyPage.offset - fileMonitorPolicyPage.limit))">上一页</el-button>
+              <span role="status">共 {{ fileMonitorPolicyPage.total }} 条<span v-if="fileMonitorPolicyPage.total">
+                ，当前 {{ fileMonitorPolicyPage.offset + 1 }}–{{ fileMonitorPolicyPage.offset + fileMonitorPolicyPage.policies.length }} 条</span></span>
+              <el-button :disabled="busy || fileMonitorPolicyPage.offset + fileMonitorPolicyPage.policies.length >= fileMonitorPolicyPage.total"
+                @click="refreshFileMonitorPolicies(fileMonitorPolicyPage.offset + fileMonitorPolicyPage.limit)">下一页</el-button>
+            </nav>
+          </template>
           <AppModuleReport v-else :id="definition.id" :report="sectionReport(section.id)!" @select="selected" />
         </section>
         <p v-else-if="definition.id==='load-balance'" class="module-report-empty" role="status">此页面尚无对应操作的报告。请执行本页查询或操作；其他页面的缓存结果不会当作本页回执。</p>

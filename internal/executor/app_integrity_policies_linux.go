@@ -84,50 +84,57 @@ func (s *Service) readIntegrityBaseline(id, site string) (moduleBaseline, error)
 	}
 	return baseline, nil
 }
+
+const integrityPolicyScope = "实时事件触发检查，定时扫描补查；暂停不删除备份。最多 4096 个实际目录监听，超限及溢出显示降级。不是内核写入拦截。"
+
+func (s *Service) integrityPolicyRows(id string, paths []string) []map[string]any {
+	rows := make([]map[string]any, 0, len(paths))
+	for _, path := range paths {
+		site := filepath.Base(filepath.Dir(path))
+		if !core.ValidID(site) {
+			continue
+		}
+		baseline, err := s.readIntegrityBaseline(id, site)
+		policy, controlErr := s.readIntegrityPolicy(id, site)
+		row := map[string]any{"site_id": site, "revision": policy.Revision, "enabled": policy.Enabled, "realtime": policy.Realtime, "interval": policy.Interval, "next_run_at": policy.NextRunAt, "last_state": policy.LastState, "last_error": policy.LastError, "last_trigger": policy.LastTrigger, "last_check_at": policy.LastCheckAt, "signature_verified": err == nil, "excludes": baseline.Excludes, "auto_restore": baseline.AutoRestore, "files": len(baseline.Files), "created_at": baseline.CreatedAt}
+		status := s.moduleWatchStatus[id+"/"+site]
+		if !policy.Enabled || !policy.Realtime {
+			status.State = "disabled"
+		} else if status.State == "" {
+			status.State = "pending"
+		}
+		if err != nil || controlErr != nil || s.moduleAutoBlocked[id+"/"+site] {
+			status.State = "degraded"
+		}
+		row["watcher_state"] = status.State
+		row["watch_directories"] = status.Directories
+		row["watch_overflows"] = status.Overflows
+		row["watch_error"] = status.Error
+		if err != nil {
+			row["last_error"] = err.Error()
+			row["enabled"] = false
+		}
+		if controlErr != nil {
+			row["last_error"] = controlErr.Error()
+			row["enabled"] = false
+		}
+		if s.moduleAutoBlocked[id+"/"+site] {
+			row["enabled"] = false
+			row["last_error"] = "后台状态不能持久化，安全暂停；核对存储后重新启用"
+		}
+		rows = append(rows, row)
+	}
+	return rows
+}
+
 func (s *Service) moduleIntegrityControl(id, action string, in core.AppModuleInput) (any, error) {
 	if action == "policies" {
 		paths, _ := filepath.Glob(filepath.Join(s.moduleDir(id), "baselines", "*", "baseline.json"))
 		sort.Strings(paths)
-		rows := []map[string]any{}
 		if len(paths) > 100 {
 			paths = paths[:100]
 		}
-		for _, path := range paths {
-			site := filepath.Base(filepath.Dir(path))
-			if !core.ValidID(site) {
-				continue
-			}
-			baseline, err := s.readIntegrityBaseline(id, site)
-			policy, controlErr := s.readIntegrityPolicy(id, site)
-			row := map[string]any{"site_id": site, "revision": policy.Revision, "enabled": policy.Enabled, "realtime": policy.Realtime, "interval": policy.Interval, "next_run_at": policy.NextRunAt, "last_state": policy.LastState, "last_error": policy.LastError, "last_trigger": policy.LastTrigger, "last_check_at": policy.LastCheckAt, "signature_verified": err == nil, "excludes": baseline.Excludes, "auto_restore": baseline.AutoRestore, "files": len(baseline.Files), "created_at": baseline.CreatedAt}
-			status := s.moduleWatchStatus[id+"/"+site]
-			if !policy.Enabled || !policy.Realtime {
-				status.State = "disabled"
-			} else if status.State == "" {
-				status.State = "pending"
-			}
-			if err != nil || controlErr != nil || s.moduleAutoBlocked[id+"/"+site] {
-				status.State = "degraded"
-			}
-			row["watcher_state"] = status.State
-			row["watch_directories"] = status.Directories
-			row["watch_overflows"] = status.Overflows
-			row["watch_error"] = status.Error
-			if err != nil {
-				row["last_error"] = err.Error()
-				row["enabled"] = false
-			}
-			if controlErr != nil {
-				row["last_error"] = controlErr.Error()
-				row["enabled"] = false
-			}
-			if s.moduleAutoBlocked[id+"/"+site] {
-				row["enabled"] = false
-				row["last_error"] = "后台状态不能持久化，安全暂停；核对存储后重新启用"
-			}
-			rows = append(rows, row)
-		}
-		return map[string]any{"policies": rows, "scope": "实时事件触发检查，定时扫描补查；暂停不删除备份。最多 4096 个实际目录监听，超限及溢出显示降级。不是内核写入拦截。"}, nil
+		return map[string]any{"policies": s.integrityPolicyRows(id, paths), "scope": integrityPolicyScope}, nil
 	}
 	if !core.ValidID(in.SiteID) {
 		return nil, errors.New("请选择网站的监控策略")
@@ -189,11 +196,7 @@ func (s *Service) runDueIntegrity(now time.Time) {
 		if !s.moduleInstalled(id) {
 			continue
 		}
-		paths, _ := filepath.Glob(filepath.Join(s.moduleDir(id), "baselines", "*", "baseline.json"))
-		sort.Strings(paths)
-		if len(paths) > 100 {
-			paths = paths[:100]
-		}
+		paths := s.integrityScheduledPaths(id)
 		for _, path := range paths {
 			site := filepath.Base(filepath.Dir(path))
 			if !core.ValidID(site) {
@@ -262,11 +265,7 @@ func (s *Service) runDueIntegrityContext(ctx context.Context, now time.Time) {
 		if !s.moduleInstalled(id) {
 			continue
 		}
-		paths, _ := filepath.Glob(filepath.Join(s.moduleDir(id), "baselines", "*", "baseline.json"))
-		sort.Strings(paths)
-		if len(paths) > 100 {
-			paths = paths[:100]
-		}
+		paths := s.integrityScheduledPaths(id)
 		for _, path := range paths {
 			if ctx.Err() != nil {
 				return

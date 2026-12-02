@@ -233,6 +233,7 @@ func ValidAppModuleAction(id, action string) bool {
 func (a *Server) appModuleRoutes(m *http.ServeMux) {
 	a.fileMonitorHistoryDetailRoutes(m)
 	a.fileMonitorKernelRoutes(m)
+	a.fileMonitorPolicyRoutes(m)
 	a.taskInventoryRoutes(m)
 	a.remoteIndependentDownloadRoutes(m)
 	a.integrityKernelRoutes(m)
@@ -535,7 +536,7 @@ func moduleSoftwareCatalog() []SoftwareAppCatalogItem {
 		case "task-manager":
 			version = TaskOpenSSHInventoryAppVersion
 		case "file-monitor":
-			version = appcatalog.FileMonitorSnapshotVersion
+			version = appcatalog.FileMonitorPolicyPageVersion
 		case "website-tamper-proof", "enterprise-tamper-proof":
 			version = IntegrityKernelAppVersion
 		case "files-sync":

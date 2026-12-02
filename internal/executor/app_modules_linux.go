@@ -795,6 +795,7 @@ func (s *Service) appModuleRoutes(m *http.ServeMux) {
 	s.appDependencyRoutes(m)
 	s.fileMonitorHistoryDetailRoutes(m)
 	s.fileMonitorKernelRoutes(m)
+	s.fileMonitorPolicyRoutes(m)
 	s.apacheWAFWorkspaceRoutes(m)
 	s.moduleAlertRoutes(m)
 	s.integrityKernelRoutes(m)
@@ -1155,9 +1156,11 @@ func (s *Service) moduleIntegrity(ctx context.Context, id, action string, in cor
 			if in.Interval != 0 && (in.Interval < 60 || in.Interval > 86400) {
 				return nil, errors.New("监控间隔应为 60–86400 秒")
 			}
-			paths, _ := filepath.Glob(filepath.Join(s.moduleDir(id), "baselines", "*", "baseline.json"))
-			if !exists(path) && len(paths) >= 100 {
-				return nil, errors.New("单个模块最多 100 个监控策略")
+			if id != "file-monitor" && !exists(path) {
+				paths, _ := filepath.Glob(filepath.Join(s.moduleDir(id), "baselines", "*", "baseline.json"))
+				if len(paths) >= 100 {
+					return nil, errors.New("单个模块最多 100 个监控策略")
+				}
 			}
 			if e = os.MkdirAll(filepath.Join(dir, "blobs"), 0700); e != nil {
 				return nil, e

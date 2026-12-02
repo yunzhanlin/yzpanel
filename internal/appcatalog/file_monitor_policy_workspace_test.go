@@ -54,3 +54,23 @@ func TestFileMonitorSnapshotRequiresBothExactCapabilities(t *testing.T) {
 		t.Fatal("historical package could claim the new handler")
 	}
 }
+
+func TestFileMonitorPolicyPaginationRequiresCompatiblePanel(t *testing.T) {
+	m := Manifest{
+		ID: "file-monitor", Version: FileMonitorPolicyPageVersion,
+		Delivery:              Delivery{Provider: "panel-module", Target: "file-monitor", ManageRoute: "app-modules"},
+		Health:                Health{Probe: "panel-api", Target: "/api/app-modules/file-monitor"},
+		RequiredPanelFeatures: []string{FileMonitorPolicyWorkspaceFeature, FileMonitorSnapshotFeature, FileMonitorPolicyPageFeature},
+	}
+	all := func(string) bool { return true }
+	if err := validatePanelRequirements(m, all); err != nil {
+		t.Fatal(err)
+	}
+	if err := validatePanelRequirements(m, func(feature string) bool { return feature != FileMonitorPolicyPageFeature }); err == nil {
+		t.Fatal("previous panel admitted the pagination release")
+	}
+	m.RequiredPanelFeatures = m.RequiredPanelFeatures[:2]
+	if err := validatePanelRequirements(m, all); err == nil {
+		t.Fatal("manifest with only previous capabilities was accepted as pagination release")
+	}
+}

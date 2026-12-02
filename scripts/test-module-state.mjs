@@ -170,7 +170,10 @@ test('actual kernel event loader drops late account replies and a short server p
 test('actual file monitor export handler cannot export cached policy data from its independent event or history panes',()=>{
  const source=readFileSync(new URL('../web/src/AppModuleManager.vue',import.meta.url),'utf8');
  const sectionJS=ts.transpileModule(source.slice(source.indexOf('function sectionReport('),source.indexOf('\nfunction nfsReadCurrent(')),{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
- const sectionReport=new Function('definition','report',sectionJS+';return sectionReport;')({value:{id:'file-monitor'}},{value:{policies:[{site_id:'owned-fixture',revision:1}]}});
+ const sectionReport=new Function('definition','report','fileMonitorPolicyPage',sectionJS+';return sectionReport;')(
+  {value:{id:'file-monitor'}}, {value:{separate_execution_report:true}},
+  {value:{policies:[{site_id:'owned-fixture',revision:1}]}}
+ );
  const exportJS=ts.transpileModule(source.slice(source.indexOf('function exportReport('),source.indexOf('\nasync function uninstall(')),{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
  for(const section of ['kernel-events','history']){
   const actual={get value(){return sectionReport(section);}};
@@ -189,11 +192,12 @@ test('event time filters preserve local timezone, reject impossible dates and fa
 
 test('file monitor policy row controls bind the exact site and revision through confirmation and readback', async () => {
   const source = readFileSync(new URL('../web/src/AppModuleManager.vue', import.meta.url), 'utf8');
-  const fn = source.slice(source.indexOf('async function changeFileMonitorPolicy('), source.indexOf('\nasync function execute(action:'));
+  const fn = source.slice(source.indexOf('async function fetchFileMonitorPolicies('), source.indexOf('\nasync function execute(action:'));
   const js = ts.transpileModule(fn, {compilerOptions: {target: ts.ScriptTarget.ES2022}}).outputText;
   const siteID = 'a'.repeat(32);
   const original = {site_id: siteID, revision: 3, enabled: true, signature_verified: true};
   const next = {...original, revision: 4, enabled: false};
+  const page = {policies: [original], scope: '实时监控', offset: 100, limit: 50, total: 101, site_id: '', read_only: true};
   const calls = [];
   const messages = [];
   const binding = {
@@ -203,18 +207,17 @@ test('file monitor policy row controls bind the exact site and revision through 
     installed: {value: true},
     installedUnknown: {value: false},
     busy: {value: false},
-    reportStateUnknown: {value: false},
+    fileMonitorPolicyStateUnknown: {value: false},
     idsAccessGeneration: 1,
-    report: {value: {policies: [original]}},
+    fileMonitorPolicyPage: {value: page},
     sites: {value: [{id: siteID, name: '验收网站', domain: 'example.invalid'}]},
     error: {value: ''},
     ElMessageBox: {confirm: async text => assert.match(text, /验收网站 · example\.invalid/)},
     ElMessage: {success: text => messages.push(text)},
     props: {api: async (path, method, body) => {
       calls.push([path, method, body]);
-      return path.endsWith('/policies') ? {result: {policies: [next]}} : {result: next};
+      return method === 'GET' ? {...page, policies: [next]} : {result: next};
     }},
-    setReport: reply => {binding.report.value = reply.result;},
   };
   const change = new Function('bindings', 'with(bindings){' + js + ';return changeFileMonitorPolicy;}')(binding);
   await change({...original, revision: 2});
@@ -234,9 +237,9 @@ test('file monitor policy row controls bind the exact site and revision through 
   await change(original);
   assert.deepEqual(calls, [
     ['/app-modules/file-monitor/pause', 'POST', {site_id: siteID, expected_revision: 3}],
-    ['/app-modules/file-monitor/policies', 'POST', {}],
+    ['/app-modules/file-monitor/policies?limit=50&offset=100', 'GET', undefined],
   ]);
-  assert.deepEqual(binding.report.value.policies, [next]);
+  assert.deepEqual(binding.fileMonitorPolicyPage.value.policies, [next]);
   assert.equal(messages.length, 1);
 
   binding.props.api = async (path, method, body) => {
@@ -245,13 +248,22 @@ test('file monitor policy row controls bind the exact site and revision through 
   };
   await change(next);
   assert.deepEqual(calls.at(-1), ['/app-modules/file-monitor/resume', 'POST', {site_id: siteID, expected_revision: 4}]);
-  assert.equal(binding.reportStateUnknown.value, true);
+  assert.equal(binding.fileMonitorPolicyStateUnknown.value, true);
   assert.match(binding.error.value, /回执/);
-  assert.deepEqual(binding.report.value.policies, [next]);
+  assert.deepEqual(binding.fileMonitorPolicyPage.value.policies, [next]);
   assert.equal(messages.length, 1);
 
   await change(next);
   assert.equal(calls.length, 3);
+
+  const refresh = new Function('bindings', 'with(bindings){' + js + ';return refreshFileMonitorPolicies;}')(binding);
+  binding.props.api = async () => ({...page, offset: 0});
+  await refresh(100);
+  assert.equal(binding.fileMonitorPolicyStateUnknown.value, true);
+  assert.deepEqual(binding.fileMonitorPolicyPage.value.policies, [next]);
+  binding.props.api = async () => ({...page, policies: [next]});
+  await refresh(100);
+  assert.equal(binding.fileMonitorPolicyStateUnknown.value, false);
 });
 
 test('a date-filtered archive is bound to the active inclusive dates and matched rows',()=>{
