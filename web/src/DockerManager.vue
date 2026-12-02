@@ -1508,7 +1508,7 @@ async function removeVolume(item: DockerVolume) {
           :image-size="72"
         />
       </template>
-      <template v-if="tab === 'containers'">
+      <template v-else-if="tab === 'containers'">
         <div class="docker-row docker-columns">
           <span>名称 / ID</span><span>镜像</span><span>端口</span
           ><span>状态</span><span>操作</span>
@@ -1577,7 +1577,7 @@ async function removeVolume(item: DockerVolume) {
           :image-size="72"
         />
       </template>
-      <template v-if="tab === 'images'">
+      <template v-else-if="tab === 'images'">
         <div class="docker-row image-row docker-columns">
           <span>仓库标签</span><span>镜像 ID</span><span>大小</span
           ><span>创建时间</span><span>操作</span>
@@ -1612,7 +1612,7 @@ async function removeVolume(item: DockerVolume) {
           :image-size="72"
         />
       </template>
-      <template v-if="tab === 'networks'">
+      <template v-else-if="tab === 'networks'">
         <div class="docker-row resource-row docker-columns">
           <span>网络</span><span>驱动</span><span>范围</span><span>容器</span
           ><span>操作</span>
@@ -1648,7 +1648,7 @@ async function removeVolume(item: DockerVolume) {
           </div>
         </div>
       </template>
-      <template v-if="tab === 'volumes'">
+      <template v-else-if="tab === 'volumes'">
         <div class="docker-row resource-row docker-columns">
           <span>卷</span><span>驱动</span><span>范围</span><span>挂载点</span
           ><span>操作</span>
