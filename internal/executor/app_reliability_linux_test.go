@@ -119,6 +119,7 @@ func TestAppReliabilitySyncPlanLifecycleRevisionAndRestart(t *testing.T) {
 	if _, err := svc.moduleSyncPlans(context.Background(), "schedule", input); err == nil {
 		t.Fatal("stale configuration overwritten")
 	}
+	input.ExpectedRevision = 1
 	if _, err := svc.moduleSyncPlans(context.Background(), "run-plan", input); err != nil {
 		t.Fatal(err)
 	}
@@ -307,6 +308,7 @@ func TestAppReliabilityPermissionOnlySyncAndHistoryFailure(t *testing.T) {
 	if _, err := svc.moduleSyncPlans(context.Background(), "schedule", input); err != nil {
 		t.Fatal(err)
 	}
+	input.ExpectedRevision = 1
 	if _, err := svc.moduleSyncPlans(context.Background(), "run-plan", input); err != nil {
 		t.Fatal(err)
 	}
@@ -365,6 +367,51 @@ func TestAppReliabilityPermissionOnlySyncAndHistoryFailure(t *testing.T) {
 	out, err = svc.moduleSyncPlans(context.Background(), "run", input)
 	if err != nil || out.(map[string]any)["plans"].([]moduleSyncPlan)[0].Enabled {
 		t.Fatal("blocked automation shown enabled", out, err)
+	}
+}
+
+func TestAppReliabilityManualSyncRequiresCurrentPlanRevision(t *testing.T) {
+	svc, source, target := appReliabilityFixture(t)
+	ctx := context.Background()
+	input := core.AppModuleInput{SiteID: source, TargetSiteID: target, ResourceID: "qa-stale-plan", Interval: 60}
+	if _, err := svc.moduleSyncPlans(ctx, "schedule", input); err != nil {
+		t.Fatal(err)
+	}
+	input.ExpectedRevision = 1
+	input.Excludes = []string{"private"}
+	if _, err := svc.moduleSyncPlans(ctx, "schedule", input); err != nil {
+		t.Fatal(err)
+	}
+	fixtureWrite(t, svc, source, "copy.txt", "current plan")
+	fixtureWrite(t, svc, target, "existing.txt", "independent data")
+	path := svc.syncPlanPath(input.ResourceID)
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	targetPath := filepath.Join(svc.Config.SitesDir, target, "public", "copy.txt")
+	for _, revision := range []int64{0, 1, 3} {
+		input.ExpectedRevision = revision
+		if _, err := svc.moduleSyncPlans(ctx, "run-plan", input); err == nil || !strings.Contains(err.Error(), "重新选择计划") {
+			t.Fatalf("revision %d did not request reselection: %v", revision, err)
+		}
+		after, err := os.ReadFile(path)
+		if err != nil || string(after) != string(before) {
+			t.Fatalf("rejected revision %d changed the plan record: %v", revision, err)
+		}
+		if _, err := os.Lstat(targetPath); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("rejected revision %d reached the target: %v", revision, err)
+		}
+	}
+	input.ExpectedRevision = 2
+	if _, err := svc.moduleSyncPlans(ctx, "run-plan", input); err != nil {
+		t.Fatal(err)
+	}
+	if got := fixtureRead(t, svc, target, "copy.txt"); got != "current plan" {
+		t.Fatalf("selected revision did not copy the file: %q", got)
+	}
+	if got := fixtureRead(t, svc, target, "existing.txt"); got != "independent data" {
+		t.Fatalf("existing target data changed: %q", got)
 	}
 }
 

@@ -81,7 +81,8 @@ try:
  history=module('files-sync','history',resource_id=v['plan'])['history'];assert any(x['trigger']=='scheduled' and x.get('conflicts_count',0)>0 for x in history)
  passed('actual scheduled histories persisted without request secrets and policy signatures verified')
  write(target,'copy.txt','target-external');write(source,'copy.txt','source-next')
- result=module('files-sync','run-plan',resource_id=v['plan'])
+ plan=next(x for x in plans() if x['id']==v['plan'])
+ result=module('files-sync','run-plan',resource_id=v['plan'],expected_revision=plan['revision'])
  assert result['result']['conflicts_count']>=2 and content(target,'copy.txt')=='target-external'
  plan=next(x for x in plans() if x['id']==v['plan'])
  module('files-sync','pause-plan',resource_id=v['plan'],expected_revision=plan['revision'])

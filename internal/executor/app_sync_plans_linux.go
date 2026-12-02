@@ -124,14 +124,14 @@ func (s *Service) moduleSyncPlans(ctx context.Context, action string, in core.Ap
 			return nil, errors.New("计划身份与文件名不匹配，拒绝执行或覆盖")
 		}
 	}
-	if action == "run-plan" {
-		if !exists {
-			return nil, errors.New("同步计划不存在")
-		}
-		return s.executeSyncPlan(ctx, &plan, "manual", time.Now().UTC())
+	if action == "run-plan" && !exists {
+		return nil, errors.New("同步计划不存在")
 	}
 	if exists && in.ExpectedRevision != plan.Revision || !exists && in.ExpectedRevision != 0 {
 		return nil, errors.New("计划配置已改变，请重新选择计划")
+	}
+	if action == "run-plan" {
+		return s.executeSyncPlan(ctx, &plan, "manual", time.Now().UTC())
 	}
 	now := time.Now().UTC()
 	switch action {

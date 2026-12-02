@@ -928,6 +928,7 @@ async function execute(action: string, ruleChoice?: IDSRuleProfile) {
   if (definition.value.id === 'platform-ops' && action === 'run') { await executePlatformHealthRead(); return; }
   const userMutation = definition.value.id === 'user-manager' && isUserMutation(action);
   if (userMutation && userMutationBlocked(action)) return;
+  if (definition.value.id === 'files-sync' && action === 'run-plan' && !expectedRevision.value) return;
   const platformMutation = definition.value.id === 'platform-ops' && isPlatformMutation(action);
   if (platformMutation && platformMutationNeedsRead(platformMutationObservation.value,action)) return;
   if (definition.value.id === "network-threat-detection" && idsOperationPending.value && idsBackgroundActions.includes(action)) return;
@@ -1748,7 +1749,7 @@ defineExpose({ show });
             v-for="action in section.actions.filter(action=>action!=='ids-rules')"
             :key="action"
             :disabled="
-              !installed || busy || !canExecutePHP(action) || (definition.id === 'file-monitor' && reportStateUnknown && ['pause', 'resume'].includes(action)) || (definition.id === 'user-manager' && userMutationBlocked(action)) || (definition.id==='platform-ops' && platformMutationNeedsRead(platformMutationObservation,action)) || (definition.id === 'network-threat-detection' && idsOperationPending && idsBackgroundActions.includes(action)) || (action === 'terminate' && !form.pid) || (definition.id === 'pure-ftpd' && ['account-limits','recount-quota'].includes(action) && report?.account_limits_ready === false)
+              !installed || busy || !canExecutePHP(action) || (definition.id === 'files-sync' && action === 'run-plan' && !expectedRevision) || (definition.id === 'file-monitor' && reportStateUnknown && ['pause', 'resume'].includes(action)) || (definition.id === 'user-manager' && userMutationBlocked(action)) || (definition.id==='platform-ops' && platformMutationNeedsRead(platformMutationObservation,action)) || (definition.id === 'network-threat-detection' && idsOperationPending && idsBackgroundActions.includes(action)) || (action === 'terminate' && !form.pid) || (definition.id === 'pure-ftpd' && ['account-limits','recount-quota'].includes(action) && report?.account_limits_ready === false)
             "
             :type="
               [
