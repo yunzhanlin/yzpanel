@@ -36,7 +36,9 @@ func TestDiskUsageRegistryStatusDistinguishesLegacyLatestAndMissingVersions(t *t
 				t.Fatal("actual software version probe lost or replaced", rows)
 			}
 			row := rows[0]
-			wantUpdate := version == "1.0" || version == "1.2.0" || version == "1.3.0" || version == "1.4.0"
+			// Every explicit installed version above is historical. A missing
+			// version must remain unknown, and the current version is up to date.
+			wantUpdate := version != "" && version != DiskAnalysisAppVersion
 			if row.UpdateAvailable != wantUpdate || row.VersionKnown != (version != "") {
 				t.Fatal("legacy, latest and missing versions conflated", row)
 			}
@@ -45,7 +47,7 @@ func TestDiskUsageRegistryStatusDistinguishesLegacyLatestAndMissingVersions(t *t
 				t.Fatal("real implemented update availability was blocked or fabricated", row)
 			}
 			if wantUpdate && supported && row.UpdateKind != "module" {
-				t.Fatal("implemented1.4 handler was still advertised as requiring another panel upgrade", row)
+				t.Fatal("implemented disk analysis update was advertised as requiring another panel upgrade", row)
 			}
 		})
 	}
