@@ -100,3 +100,23 @@ func TestFileMonitorRestoreVersionRequiresAllHistoricalAndNewFeatures(t *testing
 		t.Fatal("the prior signed application was refused", err)
 	}
 }
+
+func TestFileMonitorUndoCannotBorrowAnotherVersionOrSkipItsCapability(t *testing.T) {
+	manifest := Manifest{
+		ID: "file-monitor", Version: FileMonitorUndoVersion,
+		Delivery: Delivery{Provider: "panel-module", Target: "file-monitor", ManageRoute: "app-modules"},
+		Health:   Health{Probe: "panel-api", Target: "/api/app-modules/file-monitor"},
+		RequiredPanelFeatures: []string{FileMonitorPolicyWorkspaceFeature, FileMonitorSnapshotFeature,
+			FileMonitorPolicyPageFeature, FileMonitorRestoreFeature, FileMonitorUndoFeature},
+	}
+	if _, err := validateFileMonitorPolicyWorkspaceRequirement(manifest, func(string) bool { return true }); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := validateFileMonitorPolicyWorkspaceRequirement(manifest, func(feature string) bool { return feature != FileMonitorUndoFeature }); err == nil {
+		t.Fatal("undo package used on a panel without its handler")
+	}
+	manifest.Version = FileMonitorRestoreVersion
+	if _, err := validateFileMonitorPolicyWorkspaceRequirement(manifest, func(string) bool { return true }); err == nil {
+		t.Fatal("older package borrowed the undo capability")
+	}
+}

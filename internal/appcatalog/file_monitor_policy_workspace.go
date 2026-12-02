@@ -13,6 +13,12 @@ const FileMonitorPolicyPageVersion = "1.4.4"
 const FileMonitorPolicyPageFeature = "file-monitor-policy-pagination-v1"
 const FileMonitorRestoreVersion = "1.4.5"
 const FileMonitorRestoreFeature = "file-monitor-baseline-restore-v1"
+const FileMonitorUndoVersion = "1.4.6"
+const FileMonitorUndoFeature = "file-monitor-restore-undo-v1"
+
+func FileMonitorRestoreSupported(version string) bool {
+	return version == FileMonitorRestoreVersion || version == FileMonitorUndoVersion
+}
 
 func validateFileMonitorPolicyWorkspaceRequirement(m Manifest, available func(string) bool) (bool, error) {
 	var required []string
@@ -22,6 +28,8 @@ func validateFileMonitorPolicyWorkspaceRequirement(m Manifest, available func(st
 			required = []string{FileMonitorPolicyWorkspaceFeature}
 		case FileMonitorSnapshotVersion:
 			required = []string{FileMonitorPolicyWorkspaceFeature, FileMonitorSnapshotFeature}
+		case FileMonitorUndoVersion:
+			required = []string{FileMonitorPolicyWorkspaceFeature, FileMonitorSnapshotFeature, FileMonitorPolicyPageFeature, FileMonitorRestoreFeature, FileMonitorUndoFeature}
 		case FileMonitorRestoreVersion:
 			required = []string{FileMonitorPolicyWorkspaceFeature, FileMonitorSnapshotFeature, FileMonitorPolicyPageFeature, FileMonitorRestoreFeature}
 		case FileMonitorPolicyPageVersion:
@@ -29,7 +37,7 @@ func validateFileMonitorPolicyWorkspaceRequirement(m Manifest, available func(st
 		}
 	}
 	if len(required) == 0 && !slices.Contains(m.RequiredPanelFeatures, FileMonitorPolicyWorkspaceFeature) &&
-		!slices.Contains(m.RequiredPanelFeatures, FileMonitorSnapshotFeature) && !slices.Contains(m.RequiredPanelFeatures, FileMonitorPolicyPageFeature) && !slices.Contains(m.RequiredPanelFeatures, FileMonitorRestoreFeature) {
+		!slices.Contains(m.RequiredPanelFeatures, FileMonitorSnapshotFeature) && !slices.Contains(m.RequiredPanelFeatures, FileMonitorPolicyPageFeature) && !slices.Contains(m.RequiredPanelFeatures, FileMonitorRestoreFeature) && !slices.Contains(m.RequiredPanelFeatures, FileMonitorUndoFeature) {
 		return false, nil
 	}
 	if len(required) == 0 || m.Delivery.Provider != "panel-module" || m.Delivery.Target != "file-monitor" ||

@@ -169,7 +169,7 @@ func ValidateSoftwareUpdate(id, version string) error {
 	if id == "file-monitor" {
 		base, _, _ := strings.Cut(version, "-")
 		if cmp, valid := appcatalog.CompareVersions(base, appcatalog.FileMonitorPolicyWorkspaceVersion); valid && cmp >= 0 &&
-			version != appcatalog.FileMonitorPolicyWorkspaceVersion && version != appcatalog.FileMonitorSnapshotVersion && version != appcatalog.FileMonitorPolicyPageVersion && version != appcatalog.FileMonitorRestoreVersion {
+			version != appcatalog.FileMonitorPolicyWorkspaceVersion && version != appcatalog.FileMonitorSnapshotVersion && version != appcatalog.FileMonitorPolicyPageVersion && !appcatalog.FileMonitorRestoreSupported(version) {
 			return errors.New("文件监控仅支持已核对的完整版本")
 		}
 	}

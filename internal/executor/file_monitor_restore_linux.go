@@ -153,8 +153,8 @@ func retainFileMonitorPrevious(directory *modulePrivateDirectory, meta moduleFil
 	return fd.Sync()
 }
 
-func (s *Service) restoreFileMonitorBaseline(ctx context.Context, in core.FileMonitorRestoreInput, restore bool) (core.FileMonitorRestoreReport, error) {
-	out := core.FileMonitorRestoreReport{SiteID: in.SiteID, Path: in.Path}
+func (s *Service) restoreFileMonitorBaseline(ctx context.Context, in core.FileMonitorRestoreInput, restore, undo, undoSupported bool) (core.FileMonitorRestoreReport, error) {
+	out := core.FileMonitorRestoreReport{SiteID: in.SiteID, Path: in.Path, Undo: undo}
 	if err := core.ValidateFileMonitorRestoreInput(in, restore); err != nil {
 		return out, err
 	}
@@ -185,11 +185,27 @@ func (s *Service) restoreFileMonitorBaseline(ctx context.Context, in core.FileMo
 	if !valid {
 		return out, errors.New("该路径没有签名基线备份")
 	}
-	backup, err := readFileMonitorBackup(dir, meta)
+	current, previous, target, err := fileMonitorCurrentFile(root, in.Path, site.uid, site.gid)
 	if err != nil {
 		return out, err
 	}
-	current, previous, target, err := fileMonitorCurrentFile(root, in.Path, site.uid, site.gid)
+	// Other activity in the same directory need not invalidate a file preview.
+	parentIdentity := fileMonitorWitness(parent)
+	parentIdentity.Change = syscall.Timespec{}
+	authority := baseline.Signature
+	if undo {
+		record, err := s.readFileMonitorCheckpoint(dir, in.SiteID, in.Path)
+		if err != nil {
+			return out, err
+		}
+		if record.Baseline != baseline.Signature || record.Parent != parentIdentity ||
+			record.Target != target || current == nil || record.After != *current {
+			return out, errors.New("上次恢复后文件或基线已变化，无法撤销")
+		}
+		meta = record.Before
+		authority = record.Signature
+	}
+	backup, err := readFileMonitorBackup(dir, meta)
 	if err != nil {
 		return out, err
 	}
@@ -198,14 +214,12 @@ func (s *Service) restoreFileMonitorBaseline(ctx context.Context, in core.FileMo
 		value := core.FileMonitorRestoreFile(*current)
 		out.Current = &value
 	}
-	// Other activity in the same directory need not invalidate a file preview.
-	parentIdentity := fileMonitorWitness(parent)
-	parentIdentity.Change = syscall.Timespec{}
 	witness, _ := json.Marshal(struct {
 		Site, Path, Signature string
+		Undo                  bool
 		Parent, Target        fileMonitorRestoreWitness
 		Current               *moduleFile
-	}{in.SiteID, in.Path, baseline.Signature, parentIdentity, target, current})
+	}{in.SiteID, in.Path, authority, undo, parentIdentity, target, current})
 	out.ExpectedSHA = core.Hash(string(witness))
 	out.State = "ready"
 	if current != nil && *current == meta {
@@ -247,19 +261,28 @@ func (s *Service) restoreFileMonitorBaseline(ctx context.Context, in core.FileMo
 		}
 		return nil
 	}
-	if err := moduleWriteSiteFileRequest(site, in.Path, backup, os.FileMode(meta.Mode), current, true, guard); err != nil {
+	var staged os.FileInfo
+	if err := moduleWriteSiteFileRequest(site, in.Path, backup, os.FileMode(meta.Mode), current, true, guard, &staged); err != nil {
 		return out, err
 	}
-	actual, _, _, err := fileMonitorCurrentFile(root, in.Path, site.uid, site.gid)
-	if err != nil || actual == nil || *actual != meta {
+	actual, _, applied, err := fileMonitorCurrentFile(root, in.Path, site.uid, site.gid)
+	stagedIdentity := fileMonitorWitness(staged)
+	if err != nil || actual == nil || *actual != meta || applied.Device != stagedIdentity.Device || applied.Inode != stagedIdentity.Inode {
 		return out, errors.New("写入后的文件无法核对，请重新读取当前状态")
+	}
+	if undoSupported && !undo && current != nil {
+		saved := s.saveFileMonitorCheckpoint(dir, fileMonitorCheckpoint{
+			SiteID: in.SiteID, Path: in.Path, Baseline: baseline.Signature, Before: *current,
+			After: meta, Parent: parentIdentity, Target: applied,
+		}) == nil
+		out.UndoSaved = &saved
 	}
 	out.State = "restored"
 	return out, nil
 }
 
 func (s *Service) fileMonitorRestoreRoutes(m *http.ServeMux) {
-	for _, action := range []string{"restore-preview", "restore-file"} {
+	for _, action := range []string{"restore-preview", "restore-file", "undo-preview", "undo-file"} {
 		m.HandleFunc("POST /v1/app-modules/file-monitor/"+action, func(w http.ResponseWriter, r *http.Request) {
 			var in core.FileMonitorRestoreInput
 			if !readJSON(w, r, &in) {
@@ -268,11 +291,15 @@ func (s *Service) fileMonitorRestoreRoutes(m *http.ServeMux) {
 			s.mu.Lock()
 			defer s.mu.Unlock()
 			record, err := s.moduleInstalledRecord("file-monitor")
-			if err != nil || record["version"] != appcatalog.FileMonitorRestoreVersion {
-				respond(w, http.StatusConflict, map[string]string{"error": "文件监控签名版本尚未支持基线恢复"})
+			version, _ := record["version"].(string)
+			undo := action == "undo-preview" || action == "undo-file"
+			undoSupported := version == appcatalog.FileMonitorUndoVersion
+			if err != nil || !appcatalog.FileMonitorRestoreSupported(version) || undo && !undoSupported {
+				respond(w, http.StatusConflict, map[string]string{"error": "文件监控签名版本尚未支持此恢复操作"})
 				return
 			}
-			out, err := s.restoreFileMonitorBaseline(r.Context(), in, action == "restore-file")
+			restore := action == "restore-file" || action == "undo-file"
+			out, err := s.restoreFileMonitorBaseline(r.Context(), in, restore, undo, undoSupported)
 			if err != nil {
 				respond(w, http.StatusConflict, map[string]string{"error": err.Error()})
 				return

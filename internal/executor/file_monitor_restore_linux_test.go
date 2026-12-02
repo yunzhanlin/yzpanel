@@ -106,6 +106,47 @@ func TestFileMonitorRestoreActualFilesAndGuardedReceipts(t *testing.T) {
 		t.Fatal("baseline mode was not restored")
 	}
 
+	// 1.4.5 has no authenticated checkpoint, so upgrading cannot guess one
+	// by searching root's content-addressed backup directory.
+	request("undo-preview", "keep.txt", "", http.StatusConflict)
+	setVersion(appcatalog.FileMonitorUndoVersion)
+	request("undo-preview", "keep.txt", "", http.StatusConflict)
+	originalPath := filepath.Join(root, "keep.txt")
+	fixtureWrite(t, svc, site, "keep.txt", "approved before restore")
+	if err := os.Chmod(originalPath, 0600); err != nil {
+		t.Fatal(err)
+	}
+	undoable := request("restore-preview", "keep.txt", "", http.StatusOK)
+	result := request("restore-file", "keep.txt", undoable.ExpectedSHA, http.StatusOK)
+	if result.UndoSaved == nil || !*result.UndoSaved {
+		t.Fatalf("restore did not save an undo checkpoint: %+v", result)
+	}
+	undo := request("undo-preview", "keep.txt", "", http.StatusOK)
+	if !undo.Undo || undo.Baseline.SHA != core.Hash("approved before restore") || undo.Baseline.Mode != 0600 ||
+		fixtureRead(t, svc, site, "keep.txt") != "signed-keep.txt" {
+		t.Fatalf("undo preview changed the file or reviewed the wrong previous content: %+v", undo)
+	}
+	request("restore-file", "keep.txt", undo.ExpectedSHA, http.StatusConflict)
+	fixtureWrite(t, svc, site, "keep.txt", "saved by editor after preview")
+	request("undo-file", "keep.txt", undo.ExpectedSHA, http.StatusConflict)
+	request("undo-preview", "keep.txt", "", http.StatusConflict)
+	if fixtureRead(t, svc, site, "keep.txt") != "saved by editor after preview" {
+		t.Fatal("stale undo lost an intervening edit")
+	}
+	second := request("restore-preview", "keep.txt", "", http.StatusOK)
+	request("restore-file", "keep.txt", second.ExpectedSHA, http.StatusOK)
+	freshUndo := request("undo-preview", "keep.txt", "", http.StatusOK)
+	if first := request("undo-file", "keep.txt", freshUndo.ExpectedSHA, http.StatusOK); !first.Undo || first.PreviousSHA != core.Hash("signed-keep.txt") {
+		t.Fatalf("undo did not verify both sides of the write: %+v", first)
+	}
+	if fixtureRead(t, svc, site, "keep.txt") != "saved by editor after preview" {
+		t.Fatal("undo did not restore the verified pre-restoration file")
+	}
+	request("undo-file", "keep.txt", freshUndo.ExpectedSHA, http.StatusConflict)
+	final := request("restore-preview", "keep.txt", "", http.StatusOK)
+	request("restore-file", "keep.txt", final.ExpectedSHA, http.StatusOK)
+	setVersion(appcatalog.FileMonitorRestoreVersion)
+
 	attributePath := filepath.Join(root, "keep.txt")
 	attributeName := "user.file_monitor_test"
 	attributeValue := []byte("preserve this metadata")

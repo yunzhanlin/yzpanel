@@ -184,7 +184,7 @@ type FileMonitorPolicyPage = {
 const fileMonitorPolicyPage = ref<FileMonitorPolicyPage>();
 const fileMonitorRestoreSelection = ref<{siteID: string; path: string}>();
 const fileMonitorCanRestore = computed(() => installed.value && !installedUnknown.value &&
-  installedVersion.value === '1.4.5' && props.access?.role === 'admin' &&
+  ['1.4.5','1.4.6'].includes(installedVersion.value) && props.access?.role === 'admin' &&
   props.access.menu_ids.length === menuPermissionIDs.length);
 function openFileMonitorRestore(siteID: string, path: string) {
   if (definition.value?.id !== 'file-monitor' || !fileMonitorCanRestore.value) return;
@@ -1560,10 +1560,11 @@ defineExpose({ show });
           <SiteDiagnosisHistory :key="geoActor" :api="api" :active="visible && activeTab==='site-diagnosis-history'" :sites="sites" />
         </el-tab-pane>
         <el-tab-pane v-if="definition.id==='file-monitor' && fileMonitorCanRestore" label="基线文件恢复" name="file-monitor-restore">
-          <FileMonitorRestore :key="geoActor" :api="api" :sites="sites" :selection="fileMonitorRestoreSelection" :active="visible && activeTab==='file-monitor-restore'" />
+          <FileMonitorRestore :key="geoActor" :api="api" :sites="sites" :selection="fileMonitorRestoreSelection"
+            :can-undo="installedVersion==='1.4.6'" :active="visible && activeTab==='file-monitor-restore'" />
         </el-tab-pane>
         <el-tab-pane v-if="definition.id==='file-monitor'" label="实时文件事件" name="kernel-events">
-          <FileMonitorKernel :key="geoActor" :api="api" :sites="sites" :active="visible && activeTab==='kernel-events'" :enabled="!installedUnknown" :installed="installed" :snapshots="installed && ['1.4.3','1.4.4','1.4.5'].includes(installedVersion)" />
+          <FileMonitorKernel :key="geoActor" :api="api" :sites="sites" :active="visible && activeTab==='kernel-events'" :enabled="!installedUnknown" :installed="installed" :snapshots="installed && ['1.4.3','1.4.4','1.4.5','1.4.6'].includes(installedVersion)" />
         </el-tab-pane>
         <el-tab-pane v-for="section in workspace" :key="section.id" :label="section.label" :name="section.id">
         <MobileWebWorkspace v-if="definition.id==='mobile-pwa' && section.id==='mobile-web'" :active="visible && activeTab==='mobile-web'" :available="installed && installedVersion==='1.4.0' && !installedUnknown" />

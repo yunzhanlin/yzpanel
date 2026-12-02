@@ -30,6 +30,8 @@ type FileMonitorRestoreReport struct {
 	ExpectedSHA string                  `json:"expected_sha"`
 	State       string                  `json:"state"`
 	PreviousSHA string                  `json:"previous_sha256,omitempty"`
+	Undo        bool                    `json:"undo,omitempty"`
+	UndoSaved   *bool                   `json:"undo_saved,omitempty"`
 	AuditSaved  *bool                   `json:"audit_saved,omitempty"`
 }
 
@@ -46,7 +48,7 @@ func ValidateFileMonitorRestoreInput(in FileMonitorRestoreInput, restore bool) e
 }
 
 func (a *Server) fileMonitorRestoreRoutes(m *http.ServeMux) {
-	for _, action := range []string{"restore-preview", "restore-file"} {
+	for _, action := range []string{"restore-preview", "restore-file", "undo-preview", "undo-file"} {
 		m.HandleFunc("POST /api/app-modules/file-monitor/"+action, a.authorize(func(w http.ResponseWriter, r *http.Request, actor identity) {
 			w.Header().Set("Cache-Control", "no-store")
 			access, err := a.Store.UserAccess(actor.ID)
@@ -58,7 +60,8 @@ func (a *Server) fileMonitorRestoreRoutes(m *http.ServeMux) {
 			if !decode(w, r, &in) {
 				return
 			}
-			restore := action == "restore-file"
+			undo := action == "undo-preview" || action == "undo-file"
+			restore := action == "restore-file" || action == "undo-file"
 			if err := ValidateFileMonitorRestoreInput(in, restore); err != nil {
 				fail(w, http.StatusBadRequest, err.Error())
 				return
@@ -73,7 +76,8 @@ func (a *Server) fileMonitorRestoreRoutes(m *http.ServeMux) {
 				Status SoftwareAppStatus `json:"status"`
 			}
 			if err := a.Executor.Call(ctx, "GET", "/v1/app-modules/file-monitor", nil, &status); err != nil ||
-				!knownInstalledAppModule("file-monitor", status.Status) || status.Status.Version != appcatalog.FileMonitorRestoreVersion {
+				!knownInstalledAppModule("file-monitor", status.Status) || !appcatalog.FileMonitorRestoreSupported(status.Status.Version) ||
+				undo && status.Status.Version != appcatalog.FileMonitorUndoVersion {
 				fail(w, http.StatusConflict, "请先安装支持签名基线恢复的文件监控版本")
 				return
 			}
@@ -82,22 +86,23 @@ func (a *Server) fileMonitorRestoreRoutes(m *http.ServeMux) {
 				fail(w, http.StatusForbidden, "管理员授权已改变，请重新登录核对")
 				return
 			}
+			auditAction := "app-module." + action
 			var result FileMonitorRestoreReport
 			if err := a.Executor.Call(ctx, "POST", "/v1/app-modules/file-monitor/"+action, in, &result); err != nil {
 				if restore {
-					_ = a.Store.Audit(actor.Username, "app-module.restore-file", "file-monitor/"+in.SiteID, "unconfirmed")
+					_ = a.Store.Audit(actor.Username, auditAction, "file-monitor/"+in.SiteID, "unconfirmed")
 				}
 				fail(w, http.StatusConflict, err.Error())
 				return
 			}
-			if result.SiteID != in.SiteID || result.Path != in.Path || !fileMonitorRestoreDigest.MatchString(result.ExpectedSHA) ||
+			if result.SiteID != in.SiteID || result.Path != in.Path || result.Undo != undo || !fileMonitorRestoreDigest.MatchString(result.ExpectedSHA) ||
 				(restore && (result.ExpectedSHA != in.ExpectedSHA || result.State != "restored" && result.State != "matches")) ||
 				(!restore && result.State != "ready" && result.State != "matches") {
 				fail(w, http.StatusConflict, "文件恢复回执无法核对，请重新读取实际状态")
 				return
 			}
 			if restore {
-				saved := a.Store.Audit(actor.Username, "app-module.restore-file", "file-monitor/"+in.SiteID, "succeeded") == nil
+				saved := a.Store.Audit(actor.Username, auditAction, "file-monitor/"+in.SiteID, "succeeded") == nil
 				result.AuditSaved = &saved
 			}
 			send(w, http.StatusOK, result)

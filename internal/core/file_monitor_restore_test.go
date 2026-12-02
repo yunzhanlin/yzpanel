@@ -43,20 +43,20 @@ func TestFileMonitorRestoreRequiresAdminCSRFAndInstalledRelease(t *testing.T) {
 		case native:
 			read++
 			result = map[string]any{"status": SoftwareAppStatus{ID: "file-monitor", Installed: true, Healthy: true, Version: version}}
-		case native + "/restore-preview", native + "/restore-file":
+		case native + "/restore-preview", native + "/restore-file", native + "/undo-preview", native + "/undo-file":
 			execute++
 			var in FileMonitorRestoreInput
 			if err := json.NewDecoder(r.Body).Decode(&in); err != nil || in.SiteID != id || in.Path != original.Path {
 				t.Fatalf("invalid executor request: %+v %v", in, err)
 			}
 			state := "ready"
-			if r.URL.Path == native+"/restore-file" {
+			if strings.HasSuffix(r.URL.Path, "-file") {
 				if in.ExpectedSHA != token {
 					t.Fatal("the actual preview token was not forwarded")
 				}
 				state = "restored"
 			}
-			result = FileMonitorRestoreReport{SiteID: id, Path: in.Path, Baseline: FileMonitorRestoreFile{SHA: token, Size: 10, Mode: 0644}, State: state, ExpectedSHA: token}
+			result = FileMonitorRestoreReport{SiteID: id, Path: in.Path, Baseline: FileMonitorRestoreFile{SHA: token, Size: 10, Mode: 0644}, State: state, ExpectedSHA: token, Undo: strings.Contains(r.URL.Path, "/undo-")}
 		default:
 			t.Fatalf("unexpected executor request %s %s", r.Method, r.URL)
 		}
@@ -70,6 +70,9 @@ func TestFileMonitorRestoreRequiresAdminCSRFAndInstalledRelease(t *testing.T) {
 	}
 	if w := request(http.MethodPost, base+"restore-file", toJSON(original), admin, "wrong-csrf"); w.Code != http.StatusForbidden {
 		t.Fatal("missing CSRF was admitted", w.Code)
+	}
+	if w := request(http.MethodPost, base+"undo-preview", toJSON(original), limited, limitedCSRF); w.Code != http.StatusForbidden {
+		t.Fatal("limited administrator read private undo checkpoint", w.Code)
 	}
 	if read != 0 || execute != 0 {
 		t.Fatal("refused requests reached the root executor")
@@ -88,5 +91,19 @@ func TestFileMonitorRestoreRequiresAdminCSRFAndInstalledRelease(t *testing.T) {
 	if w := request(http.MethodPost, base+"restore-file", toJSON(original), admin, csrf); w.Code != http.StatusOK ||
 		!strings.Contains(w.Body.String(), `"audit_saved":true`) || execute != 2 {
 		t.Fatalf("authorized restore failed: %d %s", w.Code, w.Body)
+	}
+	original.ExpectedSHA = ""
+	if w := request(http.MethodPost, base+"undo-preview", toJSON(original), admin, csrf); w.Code != http.StatusConflict || execute != 2 {
+		t.Fatal("1.4.5 used the new undo route", w.Code)
+	}
+	version = appcatalog.FileMonitorUndoVersion
+	if w := request(http.MethodPost, base+"undo-preview", toJSON(original), admin, csrf); w.Code != http.StatusOK ||
+		!strings.Contains(w.Body.String(), "\"undo\":true") {
+		t.Fatalf("authorized undo preview failed: %d %s", w.Code, w.Body)
+	}
+	original.ExpectedSHA = token
+	if w := request(http.MethodPost, base+"undo-file", toJSON(original), admin, csrf); w.Code != http.StatusOK ||
+		!strings.Contains(w.Body.String(), "\"undo\":true") || !strings.Contains(w.Body.String(), "\"audit_saved\":true") || execute != 4 {
+		t.Fatalf("authorized undo failed: %d %s", w.Code, w.Body)
 	}
 }

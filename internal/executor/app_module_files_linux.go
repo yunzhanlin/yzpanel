@@ -207,10 +207,10 @@ func moduleWriteSiteFile(site *siteFiles, path string, data []byte, mode os.File
 }
 
 func moduleWriteSiteFileGuarded(site *siteFiles, path string, data []byte, mode os.FileMode, expected *moduleFile, enforce bool) error {
-	return moduleWriteSiteFileRequest(site, path, data, mode, expected, enforce, nil)
+	return moduleWriteSiteFileRequest(site, path, data, mode, expected, enforce, nil, nil)
 }
 
-func moduleWriteSiteFileRequest(site *siteFiles, path string, data []byte, mode os.FileMode, expected *moduleFile, enforce bool, verify func(*os.File, os.FileInfo) error) error {
+func moduleWriteSiteFileRequest(site *siteFiles, path string, data []byte, mode os.FileMode, expected *moduleFile, enforce bool, verify func(*os.File, os.FileInfo) error, staged *os.FileInfo) error {
 	if !core.ValidFilePath(path, false) {
 		return errors.New("文件路径无效")
 	}
@@ -255,6 +255,9 @@ func moduleWriteSiteFileRequest(site *siteFiles, path string, data []byte, mode 
 	}
 	if err == nil {
 		err = out.Sync()
+	}
+	if err == nil && staged != nil {
+		*staged, err = out.Stat()
 	}
 	if err = errors.Join(err, out.Close()); err != nil {
 		return err
