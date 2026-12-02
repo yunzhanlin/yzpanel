@@ -1,19 +1,29 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {readFileSync} from 'node:fs';import {createHash} from 'node:crypto';
-import {beforeStoreComposeReadiness,composeReadinessBaseline,beforeStoreComposeNotice,composeNoticeBaseline,beforeStoreNginxIngress,nginxIngressBaseline,beforeStoreModulePrerequisite,modulePrerequisiteBaseline,beforeStoreDockerHostReview,dockerHostReviewBaseline,reverseIntegration} from './integration-baseline.mjs';
+import {beforeStoreComposeReadiness,composeReadinessBaseline,beforeStoreComposeNotice,composeNoticeBaseline,beforeStoreNginxIngress,nginxIngressBaseline,beforeStoreModulePrerequisite,modulePrerequisiteBaseline,beforeStoreDockerHostReview,dockerHostReviewBaseline,beforeStoreComposeStopped,composeStoppedBaseline,reverseIntegration} from './integration-baseline.mjs';
 import {beforeLocalStoreApp} from './local-store-baseline.mjs';
 import {beforePHPNovemberRelease,phpNovemberBaseline} from './php-november-baseline.mjs';
 const record=JSON.parse(readFileSync(new URL('./integration-baseline-hunks.json',import.meta.url),'utf8'));
 const sha=s=>createHash('sha256').update(s).digest('hex');
 for(const [file,plan] of Object.entries(record.files))test('exact integrated source reverse preserves prior full pin and rejects altered hunks: '+file,()=>{
  const observed=readFileSync(new URL('../'+file,import.meta.url),'utf8');
- const dockerPrevious=beforeStoreDockerHostReview(file,observed);
+ const stoppedPrevious=beforeStoreComposeStopped(file,observed);
+ if(file===composeStoppedBaseline.file){
+  assert.equal(sha(observed),composeStoppedBaseline.current_sha256);
+  assert.equal(sha(stoppedPrevious),composeStoppedBaseline.previous_sha256);
+  assert.equal(beforeStoreComposeStopped(file,observed+'\n// UNREVIEWED_EXTRA'),stoppedPrevious+'\n// UNREVIEWED_EXTRA');
+  assert.throws(()=>beforeStoreComposeStopped(file,observed+observed));
+  for(const fragment of composeStoppedBaseline.changes){
+   assert.throws(()=>beforeStoreComposeStopped(file,observed.replace(fragment.current,'')));
+  }
+ }
+ const dockerPrevious=beforeStoreDockerHostReview(file,stoppedPrevious);
  if(file===dockerHostReviewBaseline.file){
-  assert.equal(sha(observed),dockerHostReviewBaseline.current_sha256);
+  assert.equal(sha(stoppedPrevious),dockerHostReviewBaseline.current_sha256);
   assert.equal(sha(dockerPrevious),dockerHostReviewBaseline.previous_sha256);
-  assert.equal(beforeStoreDockerHostReview(file,observed+'\n// UNREVIEWED_EXTRA'),dockerPrevious+'\n// UNREVIEWED_EXTRA');
-  assert.throws(()=>beforeStoreDockerHostReview(file,observed+observed));
+  assert.equal(beforeStoreDockerHostReview(file,stoppedPrevious+'\n// UNREVIEWED_EXTRA'),dockerPrevious+'\n// UNREVIEWED_EXTRA');
+  assert.throws(()=>beforeStoreDockerHostReview(file,stoppedPrevious+stoppedPrevious));
   for(const fragment of dockerHostReviewBaseline.changes){
-   assert.throws(()=>beforeStoreDockerHostReview(file,observed.replace(fragment.current,'')));
+   assert.throws(()=>beforeStoreDockerHostReview(file,stoppedPrevious.replace(fragment.current,'')));
   }
  }
  const prerequisitePrevious=beforeStoreModulePrerequisite(file,dockerPrevious);

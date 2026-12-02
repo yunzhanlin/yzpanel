@@ -34,8 +34,12 @@ export const dockerHostReviewBaseline=JSON.parse(readFileSync(new URL('./store-d
 export function beforeStoreDockerHostReview(file,text) {
  return beforeExactStoreChange(file,text,dockerHostReviewBaseline);
 }
+export const composeStoppedBaseline=JSON.parse(readFileSync(new URL('./store-compose-stopped-baseline.json',import.meta.url),'utf8'));
+export function beforeStoreComposeStopped(file,text) {
+ return beforeExactStoreChange(file,text,composeStoppedBaseline);
+}
 export function beforeStoreModulePrerequisite(file,text) {
- return beforeExactStoreChange(file,beforeStoreDockerHostReview(file,text),modulePrerequisiteBaseline);
+ return beforeExactStoreChange(file,beforeStoreDockerHostReview(file,beforeStoreComposeStopped(file,text)),modulePrerequisiteBaseline);
 }
 export function reverseIntegration(file,text) {
  text=beforeStoreModulePrerequisite(file,text);
