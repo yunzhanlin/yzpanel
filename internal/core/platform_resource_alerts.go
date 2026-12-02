@@ -153,10 +153,18 @@ ORDER BY host_id,metric LIMIT ?`, installation, metrics.Load, metrics.Swap, plat
 	return rules, rows.Err()
 }
 
-func (s *Store) platformResourceHistory(ctx context.Context, installation string, offset int64, metrics platformResourceMetrics) ([]platformResourceAlert, error) {
+type platformResourceHistoryQuery struct {
+	offset              int64
+	host, metric, state string
+}
+
+func (s *Store) platformResourceHistory(ctx context.Context, installation string, query platformResourceHistoryQuery, metrics platformResourceMetrics) ([]platformResourceAlert, error) {
 	rows, err := s.DB.QueryContext(ctx, `SELECT `+platformResourceAlertFields+` FROM platform_resource_alerts
 WHERE installation_id=? AND (metric IN ('cpu','memory','disk') OR (? AND metric IN ('load_1','load_5','load_15')) OR (? AND metric='swap'))
-ORDER BY state='active' DESC,opened_at DESC,id LIMIT ? OFFSET ?`, installation, metrics.Load, metrics.Swap, platformResourceHistoryLimit+1, offset)
+AND (?='' OR host_id=?) AND (?='' OR metric=?) AND (?='' OR state=?)
+ORDER BY state='active' DESC,opened_at DESC,id LIMIT ? OFFSET ?`, installation, metrics.Load, metrics.Swap,
+		query.host, query.host, query.metric, query.metric, query.state, query.state,
+		platformResourceHistoryLimit+1, query.offset)
 	if err != nil {
 		return nil, err
 	}

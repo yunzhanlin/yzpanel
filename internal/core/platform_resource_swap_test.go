@@ -103,7 +103,7 @@ func TestPlatformSwapRuleKeepsVersionedHistory(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	got, err := a.Store.platformResourceHistory(ctx, installation, 0, current)
+	got, err := a.Store.platformResourceHistory(ctx, installation, platformResourceHistoryQuery{}, current)
 	if err != nil || len(got) != 1 || got[0].State != "resolved" || got[0].Peak != 92 {
 		t.Fatal(got, err)
 	}

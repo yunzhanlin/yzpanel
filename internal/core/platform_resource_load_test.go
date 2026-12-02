@@ -54,7 +54,7 @@ func TestPlatformResourceRawLoadTriggersAndRecoversWithOriginalData(t *testing.T
 	}
 	checkHistory := func(state string) {
 		t.Helper()
-		got, err := db.platformResourceHistory(ctx, installation, 0, platformResourceMetrics{Load: true})
+		got, err := db.platformResourceHistory(ctx, installation, platformResourceHistoryQuery{}, platformResourceMetrics{Load: true})
 		if err != nil || len(got) != 1 || got[0].State != state || got[0].Peak != 150 {
 			t.Fatalf("expected %s and observed raw load peak: %+v %v", state, got, err)
 		}
@@ -68,7 +68,7 @@ func TestPlatformResourceRawLoadTriggersAndRecoversWithOriginalData(t *testing.T
 	observe(120, 110)
 	observe(150, 110)
 	checkHistory("resolved")
-	previous, err := db.platformResourceHistory(ctx, installation, 0, platformResourceMetrics{})
+	previous, err := db.platformResourceHistory(ctx, installation, platformResourceHistoryQuery{}, platformResourceMetrics{})
 	if err != nil || len(previous) != 0 {
 		t.Fatalf("legacy history included newer raw-load rows: %+v %v", previous, err)
 	}

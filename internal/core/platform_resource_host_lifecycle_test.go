@@ -46,7 +46,7 @@ func openTestPlatformHostAlert(t *testing.T, a *Server, actor identity, installa
 
 func platformHostAlertHistory(t *testing.T, a *Server, installation string) map[string]platformResourceAlert {
 	t.Helper()
-	alerts, err := a.Store.platformResourceHistory(context.Background(), installation, 0, platformResourceMetrics{})
+	alerts, err := a.Store.platformResourceHistory(context.Background(), installation, platformResourceHistoryQuery{}, platformResourceMetrics{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -164,7 +164,7 @@ func TestPlatformResourceRemovedRegistrationRequiresExplicitRebind(t *testing.T)
 			t.Fatal(err)
 		}
 	}
-	alerts, err := s.platformResourceHistory(ctx, installation, 0, platformResourceMetrics{})
+	alerts, err := s.platformResourceHistory(ctx, installation, platformResourceHistoryQuery{}, platformResourceMetrics{})
 	if err != nil || len(alerts) != 2 || alerts[0].State != "active" || alerts[0].ID == original.ID || alerts[1] != originalClosed {
 		t.Fatal("new alert and original finished evidence did not coexist", alerts, err)
 	}

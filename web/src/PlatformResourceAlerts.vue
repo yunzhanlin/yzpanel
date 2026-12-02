@@ -34,6 +34,9 @@ const busy = ref(false);
 const error = ref('');
 const notice = ref('');
 const historyOffset = ref(0);
+const emptyHistoryFilters = () => ({ host: '', metric: '' as Metric | '', state: '' as Alert['state'] | '' });
+const historyFilters = ref(emptyHistoryFilters());
+const appliedHistoryFilters = ref(emptyHistoryFilters());
 const emptyRule = (): RuleInput => ({
   id: '', host: '', host_sha: '', metric: 'cpu', threshold: 90, hold_seconds: 60, enabled: true, revision: 0,
 });
@@ -60,7 +63,12 @@ async function refresh() {
   busy.value = true;
   error.value = '';
   try {
-    const result = await props.api<Page>(base + '?history_offset=' + historyOffset.value);
+    const { host, metric, state } = appliedHistoryFilters.value;
+    const query = new URLSearchParams({ history_offset: String(historyOffset.value) });
+    if (host) query.set('history_host', host);
+    if (metric) query.set('history_metric', metric);
+    if (state) query.set('history_state', state);
+    const result = await props.api<Page>(base + '?' + query);
     if (active !== epoch) return;
     if (result.installation_id !== props.installationId) throw Error('安装实例已变化，请重新打开应用设置');
     page.value = result;
@@ -112,6 +120,14 @@ async function apply(remove?: Rule) {
   if (active === epoch) await refresh();
 }
 
+function filterHistory(clear = false) {
+  if (busy.value) return;
+  if (clear) historyFilters.value = emptyHistoryFilters();
+  appliedHistoryFilters.value = { ...historyFilters.value };
+  historyOffset.value = 0;
+  void refresh();
+}
+
 function historyPage(delta: number) {
   if (busy.value) return;
   historyOffset.value = Math.max(0, historyOffset.value + delta);
@@ -121,6 +137,8 @@ function historyPage(delta: number) {
 function resetWorkspace() {
   epoch++;
   historyOffset.value = 0;
+  historyFilters.value = emptyHistoryFilters();
+  appliedHistoryFilters.value = emptyHistoryFilters();
   clearInterval(timer);
   page.value = undefined;
   error.value = '';
@@ -200,7 +218,28 @@ function ruleState(row: Rule) {
           <el-button :disabled="busy || !page.history_has_more" @click="historyPage(100)">下一页</el-button>
         </div>
       </div>
-      <el-table :data="page.history" empty-text="暂无告警记录">
+      <form class="resource-form history-filters" @submit.prevent="filterHistory()">
+        <label>主机标识
+          <input v-model.trim="historyFilters.host" maxlength="32" pattern="[a-z][a-z0-9\-]{2,31}" :disabled="busy" />
+        </label>
+        <label>告警指标
+          <select v-model="historyFilters.metric" :disabled="busy">
+            <option value="">所有指标</option>
+            <option v-for="(label, key) in options" :key="key" :value="key">{{ label }}</option>
+          </select>
+        </label>
+        <label>告警状态
+          <select v-model="historyFilters.state" :disabled="busy">
+            <option value="">所有状态</option>
+            <option v-for="(label, key) in states" :key="key" :value="key">{{ label }}</option>
+          </select>
+        </label>
+        <div class="resource-actions">
+          <el-button native-type="submit" :disabled="busy">筛选记录</el-button>
+          <el-button native-type="button" :disabled="busy" @click="filterHistory(true)">重置筛选</el-button>
+        </div>
+      </form>
+      <el-table :data="page.history" empty-text="暂无符合条件的告警记录">
         <el-table-column prop="host" label="主机" min-width="125" />
         <el-table-column label="指标" width="80"><template #default="{ row }">{{ metrics[row.metric as Metric] }}</template></el-table-column>
         <el-table-column label="阈值 / 峰值" min-width="112"><template #default="{ row }">{{ formatValue(row.metric, row.threshold) }} / {{ formatValue(row.metric, row.peak) }}</template></el-table-column>
@@ -218,6 +257,7 @@ function ruleState(row: Rule) {
 .resource-toolbar h3, .resource-alerts h4 { margin: 12px 0; }
 .resource-alerts p { color: var(--el-text-color-regular); font-size: 13px; line-height: 1.6; }
 .resource-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(132px, 1fr)); gap: 12px; padding: 14px; border: 1px solid var(--el-border-color); border-radius: 8px; margin: 14px 0; }
+.history-filters { margin-top: 0; }
 .resource-form label { display: grid; gap: 6px; min-width: 0; font-size: 13px; }
 .resource-form select, .resource-form input:not([type="checkbox"]) { min-height: 36px; width: 100%; box-sizing: border-box; border-radius: 5px; border: 1px solid var(--el-border-color); background: var(--el-bg-color); color: var(--el-text-color-primary); padding: 0 8px; }
 .resource-form .resource-checkbox { display: flex; align-items: center; }

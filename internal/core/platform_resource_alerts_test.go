@@ -46,7 +46,7 @@ func TestPlatformResourceRuleSustainedAlarmRecoveryAndReplacement(t *testing.T) 
 	}
 	alerts := func(state string, peak float64) {
 		t.Helper()
-		history, err := s.platformResourceHistory(ctx, installation, 0, platformResourceMetrics{})
+		history, err := s.platformResourceHistory(ctx, installation, platformResourceHistoryQuery{}, platformResourceMetrics{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -214,5 +214,50 @@ func TestPlatformResourceAPISavesAndPollsRegisteredHTTPSHost(t *testing.T) {
 	}
 	if err := a.pollPlatformResourceAlerts(ctx); err != nil || calls.Load() != 2 {
 		t.Fatal("removed host was read by a retained rule", calls.Load(), err)
+	}
+	// Older alerts must be searchable after a host is removed and past the first page.
+	retiredID := ID()
+	insert := func(id, cohort, host, metric, state string, openedAt int64) {
+		t.Helper()
+		if _, err := a.Store.DB.Exec(`INSERT INTO platform_resource_alerts
+(id,installation_id,host_id,host_sha,metric,threshold,peak,state,opened_at,closed_at)
+VALUES(?,?,?,?,?,90,98,?,?,?)`, id, cohort, host, in.HostSHA, metric, state, openedAt, openedAt+31); err != nil {
+			t.Fatal(err)
+		}
+	}
+	insert(retiredID, installation, in.Host, "cpu", "retired", 60)
+	insert(ID(), installation, in.Host, "cpu", "resolved", 90)
+	insert(ID(), installation, in.Host, "load_15", "retired", 120)
+	insert(ID(), ID(), in.Host, "cpu", "retired", 180)
+	for i := range 102 {
+		insert(ID(), installation, "other-host", "cpu", "resolved", int64(300+i))
+	}
+	res = request("GET", path, nil, cookie, session.CSRF)
+	if res.Code != 200 || json.Unmarshal(res.Body.Bytes(), &snapshot) != nil || !snapshot.HistoryMore || len(snapshot.History) != 100 {
+		t.Fatal("unfiltered history pagination", res.Code)
+	}
+	filter := "?history_host=" + in.Host + "&history_metric=cpu&history_state=retired"
+	for _, page := range []struct {
+		query string
+		want  int
+	}{
+		{filter, 1},
+		{filter + "&history_offset=1", 0},
+		{"?history_host=" + in.Host + "&history_metric=load_15", 0},
+	} {
+		res = request("GET", path+page.query, nil, cookie, session.CSRF)
+		if res.Code != 200 || json.Unmarshal(res.Body.Bytes(), &snapshot) != nil ||
+			snapshot.HistoryMore || len(snapshot.History) != page.want ||
+			(page.want == 1 && snapshot.History[0].ID != retiredID) {
+			t.Fatalf("filtered history %q got %d %s", page.query, res.Code, res.Body.String())
+		}
+	}
+	for _, query := range []string{
+		"history_state=all", "history_metric=different", "history_host=UPPER",
+		"history_metric=cpu&history_metric=disk", "history_offset=-1", "history_host=%FF",
+	} {
+		if res := request("GET", path+"?"+query, nil, cookie, session.CSRF); res.Code != 400 {
+			t.Fatalf("invalid history filter %q accepted with status %d", query, res.Code)
+		}
 	}
 }

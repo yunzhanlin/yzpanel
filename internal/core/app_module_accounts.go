@@ -15,6 +15,8 @@ import (
 	"time"
 )
 
+var platformHostIDPattern = regexp.MustCompile(`^[a-z][a-z0-9-]{2,31}$`)
+
 func (s *Store) migrateAppModules() error {
 	_, e := s.DB.Exec(`CREATE TABLE IF NOT EXISTS app_user_roles(user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,role TEXT NOT NULL,site_ids TEXT NOT NULL DEFAULT '[]');
  CREATE TABLE IF NOT EXISTS app_user_menus(user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,menu_ids TEXT NOT NULL,revision INTEGER NOT NULL CHECK(revision>0));
@@ -406,7 +408,7 @@ func (a *Server) platformOperation(ctx context.Context, actor identity, action s
 		if action == "revoke-token" && (in.Token == "" && in.TokenID == "" || in.Token != "" && in.TokenID != "" || in.Token != "" && !regexp.MustCompile(`^[a-f0-9]{64}$`).MatchString(in.Token) || in.TokenID != "" && !regexp.MustCompile(`^[a-f0-9]{64}$`).MatchString(in.TokenID)) {
 			return nil, errors.New("撤销须提供一个明确的 64 位授权标识或原令牌；不能同时填写")
 		}
-		if (action == "add" || action == "remove") && !regexp.MustCompile(`^[a-z][a-z0-9-]{2,31}$`).MatchString(in.ResourceID) {
+		if (action == "add" || action == "remove") && !platformHostIDPattern.MatchString(in.ResourceID) {
 			return nil, errors.New("主机标识应为 3–32 位小写字母数字或短横线")
 		}
 		if (action == "add" || action == "remove") && in.ExpectedSHA != "" && !regexp.MustCompile(`^[a-f0-9]{64}$`).MatchString(in.ExpectedSHA) {

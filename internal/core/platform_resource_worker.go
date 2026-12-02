@@ -2,8 +2,10 @@ package core
 
 import (
 	"context"
+	"errors"
 	"log"
 	"net/http"
+	"net/url"
 	"strconv"
 	"time"
 
@@ -35,7 +37,7 @@ type platformResourcePage struct {
 	HistoryMore  bool                       `json:"history_has_more"`
 }
 
-func (a *Server) platformResourcePage(ctx context.Context, installation string, offset int64, metrics platformResourceMetrics) (platformResourcePage, error) {
+func (a *Server) platformResourcePage(ctx context.Context, installation string, query platformResourceHistoryQuery, metrics platformResourceMetrics) (platformResourcePage, error) {
 	out := platformResourcePage{Installation: installation, Hosts: []platformResourceHostView{}}
 	hosts, err := a.Store.platformHealthHosts(ctx)
 	if err != nil {
@@ -59,12 +61,44 @@ func (a *Server) platformResourcePage(ctx context.Context, installation string, 
 			rule.Value = nil
 		}
 	}
-	out.History, err = a.Store.platformResourceHistory(ctx, installation, offset, metrics)
+	out.History, err = a.Store.platformResourceHistory(ctx, installation, query, metrics)
 	if len(out.History) > platformResourceHistoryLimit {
 		out.History = out.History[:platformResourceHistoryLimit]
 		out.HistoryMore = true
 	}
 	return out, err
+}
+
+func parsePlatformResourceHistoryQuery(rawQuery string) (platformResourceHistoryQuery, error) {
+	values, err := url.ParseQuery(rawQuery)
+	if err != nil {
+		return platformResourceHistoryQuery{}, errors.New("告警历史查询参数无效")
+	}
+	for _, key := range []string{"history_offset", "history_host", "history_metric", "history_state"} {
+		if len(values[key]) > 1 {
+			return platformResourceHistoryQuery{}, errors.New("告警历史筛选条件重复")
+		}
+	}
+	query := platformResourceHistoryQuery{
+		host: values.Get("history_host"), metric: values.Get("history_metric"), state: values.Get("history_state"),
+	}
+	if raw := values.Get("history_offset"); raw != "" {
+		n, err := strconv.ParseUint(raw, 10, 32)
+		if err != nil {
+			return query, errors.New("告警历史页码无效")
+		}
+		query.offset = int64(n)
+	}
+	if query.host != "" && !platformHostIDPattern.MatchString(query.host) {
+		return query, errors.New("主机标识无效")
+	}
+	if _, maximum := platformResourceThresholdBounds(query.metric); query.metric != "" && maximum <= 0 {
+		return query, errors.New("告警指标无效")
+	}
+	if query.state != "" && query.state != "active" && query.state != "resolved" && query.state != "retired" {
+		return query, errors.New("告警状态无效")
+	}
+	return query, nil
 }
 
 func (a *Server) platformResourceRoutes(m *http.ServeMux) {
@@ -111,16 +145,12 @@ func (a *Server) platformResourceRoutes(m *http.ServeMux) {
 				send(w, 200, map[string]bool{"saved": true})
 				return
 			}
-			var offset int64
-			if raw := r.URL.Query().Get("history_offset"); raw != "" {
-				n, parseErr := strconv.ParseUint(raw, 10, 32)
-				if parseErr != nil {
-					fail(w, 400, "告警历史页码无效")
-					return
-				}
-				offset = int64(n)
+			query, err := parsePlatformResourceHistoryQuery(r.URL.RawQuery)
+			if err != nil {
+				fail(w, 400, err.Error())
+				return
 			}
-			out, err := a.platformResourcePage(ctx, installation, offset, metrics)
+			out, err := a.platformResourcePage(ctx, installation, query, metrics)
 			if err != nil {
 				fail(w, 503, "无法读取指标告警规则或历史")
 				return
