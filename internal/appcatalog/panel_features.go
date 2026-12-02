@@ -145,7 +145,7 @@ func panelFeatureAvailable(feature string) bool {
 	if feature == NativeMobile132Feature || feature == NativeMobile133Feature {
 		return runtime.GOOS == "linux"
 	}
-	if feature == FilesSyncIndependentBackupFeature || feature == FilesSyncUnpublishedRetentionFeature {
+	if feature == FilesSyncIndependentBackupFeature || feature == FilesSyncUnpublishedRetentionFeature || feature == FilesSyncPlanPreviewFeature {
 		return runtime.GOOS == "linux" && (runtime.GOARCH == "amd64" || runtime.GOARCH == "arm64")
 	}
 	if feature == IntegrityKernelFeature || feature == EnterpriseKernelFeature {

@@ -30,7 +30,7 @@ func TestFilesSyncUnpublishedRetentionRequiresBothExactCompiledHandlers(t *testi
 		"borrowed handler": func(v *Manifest) {
 			v.RequiredPanelFeatures = []string{FilesSyncUnpublishedRetentionFeature, AnalyticsQueryContextFeature}
 		},
-		"unknown version":   func(v *Manifest) { v.Version = "2.0.3" },
+		"unknown version":   func(v *Manifest) { v.Version = "2.0.4" },
 		"alias":             func(v *Manifest) { v.Version += "-compat1" },
 		"old label":         func(v *Manifest) { v.Version = FilesSyncIndependentBackupVersion },
 		"other application": func(v *Manifest) { v.ID = "website-tamper-proof" },
@@ -60,5 +60,24 @@ func TestFilesSyncUnpublishedRetentionRequiresBothExactCompiledHandlers(t *testi
 		if err := validatePanelRequirements(v, available); err != nil {
 			t.Fatal("original signed version changed", version, err)
 		}
+	}
+}
+
+func TestFilesSyncPlanPreviewRequiresItsOwnCompiledFeature(t *testing.T) {
+	manifest := Manifest{ID: "files-sync", Version: FilesSyncPlanPreviewVersion,
+		Delivery:              Delivery{Provider: "panel-module", Target: "files-sync", ManageRoute: "app-modules"},
+		RequiredPanelFeatures: []string{FilesSyncIndependentBackupFeature, FilesSyncUnpublishedRetentionFeature, FilesSyncPlanPreviewFeature}}
+	if err := validatePanelRequirements(manifest, func(string) bool { return true }); err != nil {
+		t.Fatal(err)
+	}
+	if got := FilesSyncIndependentBackupRecordVersion(manifest.Version); got != FilesSyncUnpublishedRetentionVersion {
+		t.Fatal("existing backup record format changed", got)
+	}
+	if err := validatePanelRequirements(manifest, func(feature string) bool { return feature != FilesSyncPlanPreviewFeature }); err == nil {
+		t.Fatal("older programme accepted the preview package")
+	}
+	manifest.Version = FilesSyncUnpublishedStableRevision
+	if err := validatePanelRequirements(manifest, func(string) bool { return true }); err == nil {
+		t.Fatal("older app version borrowed the preview feature")
 	}
 }

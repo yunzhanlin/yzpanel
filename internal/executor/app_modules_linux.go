@@ -921,7 +921,16 @@ func (s *Service) appModuleRoutes(m *http.ServeMux) {
 				return
 			}
 		}
-		if action != "history" && !(id == "pm2-manager" && (action == "stop" || action == "recover-configuration" || action == "cancel-configuration-request" || action == "recover-configuration-archive" || action == "restore-configuration-archive")) {
+		planPreview := id == "files-sync" && action == "preview-plan"
+		if planPreview {
+			record, err := s.moduleInstalledRecord(id)
+			version, _ := record["version"].(string)
+			if err != nil || !appcatalog.FilesSyncPlanPreviewSupported(version) {
+				respond(w, 409, map[string]string{"error": "请先更新文件同步，再预览已保存的计划"})
+				return
+			}
+		}
+		if action != "history" && !planPreview && !(id == "pm2-manager" && (action == "stop" || action == "recover-configuration" || action == "cancel-configuration-request" || action == "recover-configuration-archive" || action == "restore-configuration-archive")) {
 			if err := s.moduleRetrospectivePreflight(id); err != nil {
 				respond(w, 409, map[string]any{"error": err.Error(), "report_state_unknown": true})
 				return
@@ -929,7 +938,7 @@ func (s *Service) appModuleRoutes(m *http.ServeMux) {
 		}
 		out, e := s.runAppModule(r.Context(), id, action, in)
 		stopResult, verifiedStop := pm2VerifiedStopResult(id, action, out, e)
-		if action != "history" && action != "policies" && action != "run-plan" {
+		if action != "history" && action != "policies" && action != "run-plan" && !planPreview {
 			if historyErr := s.appendModuleEvent(id, action, "manual", in, out, e); historyErr != nil && e == nil {
 				if verifiedStop {
 					stopResult["history_persisted"] = false
@@ -948,7 +957,7 @@ func (s *Service) appModuleRoutes(m *http.ServeMux) {
 			respond(w, 409, map[string]string{"error": e.Error()})
 			return
 		}
-		if action == "history" {
+		if action == "history" || planPreview {
 			respond(w, 200, out)
 			return
 		}

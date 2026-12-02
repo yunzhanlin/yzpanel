@@ -124,11 +124,21 @@ func (s *Service) moduleSyncPlans(ctx context.Context, action string, in core.Ap
 			return nil, errors.New("计划身份与文件名不匹配，拒绝执行或覆盖")
 		}
 	}
-	if action == "run-plan" && !exists {
+	if (action == "preview-plan" || action == "run-plan") && !exists {
 		return nil, errors.New("同步计划不存在")
 	}
 	if exists && in.ExpectedRevision != plan.Revision || !exists && in.ExpectedRevision != 0 {
 		return nil, errors.New("计划配置已改变，请重新选择计划")
+	}
+	if action == "preview-plan" {
+		out, err := s.moduleSync(ctx, localSyncPlanInput(plan), true)
+		if err != nil {
+			return nil, err
+		}
+		report := out.(map[string]any)
+		report["preview_plan_id"] = plan.ID
+		report["preview_plan_revision"] = plan.Revision
+		return report, nil
 	}
 	if action == "run-plan" {
 		return s.executeSyncPlan(ctx, &plan, "manual", time.Now().UTC())
@@ -201,6 +211,10 @@ func (s *Service) moduleSyncPlans(ctx context.Context, action string, in core.Ap
 	s.wakeIntegrityWatcher()
 	return map[string]any{"plan": plan}, nil
 }
+func localSyncPlanInput(plan moduleSyncPlan) core.AppModuleInput {
+	return core.AppModuleInput{SiteID: plan.SiteID, TargetSiteID: plan.TargetSiteID, Excludes: plan.Excludes, ResourceID: plan.ID}
+}
+
 func (s *Service) executeSyncPlan(ctx context.Context, plan *moduleSyncPlan, trigger string, now time.Time) (any, error) {
 	if err := s.moduleRetrospectivePreflight("files-sync"); err != nil {
 		s.blockModuleAutomation("files-sync/" + plan.ID)
@@ -218,7 +232,7 @@ func (s *Service) executeSyncPlan(ctx context.Context, plan *moduleSyncPlan, tri
 		s.blockModuleAutomation("files-sync/" + plan.ID)
 		return nil, err
 	}
-	input := core.AppModuleInput{SiteID: plan.SiteID, TargetSiteID: plan.TargetSiteID, Excludes: plan.Excludes, ResourceID: plan.ID}
+	input := localSyncPlanInput(*plan)
 	result, runErr := s.moduleSync(ctx, input, false)
 	plan.LastFinishedAt = time.Now().UTC().Format(time.RFC3339)
 	plan.LastState = "succeeded"

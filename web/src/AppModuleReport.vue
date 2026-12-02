@@ -311,6 +311,8 @@ const names: Record<string, string> = {
   skipped: "未变化",
   conflicts: "目标冲突",
   preview: "仅预览（未写入目标）",
+  preview_plan_id: "预览计划",
+  preview_plan_revision: "预览计划修订号",
   deletes: "删除目标文件",
   checkpoint: "同步检查点",
   restored: "已恢复",

@@ -157,7 +157,7 @@ func AppModules() []AppModuleDefinition {
 			definitions[i].Actions = append(definitions[i].Actions, "transactions", "archive-transaction")
 			definitions[i].Fields = append(definitions[i].Fields, AppModuleField{"resource_id", "事务标识（选择记录自动填写）", "identity"}, AppModuleField{"expected_sha", "所选事务完整文件摘要（自动填写）", "identity"}, AppModuleField{"limit", "事务每页条数（最多 32）", "number"}, AppModuleField{"offset", "事务分页起点（最多 2560）", "number"})
 		case "files-sync":
-			definitions[i].Actions = append(definitions[i].Actions, "run", "schedule", "run-plan", "pause-plan", "resume-plan", "remove-plan", "history")
+			definitions[i].Actions = append(definitions[i].Actions, "run", "schedule", "preview-plan", "run-plan", "pause-plan", "resume-plan", "remove-plan", "history")
 			definitions[i].Actions = append(definitions[i].Actions, "remote-targets", "save-remote", "probe-remote", "remote-preview", "queue-remote", "remote-jobs", "remote-job", "cancel-remote", "recover-remote")
 			definitions[i].Actions = append(definitions[i].Actions, "remote-archive", "archive-remote-job")
 			definitions[i].Actions = append(definitions[i].Actions, "remote-backups")
@@ -417,6 +417,10 @@ func (a *Server) appModuleRoutes(m *http.ServeMux) {
 				}
 			}
 		}
+		if id == "files-sync" && action == "preview-plan" && !appcatalog.FilesSyncPlanPreviewSupported(module.Status.Version) {
+			fail(w, 409, "请先更新文件同步，再预览已保存的计划")
+			return
+		}
 		if id == "files-sync" && RemoteIndependentBackupAction(action) && (!appcatalog.FilesSyncIndependentBackupSupported(module.Status.Version) || RemoteUnpublishedCopyAction(action) && !appcatalog.FilesSyncUnpublishedRetentionSupported(module.Status.Version)) {
 			fail(w, 409, "独立备份须使用已审核的签名版本，未发布原片段核对须先更新至支持该功能的文件同步版本")
 			return
@@ -535,7 +539,7 @@ func moduleSoftwareCatalog() []SoftwareAppCatalogItem {
 		case "website-tamper-proof", "enterprise-tamper-proof":
 			version = IntegrityKernelAppVersion
 		case "files-sync":
-			version = appcatalog.FilesSyncUnpublishedStableRevision
+			version = appcatalog.FilesSyncPlanPreviewVersion
 		case "daily-report":
 			version = appcatalog.DailyReportHeadingVersion
 		case "mobile-pwa":

@@ -8,6 +8,12 @@ import (
 const FilesSyncUnpublishedRetentionVersion = "2.0.1"
 const FilesSyncUnpublishedStableRevision = "2.0.2"
 const FilesSyncUnpublishedRetentionFeature = "files-sync-unpublished-retention-v1"
+const FilesSyncPlanPreviewVersion = "2.0.3"
+const FilesSyncPlanPreviewFeature = "files-sync-saved-plan-preview-v1"
+
+func FilesSyncPlanPreviewSupported(version string) bool {
+	return version == FilesSyncPlanPreviewVersion
+}
 
 // FilesSyncIndependentBackupRecordVersion returns the durable format carried by
 // a supported signed application revision. Package revisions can advance while
@@ -16,7 +22,7 @@ func FilesSyncIndependentBackupRecordVersion(version string) string {
 	switch version {
 	case FilesSyncIndependentBackupVersion:
 		return FilesSyncIndependentBackupVersion
-	case FilesSyncUnpublishedRetentionVersion, FilesSyncUnpublishedStableRevision:
+	case FilesSyncUnpublishedRetentionVersion, FilesSyncUnpublishedStableRevision, FilesSyncPlanPreviewVersion:
 		return FilesSyncUnpublishedRetentionVersion
 	default:
 		return ""
@@ -36,7 +42,7 @@ func FilesSyncUnpublishedRetentionSupported(version string) bool {
 func validateFilesSyncUnpublishedRequirement(m Manifest, available func(string) bool) (bool, error) {
 	mentions := false
 	for _, f := range m.RequiredPanelFeatures {
-		mentions = mentions || f == FilesSyncUnpublishedRetentionFeature
+		mentions = mentions || f == FilesSyncUnpublishedRetentionFeature || f == FilesSyncPlanPreviewFeature
 	}
 	if m.ID != "files-sync" {
 		if mentions {
@@ -52,14 +58,22 @@ func validateFilesSyncUnpublishedRequirement(m Manifest, available func(string) 
 	features := map[string]bool{}
 	for _, f := range m.RequiredPanelFeatures {
 		if features[f] {
-			return true, errors.New("文件同步2.0.1须声明两个不同的固定处理器")
+			return true, errors.New("文件同步须声明互不重复的固定处理器")
 		}
 		features[f] = true
 	}
-	if !FilesSyncUnpublishedRetentionSupported(m.Version) || m.Delivery.Provider != "panel-module" || m.Delivery.Target != "files-sync" || m.Delivery.ManageRoute != "app-modules" || len(features) != 2 || !features[FilesSyncIndependentBackupFeature] || !features[FilesSyncUnpublishedRetentionFeature] {
-		return true, errors.New("未发布原片段保留须声明已审核的文件同步修订及两个固定处理器")
+	preview := FilesSyncPlanPreviewSupported(m.Version)
+	featureCount := 2
+	if preview {
+		featureCount++
 	}
-	if available == nil || !available(FilesSyncIndependentBackupFeature) || !available(FilesSyncUnpublishedRetentionFeature) {
+	if !FilesSyncUnpublishedRetentionSupported(m.Version) || m.Delivery.Provider != "panel-module" || m.Delivery.Target != "files-sync" || m.Delivery.ManageRoute != "app-modules" ||
+		len(features) != featureCount || !features[FilesSyncIndependentBackupFeature] || !features[FilesSyncUnpublishedRetentionFeature] ||
+		features[FilesSyncPlanPreviewFeature] != preview {
+		return true, errors.New("文件同步须声明与签名版本对应的固定处理器")
+	}
+	if available == nil || !available(FilesSyncIndependentBackupFeature) || !available(FilesSyncUnpublishedRetentionFeature) ||
+		preview && !available(FilesSyncPlanPreviewFeature) {
 		return true, errors.New("请先升级面板：缺少未发布主意图的有界离线核对、原字节保留和固定版本处理器")
 	}
 	return true, nil

@@ -288,6 +288,36 @@ async function verifyRemotePlanConnection() {
 const workspace = ref<Section[]>([]), history = ref<Record<string, any>>();
 const syncPreview = computed(() => definition.value?.id === 'files-sync' ? remoteSyncPreview(report.value?.remote_sync_preview) : undefined);
 const syncPreviewStale = computed(() => !!syncPreview.value && !remotePreviewMatches(syncPreview.value, form.value, expectedRevision.value));
+const localPlanPreview = ref<Record<string, any>>();
+watch([visible, activeTab, () => definition.value?.id, () => form.value.resource_id, expectedRevision, report], () => {
+  localPlanPreview.value = undefined;
+}, {flush: 'sync'});
+async function previewSavedSyncPlan() {
+  if (busy.value || !installed.value || installedUnknown.value || installedVersion.value !== '2.0.3' ||
+      definition.value?.id !== 'files-sync' || activeTab.value !== 'plans' || !expectedRevision.value) return;
+  const input = {resource_id: form.value.resource_id, expected_revision: expectedRevision.value};
+  const generation = idsAccessGeneration;
+  const stillSelected = () => generation === idsAccessGeneration && visible.value && definition.value?.id === 'files-sync'
+    && activeTab.value === 'plans' && form.value.resource_id === input.resource_id
+    && expectedRevision.value === input.expected_revision;
+  busy.value = true;
+  error.value = '';
+  localPlanPreview.value = undefined;
+  try {
+    const preview = await props.api<Record<string, any>>('/app-modules/files-sync/preview-plan', 'POST', input);
+    if (!stillSelected()) return;
+    if (preview?.preview !== true || preview.preview_plan_id !== input.resource_id ||
+        preview.preview_plan_revision !== input.expected_revision) {
+      throw Error('预览回执的计划或修订号不一致，请刷新计划后复核。');
+    }
+    localPlanPreview.value = preview;
+  } catch (cause) {
+    if (stillSelected()) error.value = cause instanceof Error ? cause.message : String(cause);
+  } finally {
+    busy.value = false;
+  }
+}
+
 function sectionReport(section:string) {
   if (definition.value?.id === 'file-monitor' && ['kernel-events', 'history'].includes(section)) return undefined;
   if (definition.value?.id === 'mobile-pwa' && section === 'mobile-web') return undefined;
@@ -521,6 +551,7 @@ const labels: Record<string, string> = {
 	"recount-quota": "重统计当前网站容量",
   "archive-deployments": "归档旧部署记录",
   schedule: "保存同步计划",
+  "preview-plan": "预览所选计划",
   "run-plan": "执行所选计划",
   "pause-plan": "暂停所选计划",
   "resume-plan": "恢复所选计划",
@@ -1746,10 +1777,10 @@ defineExpose({ show });
             :disabled="!installed || busy || userMutationBlocked('create')"
             @click="newManagedAccount">新建账户</el-button>
           <el-button
-            v-for="action in section.actions.filter(action=>action!=='ids-rules')"
+            v-for="action in section.actions.filter(action=>action!=='ids-rules' && (action!=='preview-plan' || installedVersion==='2.0.3'))"
             :key="action"
             :disabled="
-              !installed || busy || !canExecutePHP(action) || (definition.id === 'files-sync' && action === 'run-plan' && !expectedRevision) || (definition.id === 'file-monitor' && reportStateUnknown && ['pause', 'resume'].includes(action)) || (definition.id === 'user-manager' && userMutationBlocked(action)) || (definition.id==='platform-ops' && platformMutationNeedsRead(platformMutationObservation,action)) || (definition.id === 'network-threat-detection' && idsOperationPending && idsBackgroundActions.includes(action)) || (action === 'terminate' && !form.pid) || (definition.id === 'pure-ftpd' && ['account-limits','recount-quota'].includes(action) && report?.account_limits_ready === false)
+              !installed || busy || !canExecutePHP(action) || (definition.id === 'files-sync' && ['run-plan', 'preview-plan'].includes(action) && !expectedRevision) || (definition.id === 'file-monitor' && reportStateUnknown && ['pause', 'resume'].includes(action)) || (definition.id === 'user-manager' && userMutationBlocked(action)) || (definition.id==='platform-ops' && platformMutationNeedsRead(platformMutationObservation,action)) || (definition.id === 'network-threat-detection' && idsOperationPending && idsBackgroundActions.includes(action)) || (action === 'terminate' && !form.pid) || (definition.id === 'pure-ftpd' && ['account-limits','recount-quota'].includes(action) && report?.account_limits_ready === false)
             "
             :type="
               [
@@ -1762,10 +1793,14 @@ defineExpose({ show });
                 ? 'danger'
                 : 'primary'
             "
-            @click="execute(action)"
+            @click="action === 'preview-plan' ? previewSavedSyncPlan() : execute(action)"
             >{{ definition.id === 'user-manager' && action === 'run' ? '只读刷新账户列表' : definition.id === 'platform-ops' && action === 'remove' ? '移除主机' : definition.id === 'platform-ops' && action === 'add' ? '登记或更新主机' : labels[action] || action }}</el-button
           >
         </div>
+        <section v-if="definition.id==='files-sync' && section.id==='plans' && localPlanPreview" class="workflow-result" aria-label="同步计划预览">
+          <h3>同步计划预览</h3>
+          <AppModuleReport id="files-sync" :report="localPlanPreview" />
+        </section>
         <section v-if="sectionReport(section.id) !== undefined" class="workflow-result" aria-label="实际执行结果">
           <h3>服务器返回的实际结果</h3>
           <el-alert v-if="report && !reportStateUnknown && reportProvenanceNotice" :title="reportProvenanceNotice" type="info" :closable="false" role="status" />
