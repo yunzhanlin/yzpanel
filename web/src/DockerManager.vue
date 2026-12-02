@@ -249,6 +249,24 @@ type ElasticSnapshotInventory = {
   snapshots: ElasticSnapshotRow[];
   next?: string;
 };
+type ElasticIndexOverview = {
+  project_id: string;
+  indices: { name: string; state: "open" | "closed" }[];
+  truncated: boolean;
+};
+const elasticIndexOverview = ref<ElasticIndexOverview>();
+const elasticIndexPrefix = ref("");
+const elasticIndexPage = ref(1);
+const elasticIndexError = ref("");
+watch(elasticIndexPrefix, () => {
+  elasticIndexOverview.value = undefined;
+  elasticIndexPage.value = 1;
+  elasticIndexError.value = "";
+});
+const elasticIndexRows = computed(() => {
+  const offset = (elasticIndexPage.value - 1) * 20;
+  return elasticIndexOverview.value?.indices.slice(offset, offset + 20) || [];
+});
 const elasticInventory = ref<ElasticSnapshotInventory>();
 const elasticInventoryCursors = ref<string[]>([]);
 const elasticSnapshotStates: Record<string, string> = {
@@ -347,6 +365,10 @@ function closeElasticSnapshots() {
   elasticPolicy.value = undefined;
   elasticPolicyAction.value = undefined;
   elasticPolicyMessage.value = "";
+  elasticIndexOverview.value = undefined;
+  elasticIndexPrefix.value = "";
+  elasticIndexPage.value = 1;
+  elasticIndexError.value = "";
   elasticInventory.value = undefined;
   elasticInventoryCursors.value = [];
   elasticSnapshotProject.value = undefined;
@@ -361,6 +383,37 @@ function openElasticSnapshots(item: DockerProject) {
       !isElasticsearchSnapshotTemplate(item.template_id) || item.state !== "running" || !/^[a-f0-9]{32}$/.test(item.id)) return;
   closeElasticSnapshots();
   elasticSnapshotProject.value = item;
+}
+
+async function loadElasticIndexOverview() {
+  const project = elasticSnapshotProject.value;
+  const token = contextToken();
+  const { password } = elasticSnapshotForm.value;
+  const prefix = elasticIndexPrefix.value.trim();
+  if (!project || !contextCurrent(token) || props.canMigrateRabbitMQ !== true || busy.value || !password) return;
+  elasticIndexOverview.value = undefined;
+  elasticIndexPage.value = 1;
+  elasticIndexError.value = "";
+  if (prefix && !elasticSnapshotName.test(prefix)) {
+    elasticIndexError.value = "索引前缀只能包含小写字母、数字、连字符和下划线，且须以字母或数字开头";
+    return;
+  }
+  const current = () => elasticSnapshotProject.value === project && props.canMigrateRabbitMQ === true;
+  const api = contextAPI(token, current);
+  const ticket = startBusy();
+  try {
+    const overview = await api<ElasticIndexOverview>(
+      `/docker/projects/${project.id}/elasticsearch-indexes/overview`, "POST", { password, prefix },
+    );
+    if (overview.project_id !== project.id) throw new Error("索引概览与当前项目不一致");
+    elasticIndexOverview.value = overview;
+  } catch (error) {
+    if (contextCurrent(token) && current() && !(error instanceof ObsoleteContext)) {
+      elasticIndexError.value = error instanceof Error ? error.message : "无法读取索引概览";
+    }
+  } finally {
+    finishBusy(token, ticket);
+  }
 }
 
 async function loadElasticSnapshotInventory(direction: "first" | "next" | "previous" = "first") {
@@ -1965,6 +2018,36 @@ async function removeVolume(item: DockerVolume) {
       </el-form-item>
       <el-alert v-if="elasticSnapshotResult" :title="elasticSnapshotResult" :type="elasticSnapshotStatus" :closable="false" />
     </el-form>
+    <details class="elastic-snapshot-inventory">
+      <summary>索引概览</summary>
+      <el-form label-position="top" :disabled="busy" @submit.prevent="loadElasticIndexOverview">
+        <el-form-item label="索引名称前缀">
+          <el-input v-model="elasticIndexPrefix" maxlength="80" clearable />
+        </el-form-item>
+        <el-button native-type="submit" :disabled="!elasticSnapshotForm.password">读取索引</el-button>
+      </el-form>
+      <el-alert v-if="elasticIndexError" :title="elasticIndexError" type="warning" :closable="false" />
+      <template v-if="elasticIndexOverview">
+        <p role="status">
+          {{ elasticIndexOverview.truncated ? "显示前 1000 个匹配索引。可以按名称前缀缩小范围。" : `共 ${elasticIndexOverview.indices.length} 个匹配索引` }}
+        </p>
+        <el-table :data="elasticIndexRows" empty-text="没有匹配的索引">
+          <el-table-column prop="name" label="索引" min-width="170" show-overflow-tooltip />
+          <el-table-column label="状态" width="86">
+            <template #default="{ row }">{{ row.state === "open" ? "开启" : "关闭" }}</template>
+          </el-table-column>
+          <el-table-column label="操作" width="96">
+            <template #default="{ row }">
+              <el-button v-if="elasticSnapshotMode === 'create' && row.state === 'open' && elasticSnapshotName.test(row.name)"
+                link type="primary" :disabled="busy" @click="elasticSnapshotForm.index = row.name">使用索引</el-button>
+            </template>
+          </el-table-column>
+        </el-table>
+        <el-pagination v-if="elasticIndexOverview.indices.length > 20"
+          v-model:current-page="elasticIndexPage" layout="prev, pager, next" :pager-count="5"
+          :page-size="20" :total="elasticIndexOverview.indices.length" />
+      </template>
+    </details>
     <section aria-label="快照清单">
       <el-button :disabled="busy || !elasticSnapshotForm.password" @click="loadElasticSnapshotInventory()">
         {{ elasticInventory ? "刷新快照清单" : "读取快照清单" }}
