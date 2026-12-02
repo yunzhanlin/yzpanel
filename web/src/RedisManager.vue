@@ -26,7 +26,12 @@ interface Instance {
 interface RedisCredentials { host: string; port: number; username: string; password: string; auth_mode: string }
 interface KeysPage { db: number; cursor: string; keys: string[]; omitted: number }
 interface KeyInfo { db: number; name: string; kind: string; ttl_seconds: number; size: number }
-interface KeyPreview { db: number; name: string; kind: string; total: number; sampled: boolean; truncated: boolean; items: { name: string; value: string }[] }
+interface StreamPreviewEntry {
+  id: string;
+  field_count: number;
+  fields: { name: string; value: string; truncated: boolean }[];
+}
+interface KeyPreview { db: number; name: string; kind: string; total: number; sampled: boolean; truncated: boolean; items: { name: string; value: string }[]; entries?: StreamPreviewEntry[] }
 const props = defineProps<{ api: API; installed: Runtime[]; csrf: string; access: { role: string; menu_ids: string[]; site_ids?: string[] } | null }>();
 const emit = defineEmits<{ changed: [] }>();
 const viewportQuery = typeof window !== "undefined" && typeof window.matchMedia === "function" ? window.matchMedia("(max-width: 640px)") : undefined;
@@ -389,11 +394,13 @@ async function loadKeyPreview() {
   const token = keysToken();
   if (!keysCurrent(token)) return;
   const item = keysInstance.value, selected = keyInfo.value;
-  if (!item || !selected || !["hash", "list", "set", "zset"].includes(selected.kind)) return;
+  if (!item || !selected || !["hash", "list", "set", "zset", "stream"].includes(selected.kind)) return;
   keyPreviewLoading.value = true;
   try {
     const out = await props.api<KeyPreview>(`/redis/instances/${item.id}/keys/preview?db=${selected.db}&name=${encodeURIComponent(selected.name)}`);
-    if (keysCurrent(token) && keysInstance.value?.id === item.id && keyInfo.value === selected && keysDB.value === selected.db) keyPreview.value = out;
+    if (!keysCurrent(token) || keysInstance.value?.id !== item.id || keyInfo.value !== selected || keysDB.value !== selected.db) return;
+    if (out.kind !== selected.kind) throw new Error("Redis 键类型已变化，请重新选择该键");
+    keyPreview.value = out;
   } catch (e) { if (keysCurrent(token)) ElMessage.error(e instanceof Error ? e.message : "读取键预览失败"); }
   finally { if (keysCurrent(token)) keyPreviewLoading.value = false; }
 }
@@ -756,6 +763,26 @@ defineExpose({ open, refresh });
         <dt>剩余有效期</dt><dd>{{ keyInfo.ttl_seconds === -1 ? '永久' : keyInfo.ttl_seconds < 0 ? '已过期' : `${keyInfo.ttl_seconds} 秒` }}</dd>
         <dt v-if="keyInfo.kind === 'string'">内容</dt>
         <dd v-if="keyInfo.kind === 'string'"><el-button v-if="keyValue === null" link type="primary" :loading="keyValueLoading" @click="loadKeyValue">查看文本</el-button><template v-else-if="keyEditing"><el-input v-model="keyDraft" type="textarea" :rows="5" aria-label="Redis 文本内容" /><div class="redis-key-edit-actions"><el-button size="small" @click="keyEditing = false">取消</el-button><el-button size="small" type="primary" :loading="keyValueSaving" @click="saveKeyValue">保存内容</el-button></div></template><template v-else><pre class="redis-key-value">{{ keyValue }}</pre><el-button link type="primary" @click="keyDraft = keyValue; keyEditing = true">编辑文本</el-button></template></dd>
+        <dt v-if="keyInfo.kind === 'stream'">消息</dt>
+        <dd v-if="keyInfo.kind === 'stream'">
+          <el-button v-if="!keyPreview" link type="primary" :loading="keyPreviewLoading" @click="loadKeyPreview">预览最早消息</el-button>
+          <template v-else>
+            <small>按消息 ID 升序显示 {{ keyPreview.entries?.length ?? 0 }} / {{ keyPreview.total }} 条消息。每次最多显示 20 条。</small>
+            <div v-if="keyPreview.entries?.length" class="redis-preview-list redis-stream-preview">
+              <div v-for="entry in keyPreview.entries" :key="entry.id">
+                <strong>消息 ID <code>{{ entry.id }}</code></strong>
+                <dl>
+                  <template v-for="(field, index) in entry.fields" :key="index">
+                    <dt>{{ field.name || '（空字段名）' }}</dt>
+                    <dd><span>{{ field.value || '（空值）' }}</span><small v-if="field.truncated">（已截断）</small></dd>
+                  </template>
+                </dl>
+                <small v-if="entry.field_count > entry.fields.length">还有 {{ entry.field_count - entry.fields.length }} 个字段未显示</small>
+              </div>
+            </div>
+            <el-button link type="primary" :loading="keyPreviewLoading" @click="loadKeyPreview">刷新消息预览</el-button>
+          </template>
+        </dd>
         <dt v-if="['hash', 'list', 'set', 'zset'].includes(keyInfo.kind)">内容</dt>
         <dd v-if="['hash', 'list', 'set', 'zset'].includes(keyInfo.kind)">
           <el-button v-if="!keyPreview" link type="primary" :loading="keyPreviewLoading" @click="loadKeyPreview">查看前 20 项</el-button>
@@ -941,6 +968,9 @@ defineExpose({ open, refresh });
 .redis-preview-list { max-height: 180px; overflow: auto; margin: 7px 0; border: 1px solid #e4ebf2; border-radius: 4px; }
 .redis-preview-list > div { display: grid; gap: 3px; padding: 7px 9px; border-bottom: 1px solid #edf1f5; }
 .redis-preview-list > div:last-child { border-bottom: 0; }
+.redis-stream-preview { max-height: 300px; }
+.redis-stream-preview dl { display: grid; grid-template-columns: minmax(5rem, 1fr) minmax(0, 2fr); gap: 4px 10px; margin: 0; font-size: 12px; }
+.redis-stream-preview dt, .redis-stream-preview dd { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
 .redis-preview-list strong { color: #52647d; font-weight: 600; }
 .redis-preview-list span { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.4 ui-monospace, monospace; }
 .redis-hash-editor { display: grid; gap: 7px; margin: 8px 0; }
