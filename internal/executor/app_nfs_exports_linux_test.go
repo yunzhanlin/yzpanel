@@ -271,3 +271,29 @@ func TestNFSLiveApplyProbeFailureRollsBackAndStoppedStateRemainsStopped(t *testi
 		t.Fatal("stopped service started or incomplete commit")
 	}
 }
+
+func TestNFSKernelMountKeepsVFSAndSuperblockModesSeparate(t *testing.T) {
+	const mountPath = "/srv/panel/nfs/owned-one"
+	const source = "127.0.0.1:/website-one"
+	for _, tc := range []struct {
+		name, vfs, super string
+		readOnly, valid  bool
+	}{
+		{"readonly-on-writable-superblock", "ro,nosuid,nodev,noexec", "rw", true, true},
+		{"both-readonly", "ro,nosuid,nodev,noexec", "ro", true, true},
+		{"writable", "rw,nosuid,nodev,noexec", "rw", false, true},
+		{"local-readonly", "ro,nosuid,nodev,noexec", "rw", false, false},
+		{"remote-readonly", "rw,nosuid,nodev,noexec", "ro", false, false},
+		{"requested-readonly-must-be-enforced-per-mount", "rw,nosuid,nodev,noexec", "ro", true, false},
+		{"contradictory-flags", "ro,rw,nosuid,nodev,noexec", "rw", true, false},
+		{"superblock-safety-flags-dont-substitute-vfs", "ro", "rw,nosuid,nodev,noexec", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			record := "71 45 0:40 / " + mountPath + " " + tc.vfs + " - nfs4 " + source + " " + tc.super + ",vers=4.2,port=3059"
+			found, err := nfsKernelMount(record, mountPath, nfsMount{Source: source, ReadOnly: tc.readOnly, Port: 3059})
+			if !found || (err == nil) != tc.valid {
+				t.Fatal("wrong mount presence or effective mode", found, err)
+			}
+		})
+	}
+}

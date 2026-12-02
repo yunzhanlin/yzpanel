@@ -145,7 +145,7 @@ func TestNFSNativeAppUpdatePreservesIdleStateAndUnfinishedEvidence(t *testing.T)
 		calls = append(calls, name+" "+strings.Join(args, " "))
 		return "inactive", nil
 	}
-	if err := s.prepareNFSNativeAppUpdate(context.Background(), core.NFSFixedServiceAppVersion); err != nil {
+	if err := s.prepareNFSNativeAppUpdate(context.Background(), core.NFSFixedServiceAppVersion, true); err != nil {
 		t.Fatal(err)
 	}
 	path := filepath.Join(s.moduleDir("nfs-manager"), "server.json")
@@ -159,7 +159,7 @@ func TestNFSNativeAppUpdatePreservesIdleStateAndUnfinishedEvidence(t *testing.T)
 		t.Fatal(err)
 	}
 	calls = nil
-	if err := s.prepareNFSNativeAppUpdate(context.Background(), core.NFSFixedServiceAppVersion); err == nil {
+	if err := s.prepareNFSNativeAppUpdate(context.Background(), core.NFSFixedServiceAppVersion, true); err == nil {
 		t.Fatal("application update replaced unfinished server transaction")
 	}
 	current, _ = os.ReadFile(pending)

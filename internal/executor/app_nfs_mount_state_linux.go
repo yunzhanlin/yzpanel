@@ -4,6 +4,7 @@ package executor
 
 import (
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -26,30 +27,38 @@ func nfsKernelMount(data, target string, expected nfsMount) (bool, error) {
 		if !ok || len(filesystem) < 3 || (filesystem[0] != "nfs" && filesystem[0] != "nfs4") || filesystem[1] != expected.Source {
 			return true, errors.New("NFS 挂载来源或文件系统与受管清单不符，保留外部挂载")
 		}
-		options := map[string]bool{}
-		for _, option := range strings.Split(fields[5]+","+filesystem[2], ",") {
-			options[option] = true
-		}
+		// Linux reports the mount's VFS options separately from the
+		// superblock's options. A read-only mount can share a writable
+		// superblock, and a read-only superblock also blocks writes.
+		mountOptions := strings.Split(fields[5], ",")
+		superOptions := strings.Split(filesystem[2], ",")
 		for _, required := range []string{"nosuid", "nodev", "noexec"} {
-			if !options[required] {
-				return true, errors.New("NFS 实际挂载缺少安全选项，保留记录以供检查")
+			if !slices.Contains(mountOptions, required) {
+				return true, errors.New("NFS 挂载点缺少安全选项，保留原挂载和记录")
 			}
 		}
-		if expected.ReadOnly && !options["ro"] || !expected.ReadOnly && !options["rw"] {
-			return true, errors.New("NFS 实际只读状态与受管清单不符")
+		mountRO, mountRW := slices.Contains(mountOptions, "ro"), slices.Contains(mountOptions, "rw")
+		superRO, superRW := slices.Contains(superOptions, "ro"), slices.Contains(superOptions, "rw")
+		if mountRO == mountRW || superRO == superRW {
+			return true, errors.New("无法核对 NFS 挂载点或文件系统的读写模式")
+		}
+		if mountRO != expected.ReadOnly || !expected.ReadOnly && superRO {
+			return true, errors.New("NFS 挂载点或文件系统的读写模式与受管清单不符，保留原挂载和记录")
 		}
 		port := expected.Port
 		if port == 0 {
 			port = 2049
 		}
 		actualPort := 2049
-		for option := range options {
-			if strings.HasPrefix(option, "port=") {
+		portSeen := false
+		for _, option := range superOptions {
+			if value, found := strings.CutPrefix(option, "port="); found {
 				var err error
-				actualPort, err = strconv.Atoi(strings.TrimPrefix(option, "port="))
-				if err != nil {
+				actualPort, err = strconv.Atoi(value)
+				if err != nil || portSeen || actualPort < 1 || actualPort > 65535 {
 					return true, errors.New("NFS 实际端口不可验证")
 				}
+				portSeen = true
 			}
 		}
 		if actualPort != port {

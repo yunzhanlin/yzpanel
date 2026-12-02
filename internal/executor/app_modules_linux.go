@@ -507,7 +507,7 @@ func (s *Service) appModuleLifecycleVersion(ctx context.Context, id, action stri
 			return e
 		}
 		if action == "install" {
-			if err := s.prepareNFSNativeAppUpdate(ctx, selectedVersion); err != nil {
+			if err := s.prepareNFSNativeAppUpdate(ctx, selectedVersion, true); err != nil {
 				return err
 			}
 		}
@@ -701,8 +701,11 @@ func (s *Service) updateSoftware(ctx context.Context, id, version string, add fu
 			if !s.nfsPrivateClientReady() {
 				return errors.New("NFS 独立客户端未完整准备，保留原应用版本和服务")
 			}
-			if cmp > 0 && version == core.NFSNativeStoreUpdateAppVersion {
-				if err := s.prepareNFSNativeAppUpdate(ctx, version); err != nil {
+			if cmp > 0 && (version == core.NFSNativeStoreUpdateAppVersion || version == core.NFSKernelMountModeAppVersion) {
+				// The kernel-readback update preserves the current native
+				// server configuration when its grammar is already on 1.3.4.
+				reapply := status.Version != core.NFSNativeStoreUpdateAppVersion
+				if err := s.prepareNFSNativeAppUpdate(ctx, version, reapply); err != nil {
 					return err
 				}
 			}

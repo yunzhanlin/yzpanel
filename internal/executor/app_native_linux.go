@@ -1042,6 +1042,9 @@ func (s *Service) moduleNFS(ctx context.Context, action string, in core.AppModul
 			entry := map[string]any{"mount": m, "state": strings.TrimSpace(mounted), "path": "/srv/panel/nfs/" + m.ID, "actual_mounted": present && mountErr == nil}
 			if mountErr != nil {
 				entry["mount_error"] = mountErr.Error()
+				if present {
+					entry["kernel_mount_present"] = true
+				}
 			}
 			out = append(out, entry)
 		}

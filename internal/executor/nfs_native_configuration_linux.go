@@ -126,8 +126,8 @@ func nfsNativeConfigurationJournal(raw, invocation string) error {
 // A signed application update must apply the current native grammar to an
 // active server through its existing recovery transaction. An idle server is
 // never started, and pending work must not be overwritten by an app update.
-func (s *Service) prepareNFSNativeAppUpdate(ctx context.Context, version string) error {
-	if version != core.NFSFixedServiceAppVersion && version != core.NFSNativeStoreUpdateAppVersion {
+func (s *Service) prepareNFSNativeAppUpdate(ctx context.Context, version string, reapply bool) error {
+	if version != core.NFSFixedServiceAppVersion && version != core.NFSNativeStoreUpdateAppVersion && version != core.NFSKernelMountModeAppVersion {
 		return nil
 	}
 	lock, err := s.lockNFSServer()
@@ -137,6 +137,9 @@ func (s *Service) prepareNFSNativeAppUpdate(ctx context.Context, version string)
 	defer lock.Close()
 	if s.nfsPending() {
 		return errors.New("NFS 有待恢复配置，未提交应用更新")
+	}
+	if !reapply {
+		return nil
 	}
 	state, err := s.Config.Run(ctx, "/usr/bin/systemctl", "show", nfsServerUnit, "--property=ActiveState", "--value")
 	if err != nil {

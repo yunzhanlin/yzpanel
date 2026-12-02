@@ -7,10 +7,14 @@ import (
 
 const NFSNativeStoreUpdateVersion = "1.3.4"
 const NFSNativeStoreUpdateFeature = "nfs-native-store-update-v1"
+const NFSKernelMountModeVersion = "1.3.5"
+const NFSKernelMountModeFeature = "nfs-kernel-mount-mode-v1"
 
 func validateNFSNativeStoreUpdateRequirement(m Manifest, available func(string) bool) (bool, error) {
-	if !(m.ID == "nfs-manager" && m.Version == NFSNativeStoreUpdateVersion) &&
-		!slices.Contains(m.RequiredPanelFeatures, NFSNativeStoreUpdateFeature) {
+	knownVersion := m.Version == NFSNativeStoreUpdateVersion || m.Version == NFSKernelMountModeVersion
+	if !(m.ID == "nfs-manager" && knownVersion) &&
+		!slices.Contains(m.RequiredPanelFeatures, NFSNativeStoreUpdateFeature) &&
+		!slices.Contains(m.RequiredPanelFeatures, NFSKernelMountModeFeature) {
 		return false, nil
 	}
 	capabilities := []string{
@@ -19,11 +23,14 @@ func validateNFSNativeStoreUpdateRequirement(m Manifest, available func(string) 
 		NFSNativeConfigurationFeature,
 		NFSNativeStoreUpdateFeature,
 	}
-	if m.ID != "nfs-manager" || m.Version != NFSNativeStoreUpdateVersion ||
+	if m.Version == NFSKernelMountModeVersion {
+		capabilities = append(capabilities, NFSKernelMountModeFeature)
+	}
+	if m.ID != "nfs-manager" || !knownVersion ||
 		m.Delivery.Provider != "panel-module" || m.Delivery.Target != "nfs-manager" ||
 		m.Delivery.ManageRoute != "app-modules" || m.Health.Probe != "panel-api" ||
 		m.Health.Target != "/api/app-modules/nfs-manager" || !slices.Equal(m.RequiredPanelFeatures, capabilities) {
-		return true, errors.New("NFS 1.3.4 应用包身份或必需能力不完整")
+		return true, errors.New("NFS 应用包身份或对应版本的必需能力不完整")
 	}
 	for _, capability := range capabilities {
 		if available == nil || !available(capability) {

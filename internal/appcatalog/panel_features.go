@@ -124,7 +124,7 @@ const TaskOpenSSHInventoryFeature = "task-openssh-inventory-v1"
 const TaskOpenSSHInventoryVersion = "1.3.2"
 
 func panelFeatureAvailable(feature string) bool {
-	if feature == NFSNativeConfigurationFeature || feature == NFSNativeStoreUpdateFeature {
+	if feature == NFSNativeConfigurationFeature || feature == NFSNativeStoreUpdateFeature || feature == NFSKernelMountModeFeature {
 		return runtime.GOOS == "linux" && (runtime.GOARCH == "amd64" || runtime.GOARCH == "arm64")
 	}
 	if feature == FTPAccountWorkspaceFeature || feature == FTPTransferWorkspaceFeature || feature == FileMonitorPolicyWorkspaceFeature || feature == FileMonitorSnapshotFeature || feature == FileMonitorPolicyPageFeature || feature == FileMonitorRestoreFeature || feature == FileMonitorUndoFeature {

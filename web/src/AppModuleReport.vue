@@ -336,6 +336,7 @@ const names: Record<string, string> = {
   apps: "PM2 项目",
   mounts: "NFS 挂载",
   actual_mounted: "真实挂载已验证",
+  kernel_mount_present: "内核仍有挂载",
   mount_error: "挂载状态告警",
   exports: "NFS 网站目录导出",
   clients: "允许客户端 IP/CIDR",

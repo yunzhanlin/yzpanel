@@ -46,3 +46,21 @@ func TestNFSNativeStoreUpdatePackageRequiresExactCompiledStoreSupport(t *testing
 		}
 	}
 }
+
+func TestNFSKernelMountModePackageRequiresItsHandler(t *testing.T) {
+	m := Manifest{ID: "nfs-manager", Version: NFSKernelMountModeVersion,
+		Delivery: Delivery{Provider: "panel-module", Target: "nfs-manager", ManageRoute: "app-modules"},
+		Health:   Health{Probe: "panel-api", Target: "/api/app-modules/nfs-manager"},
+		RequiredPanelFeatures: []string{NFSSiteArchivePreflightFeature, NFSFixedServiceFeature,
+			NFSNativeConfigurationFeature, NFSNativeStoreUpdateFeature, NFSKernelMountModeFeature}}
+	if err := validatePanelRequirements(m, func(string) bool { return true }); err != nil {
+		t.Fatal(err)
+	}
+	if validatePanelRequirements(m, func(feature string) bool { return feature != NFSKernelMountModeFeature }) == nil {
+		t.Fatal("older panel accepted the new kernel verification contract")
+	}
+	m.Version = NFSNativeStoreUpdateVersion
+	if validatePanelRequirements(m, func(string) bool { return true }) == nil {
+		t.Fatal("older package borrowed the new capability")
+	}
+}

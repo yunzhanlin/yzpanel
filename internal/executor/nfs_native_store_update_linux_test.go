@@ -182,3 +182,44 @@ func TestNFSStoreUpdateCommitsNativeApplyBeforeVersionReceipt(t *testing.T) {
 		})
 	}
 }
+
+func TestNFSKernelMountModeUpdateKeepsServerAndPendingTransaction(t *testing.T) {
+	for _, pending := range []bool{false, true} {
+		s, _, original := nfsTransactionFixture(t)
+		seedNFSStoreUpdateFixture(t, s)
+		id := "nfs-manager"
+		record, err := s.moduleInstalledRecord(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		record["version"] = core.NFSNativeStoreUpdateAppVersion
+		if err := moduleWrite(filepath.Join(s.moduleDir(id), "installed.json"), record); err != nil {
+			t.Fatal(err)
+		}
+		if pending {
+			if err := os.WriteFile(filepath.Join(s.moduleDir(id), "pending-server.json"), []byte("{}"), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		s.Config.Run = func(_ context.Context, command string, args ...string) (string, error) {
+			t.Fatalf("readback-only upgrade issued a server action: %s %v", command, args)
+			return "", errors.New("refused")
+		}
+		err = s.updateSoftware(t.Context(), id, core.NFSKernelMountModeAppVersion, func(string) {})
+		if (err != nil) != pending {
+			t.Fatal("pending transaction did not control the upgrade", pending, err)
+		}
+		wantVersion := core.NFSKernelMountModeAppVersion
+		if pending {
+			wantVersion = core.NFSNativeStoreUpdateAppVersion
+		}
+		newRecord, err := s.moduleInstalledRecord(id)
+		if err != nil || newRecord["version"] != wantVersion || s.nfsPending() != pending {
+			t.Fatal("server transaction or version marker changed incorrectly", newRecord, err)
+		}
+		got, err := os.ReadFile(filepath.Join(s.moduleDir(id), "server.json"))
+		if err != nil || !bytes.Equal(got, original) {
+			t.Fatal("update changed preserved NFS server configuration", err)
+		}
+	}
+}
