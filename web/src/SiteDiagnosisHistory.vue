@@ -6,7 +6,7 @@ import { renderSiteDiagnosisHTML } from "./siteDiagnosisReport";
 
 type Site = { id: string; name: string; domain: string };
 type Row = { id: string; site_id: string; domain: string; path: string; checked_at: string; bytes: number };
-type Archive = { reports: Row[]; more: boolean; offset: number };
+type Archive = { reports: Row[]; sites: { id: string; domain: string }[]; more: boolean; offset: number };
 type Detail = Row & { report: Record<string, unknown>; sha256: string };
 const props = defineProps<{
   api: <T>(path: string, method?: string, body?: unknown) => Promise<T>;
@@ -14,7 +14,7 @@ const props = defineProps<{
   sites: Site[];
 }>();
 
-const route = "/app-modules/site-diagnosis/history";
+const route = "/app-modules/site-diagnosis/diagnosis-history";
 const siteId = ref("");
 const page = ref<Archive>();
 const detail = ref<Detail>();
@@ -121,7 +121,7 @@ onBeforeUnmount(() => { epoch++; });
       <label>网站
         <select v-model="siteId" :disabled="pending" @change="load()">
           <option value="">全部网站</option>
-          <option v-for="site in sites" :key="site.id" :value="site.id">{{site.domain}}</option>
+          <option v-for="site in page?.sites" :key="site.id" :value="site.id">{{site.domain}}</option>
         </select>
       </label>
       <el-button :disabled="pending" @click="load(page?.offset ?? 0)">刷新</el-button>

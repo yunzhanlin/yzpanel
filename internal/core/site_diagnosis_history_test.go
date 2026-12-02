@@ -51,6 +51,10 @@ func TestSiteDiagnosisHistorySnapshotsBatchBindingAndDigest(t *testing.T) {
 	if len(next) != 1 || next[0] == ids[0] {
 		t.Fatal("a partial result did not preserve precisely the valid site report", next)
 	}
+	sites, err := panel.Store.siteDiagnosisHistorySites(ctx)
+	if err != nil || len(sites) != 2 || sites[0].ID != first || sites[1].ID != second {
+		t.Fatalf("history filters required an active site or omitted original identities: %+v %v", sites, err)
+	}
 	list, more, err := panel.Store.listSiteDiagnosisHistory(ctx, first, 0)
 	if err != nil || more || len(list) != 1 || list[0].ID != ids[0] {
 		t.Fatalf("unexpected original site archive: %+v %v", list, err)

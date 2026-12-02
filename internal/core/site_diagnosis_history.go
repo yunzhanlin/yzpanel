@@ -193,6 +193,34 @@ FROM app_site_diagnosis_history WHERE (?='' OR site_id=?) ORDER BY checked_at DE
 	return result, false, nil
 }
 
+type siteDiagnosisHistorySite struct {
+	ID     string `json:"id"`
+	Domain string `json:"domain"`
+}
+
+func (s *Store) siteDiagnosisHistorySites(ctx context.Context) ([]siteDiagnosisHistorySite, error) {
+	rows, err := s.DB.QueryContext(ctx, `SELECT site_id,domain FROM (
+ SELECT site_id,domain,row_number() OVER(PARTITION BY site_id ORDER BY checked_at DESC,id DESC) AS latest
+ FROM app_site_diagnosis_history)
+WHERE latest=1 ORDER BY domain,site_id LIMIT ?`, siteDiagnosisHistoryRecords)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	result := []siteDiagnosisHistorySite{}
+	for rows.Next() {
+		var site siteDiagnosisHistorySite
+		if err := rows.Scan(&site.ID, &site.Domain); err != nil {
+			return nil, err
+		}
+		if !ValidID(site.ID) || !ValidDomain(site.Domain) {
+			return nil, errors.New("历史报告网站身份无法核对")
+		}
+		result = append(result, site)
+	}
+	return result, rows.Err()
+}
+
 func (s *Store) readSiteDiagnosisHistory(ctx context.Context, id string) (siteDiagnosisHistorySnapshot, string, error) {
 	var out siteDiagnosisHistorySnapshot
 	var raw sql.NullString
@@ -241,7 +269,7 @@ VALUES(?,'site-diagnosis.history.delete',?,'deleted',?)`, actor.Username, id, No
 }
 
 func (a *Server) siteDiagnosisHistoryRoutes(m *http.ServeMux) {
-	const route = "/api/app-modules/site-diagnosis/history"
+	const route = "/api/app-modules/site-diagnosis/diagnosis-history"
 	installed := func(w http.ResponseWriter, r *http.Request) bool {
 		w.Header().Set("Cache-Control", "no-store")
 		var module struct {
@@ -277,7 +305,12 @@ func (a *Server) siteDiagnosisHistoryRoutes(m *http.ServeMux) {
 			fail(w, http.StatusServiceUnavailable, "无法读取网站诊断历史")
 			return
 		}
-		send(w, http.StatusOK, map[string]any{"reports": rows, "more": more, "offset": offset})
+		sites, err := a.Store.siteDiagnosisHistorySites(r.Context())
+		if err != nil {
+			fail(w, http.StatusServiceUnavailable, "无法读取诊断历史的网站筛选项")
+			return
+		}
+		send(w, http.StatusOK, map[string]any{"reports": rows, "sites": sites, "more": more, "offset": offset})
 	}))
 	m.HandleFunc("GET "+route+"/{report_id}", a.authorize(func(w http.ResponseWriter, r *http.Request, _ identity) {
 		if !installed(w, r) {
