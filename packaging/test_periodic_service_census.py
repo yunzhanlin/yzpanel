@@ -43,6 +43,29 @@ class PeriodicServiceCensusPolicyTests(unittest.TestCase):
         transaction.queue_check = mock.Mock()
         return transaction, calls
 
+    def test_suspended_timer_allows_only_fresh_idle_observation_after_original_exec_condition(self):
+        condition = TRANSITION.replace('SubState=start', 'SubState=condition')
+        transaction, calls = self.transaction([condition, TRANSITION, IDLE])
+        with mock.patch.object(upgrade.time, 'sleep') as sleep:
+            transaction.wait_original_database_recovery()
+        self.assertEqual([call[2] for call in calls], [RECOVERY] * 3)
+        self.assertEqual(sleep.call_args_list, [mock.call(0.1), mock.call(0.1)])
+
+    def test_suspended_timer_refuses_unexpected_or_persisting_exec_condition(self):
+        condition = TRANSITION.replace('SubState=start', 'SubState=condition')
+        for raw in (condition.replace('static', 'enabled'), condition.replace('loaded', 'masked'),
+                    condition.replace('activating', 'failed'), condition.replace('condition', 'unknown'),
+                    condition + '\nSubState=condition', condition):
+            with self.subTest(raw=raw):
+                transaction, calls = self.transaction([raw])
+                clock = [0, upgrade.RUNTIME_RECOVERY_WAIT_SECONDS] if raw == condition else [0]
+                with mock.patch.object(upgrade.time, 'monotonic', side_effect=clock), \
+                        mock.patch.object(upgrade.time, 'sleep') as sleep, \
+                        self.assertRaises(upgrade.ServiceStateFailure):
+                    transaction.wait_original_database_recovery()
+                self.assertEqual([call[2] for call in calls], [RECOVERY])
+                sleep.assert_not_called()
+
     def test_original_transition_is_not_idle_but_fresh_complete_census_and_queue_can_pass(self):
         transaction, calls = self.transaction([TRANSITION, IDLE])
         output = io.StringIO()

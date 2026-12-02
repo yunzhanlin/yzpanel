@@ -1598,9 +1598,14 @@ class Upgrade:
             except ServiceStateFailure as error:
                 observed = error.public_metadata
                 properties = observed['properties']
-                if (not observed['fields_complete'] or properties['LoadState'] != 'loaded'
-                        or properties['ActiveState'] != 'activating'
-                        or properties['SubState'] not in ('start-pre', 'start', 'start-post')
+                # ExecCondition can already be running when systemd stops
+                # the timer. Wait for the fixed static service to settle;
+                # the subsequent complete queue check still has to pass.
+                starting = (properties['SubState'] in ('start-pre', 'start', 'start-post')
+                            or properties['SubState'] == 'condition' and properties['UnitFileState'] == 'static')
+                if (observed['unit'] != RECOVERY_SERVICE or not observed['fields_complete']
+                        or properties['LoadState'] != 'loaded'
+                        or properties['ActiveState'] != 'activating' or not starting
                         or properties['UnitFileState'] not in ('static', 'enabled', 'disabled', 'indirect', 'enabled-runtime')
                         or time.monotonic() >= deadline):
                     raise

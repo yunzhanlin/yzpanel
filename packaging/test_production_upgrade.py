@@ -481,6 +481,31 @@ class UpgradeTransactionTests(unittest.TestCase):
             self.assertEqual(runner.native_queue_calls, 6)
             self.assertFalse(any(call[1:] == ('stop', 'panel-mysql-overwrite-recovery.service') for call in runner.calls))
 
+    def test_exec_condition_after_timer_stop_finishes_naturally_before_strict_queue_check(self):
+        with self.fixture() as (transaction, runner, root):
+            original = transaction.run_command
+            observations = []
+
+            def inspect(*args, **kwargs):
+                if (args[:3] == ('/usr/bin/systemctl', 'show', upgrade.RECOVERY_SERVICE)
+                        and runner.states[upgrade.TIMER]['ActiveState'] == 'inactive'):
+                    observations.append(runner.native_queue_calls)
+                    if len(observations) == 1:
+                        self.assertFalse(transaction.pending_created)
+                        self.assertFalse(transaction.stopping)
+                        return 'LoadState=loaded\nActiveState=activating\nSubState=condition\nUnitFileState=static'
+                return original(*args, **kwargs)
+
+            transaction.run_command = inspect
+            transaction.run()
+            self.assertEqual(observations[:2], [2, 2])
+            self.assertTrue(transaction.committed)
+            self.assertEqual(runner.native_queue_calls, 6)
+            self.assertFalse(any(call[1] in ('stop', 'start', 'reset-failed') and
+                                 upgrade.RECOVERY_SERVICE in call for call in runner.calls))
+            with sqlite3.connect(root/'var/lib/panel/panel.db') as connection:
+                self.assertEqual(connection.execute('SELECT value FROM configuration').fetchone(), ('original',))
+
     def test_busy_original_queue_after_early_timer_suspension_is_not_retried_or_bypassed(self):
         with self.fixture() as (transaction, runner, root):
             runner.native_queue_fail_at = 3
