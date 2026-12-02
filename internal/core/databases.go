@@ -311,8 +311,8 @@ func (s *Store) QueueDatabase(op DatabaseOperation, key, actor string) (string, 
 			return "", e
 		}
 	case "migrate_database":
-		if !ValidDatabaseServer(op.TargetServer) || op.TargetServer.ID == op.Server.ID || op.Server.ReleaseID != "mysql-8.0.46" || !runtimecatalog.IsMySQL84MigrationTarget(op.TargetServer.ReleaseID) || !ValidID(op.Database.ID) || op.Database.ServerID != op.Server.ID || !ValidDatabaseName(op.Database.Name) {
-			return "", errors.New("当前迁移支持 MySQL 8.0 到独立 8.4 实例，请选择有效的源数据库")
+		if !ValidDatabaseServer(op.TargetServer) || op.TargetServer.ID == op.Server.ID || !runtimecatalog.SupportsMySQLMigration(op.Server.ReleaseID, op.TargetServer.ReleaseID) || !ValidID(op.Database.ID) || op.Database.ServerID != op.Server.ID || !ValidDatabaseName(op.Database.Name) {
+			return "", errors.New("请选择受支持的 MySQL 源版本和独立的 8.4 目标实例")
 		}
 		if e = validateMySQLMigrationAvailability(tx, op); e != nil {
 			return "", e
@@ -640,7 +640,8 @@ func (a *Server) databaseRoutes(m *http.ServeMux) {
 			fail(w, 503, e.Error())
 			return
 		}
-		send(w, 200, map[string]any{"servers": servers, "databases": dbs, "backups": backups, "actual": actual})
+		send(w, 200, map[string]any{"servers": servers, "databases": dbs, "backups": backups, "actual": actual,
+			"mysql_migration_targets": runtimecatalog.MySQLMigrationTargets()})
 	}))
 	m.HandleFunc("POST /api/databases/instances", a.authorize(func(w http.ResponseWriter, r *http.Request, u identity) {
 		var in struct {

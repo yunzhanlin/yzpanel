@@ -3,6 +3,7 @@ package core
 import (
 	"encoding/json"
 	"local/panel/internal/runtimecatalog"
+	"strings"
 	"testing"
 )
 
@@ -97,6 +98,19 @@ func TestDatabaseInstanceIsolationAndRecovery(t *testing.T) {
 	}
 }
 func TestMigrationReservesBothInstances(t *testing.T) {
+	for _, pair := range [][2]string{
+		{"mysql-8.0.46", "mysql-8.4.13"},
+		{"mysql-8.4.11", "mysql-8.4.13.1"},
+		{"mysql-8.4.13", "mysql-8.4.13.1"},
+	} {
+		t.Run(pair[0]+"_to_"+pair[1], func(t *testing.T) {
+			assertMigrationReservesBothInstances(t, pair[0], pair[1])
+		})
+	}
+}
+
+func assertMigrationReservesBothInstances(t *testing.T, sourceRelease, targetRelease string) {
+	t.Helper()
 	s := testStore(t)
 	for _, r := range runtimecatalog.MySQL() {
 		if e := s.RecordInstallation(r, "arm64"); e != nil {
@@ -104,7 +118,7 @@ func TestMigrationReservesBothInstances(t *testing.T) {
 		}
 	}
 	servers := []DatabaseServer{}
-	for i, release := range []string{"mysql-8.0.46", "mysql-8.4.13"} {
+	for i, release := range []string{sourceRelease, targetRelease} {
 		id, e := s.QueueDatabase(DatabaseOperation{Action: "create_instance", Server: DatabaseServer{Name: release, ReleaseID: release, Port: 13306 + i}}, release, "admin")
 		if e != nil {
 			t.Fatal(e)
@@ -166,7 +180,7 @@ func TestMigrationReservesBothInstances(t *testing.T) {
 	}
 	s.DB.QueryRow(`SELECT payload FROM mysql_jobs WHERE id=?`, id).Scan(&raw)
 	json.Unmarshal([]byte(raw), &op)
-	backup := DatabaseBackup{ID: ID(), DatabaseID: op.Database.ID, ServerID: op.Server.ID, Version: "8.0.46", Bytes: 123, SHA256: Hash("backup"), CreatedAt: Now()}
+	backup := DatabaseBackup{ID: ID(), DatabaseID: op.Database.ID, ServerID: op.Server.ID, Version: strings.TrimPrefix(sourceRelease, "mysql-"), Bytes: 123, SHA256: Hash("backup"), CreatedAt: Now()}
 	if e = s.FinishDatabase(op, DatabaseResult{State: "failed", Error: "interrupted", Backup: backup}); e != nil {
 		t.Fatal(e)
 	}

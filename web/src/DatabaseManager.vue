@@ -66,6 +66,7 @@ interface Data {
   databases: Database[];
   backups: Backup[];
   actual: { servers: Actual[] };
+  mysql_migration_targets?: Record<string, string[]>;
 }
 const props = defineProps<{
   actor: string;
@@ -246,24 +247,41 @@ const migrationOpen = ref(false),
   migrationSource = ref<Database | null>(null),
   migrationTarget = ref(""),
   migrationConfirm = ref("");
+function reviewedMigrationTargets(db: Database): string[] {
+  const source = data.value.servers.find((s) => s.id === db.server_id);
+  if (!source) return [];
+  return data.value.mysql_migration_targets?.[source.release_id] ?? [];
+}
+function availableMigrationTargets(db: Database): Server[] {
+  const releases = reviewedMigrationTargets(db);
+  return data.value.servers.filter((server) =>
+    server.id !== db.server_id &&
+    releases.includes(server.release_id) &&
+    running(server.id) &&
+    !data.value.databases.some((d) => d.server_id === server.id && d.name === db.name),
+  );
+}
 const migrationTargets = computed(() =>
-  data.value.servers.filter(
-    (s) =>
-      /^mysql-8\.4\.\d+$/.test(s.release_id) &&
-      running(s.id) &&
-      !data.value.databases.some(
-        (d) => d.server_id === s.id && d.name === migrationSource.value?.name,
-      ),
-  ),
+  migrationSource.value ? availableMigrationTargets(migrationSource.value) : [],
+);
+const migrationReady = computed(() =>
+  !!migrationSource.value &&
+  databaseInventoryReady.value &&
+  data.value.databases.some((db) => db.id === migrationSource.value?.id && db.status === "ready") &&
+  running(migrationSource.value.server_id) &&
+  migrationTargets.value.some((target) => target.id === migrationTarget.value) &&
+  migrationConfirm.value === migrationSource.value.name,
 );
 function openMigration(db: Database) {
+  if (!databaseInventoryReady.value || db.status !== "ready" || !running(db.server_id) ||
+      reviewedMigrationTargets(db).length === 0) return;
   migrationSource.value = db;
   migrationTarget.value = "";
   migrationConfirm.value = "";
   migrationOpen.value = true;
 }
 async function migrate() {
-  if (!migrationSource.value) return;
+  if (!migrationSource.value || !migrationReady.value || submitting.value) return;
   const ok = await submit(
     `/databases/items/${migrationSource.value.id}/migrate`,
     {
@@ -959,7 +977,7 @@ onUnmounted(() => {
             <template #dropdown><el-dropdown-menu>
             <el-dropdown-item command="credentials" :disabled="row.status !== 'ready'">连接信息</el-dropdown-item>
             <el-dropdown-item command="overwrite" :disabled="row.status !== 'ready' || !running(row.server_id)">覆盖导入</el-dropdown-item>
-            <el-dropdown-item v-if="data.servers.find((s) => s.id === row.server_id)?.release_id.startsWith('mysql-8.0')" command="migrate" :disabled="row.status !== 'ready' || !running(row.server_id)">迁移至 8.4</el-dropdown-item>
+            <el-dropdown-item v-if="reviewedMigrationTargets(row).length" command="migrate" :disabled="row.status !== 'ready' || !running(row.server_id)">迁移至 8.4</el-dropdown-item>
             <el-dropdown-item command="lifecycle" :disabled="!running(row.server_id)">{{ row.status === 'quarantined' ? '恢复数据库' : '移入回收站' }}</el-dropdown-item>
             <el-dropdown-item command="job">查看任务</el-dropdown-item>
           </el-dropdown-menu></template></el-dropdown><el-button v-else-if="row.engine === 'redis'" link type="primary" @click="openRedis()">实例</el-button>
@@ -1014,11 +1032,7 @@ onUnmounted(() => {
                 @click="importManager?.beginOverwrite(db)"
                 >覆盖导入</el-button
               ><el-button
-                v-if="
-                  data.servers
-                    .find((s) => s.id === db.server_id)
-                    ?.release_id.startsWith('mysql-8.0')
-                "
+                v-if="reviewedMigrationTargets(db).length"
                 size="small"
                 :disabled="
                   submitting || db.status !== 'ready' || !running(db.server_id)
@@ -1436,7 +1450,7 @@ onUnmounted(() => {
               v-for="s in migrationTargets"
               :key="s.id"
               :value="s.id"
-              :label="s.name + ' · ' + s.port" /></el-select
+              :label="s.name + ' · ' + s.release_id.replace(/^mysql-/, '') + ' · ' + s.port" /></el-select
         ></el-form-item>
         <p class="muted">
           目标必须没有同名数据库。系统复制数据与对象并逐行核对，保留源库与备份。迁移后需核对新连接信息，再调整应用连接；两个实例将各自接收写入。
@@ -1448,9 +1462,7 @@ onUnmounted(() => {
           native-type="submit"
           type="primary"
           :loading="submitting"
-          :disabled="
-            !migrationTarget || migrationConfirm !== migrationSource?.name
-          "
+          :disabled="!migrationReady || submitting"
           >开始迁移</el-button
         >
       </el-form>

@@ -62,3 +62,29 @@ func IsMySQL84MigrationTarget(id string) bool {
 	r, found := Find(id)
 	return found && r.Family == "mysql" && r.Series == "8.4"
 }
+
+// SupportsMySQLMigration applies the same release policy to the store and worker.
+func SupportsMySQLMigration(source, target string) bool {
+	switch source {
+	case "mysql-8.0.46":
+		return IsMySQL84MigrationTarget(target)
+	case "mysql-8.4.11", "mysql-8.4.13":
+		return target == "mysql-"+MySQLNovemberPatchVersion && IsMySQL84MigrationTarget(target)
+	default:
+		return false
+	}
+}
+
+// MySQLMigrationTargets describes the reviewed paths for the database UI.
+func MySQLMigrationTargets() map[string][]string {
+	releases := MySQL()
+	targets := make(map[string][]string)
+	for _, source := range releases {
+		for _, target := range releases {
+			if SupportsMySQLMigration(source.ID, target.ID) {
+				targets[source.ID] = append(targets[source.ID], target.ID)
+			}
+		}
+	}
+	return targets
+}
