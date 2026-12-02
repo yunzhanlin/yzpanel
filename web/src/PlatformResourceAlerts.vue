@@ -28,7 +28,7 @@ const options = computed(() => ({
 }));
 const isLoad = (metric: Metric) => Object.hasOwn(loadMetrics, metric);
 const formatValue = (metric: Metric, value: number) => isLoad(metric) ? value.toFixed(2) : value.toFixed(1) + '%';
-const states: Record<Alert['state'], string> = { active: '告警中', resolved: '已恢复', retired: '规则已变更或删除' };
+const states: Record<Alert['state'], string> = { active: '告警中', resolved: '已恢复', retired: '规则或主机登记已变更' };
 const page = ref<Page>();
 const busy = ref(false);
 const error = ref('');
@@ -179,7 +179,7 @@ function ruleState(row: Rule) {
           <el-button native-type="submit" type="primary" :disabled="busy || !canSave">保存规则</el-button>
           <el-button v-if="form.id" :disabled="busy" @click="resetForm">取消编辑</el-button>
         </div>
-        <p v-if="form.id && host && form.host_sha !== host.sha" role="status">保存会将规则绑定到当前登记的主机，并关闭旧规则的活动告警。</p>
+        <p v-if="form.id && host && form.host_sha !== host.sha" role="status">保存会将规则绑定到当前登记的主机。</p>
         <p v-if="existing" role="status">该指标已有规则，可在下方点击编辑。</p>
       </form>
       <el-table :data="page.rules" empty-text="暂无告警规则">

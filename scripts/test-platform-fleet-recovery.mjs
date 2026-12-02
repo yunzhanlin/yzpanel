@@ -61,8 +61,9 @@ test('the component saves before dispatch and restored rows invoke only the fixe
   assert.doesNotMatch(inspect, /\/fleet\/checks/);
 });
 
-test('the signed load-alert successor keeps the existing fleet check entry', () => {
+test('the signed host lifecycle update keeps prior fleet, load and Swap capabilities', () => {
   const manager = readFileSync(new URL('../web/src/AppModuleManager.vue', import.meta.url), 'utf8');
-  assert.match(manager, /:fleet-enabled="installed && \['1\.3\.1','1\.3\.2','1\.3\.4'\]\.includes\(installedVersion\) && !!installedInstance"/);
-  assert.match(manager, /:load-supported="installedVersion==='1\.3\.4'"/);
+  assert.match(manager, /:fleet-enabled="installed && \['1\.3\.1','1\.3\.2','1\.3\.4','1\.3\.5','1\.3\.6'\]\.includes\(installedVersion\) && !!installedInstance"/);
+  assert.match(manager, /:load-supported="\['1\.3\.4','1\.3\.5','1\.3\.6'\]\.includes\(installedVersion\)"/);
+  assert.match(manager, /:swap-supported="\['1\.3\.5','1\.3\.6'\]\.includes\(installedVersion\)"/);
 });

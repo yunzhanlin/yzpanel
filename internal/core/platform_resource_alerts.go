@@ -66,7 +66,62 @@ CREATE INDEX IF NOT EXISTS platform_resource_recent ON platform_resource_alerts(
 	if err != nil {
 		return err
 	}
-	return s.migratePlatformResourceMetrics()
+	if err := s.migratePlatformResourceMetrics(); err != nil {
+		return err
+	}
+	return s.reconcilePlatformResourceHostAlerts(context.Background())
+}
+
+// A host registration and its active alerts share one transaction. A replaced
+// host can only be monitored again after an administrator binds its rule.
+func retirePlatformResourceHostAlerts(ctx context.Context, tx *sql.Tx, host, currentSHA string, now int64) error {
+	_, err := tx.ExecContext(ctx, `UPDATE platform_resource_alerts
+SET state='retired',closed_at=MAX(?,opened_at)
+WHERE host_id=? AND state='active' AND (?='' OR host_sha<>?)`, now, host, currentSHA, currentSHA)
+	return err
+}
+
+// Earlier versions could leave active incidents attached to removed or
+// replaced registrations. Retain their original evidence and close each once.
+func (s *Store) reconcilePlatformResourceHostAlerts(ctx context.Context) error {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	rows, err := tx.QueryContext(ctx, `SELECT active.host_id,h.url,h.token,h.created_at
+FROM (SELECT DISTINCT host_id FROM platform_resource_alerts WHERE state='active') AS active
+LEFT JOIN app_platform_hosts AS h ON h.id=active.host_id`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	identities := map[string]string{}
+	for rows.Next() {
+		var h platformHealthHost
+		var address, created sql.NullString
+		if err := rows.Scan(&h.id, &address, &h.token, &created); err != nil {
+			return err
+		}
+		pin := ""
+		if address.Valid && created.Valid {
+			pin = platformHostIdentity(h.id, address.String, h.token, created.String)
+		}
+		identities[h.id] = pin
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	now := time.Now().Unix()
+	for host, pin := range identities {
+		if err := retirePlatformResourceHostAlerts(ctx, tx, host, pin, now); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func validPlatformResourceRule(in platformResourceRuleInput) bool {

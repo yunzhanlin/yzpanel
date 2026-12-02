@@ -18,7 +18,7 @@ type platformResourceMetrics struct {
 func platformResourceMetricsForVersion(version string) platformResourceMetrics {
 	return platformResourceMetrics{
 		Load: appcatalog.PlatformLoadAlertsSupported(version),
-		Swap: version == appcatalog.PlatformSwapAlertsVersion,
+		Swap: appcatalog.PlatformSwapAlertsSupported(version),
 	}
 }
 

@@ -26,8 +26,9 @@ func PlatformMaintenanceFleetVersionSupported(version string) bool {
 func PlatformMaintenanceKeepsInstallation(current, target string) bool {
 	return current == target ||
 		target == appcatalog.PlatformResourceAlertsVersion && (current == PlatformMaintenanceAppVersion || current == PlatformMaintenanceFleetAppVersion) ||
-		target == appcatalog.PlatformLoadAlertsVersion && PlatformMaintenanceVersionSupported(current) && current != appcatalog.PlatformSwapAlertsVersion ||
-		target == appcatalog.PlatformSwapAlertsVersion && PlatformMaintenanceVersionSupported(current)
+		target == appcatalog.PlatformLoadAlertsVersion && PlatformMaintenanceVersionSupported(current) && !appcatalog.PlatformSwapAlertsSupported(current) ||
+		target == appcatalog.PlatformSwapAlertsVersion && PlatformMaintenanceVersionSupported(current) && current != appcatalog.PlatformHostAlertLifecycleVersion ||
+		target == appcatalog.PlatformHostAlertLifecycleVersion && PlatformMaintenanceVersionSupported(current)
 }
 
 var platformMaintenanceSHA = regexp.MustCompile(`^[a-f0-9]{64}$`)

@@ -532,7 +532,7 @@ func moduleSoftwareCatalog() []SoftwareAppCatalogItem {
 		case "disk-analysis":
 			version = DiskAnalysisAppVersion
 		case "platform-ops":
-			version = appcatalog.PlatformSwapAlertsVersion
+			version = appcatalog.PlatformHostAlertLifecycleVersion
 		case "task-manager":
 			version = TaskOpenSSHInventoryAppVersion
 		case "file-monitor":

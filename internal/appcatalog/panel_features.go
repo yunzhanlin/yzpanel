@@ -28,9 +28,15 @@ const PlatformLoadAlertsFeature = "platform-load-alerts-v2"
 const PlatformLoadAlertsVersion = "1.3.4"
 const PlatformSwapAlertsFeature = "platform-swap-alerts-v1"
 const PlatformSwapAlertsVersion = "1.3.5"
+const PlatformHostAlertLifecycleFeature = "platform-host-alert-lifecycle-v1"
+const PlatformHostAlertLifecycleVersion = "1.3.6"
 
 func PlatformLoadAlertsSupported(version string) bool {
-	return version == PlatformLoadAlertsVersion || version == PlatformSwapAlertsVersion
+	return version == PlatformLoadAlertsVersion || PlatformSwapAlertsSupported(version)
+}
+
+func PlatformSwapAlertsSupported(version string) bool {
+	return version == PlatformSwapAlertsVersion || version == PlatformHostAlertLifecycleVersion
 }
 
 // Includes bounded FD-relative nofollow traversal, inode-deduplicated block
@@ -160,7 +166,7 @@ func panelFeatureAvailable(feature string) bool {
 	if feature == CountryDataDebian12Feature {
 		return runtime.GOOS == "linux" && (runtime.GOARCH == "amd64" || runtime.GOARCH == "arm64")
 	}
-	if feature == CountryDataFeature || feature == PlatformMaintenanceFleetFeature || feature == PlatformResourceAlertsFeature || feature == PlatformLoadAlertsFeature || feature == PlatformSwapAlertsFeature {
+	if feature == CountryDataFeature || feature == PlatformMaintenanceFleetFeature || feature == PlatformResourceAlertsFeature || feature == PlatformLoadAlertsFeature || feature == PlatformSwapAlertsFeature || feature == PlatformHostAlertLifecycleFeature {
 		return runtime.GOOS == "linux"
 	}
 	if feature == LoadBalanceStreamFeature || feature == LegacyPHPFilesSyncFeature {
@@ -427,8 +433,11 @@ func validatePanelRequirements(manifest Manifest, available func(string) bool) e
 				expected = append(expected, PlatformMaintenanceFleetFeature, PlatformResourceAlertsFeature)
 			case PlatformLoadAlertsVersion:
 				expected = append(expected, PlatformMaintenanceFleetFeature, PlatformResourceAlertsFeature, PlatformLoadAlertsFeature)
-			case PlatformSwapAlertsVersion:
+			case PlatformSwapAlertsVersion, PlatformHostAlertLifecycleVersion:
 				expected = append(expected, PlatformMaintenanceFleetFeature, PlatformResourceAlertsFeature, PlatformLoadAlertsFeature, PlatformSwapAlertsFeature)
+				if manifest.Version == PlatformHostAlertLifecycleVersion {
+					expected = append(expected, PlatformHostAlertLifecycleFeature)
+				}
 			default:
 				return errors.New("维护应用需要固定版本及匹配的处理器")
 			}
@@ -571,9 +580,13 @@ func validatePanelRequirements(manifest Manifest, available func(string) bool) e
 			manifest.Delivery.Provider != "panel-module" || manifest.Delivery.Target != manifest.ID || manifest.Delivery.ManageRoute != "app-modules") {
 			return errors.New("负载告警处理器须绑定受支持的平台运维版本")
 		}
-		if feature == PlatformSwapAlertsFeature && (manifest.ID != "platform-ops" || manifest.Version != PlatformSwapAlertsVersion ||
+		if feature == PlatformSwapAlertsFeature && (manifest.ID != "platform-ops" || !PlatformSwapAlertsSupported(manifest.Version) ||
 			manifest.Delivery.Provider != "panel-module" || manifest.Delivery.Target != manifest.ID || manifest.Delivery.ManageRoute != "app-modules") {
-			return errors.New("Swap 告警处理器须绑定平台运维 1.3.5")
+			return errors.New("Swap 告警处理器须绑定受支持的平台运维版本")
+		}
+		if feature == PlatformHostAlertLifecycleFeature && (manifest.ID != "platform-ops" || manifest.Version != PlatformHostAlertLifecycleVersion ||
+			manifest.Delivery.Provider != "panel-module" || manifest.Delivery.Target != manifest.ID || manifest.Delivery.ManageRoute != "app-modules") {
+			return errors.New("主机登记变更后的告警收尾须绑定平台运维 1.3.6")
 		}
 		if (feature == StatisticsCursorRetirementFeature || feature == StatisticsRequestIdentityFeature || feature == StatisticsGeographyFeature) && (manifest.ID != "website-statistics-v2" || manifest.Delivery.Target != manifest.ID) {
 			return errors.New("统计历史处理器要求不属于该应用")

@@ -150,3 +150,30 @@ func TestPlatformLoadAlertsRequiresExactSignedFeatures(t *testing.T) {
 		t.Fatal("the new load capability accepted the previous version label")
 	}
 }
+
+func TestPlatformHostAlertLifecycleRequiresExactSignedFeatures(t *testing.T) {
+	m := maintenanceRequirementFixture()
+	m.Version = PlatformHostAlertLifecycleVersion
+	m.RequiredPanelFeatures = []string{PlatformMaintenanceFeature, PlatformMaintenanceFleetFeature,
+		PlatformResourceAlertsFeature, PlatformLoadAlertsFeature, PlatformSwapAlertsFeature, PlatformHostAlertLifecycleFeature}
+	all := func(string) bool { return true }
+	if err := validatePanelRequirements(m, all); err != nil {
+		t.Fatal(err)
+	}
+	if err := validatePanelRequirements(m, func(feature string) bool { return feature != PlatformHostAlertLifecycleFeature }); err == nil {
+		t.Fatal("previous panel admitted the host-alert lifecycle application")
+	}
+	old := m
+	old.Version = PlatformSwapAlertsVersion
+	if err := validatePanelRequirements(old, all); err == nil {
+		t.Fatal("new lifecycle feature accepted the previous version")
+	}
+	old.RequiredPanelFeatures = old.RequiredPanelFeatures[:5]
+	if err := validatePanelRequirements(old, all); err != nil {
+		t.Fatal("historical signed Swap package refused", err)
+	}
+	m.RequiredPanelFeatures = m.RequiredPanelFeatures[:5]
+	if err := validatePanelRequirements(m, all); err == nil {
+		t.Fatal("lifecycle package accepted without its handler")
+	}
+}

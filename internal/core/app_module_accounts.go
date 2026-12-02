@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"crypto/subtle"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -434,14 +435,18 @@ func (a *Server) platformOperation(ctx context.Context, actor identity, action s
 		if access.Role != "admin" || !containsMenu(access.MenuIDs, "system-tools") {
 			return nil, errors.New("多主机操作授权已变化")
 		}
+		var original platformHealthHost
 		if action == "add" || action == "remove" {
-			var address, created string
-			var original []byte
-			err = tx.QueryRowContext(ctx, `SELECT url,token,created_at FROM app_platform_hosts WHERE id=?`, in.ResourceID).Scan(&address, &original, &created)
-			if err != nil && err != sql.ErrNoRows {
+			original.id = in.ResourceID
+			if err = tx.QueryRowContext(ctx, `SELECT url,token,created_at FROM app_platform_hosts WHERE id=?`, in.ResourceID).
+				Scan(&original.url, &original.token, &original.created); err != nil && !errors.Is(err, sql.ErrNoRows) {
 				return nil, err
 			}
-			if err == nil && in.ExpectedSHA != platformHostIdentity(in.ResourceID, address, original, created) || err == sql.ErrNoRows && in.ExpectedSHA != "" {
+			originalSHA := ""
+			if err == nil {
+				originalSHA = platformHostIdentity(original.id, original.url, original.token, original.created)
+			}
+			if in.ExpectedSHA != originalSHA {
 				return nil, errors.New("原主机配置已变化、消失或尚未选择；拒绝覆盖或删除，请只读刷新核对")
 			}
 			err = nil
@@ -482,15 +487,26 @@ func (a *Server) platformOperation(ctx context.Context, actor identity, action s
 			if count > 12 || count == 12 && !exists {
 				return nil, errors.New("最多管理 12 个主机；满额时仍可更新已登记主机，不自动删除原记录")
 			}
-			_, err = tx.ExecContext(ctx, `INSERT INTO app_platform_hosts(id,url,token,created_at) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET url=excluded.url,token=excluded.token`, in.ResourceID, strings.TrimRight(in.URL, "/"), encrypted, Now())
-			if err != nil {
+			address := strings.TrimRight(in.URL, "/")
+			created := Now()
+			if exists {
+				created = original.created
+				if address == original.url {
+					secret, decryptErr := decryptCredential(a.accountSecretKey, "app-host:"+in.ResourceID, original.token)
+					if decryptErr == nil && subtle.ConstantTimeCompare(secret, []byte(in.Token)) == 1 {
+						encrypted = original.token
+					}
+				}
+			}
+			if _, err = tx.ExecContext(ctx, `INSERT INTO app_platform_hosts(id,url,token,created_at) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET url=excluded.url,token=excluded.token`,
+				in.ResourceID, address, encrypted, created); err != nil {
 				return nil, err
 			}
-			var created string
-			if err = tx.QueryRowContext(ctx, `SELECT created_at FROM app_platform_hosts WHERE id=?`, in.ResourceID).Scan(&created); err != nil {
+			currentSHA := platformHostIdentity(in.ResourceID, address, encrypted, created)
+			if err = retirePlatformResourceHostAlerts(ctx, tx, in.ResourceID, currentSHA, time.Now().Unix()); err != nil {
 				return nil, err
 			}
-			out = map[string]any{"id": in.ResourceID, "url": in.URL, "expected_sha": platformHostIdentity(in.ResourceID, strings.TrimRight(in.URL, "/"), encrypted, created)}
+			out = map[string]any{"id": in.ResourceID, "url": in.URL, "expected_sha": currentSHA}
 		case "remove":
 			result, deleteErr := tx.ExecContext(ctx, `DELETE FROM app_platform_hosts WHERE id=?`, in.ResourceID)
 			if deleteErr != nil {
@@ -499,6 +515,9 @@ func (a *Server) platformOperation(ctx context.Context, actor identity, action s
 			n, rowsErr := result.RowsAffected()
 			if rowsErr != nil {
 				return nil, rowsErr
+			}
+			if err = retirePlatformResourceHostAlerts(ctx, tx, in.ResourceID, "", time.Now().Unix()); err != nil {
+				return nil, err
 			}
 			out = map[string]any{"removed": in.ResourceID, "already_absent": n == 0}
 		}
