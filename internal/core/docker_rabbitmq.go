@@ -45,6 +45,10 @@ func RabbitMQQueueVHost(raw string) (string, error) {
 	if raw == "" {
 		return "/", nil
 	}
+	// An empty selection requests only the virtual host inventory.
+	if raw == "vhosts_only=1" {
+		return "", nil
+	}
 	if len(raw) > 1024 {
 		return "", errors.New("RabbitMQ 虚拟主机参数无效")
 	}
@@ -144,12 +148,17 @@ func (a *Server) dockerRabbitMQRoutes(m *http.ServeMux) {
 		ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
 		defer cancel()
 		var result RabbitMQQueueReport
-		route := "/v1/docker/projects/" + id + "/rabbitmq-queues?" + url.Values{"vhost": {vhost}}.Encode()
+		query := url.Values{"vhost": {vhost}}.Encode()
+		if vhost == "" {
+			query = "vhosts_only=1"
+		}
+		route := "/v1/docker/projects/" + id + "/rabbitmq-queues?" + query
 		if err := a.Executor.Call(ctx, http.MethodGet, route, nil, &result); err != nil {
 			fail(w, http.StatusConflict, err.Error())
 			return
 		}
-		if result.ProjectID != id || result.VHost != vhost || result.ObservedAt == "" || result.VHosts == nil || result.Queues == nil {
+		if result.ProjectID != id || result.VHost != vhost || result.ObservedAt == "" || len(result.VHosts) == 0 ||
+			result.Queues == nil || (vhost == "" && len(result.Queues) != 0) {
 			fail(w, http.StatusBadGateway, "RabbitMQ 队列报告身份无法核对")
 			return
 		}

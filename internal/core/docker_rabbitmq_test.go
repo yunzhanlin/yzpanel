@@ -13,13 +13,17 @@ import (
 )
 
 func TestRabbitMQQueueVHostAcceptsOneLiteralName(t *testing.T) {
+	if actual, err := RabbitMQQueueVHost("vhosts_only=1"); err != nil || actual != "" {
+		t.Fatalf("inventory request: got %q, %v", actual, err)
+	}
 	for _, name := range []string{"/", "运营/队列+通知", "--name-with-leading-dashes", "staff?department=ops"} {
 		raw := url.Values{"vhost": {name}}.Encode()
 		if actual, err := RabbitMQQueueVHost(raw); err != nil || actual != name {
 			t.Fatalf("name %q: got %q, %v", name, actual, err)
 		}
 	}
-	for _, raw := range []string{"vhost=", "vhost=/&vhost=x", "vhost=/&filter=y", "vhost=%ff", "vhost=%0A", "vhost=" + strings.Repeat("x", 256)} {
+	for _, raw := range []string{"vhost=", "vhost=/&vhost=x", "vhost=/&filter=y", "vhost=%ff", "vhost=%0A", "vhosts_only=0",
+		"vhosts_only=1&vhost=/", "vhosts_only=1&vhosts_only=1", "vhost=" + strings.Repeat("x", 256)} {
 		if _, err := RabbitMQQueueVHost(raw); err == nil {
 			t.Fatalf("unexpectedly accepted %q", raw)
 		}
@@ -37,8 +41,10 @@ func TestRabbitMQQueueHTTPRejectsUnauthorizedAndForeignReports(t *testing.T) {
 	route := "/api/docker/projects/" + project + "/rabbitmq-queues"
 	report := RabbitMQQueueReport{ProjectID: project, ObservedAt: Now(), VHosts: []string{"/"}, VHost: "/", Queues: []RabbitMQQueueRow{}}
 	reads := 0
+	expectedQuery := "vhost=%2F"
 	a.Executor = &ExecutorClient{Client: &http.Client{Transport: scheduleRoundTripFunc(func(req *http.Request) (*http.Response, error) {
-		if req.Method != http.MethodGet || req.URL.Path != "/v1/docker/projects/"+project+"/rabbitmq-queues" || req.URL.Query().Get("vhost") != "/" || req.Body != nil {
+		if req.Method != http.MethodGet || req.URL.Path != "/v1/docker/projects/"+project+"/rabbitmq-queues" ||
+			req.URL.RawQuery != expectedQuery || req.Body != nil {
 			t.Fatal("unexpected request to executor", req.Method, req.URL)
 		}
 		reads++
@@ -57,11 +63,29 @@ func TestRabbitMQQueueHTTPRejectsUnauthorizedAndForeignReports(t *testing.T) {
 	if w := request("GET", route, "", cookie, csrf); w.Code != 200 || w.Header().Get("Cache-Control") != "no-store" {
 		t.Fatal("authenticated observation failed", w.Code, w.Body.String())
 	}
+	inventoryRoute := route + "?vhosts_only=1"
+	if w := request("GET", inventoryRoute, "", viewerCookie, viewerCSRF); w.Code != 403 {
+		t.Fatal("viewer inventory read allowed", w.Code)
+	}
+	expectedQuery = "vhosts_only=1"
+	report.VHost = ""
+	report.VHosts = []string{"/", "ops"}
+	if w := request("GET", inventoryRoute, "", cookie, csrf); w.Code != 200 || w.Header().Get("Cache-Control") != "no-store" ||
+		!strings.Contains(w.Body.String(), `"virtual_hosts":["/","ops"]`) {
+		t.Fatal("authenticated inventory failed", w.Code, w.Body.String())
+	}
+	report.Queues = []RabbitMQQueueRow{{Name: "unexpected"}}
+	if w := request("GET", inventoryRoute, "", cookie, csrf); w.Code != 502 {
+		t.Fatal("inventory response contained queues", w.Code, w.Body.String())
+	}
+	expectedQuery = "vhost=%2F"
+	report.VHost = "/"
+	report.Queues = []RabbitMQQueueRow{}
 	report.ProjectID = ID()
 	if w := request("GET", route, "", cookie, csrf); w.Code != 502 {
 		t.Fatal("foreign report accepted", w.Code, w.Body.String())
 	}
-	if reads != 2 {
+	if reads != 4 {
 		t.Fatal("unexpected native reads", reads)
 	}
 }

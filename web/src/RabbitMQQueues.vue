@@ -43,6 +43,12 @@ const pageRows = computed(() => filtered.value.slice((page.value - 1) * pageSize
 const count = (value: number | null) => value === null ? "未知" : value.toLocaleString("zh-CN");
 const stateNames: Record<string, string> = { running: "运行中", idle: "空闲", down: "离线", crashed: "异常", stopped: "已停止" };
 
+function validReport(result: QueueReport, name: string) {
+  return result.project_id === props.project.id && result.virtual_host === name &&
+    Number.isFinite(Date.parse(result.observed_at)) && Array.isArray(result.virtual_hosts) &&
+    result.virtual_hosts.length > 0 && Array.isArray(result.queues);
+}
+
 async function load(name = vhost.value, fallback = true) {
   if (loading.value) return;
   const ticket = ++sequence;
@@ -50,12 +56,11 @@ async function load(name = vhost.value, fallback = true) {
   error.value = "";
   page.value = 1;
   report.value = undefined;
+  const path = `/docker/projects/${props.project.id}/rabbitmq-queues`;
   try {
-    const result = await props.api<QueueReport>(`/docker/projects/${props.project.id}/rabbitmq-queues?${new URLSearchParams({ vhost: name })}`);
+    const result = await props.api<QueueReport>(`${path}?${new URLSearchParams({ vhost: name })}`);
     if (ticket !== sequence) return;
-    if (result.project_id !== props.project.id || result.virtual_host !== name ||
-        !Number.isFinite(Date.parse(result.observed_at)) || !Array.isArray(result.virtual_hosts) ||
-        !Array.isArray(result.queues) || !result.virtual_hosts.length) {
+    if (!validReport(result, name)) {
       throw new Error("RabbitMQ 队列报告身份无法核对");
     }
     hosts.value = result.virtual_hosts;
@@ -69,7 +74,18 @@ async function load(name = vhost.value, fallback = true) {
       error.value = "虚拟主机已经变化，请重新选择并刷新。";
     }
   } catch (cause) {
-    if (ticket === sequence) error.value = cause instanceof Error ? cause.message : "RabbitMQ 队列读取失败";
+    if (ticket !== sequence) return;
+    error.value = cause instanceof Error ? cause.message : "RabbitMQ 队列读取失败";
+    if (hosts.value.length === 0) {
+      try {
+        const inventory = await props.api<QueueReport>(`${path}?vhosts_only=1`);
+        if (ticket === sequence && validReport(inventory, "") && inventory.queues.length === 0) {
+          hosts.value = inventory.virtual_hosts;
+        }
+      } catch {
+        // Keep the original queue error visible when the inventory also fails.
+      }
+    }
   } finally {
     if (ticket === sequence) loading.value = false;
   }

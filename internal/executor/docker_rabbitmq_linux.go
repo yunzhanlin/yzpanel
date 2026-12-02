@@ -192,7 +192,7 @@ func readRabbitMQQueueReport(ctx context.Context, id, vhost string) (core.Rabbit
 		return report, err
 	}
 	report.VHosts, report.VHost, report.Queues = names, vhost, []core.RabbitMQQueueRow{}
-	if slices.Contains(names, vhost) {
+	if vhost != "" && slices.Contains(names, vhost) {
 		output, err := rabbitMQRead(ctx, before.ID, "list_queues", "--vhost="+vhost, "name", "type",
 			"state", "durable", "messages_ready", "messages_unacknowledged", "consumers")
 		if err != nil {
