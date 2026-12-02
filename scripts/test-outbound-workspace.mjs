@@ -68,7 +68,7 @@ test('an in-flight response cannot be adopted by another account or remounted co
 test('the Daily workspace has a permission checked route to the same real settings component',()=>{
   const manager=readFileSync(new URL('../web/src/AppModuleManager.vue',import.meta.url),'utf8');
   assert.match(manager,/@click="openOutboundSettings">配置日报推送/);
-  assert.match(manager,/:enabled="installed && !installedUnknown && \['1\.4\.1', '1\.4\.2', '1\.4\.3'\]\.includes\(installedVersion\)"/);
+  assert.match(manager,/:enabled="installed && !installedUnknown && \['1\.4\.1', '1\.4\.2', '1\.4\.3', '1\.4\.4'\]\.includes\(installedVersion\)" :heading-supported="installedVersion==='1\.4\.4'"/);
   assert.match(manager,/definition\.value\?\.id !== "daily-report" \|\| !outboundSettingsAvailable\.value/);
   assert.match(source,/@outbound-settings="openOutboundSettings"/);
   for(const access of [{role:'admin',menu_ids:['panel-access']},{role:'admin',menu_ids:['audit']}]){
