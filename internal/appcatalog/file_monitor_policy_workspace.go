@@ -11,6 +11,8 @@ const FileMonitorSnapshotVersion = "1.4.3"
 const FileMonitorSnapshotFeature = "file-monitor-event-snapshot-v1"
 const FileMonitorPolicyPageVersion = "1.4.4"
 const FileMonitorPolicyPageFeature = "file-monitor-policy-pagination-v1"
+const FileMonitorRestoreVersion = "1.4.5"
+const FileMonitorRestoreFeature = "file-monitor-baseline-restore-v1"
 
 func validateFileMonitorPolicyWorkspaceRequirement(m Manifest, available func(string) bool) (bool, error) {
 	var required []string
@@ -20,12 +22,14 @@ func validateFileMonitorPolicyWorkspaceRequirement(m Manifest, available func(st
 			required = []string{FileMonitorPolicyWorkspaceFeature}
 		case FileMonitorSnapshotVersion:
 			required = []string{FileMonitorPolicyWorkspaceFeature, FileMonitorSnapshotFeature}
+		case FileMonitorRestoreVersion:
+			required = []string{FileMonitorPolicyWorkspaceFeature, FileMonitorSnapshotFeature, FileMonitorPolicyPageFeature, FileMonitorRestoreFeature}
 		case FileMonitorPolicyPageVersion:
 			required = []string{FileMonitorPolicyWorkspaceFeature, FileMonitorSnapshotFeature, FileMonitorPolicyPageFeature}
 		}
 	}
 	if len(required) == 0 && !slices.Contains(m.RequiredPanelFeatures, FileMonitorPolicyWorkspaceFeature) &&
-		!slices.Contains(m.RequiredPanelFeatures, FileMonitorSnapshotFeature) && !slices.Contains(m.RequiredPanelFeatures, FileMonitorPolicyPageFeature) {
+		!slices.Contains(m.RequiredPanelFeatures, FileMonitorSnapshotFeature) && !slices.Contains(m.RequiredPanelFeatures, FileMonitorPolicyPageFeature) && !slices.Contains(m.RequiredPanelFeatures, FileMonitorRestoreFeature) {
 		return false, nil
 	}
 	if len(required) == 0 || m.Delivery.Provider != "panel-module" || m.Delivery.Target != "file-monitor" ||

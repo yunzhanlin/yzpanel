@@ -26,7 +26,7 @@ import {siteDiagnosisBatch} from "./siteDiagnosisBatch";
 import SiteDiagnosisHistory from "./SiteDiagnosisHistory.vue";
 import {remoteBackupBody,remoteBackupFields} from "./remoteSyncBackups";
 import {remoteBackupArchiveActions,remoteBackupArchiveBody,remoteBackupArchiveFields} from "./remoteBackupArchive";
-import { canOpenAppModule, canOpenView, canReadPath, validAccessPlan, type AccessPlan } from "./menuPermissions";
+import { canOpenAppModule, canOpenView, canReadPath, menuPermissionIDs, validAccessPlan, type AccessPlan } from "./menuPermissions";
 import {PlatformHealthSnapshot} from './platformHealthSnapshot';
 import {platformFleetView} from './platformHealthView';
 import { initialModuleInspection } from "./moduleInitialInspection";
@@ -51,6 +51,7 @@ import RemoteIndependentBackups from './RemoteIndependentBackups.vue';
 import UserAccessOverview from './UserAccessOverview.vue';
 import TaskHostInventory from './TaskHostInventory.vue';
 import FileMonitorHistory from "./FileMonitorHistory.vue";
+import FileMonitorRestore from './FileMonitorRestore.vue';
 import FileMonitorKernel from "./FileMonitorKernel.vue";
 import PM2ConfigurationArchive from './PM2ConfigurationArchive.vue';
 type API = <T>(
@@ -181,6 +182,15 @@ type FileMonitorPolicyPage = {
   read_only: boolean;
 };
 const fileMonitorPolicyPage = ref<FileMonitorPolicyPage>();
+const fileMonitorRestoreSelection = ref<{siteID: string; path: string}>();
+const fileMonitorCanRestore = computed(() => installed.value && !installedUnknown.value &&
+  installedVersion.value === '1.4.5' && props.access?.role === 'admin' &&
+  props.access.menu_ids.length === menuPermissionIDs.length);
+function openFileMonitorRestore(siteID: string, path: string) {
+  if (definition.value?.id !== 'file-monitor' || !fileMonitorCanRestore.value) return;
+  fileMonitorRestoreSelection.value = {siteID, path};
+  activeTab.value = 'file-monitor-restore';
+}
 const fileMonitorPolicyStateUnknown = ref(false);
 const workspaceReady = ref(false);
 interface NFSSectionRead { kind: NFSReportKind; accessGeneration: number; installationID: string; installedVersion: string; attempted: boolean }
@@ -401,7 +411,7 @@ function clearWriteOnlyFields() {
 }
 watch([() => props.access, () => visible.value, () => definition.value?.id], cancelVersionRead, {deep:true, flush:'sync'});
 onBeforeUnmount(cancelVersionRead);
-watch(() => props.access, () => { idsAccessGeneration++;cancelDiskScan();cancelPlatformHealthRead();platformHealthSnapshot.clear();platformReadNotice.value="";diskScanNotice.value="";idsOperationID.value=""; idsOperationPending.value=false; idsPendingSubmission=undefined; clearWriteOnlyFields(); fileMonitorPolicyPage.value=undefined;fileMonitorPolicyStateUnknown.value=false;report.value=undefined;history.value=undefined;reportStateUnknown.value=false;userMutationObservation.value=undefined;userMutationMarkerUnreadable.value=false;platformMutationObservation.value=undefined;pm2ConfigurationObservation.value=undefined;pm2ConfigurationAbsent.value=false; remoteRequestIdentity.bind((props.access as (AccessPlan & {user_id?:string})|undefined)?.user_id || ""); }, {deep:true,immediate:true});
+watch(() => props.access, () => { idsAccessGeneration++;cancelDiskScan();cancelPlatformHealthRead();platformHealthSnapshot.clear();platformReadNotice.value="";diskScanNotice.value="";idsOperationID.value=""; idsOperationPending.value=false; idsPendingSubmission=undefined; clearWriteOnlyFields(); fileMonitorPolicyPage.value=undefined;fileMonitorRestoreSelection.value=undefined;fileMonitorPolicyStateUnknown.value=false;report.value=undefined;history.value=undefined;reportStateUnknown.value=false;userMutationObservation.value=undefined;userMutationMarkerUnreadable.value=false;platformMutationObservation.value=undefined;pm2ConfigurationObservation.value=undefined;pm2ConfigurationAbsent.value=false; remoteRequestIdentity.bind((props.access as (AccessPlan & {user_id?:string})|undefined)?.user_id || ""); }, {deep:true,immediate:true});
 watch(visible, value => { if (!value) { cancelDiskScan(); cancelPlatformHealthRead(); clearWriteOnlyFields(); } });
 watch([() => props.access, () => visible.value, () => definition.value?.id], () => { pm2StopOutcome.value=undefined; }, {deep:true,flush:'sync'});
 watch(() => definition.value?.id, () => { cancelDiskScan(); cancelPlatformHealthRead(); platformReadNotice.value=""; diskScanNotice.value=""; });
@@ -611,6 +621,7 @@ async function show(id: string) {
   workspaceReady.value = false;
   visible.value = true;
   fileMonitorPolicyPage.value = undefined;
+  fileMonitorRestoreSelection.value = undefined;
   fileMonitorPolicyStateUnknown.value = false;
   report.value = undefined;
   reportStateUnknown.value = false;
@@ -1548,8 +1559,11 @@ defineExpose({ show });
         <el-tab-pane v-if="definition.id==='site-diagnosis' && installed && !installedUnknown && ['1.3.2','1.3.3'].includes(installedVersion)" label="诊断历史" name="site-diagnosis-history">
           <SiteDiagnosisHistory :key="geoActor" :api="api" :active="visible && activeTab==='site-diagnosis-history'" :sites="sites" />
         </el-tab-pane>
+        <el-tab-pane v-if="definition.id==='file-monitor' && fileMonitorCanRestore" label="基线文件恢复" name="file-monitor-restore">
+          <FileMonitorRestore :key="geoActor" :api="api" :sites="sites" :selection="fileMonitorRestoreSelection" :active="visible && activeTab==='file-monitor-restore'" />
+        </el-tab-pane>
         <el-tab-pane v-if="definition.id==='file-monitor'" label="实时文件事件" name="kernel-events">
-          <FileMonitorKernel :key="geoActor" :api="api" :sites="sites" :active="visible && activeTab==='kernel-events'" :enabled="!installedUnknown" :installed="installed" :snapshots="installed && installedVersion==='1.4.3'" />
+          <FileMonitorKernel :key="geoActor" :api="api" :sites="sites" :active="visible && activeTab==='kernel-events'" :enabled="!installedUnknown" :installed="installed" :snapshots="installed && ['1.4.3','1.4.4','1.4.5'].includes(installedVersion)" />
         </el-tab-pane>
         <el-tab-pane v-for="section in workspace" :key="section.id" :label="section.label" :name="section.id">
         <MobileWebWorkspace v-if="definition.id==='mobile-pwa' && section.id==='mobile-web'" :active="visible && activeTab==='mobile-web'" :available="installed && installedVersion==='1.4.0' && !installedUnknown" />
@@ -1926,7 +1940,7 @@ defineExpose({ show });
           <el-button :disabled="busy || historyOffset === 0" @click="historyPage(-1)">上一页</el-button>
           <el-button :disabled="busy || !history || historyOffset + historyLimit >= Number(history.total || 0)" @click="historyPage(1)">下一页</el-button>
           <span v-if="history">{{history.total}} 条匹配记录 · 第 {{Math.floor(historyOffset / historyLimit) + 1}} 页</span>
-          <FileMonitorHistory v-if="history && definition.id==='file-monitor'" :key="geoActor" :history="history" :api="api" :sites="sites" :active="visible && activeTab==='history'" />
+          <FileMonitorHistory v-if="history && definition.id==='file-monitor'" :key="geoActor" :history="history" :api="api" :sites="sites" :can-restore="fileMonitorCanRestore" :active="visible && activeTab==='history'" @restore="openFileMonitorRestore" />
           <AppModuleReport v-else-if="history" :id="definition.id" :report="history" />
           <el-empty v-else description="暂无已加载的执行历史" />
         </el-tab-pane>

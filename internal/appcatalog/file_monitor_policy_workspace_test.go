@@ -74,3 +74,29 @@ func TestFileMonitorPolicyPaginationRequiresCompatiblePanel(t *testing.T) {
 		t.Fatal("manifest with only previous capabilities was accepted as pagination release")
 	}
 }
+
+func TestFileMonitorRestoreVersionRequiresAllHistoricalAndNewFeatures(t *testing.T) {
+	m := Manifest{
+		ID: "file-monitor", Version: FileMonitorRestoreVersion,
+		Delivery: Delivery{Provider: "panel-module", Target: "file-monitor", ManageRoute: "app-modules"},
+		Health:   Health{Probe: "panel-api", Target: "/api/app-modules/file-monitor"},
+		RequiredPanelFeatures: []string{FileMonitorPolicyWorkspaceFeature, FileMonitorSnapshotFeature,
+			FileMonitorPolicyPageFeature, FileMonitorRestoreFeature},
+	}
+	all := func(string) bool { return true }
+	if handled, err := validateFileMonitorPolicyWorkspaceRequirement(m, all); !handled || err != nil {
+		t.Fatal("new application contract not admitted", err)
+	}
+	if _, err := validateFileMonitorPolicyWorkspaceRequirement(m, func(feature string) bool { return feature != FileMonitorRestoreFeature }); err == nil {
+		t.Fatal("programme without the exact restore feature accepted the app")
+	}
+	old := m
+	old.Version = FileMonitorPolicyPageVersion
+	if _, err := validateFileMonitorPolicyWorkspaceRequirement(old, all); err == nil {
+		t.Fatal("the previous application could claim the new feature")
+	}
+	old.RequiredPanelFeatures = old.RequiredPanelFeatures[:3]
+	if handled, err := validateFileMonitorPolicyWorkspaceRequirement(old, all); !handled || err != nil {
+		t.Fatal("the prior signed application was refused", err)
+	}
+}

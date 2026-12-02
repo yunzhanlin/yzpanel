@@ -127,7 +127,7 @@ func panelFeatureAvailable(feature string) bool {
 	if feature == NFSNativeConfigurationFeature || feature == NFSNativeStoreUpdateFeature {
 		return runtime.GOOS == "linux" && (runtime.GOARCH == "amd64" || runtime.GOARCH == "arm64")
 	}
-	if feature == FTPAccountWorkspaceFeature || feature == FTPTransferWorkspaceFeature || feature == FileMonitorPolicyWorkspaceFeature || feature == FileMonitorSnapshotFeature || feature == FileMonitorPolicyPageFeature {
+	if feature == FTPAccountWorkspaceFeature || feature == FTPTransferWorkspaceFeature || feature == FileMonitorPolicyWorkspaceFeature || feature == FileMonitorSnapshotFeature || feature == FileMonitorPolicyPageFeature || feature == FileMonitorRestoreFeature {
 		return runtime.GOOS == "linux" && (runtime.GOARCH == "amd64" || runtime.GOARCH == "arm64")
 	}
 	if feature == RedisAOFReplayFeature {

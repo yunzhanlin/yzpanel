@@ -207,6 +207,10 @@ func moduleWriteSiteFile(site *siteFiles, path string, data []byte, mode os.File
 }
 
 func moduleWriteSiteFileGuarded(site *siteFiles, path string, data []byte, mode os.FileMode, expected *moduleFile, enforce bool) error {
+	return moduleWriteSiteFileRequest(site, path, data, mode, expected, enforce, nil)
+}
+
+func moduleWriteSiteFileRequest(site *siteFiles, path string, data []byte, mode os.FileMode, expected *moduleFile, enforce bool, verify func(*os.File, os.FileInfo) error) error {
 	if !core.ValidFilePath(path, false) {
 		return errors.New("文件路径无效")
 	}
@@ -215,7 +219,12 @@ func moduleWriteSiteFileGuarded(site *siteFiles, path string, data []byte, mode 
 		return err
 	}
 	defer root.Close()
-	parent, err := moduleWriteParent(root, filepath.Dir(path), site.uid, site.gid)
+	var parent *os.File
+	if verify == nil {
+		parent, err = moduleWriteParent(root, filepath.Dir(path), site.uid, site.gid)
+	} else {
+		parent, err = openModuleMountPath(root, filepath.Dir(path), unix.O_RDONLY|unix.O_DIRECTORY, 0)
+	}
 	if err != nil {
 		return err
 	}
@@ -275,10 +284,23 @@ func moduleWriteSiteFileGuarded(site *siteFiles, path string, data []byte, mode 
 	if !os.SameFile(before, after) {
 		return errors.New("写入前目标目录已改变，未覆盖")
 	}
-	if enforce && expected == nil {
-		return unix.Renameat2(int(parent.Fd()), temporary, int(parent.Fd()), name, unix.RENAME_NOREPLACE)
+	if verify != nil {
+		if err := verify(root, after); err != nil {
+			return err
+		}
 	}
-	return unix.Renameat(int(parent.Fd()), temporary, int(parent.Fd()), name)
+	if enforce && expected == nil {
+		err = unix.Renameat2(int(parent.Fd()), temporary, int(parent.Fd()), name, unix.RENAME_NOREPLACE)
+	} else {
+		err = unix.Renameat(int(parent.Fd()), temporary, int(parent.Fd()), name)
+	}
+	if err != nil || verify == nil {
+		return err
+	}
+	if err := parent.Sync(); err != nil {
+		return errors.New("文件已交接，但目录持久化状态无法核对，请重新读取当前文件")
+	}
+	return nil
 }
 
 func moduleWriteParent(root *os.File, path string, uid, gid int) (*os.File, error) {

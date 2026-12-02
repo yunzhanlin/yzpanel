@@ -796,6 +796,7 @@ func (s *Service) appModuleRoutes(m *http.ServeMux) {
 	s.fileMonitorHistoryDetailRoutes(m)
 	s.fileMonitorKernelRoutes(m)
 	s.fileMonitorPolicyRoutes(m)
+	s.fileMonitorRestoreRoutes(m)
 	s.apacheWAFWorkspaceRoutes(m)
 	s.moduleAlertRoutes(m)
 	s.integrityKernelRoutes(m)
