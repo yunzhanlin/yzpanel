@@ -10,6 +10,18 @@ import (
 	"local/panel/internal/appcatalog"
 )
 
+type platformResourceMetrics struct {
+	Load bool
+	Swap bool
+}
+
+func platformResourceMetricsForVersion(version string) platformResourceMetrics {
+	return platformResourceMetrics{
+		Load: appcatalog.PlatformLoadAlertsSupported(version),
+		Swap: version == appcatalog.PlatformSwapAlertsVersion,
+	}
+}
+
 type platformResourceHostView struct {
 	ID  string `json:"id"`
 	SHA string `json:"sha"`
@@ -23,7 +35,7 @@ type platformResourcePage struct {
 	HistoryMore  bool                       `json:"history_has_more"`
 }
 
-func (a *Server) platformResourcePage(ctx context.Context, installation string, offset int64, withLoad bool) (platformResourcePage, error) {
+func (a *Server) platformResourcePage(ctx context.Context, installation string, offset int64, metrics platformResourceMetrics) (platformResourcePage, error) {
 	out := platformResourcePage{Installation: installation, Hosts: []platformResourceHostView{}}
 	hosts, err := a.Store.platformHealthHosts(ctx)
 	if err != nil {
@@ -35,7 +47,7 @@ func (a *Server) platformResourcePage(ctx context.Context, installation string, 
 		identities[host.id] = sha
 		out.Hosts = append(out.Hosts, platformResourceHostView{host.id, sha})
 	}
-	out.Rules, err = a.Store.platformResourceRules(ctx, installation, withLoad)
+	out.Rules, err = a.Store.platformResourceRules(ctx, installation, metrics)
 	if err != nil {
 		return out, err
 	}
@@ -47,7 +59,7 @@ func (a *Server) platformResourcePage(ctx context.Context, installation string, 
 			rule.Value = nil
 		}
 	}
-	out.History, err = a.Store.platformResourceHistory(ctx, installation, offset, withLoad)
+	out.History, err = a.Store.platformResourceHistory(ctx, installation, offset, metrics)
 	if len(out.History) > platformResourceHistoryLimit {
 		out.History = out.History[:platformResourceHistoryLimit]
 		out.HistoryMore = true
@@ -71,7 +83,7 @@ func (a *Server) platformResourceRoutes(m *http.ServeMux) {
 				return
 			}
 			installation := status.InstallationID
-			withLoad := status.Version == appcatalog.PlatformLoadAlertsVersion
+			metrics := platformResourceMetricsForVersion(status.Version)
 			if r.Method != http.MethodGet {
 				var in struct {
 					Installation string `json:"installation_id"`
@@ -84,8 +96,12 @@ func (a *Server) platformResourceRoutes(m *http.ServeMux) {
 					fail(w, 409, "运维平台安装实例已变化，请刷新")
 					return
 				}
-				if platformLoadWindow(in.Metric) >= 0 && !withLoad {
+				if platformLoadWindow(in.Metric) >= 0 && !metrics.Load {
 					fail(w, 409, "请更新运维平台签名应用后配置负载告警")
+					return
+				}
+				if in.Metric == "swap" && !metrics.Swap {
+					fail(w, 409, "请更新运维平台签名应用后配置 Swap 告警")
 					return
 				}
 				if err = a.Store.savePlatformResourceRule(ctx, u, installation, in.platformResourceRuleInput, r.Method == http.MethodDelete); err != nil {
@@ -104,7 +120,7 @@ func (a *Server) platformResourceRoutes(m *http.ServeMux) {
 				}
 				offset = int64(n)
 			}
-			out, err := a.platformResourcePage(ctx, installation, offset, withLoad)
+			out, err := a.platformResourcePage(ctx, installation, offset, metrics)
 			if err != nil {
 				fail(w, 503, "无法读取指标告警规则或历史")
 				return
@@ -135,6 +151,15 @@ func platformResourceValue(row map[string]any, metric string) (*float64, int64) 
 		}
 		return &value, at.Unix()
 	}
+	if metric == "swap" {
+		total, totalOK := health["swap_total"].(float64)
+		free, freeOK := health["swap_free"].(float64)
+		if !totalOK || !freeOK || total <= 0 || free < 0 || free > total {
+			return nil, 0
+		}
+		value := (total - free) * 100 / total
+		return &value, at.Unix()
+	}
 	key, flag := metric+"_percent", metric+"_available"
 	if metric == "disk" {
 		flag = "disk_percent_available"
@@ -156,7 +181,7 @@ func (a *Server) pollPlatformResourceAlerts(ctx context.Context) error {
 		return nil
 	}
 	installation := status.InstallationID
-	rules, err := a.Store.platformResourceRules(ctx, installation, status.Version == appcatalog.PlatformLoadAlertsVersion)
+	rules, err := a.Store.platformResourceRules(ctx, installation, platformResourceMetricsForVersion(status.Version))
 	if err != nil {
 		return err
 	}

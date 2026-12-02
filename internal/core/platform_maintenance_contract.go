@@ -17,7 +17,7 @@ func PlatformMaintenanceVersionSupported(version string) bool {
 }
 
 func PlatformMaintenanceFleetVersionSupported(version string) bool {
-	return version == PlatformMaintenanceFleetAppVersion || version == appcatalog.PlatformResourceAlertsVersion || version == appcatalog.PlatformLoadAlertsVersion
+	return version == PlatformMaintenanceFleetAppVersion || version == appcatalog.PlatformResourceAlertsVersion || appcatalog.PlatformLoadAlertsSupported(version)
 }
 
 // 1.3.2 adds local, administrator-operated alerts. Existing maintenance
@@ -26,7 +26,8 @@ func PlatformMaintenanceFleetVersionSupported(version string) bool {
 func PlatformMaintenanceKeepsInstallation(current, target string) bool {
 	return current == target ||
 		target == appcatalog.PlatformResourceAlertsVersion && (current == PlatformMaintenanceAppVersion || current == PlatformMaintenanceFleetAppVersion) ||
-		target == appcatalog.PlatformLoadAlertsVersion && PlatformMaintenanceVersionSupported(current)
+		target == appcatalog.PlatformLoadAlertsVersion && PlatformMaintenanceVersionSupported(current) && current != appcatalog.PlatformSwapAlertsVersion ||
+		target == appcatalog.PlatformSwapAlertsVersion && PlatformMaintenanceVersionSupported(current)
 }
 
 var platformMaintenanceSHA = regexp.MustCompile(`^[a-f0-9]{64}$`)

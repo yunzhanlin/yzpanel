@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
 
 type API = <T>(path: string, method?: string, body?: unknown) => Promise<T>;
-type Metric = 'cpu' | 'memory' | 'disk' | 'load_1' | 'load_5' | 'load_15';
+type Metric = 'cpu' | 'memory' | 'disk' | 'swap' | 'load_1' | 'load_5' | 'load_15';
 type Host = { id: string; sha: string };
 type RuleInput = {
   id: string; host: string; host_sha: string; metric: Metric;
@@ -15,12 +15,17 @@ type Alert = {
 };
 type Page = { installation_id: string; hosts: Host[]; rules: Rule[]; history: Alert[]; history_has_more: boolean };
 
-const props = defineProps<{ api: API; active: boolean; installationId: string; loadSupported: boolean }>();
+const props = defineProps<{ api: API; active: boolean; installationId: string; loadSupported: boolean; swapSupported: boolean }>();
 const base = '/app-modules/platform-ops/resource-alerts';
 const percentageMetrics = { cpu: 'CPU', memory: '内存', disk: '磁盘' };
 const loadMetrics = { load_1: '1 分钟负载', load_5: '5 分钟负载', load_15: '15 分钟负载' };
-const metrics: Record<Metric, string> = { ...percentageMetrics, ...loadMetrics };
-const options = computed(() => props.loadSupported ? metrics : percentageMetrics);
+const swapMetrics = { swap: 'Swap 使用率' };
+const metrics: Record<Metric, string> = { ...percentageMetrics, ...swapMetrics, ...loadMetrics };
+const options = computed(() => ({
+  ...percentageMetrics,
+  ...(props.swapSupported ? swapMetrics : {}),
+  ...(props.loadSupported ? loadMetrics : {}),
+}));
 const isLoad = (metric: Metric) => Object.hasOwn(loadMetrics, metric);
 const formatValue = (metric: Metric, value: number) => isLoad(metric) ? value.toFixed(2) : value.toFixed(1) + '%';
 const states: Record<Alert['state'], string> = { active: '告警中', resolved: '已恢复', retired: '规则已变更或删除' };
@@ -41,6 +46,7 @@ const loadRule = computed(() => isLoad(form.value.metric));
 const minimumThreshold = computed(() => loadRule.value ? .01 : 1);
 const maximumThreshold = computed(() => loadRule.value ? 1000000 : 100);
 const canSave = computed(() => !!host.value && !existing.value && (!loadRule.value || props.loadSupported) &&
+  (form.value.metric !== 'swap' || props.swapSupported) &&
   Number.isFinite(form.value.threshold) && form.value.threshold >= minimumThreshold.value && form.value.threshold <= maximumThreshold.value &&
   Number.isInteger(form.value.hold_seconds) && form.value.hold_seconds >= 30 && form.value.hold_seconds <= 3600);
 
@@ -125,7 +131,7 @@ function resetWorkspace() {
 watch(loadRule, value => {
   if (!form.value.id) form.value.threshold = value ? 1 : 90;
 }, { flush: 'sync' });
-watch(() => [props.active, props.installationId, props.loadSupported], () => {
+watch(() => [props.active, props.installationId, props.loadSupported, props.swapSupported], () => {
   resetWorkspace();
   if (props.active) {
     void refresh();
@@ -153,6 +159,7 @@ function ruleState(row: Rule) {
     <template v-if="page">
       <p>每 30 秒读取登记主机指标。指标持续达到阈值后触发告警。恢复线为阈值减 5 个百分点，最低为 0%。</p>
       <p v-if="loadSupported">平均负载以 Linux 负载值计，恢复线为阈值的 90%。</p>
+      <p v-if="form.metric === 'swap'">主机未配置 Swap 或缺少可用的 Swap 样本时，此规则等待采样。</p>
       <p v-if="!page.hosts.length">请先登记主机，再添加告警规则。</p>
       <form v-else class="resource-form" @submit.prevent="apply()">
         <label>主机

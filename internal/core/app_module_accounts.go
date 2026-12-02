@@ -8,6 +8,7 @@ import (
 	"golang.org/x/crypto/bcrypt"
 	"net/http"
 	"net/url"
+	"os"
 	"regexp"
 	"strings"
 	"time"
@@ -572,5 +573,15 @@ func (a *Server) platformAgent(w http.ResponseWriter, r *http.Request) {
 		fail(w, 503, e.Error())
 		return
 	}
-	send(w, 200, map[string]any{"health": out, "version": "app-modules-1", "time": Now()})
+	health := platformAgentHealth(out)
+	// Old peers strictly validate the original keys and do not request Swap.
+	if r.URL.Query().Get("metrics") == "swap" {
+		if raw, err := os.ReadFile("/proc/meminfo"); err == nil {
+			if total, free, ok := parsePlatformSwapCounters(string(raw)); ok {
+				health["swap_total"], health["swap_free"] = total, free
+			}
+		}
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	send(w, 200, map[string]any{"health": health, "version": "app-modules-1", "time": Now()})
 }

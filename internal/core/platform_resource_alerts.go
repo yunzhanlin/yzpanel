@@ -11,7 +11,7 @@ import (
 )
 
 const platformResourceInterval = 30 * time.Second
-const platformResourceRuleLimit = platformHealthHostLimit * 6
+const platformResourceRuleLimit = platformHealthHostLimit * 7
 const platformResourceHistoryLimit = 100
 
 type platformResourceRuleInput struct {
@@ -66,7 +66,7 @@ CREATE INDEX IF NOT EXISTS platform_resource_recent ON platform_resource_alerts(
 	if err != nil {
 		return err
 	}
-	return s.migratePlatformLoadRules()
+	return s.migratePlatformResourceMetrics()
 }
 
 func validPlatformResourceRule(in platformResourceRuleInput) bool {
@@ -76,10 +76,10 @@ func validPlatformResourceRule(in platformResourceRuleInput) bool {
 		(in.Revision == 0 && in.ID == "" || in.Revision > 0 && ValidID(in.ID))
 }
 
-func (s *Store) platformResourceRules(ctx context.Context, installation string, withLoad bool) ([]platformResourceRule, error) {
+func (s *Store) platformResourceRules(ctx context.Context, installation string, metrics platformResourceMetrics) ([]platformResourceRule, error) {
 	rows, err := s.DB.QueryContext(ctx, `SELECT `+platformResourceRuleFields+` FROM platform_resource_rules
-WHERE installation_id=? AND (? OR metric IN ('cpu','memory','disk'))
-ORDER BY host_id,metric LIMIT ?`, installation, withLoad, platformResourceRuleLimit+1)
+WHERE installation_id=? AND (metric IN ('cpu','memory','disk') OR (? AND metric IN ('load_1','load_5','load_15')) OR (? AND metric='swap'))
+ORDER BY host_id,metric LIMIT ?`, installation, metrics.Load, metrics.Swap, platformResourceRuleLimit+1)
 	if err != nil {
 		return nil, err
 	}
@@ -98,10 +98,10 @@ ORDER BY host_id,metric LIMIT ?`, installation, withLoad, platformResourceRuleLi
 	return rules, rows.Err()
 }
 
-func (s *Store) platformResourceHistory(ctx context.Context, installation string, offset int64, withLoad bool) ([]platformResourceAlert, error) {
+func (s *Store) platformResourceHistory(ctx context.Context, installation string, offset int64, metrics platformResourceMetrics) ([]platformResourceAlert, error) {
 	rows, err := s.DB.QueryContext(ctx, `SELECT `+platformResourceAlertFields+` FROM platform_resource_alerts
-WHERE installation_id=? AND (? OR metric IN ('cpu','memory','disk'))
-ORDER BY state='active' DESC,opened_at DESC,id LIMIT ? OFFSET ?`, installation, withLoad, platformResourceHistoryLimit+1, offset)
+WHERE installation_id=? AND (metric IN ('cpu','memory','disk') OR (? AND metric IN ('load_1','load_5','load_15')) OR (? AND metric='swap'))
+ORDER BY state='active' DESC,opened_at DESC,id LIMIT ? OFFSET ?`, installation, metrics.Load, metrics.Swap, platformResourceHistoryLimit+1, offset)
 	if err != nil {
 		return nil, err
 	}

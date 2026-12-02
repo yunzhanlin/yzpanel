@@ -1451,7 +1451,7 @@ defineExpose({ show });
           <IntegrityKernelWorkspace :module-id="definition.id" :api="api" :actor="geoActor" :access="access" :active="visible && activeTab==='kernel'" :installed="installed && !installedUnknown" :installed-version="installedVersion" :sites="sites" @baseline="activeTab='baseline'" />
         </el-tab-pane>
         <el-tab-pane v-if="definition.id==='platform-ops' && installed && !installedUnknown && installedInstance && access?.role==='admin' && access.menu_ids.includes('system-tools')" label="指标告警" name="platform-alerts">
-          <PlatformResourceAlerts :key="geoActor" :api="api" :active="visible && activeTab==='platform-alerts'" :installation-id="installedInstance" :load-supported="installedVersion==='1.3.4'" />
+          <PlatformResourceAlerts :key="geoActor" :api="api" :active="visible && activeTab==='platform-alerts'" :installation-id="installedInstance" :load-supported="['1.3.4','1.3.5'].includes(installedVersion)" :swap-supported="installedVersion==='1.3.5'" />
         </el-tab-pane>
         <el-tab-pane v-if="definition.id==='site-diagnosis' && installed && !installedUnknown && installedVersion==='1.3.2'" label="诊断历史" name="site-diagnosis-history">
           <SiteDiagnosisHistory :key="geoActor" :api="api" :active="visible && activeTab==='site-diagnosis-history'" :sites="sites" />
@@ -1480,7 +1480,7 @@ defineExpose({ show });
           :enabled="installed && !installedUnknown && ['1.3.0', '1.3.1', '1.3.2'].includes(installedVersion) && (access === undefined || canOpenAppModule(access, 'task-manager'))" />
         <template v-else>
         <el-alert :title="section.help" type="info" :closable="false" />
-        <PlatformMaintenance v-if="definition.id==='platform-ops' && section.id==='maintenance' && activeTab==='maintenance'" :api="api" :access="access" :installed="installed && ['1.3.0','1.3.1','1.3.2','1.3.4'].includes(installedVersion) && !!installedInstance" :fleet-enabled="installed && ['1.3.1','1.3.2','1.3.4'].includes(installedVersion) && !!installedInstance" :installation-id="installedInstance" />
+        <PlatformMaintenance v-if="definition.id==='platform-ops' && section.id==='maintenance' && activeTab==='maintenance'" :api="api" :access="access" :installed="installed && ['1.3.0','1.3.1','1.3.2','1.3.4','1.3.5'].includes(installedVersion) && !!installedInstance" :fleet-enabled="installed && ['1.3.1','1.3.2','1.3.4','1.3.5'].includes(installedVersion) && !!installedInstance" :installation-id="installedInstance" />
         <el-button v-if="definition.id==='files-sync' && section.id==='remote-plans'" :disabled="busy || !form.remote_target_id" @click="verifyRemotePlanConnection">只读核对所选连接当前修订号（不启用计划）</el-button>
         <el-button v-if="definition.id==='files-sync' && section.id==='remote-backups'" :disabled="busy || !/^[0-9a-f]{32}$/.test(form.resource_id || '')" @click="reviewSelectedRemoteBackup">核对所选备份完整摘要（不归档）</el-button>
         <ThreatIDSRuleFeeds v-if="section.id==='ids-rules' && activeTab==='ids-rules'" :api="api" :installed="installed" :access="access" :on-job="onJob" :revision="expectedRevision" :native-pending="idsOperationPending || busy" :active-profile="report?.rule_profile" :on-select="choice=>execute('ids-rules',choice)" />

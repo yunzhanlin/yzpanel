@@ -26,7 +26,7 @@ func TestPlatformResourceRuleSustainedAlarmRecoveryAndReplacement(t *testing.T) 
 		t.Fatal(err)
 	}
 	get := func() platformResourceRule {
-		rules, err := s.platformResourceRules(ctx, installation, false)
+		rules, err := s.platformResourceRules(ctx, installation, platformResourceMetrics{})
 		if err != nil || len(rules) != 1 {
 			t.Fatal(rules, err)
 		}
@@ -46,7 +46,7 @@ func TestPlatformResourceRuleSustainedAlarmRecoveryAndReplacement(t *testing.T) 
 	}
 	alerts := func(state string, peak float64) {
 		t.Helper()
-		history, err := s.platformResourceHistory(ctx, installation, 0, false)
+		history, err := s.platformResourceHistory(ctx, installation, 0, platformResourceMetrics{})
 		if err != nil {
 			t.Fatal(err)
 		}

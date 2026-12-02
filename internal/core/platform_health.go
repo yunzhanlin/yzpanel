@@ -17,6 +17,42 @@ import (
 
 const platformHealthBytes = 256 << 10
 
+var platformHealthPercentFlags = map[string]string{"cpu_percent": "cpu_available", "memory_percent": "memory_available", "disk_percent": "disk_percent_available"}
+
+var platformHealthIntegerFields = map[string]bool{"cpu_cores": true, "cpu_total": true, "cpu_idle": true, "memory_total": true, "memory_used": true, "disk_total": true, "disk_used": true, "disk_available": true, "network_rx": true, "network_tx": true, "disk_read_bytes": true, "disk_write_bytes": true}
+
+var platformHealthTextFields = map[string]bool{"os": true, "arch": true, "hostname": true, "kernel": true, "boot_id": true, "load": true, "sampled_at": true}
+
+func platformHealthNumericField(key string) bool {
+	return key == "uptime_seconds" || key == "load_1"
+}
+
+func platformHealthBooleanField(key string) bool {
+	return key == "nginx_active" || key == "cpu_available" || key == "memory_available" || key == "disk_percent_available"
+}
+
+// The local overview also serves the monitoring UI and includes fields outside
+// the versioned fleet protocol. Project the wire contract before sending it.
+func platformAgentHealth(snapshot map[string]any) map[string]any {
+	health := make(map[string]any, len(snapshot))
+	for key, value := range snapshot {
+		if platformHealthTextFields[key] || platformHealthIntegerFields[key] || platformHealthNumericField(key) || key == "nginx_active" {
+			health[key] = value
+		}
+	}
+	for metric, flag := range platformHealthPercentFlags {
+		number, measured := snapshot[metric].(float64)
+		available := snapshot[flag] == true && measured && !math.IsNaN(number) && number >= 0 && number <= 100
+		health[flag] = available
+		if available {
+			health[metric] = number
+		} else {
+			health[metric] = nil
+		}
+	}
+	return health
+}
+
 func platformHealthClient() *http.Client {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.MaxResponseHeaderBytes = 16 << 10
@@ -34,7 +70,7 @@ func readPlatformHealth(ctx context.Context, client *http.Client, id, address, t
 		entry["error"] = "登记地址不是可核对的 HTTPS 地址；未发出请求"
 		return entry
 	}
-	req, err := http.NewRequestWithContext(ctx, "GET", strings.TrimRight(address, "/")+"/api/platform/agent", nil)
+	req, err := http.NewRequestWithContext(ctx, "GET", strings.TrimRight(address, "/")+"/api/platform/agent?metrics=swap", nil)
 	if err != nil {
 		entry["error"] = "登记地址无法构造只读请求"
 		return entry
@@ -146,33 +182,30 @@ func decodePlatformHealth(raw []byte, before, after time.Time) (map[string]any, 
 	if !ok || health == nil {
 		return nil, false, invalid
 	}
-	textFields := map[string]bool{"os": true, "arch": true, "hostname": true, "kernel": true, "boot_id": true, "load": true, "sampled_at": true}
-	integers := map[string]bool{"cpu_cores": true, "cpu_total": true, "cpu_idle": true, "memory_total": true, "memory_used": true, "disk_total": true, "disk_used": true, "disk_available": true, "network_rx": true, "network_tx": true, "disk_read_bytes": true, "disk_write_bytes": true}
-	percentFlags := map[string]string{"cpu_percent": "cpu_available", "memory_percent": "memory_available", "disk_percent": "disk_percent_available"}
 	for key, value := range health {
 		switch {
-		case textFields[key]:
+		case platformHealthTextFields[key]:
 			text, ok := value.(string)
 			if !ok || len(text) > 256 || strings.ContainsAny(text, "\x00\r\n") {
 				return nil, false, invalid
 			}
-		case integers[key]:
+		case platformHealthIntegerFields[key] || key == "swap_total" || key == "swap_free":
 			n, ok := value.(float64)
 			if !ok || n < 0 || n > 9007199254740991 || math.IsNaN(n) || math.IsInf(n, 0) || n != math.Trunc(n) {
 				return nil, false, invalid
 			}
-		case key == "cpu_available" || key == "memory_available" || key == "disk_percent_available" || key == "nginx_active":
+		case platformHealthBooleanField(key):
 			if _, ok := value.(bool); !ok {
 				return nil, false, invalid
 			}
-		case percentFlags[key] != "":
+		case platformHealthPercentFlags[key] != "":
 			if value != nil {
 				n, ok := value.(float64)
 				if !ok || n < 0 || n > 100 || math.IsNaN(n) || math.IsInf(n, 0) {
 					return nil, false, invalid
 				}
 			}
-		case key == "uptime_seconds" || key == "load_1":
+		case platformHealthNumericField(key):
 			n, ok := value.(float64)
 			if !ok || n < 0 || math.IsNaN(n) || math.IsInf(n, 0) {
 				return nil, false, invalid
@@ -200,7 +233,7 @@ func decodePlatformHealth(raw []byte, before, after time.Time) (map[string]any, 
 		return nil, false, invalid
 	}
 	complete := true
-	for key, flag := range percentFlags {
+	for key, flag := range platformHealthPercentFlags {
 		available, ok := health[flag].(bool)
 		value, present := health[key]
 		if !ok || !present || available && value == nil || !available && value != nil {
@@ -220,6 +253,11 @@ func decodePlatformHealth(raw []byte, before, after time.Time) (map[string]any, 
 				return nil, false, invalid
 			}
 		}
+	}
+	total, haveTotal := health["swap_total"]
+	free, haveFree := health["swap_free"]
+	if haveTotal != haveFree || haveTotal && free.(float64) > total.(float64) {
+		return nil, false, invalid
 	}
 	return report, complete, nil
 }

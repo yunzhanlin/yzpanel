@@ -41,7 +41,7 @@ func TestPlatformResourceRawLoadTriggersAndRecoversWithOriginalData(t *testing.T
 	if err := db.savePlatformResourceRule(ctx, actor, installation, load, false); err != nil {
 		t.Fatal(err)
 	}
-	rules, err := db.platformResourceRules(ctx, installation, true)
+	rules, err := db.platformResourceRules(ctx, installation, platformResourceMetrics{Load: true})
 	if err != nil || len(rules) != 1 {
 		t.Fatal(rules, err)
 	}
@@ -54,7 +54,7 @@ func TestPlatformResourceRawLoadTriggersAndRecoversWithOriginalData(t *testing.T
 	}
 	checkHistory := func(state string) {
 		t.Helper()
-		got, err := db.platformResourceHistory(ctx, installation, 0, true)
+		got, err := db.platformResourceHistory(ctx, installation, 0, platformResourceMetrics{Load: true})
 		if err != nil || len(got) != 1 || got[0].State != state || got[0].Peak != 150 {
 			t.Fatalf("expected %s and observed raw load peak: %+v %v", state, got, err)
 		}
@@ -68,7 +68,7 @@ func TestPlatformResourceRawLoadTriggersAndRecoversWithOriginalData(t *testing.T
 	observe(120, 110)
 	observe(150, 110)
 	checkHistory("resolved")
-	previous, err := db.platformResourceHistory(ctx, installation, 0, false)
+	previous, err := db.platformResourceHistory(ctx, installation, 0, platformResourceMetrics{})
 	if err != nil || len(previous) != 0 {
 		t.Fatalf("legacy history included newer raw-load rows: %+v %v", previous, err)
 	}
@@ -81,10 +81,10 @@ func TestPlatformResourceRawLoadTriggersAndRecoversWithOriginalData(t *testing.T
 
 func TestPlatformResourceLoadMigrationRetainsRuleSamplesAndStreaks(t *testing.T) {
 	s := testStore(t)
-	if _, err := s.DB.Exec(`DELETE FROM platform_resource_load_schema;
+	if _, err := s.DB.Exec(`DELETE FROM platform_resource_swap_schema;
 INSERT INTO platform_resource_rules VALUES('original-rule','owned-installation','owned-host','original-host-sha',
  'cpu',90,60,1,5,94.75,1796000000,1796000001,1795999985,0,98.5);
-CREATE TABLE platform_resource_rules_v2(fixture_collision INTEGER);`); err != nil {
+CREATE TABLE platform_resource_rules_v3(fixture_collision INTEGER);`); err != nil {
 		t.Fatal(err)
 	}
 	check := func() {
@@ -97,15 +97,15 @@ CREATE TABLE platform_resource_rules_v2(fixture_collision INTEGER);`); err != ni
 			t.Fatalf("original rule changed: %q %v", row, err)
 		}
 	}
-	if err := s.migratePlatformLoadRules(); err == nil {
+	if err := s.migratePlatformResourceMetrics(); err == nil {
 		t.Fatal("migration reused an unknown table")
 	}
 	check()
-	if _, err := s.DB.Exec(`DROP TABLE platform_resource_rules_v2`); err != nil {
+	if _, err := s.DB.Exec(`DROP TABLE platform_resource_rules_v3`); err != nil {
 		t.Fatal(err)
 	}
 	for i := 0; i < 2; i++ {
-		if err := s.migratePlatformLoadRules(); err != nil {
+		if err := s.migratePlatformResourceMetrics(); err != nil {
 			t.Fatal(err)
 		}
 		check()

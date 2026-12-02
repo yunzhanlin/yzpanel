@@ -26,6 +26,12 @@ const PlatformResourceAlertsFeature = "platform-resource-alerts-v1"
 const PlatformResourceAlertsVersion = "1.3.2"
 const PlatformLoadAlertsFeature = "platform-load-alerts-v2"
 const PlatformLoadAlertsVersion = "1.3.4"
+const PlatformSwapAlertsFeature = "platform-swap-alerts-v1"
+const PlatformSwapAlertsVersion = "1.3.5"
+
+func PlatformLoadAlertsSupported(version string) bool {
+	return version == PlatformLoadAlertsVersion || version == PlatformSwapAlertsVersion
+}
 
 // Includes bounded FD-relative nofollow traversal, inode-deduplicated block
 // accounting and truthful unknown/partial reporting. Logical-only handlers do
@@ -145,7 +151,7 @@ func panelFeatureAvailable(feature string) bool {
 	if feature == CountryDataDebian12Feature {
 		return runtime.GOOS == "linux" && (runtime.GOARCH == "amd64" || runtime.GOARCH == "arm64")
 	}
-	if feature == CountryDataFeature || feature == PlatformMaintenanceFleetFeature || feature == PlatformResourceAlertsFeature || feature == PlatformLoadAlertsFeature {
+	if feature == CountryDataFeature || feature == PlatformMaintenanceFleetFeature || feature == PlatformResourceAlertsFeature || feature == PlatformLoadAlertsFeature || feature == PlatformSwapAlertsFeature {
 		return runtime.GOOS == "linux"
 	}
 	if feature == LoadBalanceStreamFeature || feature == LegacyPHPFilesSyncFeature {
@@ -412,6 +418,8 @@ func validatePanelRequirements(manifest Manifest, available func(string) bool) e
 				expected = append(expected, PlatformMaintenanceFleetFeature, PlatformResourceAlertsFeature)
 			case PlatformLoadAlertsVersion:
 				expected = append(expected, PlatformMaintenanceFleetFeature, PlatformResourceAlertsFeature, PlatformLoadAlertsFeature)
+			case PlatformSwapAlertsVersion:
+				expected = append(expected, PlatformMaintenanceFleetFeature, PlatformResourceAlertsFeature, PlatformLoadAlertsFeature, PlatformSwapAlertsFeature)
 			default:
 				return errors.New("维护应用需要固定版本及匹配的处理器")
 			}
@@ -535,19 +543,23 @@ func validatePanelRequirements(manifest Manifest, available func(string) bool) e
 			manifest.Delivery.Provider != "panel-module" || manifest.Delivery.Target != manifest.ID || manifest.Delivery.ManageRoute != "app-modules") {
 			return errors.New("按修改时间的空间统计须绑定磁盘分析1.4.2")
 		}
-		if feature == PlatformMaintenanceFeature && (manifest.ID != "platform-ops" || manifest.Version != "1.3.0" && manifest.Version != "1.3.1" && manifest.Version != PlatformResourceAlertsVersion && manifest.Version != PlatformLoadAlertsVersion || manifest.Delivery.Target != manifest.ID) {
+		if feature == PlatformMaintenanceFeature && (manifest.ID != "platform-ops" || manifest.Version != "1.3.0" && manifest.Version != "1.3.1" && manifest.Version != PlatformResourceAlertsVersion && !PlatformLoadAlertsSupported(manifest.Version) || manifest.Delivery.Target != manifest.ID) {
 			return errors.New("独立维护处理器仅适用于固定版本的平台运维")
 		}
-		if feature == PlatformMaintenanceFleetFeature && (manifest.ID != "platform-ops" || manifest.Version != "1.3.1" && manifest.Version != PlatformResourceAlertsVersion && manifest.Version != PlatformLoadAlertsVersion || manifest.Delivery.Target != manifest.ID) {
+		if feature == PlatformMaintenanceFleetFeature && (manifest.ID != "platform-ops" || manifest.Version != "1.3.1" && manifest.Version != PlatformResourceAlertsVersion && !PlatformLoadAlertsSupported(manifest.Version) || manifest.Delivery.Target != manifest.ID) {
 			return errors.New("批量检查处理器须绑定受支持的平台运维版本")
 		}
-		if feature == PlatformResourceAlertsFeature && (manifest.ID != "platform-ops" || manifest.Version != PlatformResourceAlertsVersion && manifest.Version != PlatformLoadAlertsVersion ||
+		if feature == PlatformResourceAlertsFeature && (manifest.ID != "platform-ops" || manifest.Version != PlatformResourceAlertsVersion && !PlatformLoadAlertsSupported(manifest.Version) ||
 			manifest.Delivery.Provider != "panel-module" || manifest.Delivery.Target != manifest.ID || manifest.Delivery.ManageRoute != "app-modules") {
 			return errors.New("指标告警处理器须绑定受支持的平台运维版本和固定管理目标")
 		}
-		if feature == PlatformLoadAlertsFeature && (manifest.ID != "platform-ops" || manifest.Version != PlatformLoadAlertsVersion ||
+		if feature == PlatformLoadAlertsFeature && (manifest.ID != "platform-ops" || !PlatformLoadAlertsSupported(manifest.Version) ||
 			manifest.Delivery.Provider != "panel-module" || manifest.Delivery.Target != manifest.ID || manifest.Delivery.ManageRoute != "app-modules") {
-			return errors.New("负载告警处理器须绑定平台运维 1.3.4")
+			return errors.New("负载告警处理器须绑定受支持的平台运维版本")
+		}
+		if feature == PlatformSwapAlertsFeature && (manifest.ID != "platform-ops" || manifest.Version != PlatformSwapAlertsVersion ||
+			manifest.Delivery.Provider != "panel-module" || manifest.Delivery.Target != manifest.ID || manifest.Delivery.ManageRoute != "app-modules") {
+			return errors.New("Swap 告警处理器须绑定平台运维 1.3.5")
 		}
 		if (feature == StatisticsCursorRetirementFeature || feature == StatisticsRequestIdentityFeature || feature == StatisticsGeographyFeature) && (manifest.ID != "website-statistics-v2" || manifest.Delivery.Target != manifest.ID) {
 			return errors.New("统计历史处理器要求不属于该应用")

@@ -23,7 +23,8 @@ var cpuState struct {
 }
 
 func Snapshot() map[string]any {
-	out := map[string]any{"os": "Linux", "arch": runtime.GOARCH, "cpu_cores": runtime.NumCPU()}
+	out := map[string]any{"os": "Linux", "arch": runtime.GOARCH, "cpu_cores": runtime.NumCPU(),
+		"cpu_available": false, "memory_available": false, "disk_percent_available": false}
 	hostname, _ := os.Hostname()
 	out["hostname"] = hostname
 	out["network_addresses"] = networkAddresses()
@@ -50,12 +51,16 @@ func Snapshot() map[string]any {
 		for _, l := range strings.Split(string(b), "\n") {
 			f := strings.Fields(l)
 			if len(f) >= 2 {
-				v, _ := strconv.ParseUint(f[1], 10, 64)
-				vals[strings.TrimSuffix(f[0], ":")] = v * 1024
+				v, err := strconv.ParseUint(f[1], 10, 64)
+				if err == nil && v <= math.MaxUint64/1024 {
+					vals[strings.TrimSuffix(f[0], ":")] = v * 1024
+				}
 			}
 		}
-		total, available := vals["MemTotal"], vals["MemAvailable"]
-		if total > 0 && available <= total {
+		total := vals["MemTotal"]
+		available, measured := vals["MemAvailable"]
+		if measured && total > 0 && available <= total {
+			out["memory_available"] = true
 			out["memory_total"] = total
 			out["memory_used"] = total - available
 			out["memory_percent"] = float64(total-available) * 100 / float64(total)
@@ -66,7 +71,8 @@ func Snapshot() map[string]any {
 			total, idle := accounting.Total, accounting.Idle
 			cpuState.Lock()
 			percent := float64(0)
-			if cpuState.total > 0 && total > cpuState.total && idle >= cpuState.idle {
+			if cpuState.total > 0 && total > cpuState.total && idle >= cpuState.idle && idle-cpuState.idle <= total-cpuState.total {
+				out["cpu_available"] = true
 				percent = (1 - float64(idle-cpuState.idle)/float64(total-cpuState.total)) * 100
 			}
 			cpuState.total = total
@@ -89,6 +95,7 @@ func Snapshot() map[string]any {
 		out["disk_used"] = used
 		out["disk_available"] = available
 		if total > 0 {
+			out["disk_percent_available"] = true
 			out["disk_percent"] = float64(used) * 100 / float64(total)
 		}
 	}
