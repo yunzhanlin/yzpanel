@@ -41,7 +41,7 @@ func (value *intrusionFilterMetadata) UnmarshalJSON(raw []byte) error {
 var intrusionFilterDigest = regexp.MustCompile(`^[a-f0-9]{64}$`)
 
 func intrusionFilterMetadataValid(value intrusionFilterMetadata) bool {
-	return value.Format == 1 && (value.Version == "1.0.2" || value.Version == "1.1.0") && intrusionFilterDigest.MatchString(value.SHA256)
+	return value.Format == 1 && intrusionVerifiedUpstreamVersion(value.Version) && intrusionFilterDigest.MatchString(value.SHA256)
 }
 
 func intrusionReadFilterMetadata(read func(string, ...string) (string, error)) (intrusionFilterMetadata, error) {

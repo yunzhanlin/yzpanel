@@ -1,7 +1,8 @@
 """Independent, read-only Fail2ban wire adapter; standard library only.
 
 Protocol reference: fail2ban/fail2ban protocol.py, transmitter.py and
-banmanager.py in upstream 1.0.2/1.1.0. No Fail2ban library or plugin is imported.
+banmanager.py in upstream 1.0.2/1.1.0. Ordinary stock nftables observations
+also accept 0.11.2. No Fail2ban library or plugin is imported.
 Only builtin primitive replies are accepted. No pickle globals, reducers,
 constructors, persistent objects, arbitrary commands or socket paths are allowed.
 """
@@ -184,11 +185,9 @@ def main():
             return decode_reply(bytes(reply[:-len(END)]))
 
         version = rpc(["version"])
-        if version == "0.11.2" and len(sys.argv) == 2:
-            print(json.dumps({"format": 1, "pid": str(wanted), "version": version, "observations": []}, separators=(",", ":")))
-            return
-        if version not in ("1.0.2", "1.1.0"):
-            raise ValueError("unverified service protocol version")
+        legacy_stock = version == "0.11.2" and len(sys.argv) == 2
+        if not legacy_stock and version not in ("1.0.2", "1.1.0"):
+            raise ValueError("unverified service protocol version for this read mode")
         if timing_only:
             # A separate fixed GET, not a larger ordinary configuration batch.
             # Preserve the server's display labels verbatim: they have no TZ
@@ -202,6 +201,9 @@ def main():
             print(raw)
             return
         names = action_names(rpc(["get", "sshd", "actions"]))
+        if legacy_stock and (len(names) != 1 or names[0] not in ACTIONS):
+            print(json.dumps({"format": 1, "pid": str(wanted), "version": version, "observations": []}, separators=(",", ":")))
+            return
         if current_static:
             # Dedicated lock-safe scope. No status, banip, ticket or native
             # operation; the authenticated lease channel supplies current bans.

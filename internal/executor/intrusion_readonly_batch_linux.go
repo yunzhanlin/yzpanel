@@ -47,7 +47,7 @@ func intrusionBatchAllowedArgs(args []string) bool {
 	return len(args) == 5 && args[0] == "get" && args[1] == "sshd" && args[2] == "action" && slices.Contains([]string{"nftables", "nftables-multiport"}, args[3]) && slices.Contains([]string{"name", "port", "protocol", "chain", "table", "table_family", "addr_set", "addr_set?family=inet6", "actionstart"}, args[4])
 }
 
-var errIntrusionLegacyFail2ban = errors.New("当前运行 Fail2ban 0.11.2，尚不支持安全接管。请使用已验证的 Fail2ban 1.0.2 或 1.1.0 运行环境")
+var errIntrusionLegacyFail2ban = errors.New("Fail2ban 0.11.2 仅支持接管已运行的标准 nftables SSH 防护。请核对当前 SSH Jail 的日志后端和动作")
 
 func intrusionDecodeReadOnlyBatch(raw []byte, pid string) (map[string]intrusionReadOnlyBatchObservation, error) {
 	var result intrusionReadOnlyBatch
@@ -57,7 +57,7 @@ func intrusionDecodeReadOnlyBatch(raw []byte, pid string) (map[string]intrusionR
 	if result.Version == "0.11.2" && result.Observations != nil && len(result.Observations) == 0 {
 		return nil, errIntrusionLegacyFail2ban
 	}
-	if result.Version != "1.0.2" && result.Version != "1.1.0" || len(result.Observations) < 8 || len(result.Observations) > 32 {
+	if !intrusionVerifiedUpstreamVersion(result.Version) || len(result.Observations) < 8 || len(result.Observations) > 32 {
 		return nil, errors.New("入侵防护批量只读响应的版本或容量无法核对")
 	}
 	values := map[string]intrusionReadOnlyBatchObservation{}
