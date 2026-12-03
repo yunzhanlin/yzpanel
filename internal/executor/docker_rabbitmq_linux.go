@@ -87,7 +87,9 @@ func inspectRabbitMQ(ctx context.Context, project composeMetadata) (rabbitMQCont
 }
 
 func rabbitMQRead(ctx context.Context, id string, args ...string) ([]byte, error) {
-	return rabbitMQReadWithDeadline(ctx, 9*time.Second, id, args...)
+	// Starting the RabbitMQ CLI can take longer than its broker RPC on a
+	// busy host. The RPC still uses the fixed six-second timeout.
+	return rabbitMQReadWithDeadline(ctx, 20*time.Second, id, args...)
 }
 
 func rabbitMQMigrationRead(ctx context.Context, id string, args ...string) ([]byte, error) {
@@ -222,7 +224,8 @@ func dockerRabbitMQRoutes(m *http.ServeMux) {
 			respond(w, 400, map[string]string{"error": "RabbitMQ 项目或虚拟主机标识无效"})
 			return
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), 23*time.Second)
+		// Allow both fixed CLI queries and the container identity recheck.
+		ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
 		defer cancel()
 		report, err := readRabbitMQQueueReport(ctx, id, vhost)
 		if err != nil {
