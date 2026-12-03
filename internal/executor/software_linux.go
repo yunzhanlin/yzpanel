@@ -9,13 +9,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"local/panel/internal/appcatalog"
 	"local/panel/internal/core"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 )
 
 const wafEventReadBytes int64 = 1024 * 1024
@@ -87,29 +87,7 @@ func (s *Service) systemPath(path string) string {
 func (s *Service) softwareManifestPath(id string) string {
 	return filepath.Join(s.Config.SecurityDir, id+".json")
 }
-func (s *Service) readSoftwareManifest(id string) (softwareManifest, error) {
-	var v softwareManifest
-	b, e := os.ReadFile(s.softwareManifestPath(id))
-	if e != nil {
-		return v, e
-	}
-	cmp, valid := 0, false
-	if e = json.Unmarshal(b, &v); e == nil {
-		cmp, valid = appcatalog.CompareVersions(v.Version, core.SoftwareImplementationVersion(id))
-	}
-	// The exact shared format is understood by authenticated recovery and
-	// joint guards before its catalog activation. This is not permission to
-	// install a future app; action gates retain the advertised version check.
-	knownShared := id == "nginx-waf" && wafSharedRulesVersion(v.Version)
-	knownIntrusion := id == "intrusion-prevention" && v.Version == intrusionTransactionVersion
-	if e != nil || v.ID != id || !valid || cmp > 0 && !knownShared && !knownIntrusion {
-		return v, errors.New("软件安装清单无效")
-	}
-	if id == "system-hardening" && core.ValidateSoftwareUpdate(id, v.Version) != nil {
-		return v, errors.New("加固安装清单不是当前已审核版本")
-	}
-	return v, nil
-}
+
 func (s *Service) writeSoftwareManifest(v softwareManifest) error {
 	if e := os.MkdirAll(s.Config.SecurityDir, 0700); e != nil {
 		return e
@@ -264,8 +242,24 @@ func (s *Service) ensureWAFIncludes() ([]fileBackup, error) {
 	return backups, nil
 }
 func (s *Service) applyWAF(ctx context.Context, settings map[string]any, install bool, add func(string)) error {
+	return s.applyWAFVersion(ctx, settings, install, core.WAFVersion, add)
+}
+
+func (s *Service) applyWAFVersion(ctx context.Context, settings map[string]any, install bool, version string, add func(string)) error {
 	if err := s.sharedWebMutationGuard(); err != nil {
 		return err
+	}
+	if _, err := s.readSoftwareManifest("nginx-waf"); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return errors.New("Nginx WAF 原安装身份无法核对；未执行安装或配置")
+	}
+	if !install {
+		// Reject unsupported installed versions before opening write locks.
+		// Do not validate a stale settings revision here: the exact committed
+		// request must still reach wafReplayMatches under its original lock.
+		manifest, err := s.readSoftwareManifest("nginx-waf")
+		if err == nil && !wafSharedRulesVersion(manifest.Version) {
+			return errors.New("请先通过应用商店或防火墙管理页更新 Nginx 防火墙；配置保存不能代替版本更新")
+		}
 	}
 	nginx, err := s.nginxBinary()
 	if err != nil {
@@ -284,10 +278,18 @@ func (s *Service) applyWAF(ctx context.Context, settings map[string]any, install
 	if err := s.recoverWAFBeforeMutation(ctx, nginx); err != nil {
 		return err
 	}
-	if _, e := s.readSoftwareManifest("nginx-waf"); install && e == nil {
+	manifest, readErr := s.readSoftwareManifest("nginx-waf")
+	if install && readErr == nil {
 		return errors.New("Nginx WAF 已安装，请使用配置操作")
-	} else if !install && e != nil {
-		return errors.New("请先安装 Nginx WAF")
+	}
+	if !install {
+		if readErr != nil {
+			return errors.New("请先安装 Nginx WAF")
+		}
+		version = manifest.Version
+	}
+	if !wafSharedRulesVersion(version) {
+		return errors.New("Nginx WAF 未绑定当前兼容的完整版本")
 	}
 	if !install && s.wafReplayMatches(settings) {
 		if _, err := s.validateNginxFile(ctx, nginx, s.Config.NginxConf); err != nil {
@@ -308,7 +310,7 @@ func (s *Service) applyWAF(ctx context.Context, settings map[string]any, install
 		if err := s.verifyWAFBodyEngine(current); err != nil {
 			return err
 		}
-		if err = s.verifyWAFReload(ctx, current, nginx); err != nil {
+		if err = s.verifyWAFReloadVersion(ctx, current, nginx, version); err != nil {
 			return err
 		}
 		return nil
@@ -318,7 +320,7 @@ func (s *Service) applyWAF(ctx context.Context, settings map[string]any, install
 		return e
 	}
 	cfg.Policy.Revision++
-	return s.applyWAFTransaction(ctx, cfg, false, nginx, add)
+	return s.applyWAFTransactionChecked(ctx, cfg, false, nginx, version, add, nil)
 }
 func (s *Service) uninstallWAF(ctx context.Context, add func(string)) error {
 	if err := s.sharedWebMutationGuard(); err != nil {
@@ -375,9 +377,9 @@ func (s *Service) softwareStatusWithWAFLock(ctx context.Context, id string, wafL
 	out := core.SoftwareAppStatus{ID: id, Detail: "未安装"}
 	manifest, e := s.readSoftwareManifest(id)
 	if e != nil {
-		if id == "system-hardening" && !errors.Is(e, os.ErrNotExist) {
+		if (id == "nginx-waf" || securityApp(id)) && !errors.Is(e, os.ErrNotExist) {
 			out.StateUnknown = true
-			out.Detail = "加固原安装身份无法核对；未认定未安装或开放变更"
+			out.Detail = "安全软件原安装身份无法核对；未认定未安装或开放变更"
 		}
 		if securityApp(id) {
 			if err := s.securityRecoveryPending(); err != nil {
@@ -409,8 +411,8 @@ func (s *Service) softwareStatusWithWAFLock(ctx context.Context, id string, wafL
 		// as migratable old installs; all site files, manifest, syntax and the
 		// real live old fingerprint must still pass. Never bypass health merely
 		// because a newer catalog version exists.
-		checkedVersion := core.WAFVersion
-		legacy := manifest.Version != core.WAFVersion && wafHistoricalVersionValid(manifest.Version, cfg)
+		checkedVersion := wafConfigurationImplementationVersion(manifest.Version)
+		legacy := manifest.Version != checkedVersion && wafHistoricalVersionValid(manifest.Version, cfg)
 		if legacy {
 			checkedVersion = manifest.Version
 			if configErr := s.wafLegacyMigrationReferences(cfg); configErr != nil {
@@ -540,6 +542,8 @@ func (s *Service) softwareStatusWithWAFLock(ctx context.Context, id string, wafL
 }
 
 func (s *Service) softwareRoutes(m *http.ServeMux) {
+	s.loadBalanceStreamInstallRoutes(m)
+	s.loadBalanceStreamControlRoutes(m)
 	s.intrusionRequirementsRoutes(m)
 	s.intrusionInspectionRoutes(m)
 	s.intrusionMutationRoutes(m)
@@ -547,7 +551,11 @@ func (s *Service) softwareRoutes(m *http.ServeMux) {
 	s.hardeningInspectionRoutes(m)
 	m.HandleFunc("GET /v1/software/nginx-waf/events", func(w http.ResponseWriter, r *http.Request) {
 		if _, err := s.readSoftwareManifest("nginx-waf"); err != nil {
-			respond(w, 409, map[string]string{"error": "Nginx WAF 未安装"})
+			if !errors.Is(err, os.ErrNotExist) {
+				respond(w, 409, map[string]any{"error": "Nginx WAF 原安装身份无法核对", "state_unknown": true})
+			} else {
+				respond(w, 409, map[string]string{"error": "Nginx WAF 未安装"})
+			}
 			return
 		}
 		page, err := s.wafEvents()
@@ -571,11 +579,9 @@ func (s *Service) softwareRoutes(m *http.ServeMux) {
 		for _, d := range core.AppModules() {
 			ids = append(ids, d.ID)
 		}
-		out := make([]core.SoftwareAppStatus, 0, len(ids))
-		for _, id := range ids {
-			status := s.softwareStatus(r.Context(), id)
-			applySecurityRecoveryStatus(&status, recovery)
-			out = append(out, status)
+		out := collectSoftwareStatus(r.Context(), ids, 15*time.Second, 8*time.Second, softwareStatusSlots, s.softwareStatus)
+		for i := range out {
+			applySecurityRecoveryStatus(&out[i], recovery)
 		}
 		respond(w, 200, out)
 	})
@@ -598,17 +604,23 @@ func (s *Service) softwareRoutes(m *http.ServeMux) {
 			VerifyOnly bool           `json:"verify_only"`
 			Sites      []core.Site    `json:"sites"`
 		}
-		if !readJSON(w, r, &in) {
+		if r.PathValue("id") == "intrusion-prevention" {
+			raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 4096))
+			if err != nil || decodeProgramQueueJSON(raw, &in) != nil {
+				respond(w, 400, map[string]string{"error": "防入侵原任务请求缺失、重复、未知或超过固定边界"})
+				return
+			}
+		} else if !readJSON(w, r, &in) {
 			return
 		}
 		id, action := r.PathValue("id"), r.PathValue("action")
 		sharedUpdate := id == "nginx-waf" && action == "update" && wafSharedRulesVersion(in.Version)
-		if (id == "system-hardening" || sharedUpdate) && !core.ValidID(in.JobID) || id != "system-hardening" && !sharedUpdate && in.JobID != "" || !sharedUpdate && (in.AttemptID != "" || in.Retry || in.VerifyOnly || in.Sites != nil) {
+		if (id == "system-hardening" || id == "intrusion-prevention" || sharedUpdate) && !core.ValidID(in.JobID) || id != "system-hardening" && id != "intrusion-prevention" && !sharedUpdate && in.JobID != "" || !sharedUpdate && (in.AttemptID != "" || in.Retry || in.VerifyOnly || in.Sites != nil) {
 			respond(w, 400, map[string]string{"error": "软件原队列任务身份无效"})
 			return
 		}
-		if id == "nginx-waf" && action == "install" && in.Version != "" && in.Version != core.WAFVersion {
-			respond(w, 409, map[string]string{"error": "WAF 安装版本与当前固定处理器不一致"})
+		if id == "nginx-waf" && action == "install" && core.ValidateSoftwareUpdate(id, in.Version) != nil {
+			respond(w, 409, map[string]string{"error": "WAF 安装必须明确绑定当前固定完整签名版本"})
 			return
 		}
 		_, moduleOK := core.FindAppModule(id)
@@ -616,9 +628,15 @@ func (s *Service) softwareRoutes(m *http.ServeMux) {
 			respond(w, 404, map[string]string{"error": "软件不在受管目录中"})
 			return
 		}
-		if action != "install" && action != "configure" && action != "uninstall" && action != "update" && !(id == "system-hardening" && action == "recover") {
+		if action != "install" && action != "configure" && action != "uninstall" && action != "update" && !((id == "system-hardening" || id == "intrusion-prevention") && action == "recover") {
 			respond(w, 400, map[string]string{"error": "软件操作无效"})
 			return
+		}
+		if !moduleOK {
+			if _, err := s.readSoftwareManifest(id); err != nil && !errors.Is(err, os.ErrNotExist) {
+				respond(w, 409, map[string]any{"error": "软件安装记录无法核对；未执行安装、配置、卸载或更新", "state_unknown": true})
+				return
+			}
 		}
 		if sharedUpdate {
 			if err := core.ValidateSoftwareUpdate(id, in.Version); err != nil || in.Settings != nil || !core.ValidID(in.AttemptID) || in.AttemptID == in.JobID || in.Sites == nil {
@@ -649,6 +667,12 @@ func (s *Service) softwareRoutes(m *http.ServeMux) {
 			return
 		}
 		defer unlock()
+		if !moduleOK {
+			if _, err := s.readSoftwareManifest(id); err != nil && !errors.Is(err, os.ErrNotExist) {
+				respond(w, 409, map[string]any{"error": "软件安装记录无法核对；未执行安装、配置、卸载或更新", "state_unknown": true})
+				return
+			}
+		}
 		var e error
 		install := action == "install"
 		ctx := r.Context()
@@ -659,12 +683,34 @@ func (s *Service) softwareRoutes(m *http.ServeMux) {
 				return
 			}
 		}
+		if id == "intrusion-prevention" {
+			ctx = context.WithValue(ctx, intrusionJobContextKey{}, in.JobID)
+			if _, err := intrusionOriginalJob(ctx); err != nil {
+				respond(w, 400, map[string]string{"error": err.Error()})
+				return
+			}
+			if install && !core.IntrusionSignedVersion(in.Version) {
+				respond(w, 409, map[string]string{"error": "防入侵须通过匹配版本的签名应用安装"})
+				return
+			}
+			if install {
+				ctx = context.WithValue(ctx, intrusionVersionContextKey{}, in.Version)
+			}
+			if !install && action != "update" && in.Version != "" || (action == "update" || action == "uninstall") && len(in.Settings) != 0 {
+				respond(w, 400, map[string]string{"error": "防入侵请求附带未知版本或限额；未忽略额外意图"})
+				return
+			}
+		}
 		if action == "recover" {
-			e = s.recoverHardeningOperation(ctx, in.Settings, add)
+			if id == "intrusion-prevention" {
+				e = s.recoverIntrusionOperation(ctx, in.Settings, add)
+			} else {
+				e = s.recoverHardeningOperation(ctx, in.Settings, add)
+			}
 		} else if action == "update" {
 			e = s.updateSoftware(ctx, id, in.Version, add)
 		} else if moduleOK {
-			e = s.appModuleLifecycle(r.Context(), id, action, in.Settings, add)
+			e = s.appModuleLifecycleVersion(ctx, id, action, in.Settings, in.Version, add)
 		} else if action == "uninstall" {
 			switch id {
 			case "nginx-waf":
@@ -672,16 +718,16 @@ func (s *Service) softwareRoutes(m *http.ServeMux) {
 			case "system-hardening":
 				e = s.uninstallHardeningTransition(ctx, add)
 			case "intrusion-prevention":
-				e = s.uninstallIntrusion(r.Context(), add)
+				e = s.uninstallIntrusion(ctx, add)
 			}
 		} else {
 			switch id {
 			case "nginx-waf":
-				e = s.applyWAF(r.Context(), in.Settings, install, add)
+				e = s.applyWAFVersion(r.Context(), in.Settings, install, in.Version, add)
 			case "system-hardening":
 				e = s.applyHardeningTransition(ctx, in.Settings, install, add)
 			case "intrusion-prevention":
-				e = s.applyIntrusion(r.Context(), in.Settings, install, add)
+				e = s.applyIntrusion(ctx, in.Settings, install, add)
 			}
 		}
 		if e != nil {

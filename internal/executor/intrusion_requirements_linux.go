@@ -49,6 +49,10 @@ func (s *Service) intrusionRequirements(ctx context.Context) core.IntrusionRequi
 		out.Code, out.Detail = "transaction-unverified", "检查期间防入侵事务状态发生变化，请重新读取"
 		return out
 	}
+	if errors.Is(runtimeErr, errIntrusionLegacyFail2ban) {
+		out.State, out.Code, out.Detail = "blocked", "unsupported-fail2ban-version", runtimeErr.Error()
+		return out
+	}
 	if runtimeErr != nil {
 		var action *intrusionActionSupportError
 		if errors.As(runtimeErr, &action) {

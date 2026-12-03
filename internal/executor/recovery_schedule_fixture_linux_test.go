@@ -11,6 +11,7 @@ import (
 // monthly constraint, so older migration tests cannot accidentally use schema62.
 func restoreRecoveryScheduleV60Fixture(t *testing.T, db *sql.DB) {
 	t.Helper()
+	restoreRecoveryBefore64Fixture(t, db)
 	var monthly int
 	if err := db.QueryRow("SELECT count(*) FROM schedules WHERE schedule_type='monthly'").Scan(&monthly); err != nil || monthly != 0 {
 		t.Fatal("historical fixture has monthly records", err)
@@ -31,6 +32,30 @@ func restoreRecoveryScheduleV60Fixture(t *testing.T, db *sql.DB) {
 		"COMMIT", "PRAGMA foreign_keys=ON",
 	} {
 		if _, err := db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// Downgrade only a fresh empty fixture, never an original operational database.
+func restoreRecoveryBefore64Fixture(t *testing.T, db *sql.DB) {
+	t.Helper()
+	for _, table := range []string{"acme_external_bindings", "schedule_run_contexts", "mysql_restore_recovery_requests", "mysql_restore_no_work", "mysql_restore_cleanup"} {
+		var count int
+		if err := db.QueryRow("SELECT count(*) FROM " + table).Scan(&count); err != nil || count != 0 {
+			t.Fatal("fixture has original task authority", table, count, err)
+		}
+	}
+	for _, statement := range []string{
+		"PRAGMA foreign_keys=OFF", "BEGIN",
+		"DROP TABLE acme_external_bindings", "DELETE FROM schema_migrations WHERE version=68",
+		"DROP TABLE schedule_run_contexts", "ALTER TABLE schedule_runs DROP COLUMN context_format", "DELETE FROM schema_migrations WHERE version=67",
+		"DROP TABLE mysql_restore_recovery_requests", "DELETE FROM schema_migrations WHERE version=66",
+		"DROP TABLE mysql_restore_no_work", "DELETE FROM schema_migrations WHERE version=65",
+		"DROP TABLE mysql_restore_cleanup", "DROP INDEX one_active_mysql_job", "CREATE UNIQUE INDEX one_active_mysql_job ON mysql_jobs(target_id) WHERE state IN ('queued','running')", "DELETE FROM schema_migrations WHERE version=64",
+		"COMMIT", "PRAGMA foreign_keys=ON",
+	} {
+		if _, err := db.Exec(statement); err != nil {
 			t.Fatal(err)
 		}
 	}

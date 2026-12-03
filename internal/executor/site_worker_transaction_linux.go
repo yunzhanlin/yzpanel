@@ -321,7 +321,7 @@ func (s *Service) beginSiteWorkerTransition(ctx context.Context, in core.ApplyRe
 		return nil, errors.New("网站独立用户不匹配")
 	}
 	v := siteWorkerTransactionRecord{ID: in.AttemptID, Request: in, OldSite: old, OldEnabled: enabled, Binding: binding.Data, Nginx: nginx.Data, Phase: "prepared"}
-	content, e := s.renderManagedSiteConfig(in.Site, filepath.Join(s.Config.SitesDir, in.Site.ID, "public"), in.Enabled)
+	content, e := s.renderManagedSiteConfig(ctx, in.Site, filepath.Join(s.Config.SitesDir, in.Site.ID, "public"), in.Enabled)
 	if e != nil {
 		return nil, e
 	}
@@ -329,9 +329,16 @@ func (s *Service) beginSiteWorkerTransition(ctx context.Context, in core.ApplyRe
 	if v.Apache, e = workerSnapshotBytes(s.Config.ApacheSiteConfig, true); e != nil {
 		return nil, e
 	}
-	apache, _, e := renderApacheSites(in.Sites, s.Config.SitesDir)
+	apache, count, e := renderApacheSites(in.Sites, s.Config.SitesDir)
 	if e != nil {
 		return nil, e
+	}
+	if count > 0 {
+		directory, err := s.apacheSiteLogDirectory()
+		if err != nil {
+			return nil, err
+		}
+		apache = renderApacheSiteLogPaths(apache, directory)
 	}
 	v.CandidateApache = []byte(apache)
 	if v.ApacheActive, e = s.systemdUnitState(ctx, "is-active", "panel-apache"); e != nil {
@@ -489,7 +496,7 @@ func restoreSnapshotFile(path string, v workerFileSnapshot, mode os.FileMode) er
 // directives. Recover those records only when the saved candidate is exactly
 // that base renderer and today's saved WAF policy reproduces the complete old
 // snapshot. Never learn expected bytes from the live file or rewrite its hash.
-func (s *Service) siteWorkerCandidateNginx(v siteWorkerTransactionRecord) ([]byte, error) {
+func (s *Service) siteWorkerCandidateNginx(ctx context.Context, v siteWorkerTransactionRecord) ([]byte, error) {
 	public := filepath.Join(s.Config.SitesDir, v.Request.Site.ID, "public")
 	base, err := renderSiteConfig(v.Request.Site, public)
 	if err != nil {
@@ -501,14 +508,14 @@ func (s *Service) siteWorkerCandidateNginx(v siteWorkerTransactionRecord) ([]byt
 	if !bytes.Equal(v.CandidateNginx, []byte(base)) {
 		return v.CandidateNginx, nil // Already records the complete published bytes.
 	}
-	managed, err := s.renderManagedSiteConfig(v.Request.Site, public, v.Request.Enabled)
+	managed, err := s.renderManagedSiteConfig(ctx, v.Request.Site, public, v.Request.Enabled)
 	if err != nil {
 		return nil, err
 	}
 	if managed == base {
 		return v.CandidateNginx, nil
 	}
-	old, err := s.renderManagedSiteConfig(v.OldSite, filepath.Join(s.Config.SitesDir, v.OldSite.ID, "public"), v.OldEnabled)
+	old, err := s.renderManagedSiteConfig(ctx, v.OldSite, filepath.Join(s.Config.SitesDir, v.OldSite.ID, "public"), v.OldEnabled)
 	if err != nil {
 		return nil, err
 	}
@@ -524,7 +531,7 @@ func (t *siteWorkerTransition) restore(ctx context.Context) error {
 		return e
 	}
 	nginx := filepath.Join(s.Config.ConfDir, v.OldSite.ID+".conf")
-	candidate, e := s.siteWorkerCandidateNginx(v)
+	candidate, e := s.siteWorkerCandidateNginx(ctx, v)
 	if e != nil {
 		return e
 	}
@@ -749,7 +756,7 @@ func (s *Service) verifyWorkerSite(ctx context.Context, site core.Site, enabled 
 			return probeErr
 		}
 	}
-	_, e := verifySiteHomepage(ctx, client, site)
+	_, e := verifySiteHomepage(ctx, client, site, false)
 	return e
 }
 func (s *Service) recoverSiteWorkerOperation(in core.ApplyRequest) (core.ApplyResult, error, bool) {
@@ -878,7 +885,7 @@ func (t *siteWorkerTransition) cleanProbes() error {
 }
 func (t *siteWorkerTransition) verifyTarget(ctx context.Context) error {
 	s, v := t.s, t.record
-	candidate, e := s.siteWorkerCandidateNginx(v)
+	candidate, e := s.siteWorkerCandidateNginx(ctx, v)
 	if e != nil {
 		return e
 	}

@@ -146,3 +146,55 @@ func TestRegistryUnreviewedPHPAnnouncementDoesNotAdmitForeignBranchOrSource(t *t
 		}
 	}
 }
+
+func TestRegistryMySQLFourPartPatchOffersPanelUpgradeWithoutInstall(t *testing.T) {
+	app := appcatalog.CatalogItem{ID: "mysql", Provider: "runtime", Target: "mysql-8.4.13.2", Version: "8.4.13.2-compat1"}
+	rows := []registryInstalledRuntime{{ID: "mysql-8.4.13.1", Family: "mysql", Status: "installed", Version: "8.4.13.1"}}
+	status := AppRegistryStatus{StateKnown: true}
+	applyRegistryRuntimeStatus(&status, app, rows, nil, "debian-12")
+	if !status.UpdateAvailable || status.UpdateSupported || status.UpdateKind != "panel-upgrade" || status.TargetRuntimeVersion != "8.4.13.2" || status.TargetRuntimeInstalled {
+		t.Fatal("unreviewed MySQL patch did not preserve notification and delivery boundary", status)
+	}
+	app.Target = "mysql-8.4.13.02"
+	if _, ok := registryAnnouncedRuntimeVersion(app, "mysql"); ok {
+		t.Fatal("noncanonical MySQL patch was accepted")
+	}
+}
+
+func TestRegistryUnverifiedPHPTargetRequiresReview(t *testing.T) {
+	const oldPHP = `{"id":"php-8.5.10","family":"php","version":"8.5.10","status":"installed"}`
+	app := appcatalog.CatalogItem{ID: "php-85", Provider: "runtime", Target: "php-8.5.12", Stage: "ready", Version: "8.5.12-compat2", SHA256: strings.Repeat("1", 64)}
+	for _, tc := range []struct {
+		name, inventory   string
+		installed, review bool
+	}{
+		{"retains older healthy runtime", `{"installed":[` + oldPHP + `],"unverified_php_releases":["php-8.5.12"]}`, true, true},
+		{"does not claim a fresh runtime is installed", `{"installed":[],"unverified_php_releases":["php-8.5.12"]}`, false, true},
+		{"other PHP version does not block this package", `{"installed":[` + oldPHP + `],"unverified_php_releases":["php-8.5.13"]}`, true, false},
+		{"compatible with an older executor response", `{"installed":[` + oldPHP + `]}`, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := runtimeRegistryFixture(t, tc.inventory)
+			status := server.appRegistryStatuses(context.Background(), appcatalog.Catalog{Apps: []appcatalog.CatalogItem{app}})[0]
+			if !status.StateKnown || status.Installed != tc.installed || status.Healthy != tc.installed {
+				t.Fatal(status)
+			}
+			if tc.installed && (status.InstalledRuntimeVersion != "8.5.10" || !status.UpdateAvailable || status.TargetRuntimeInstalled) {
+				t.Fatal("the older working runtime and the new package must keep distinct identities", status)
+			}
+			if (status.UpdateKind == "runtime-record-review") != tc.review {
+				t.Fatal("review applies only to the exact target release", status)
+			}
+			if tc.review && (status.UpdateSupported || !strings.Contains(status.UpdateDetail, "未通过运行时完整性校验")) {
+				t.Fatal("unverified runtime offered as directly updatable", status)
+			}
+			if tc.review && !tc.installed && (status.Supported || status.CompatibilityDetail == "") {
+				t.Fatal("unverified directory offered as a fresh install", status)
+			}
+			var receipts int
+			if err := server.Store.DB.QueryRow(`SELECT COUNT(*) FROM app_registry_receipts`).Scan(&receipts); err != nil || receipts != 0 {
+				t.Fatal("read-only inventory changed signed receipts", receipts, err)
+			}
+		})
+	}
+}

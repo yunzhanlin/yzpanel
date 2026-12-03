@@ -20,7 +20,7 @@ func TestBackupContainedRelativeLinksRefused(t *testing.T) {
 	}
 	for _, kind := range []string{"sql", "metadata"} {
 		t.Run(kind, func(t *testing.T) {
-			base := t.TempDir()
+			base := privateFixtureDir(t)
 			if err := os.Chmod(base, 0700); err != nil {
 				t.Fatal(err)
 			}

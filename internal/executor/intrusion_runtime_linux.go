@@ -212,6 +212,9 @@ func (s *Service) readIntrusionRuntime(ctx context.Context, original *intrusionJ
 	readActual := s.intrusionReadOnlySession(ctx)
 	read := func(program string, args ...string) (string, error) {
 		raw, err := readActual(program, args...)
+		if errors.Is(err, errIntrusionLegacyFail2ban) {
+			return "", err
+		}
 		if err != nil {
 			return "", errors.New("入侵防护实际观察失败: " + filepath.Base(program))
 		}

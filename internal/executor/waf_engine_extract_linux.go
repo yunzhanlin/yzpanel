@@ -44,6 +44,8 @@ func wafArchivePrefix(source wafEngineSource) (string, error) {
 		return "coreruleset-" + source.Version, nil
 	case "nginx-build":
 		return "nginx-" + source.Version, nil
+	case "nginx-yajl":
+		return "yajl-" + source.Version, nil
 	}
 	return "", errors.New("WAF 源码类型无效")
 }
@@ -52,6 +54,10 @@ func extractWAFEngineSource(ctx context.Context, source wafEngineSource, archive
 	prefix, err := wafArchivePrefix(source)
 	if err != nil {
 		return err
+	}
+	if source.Name == "nginx-yajl" {
+		// Only this exact source pin may admit the Debian Git export comment.
+		return extractPinnedSourceArchive(ctx, archive, destination, prefix, source.SHA256, wafBodyYAJLGitCommit)
 	}
 	return extractPinnedWAFSource(ctx, archive, destination, prefix, source.SHA256)
 }

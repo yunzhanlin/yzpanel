@@ -3,10 +3,13 @@
 package executor
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"local/panel/internal/appcatalog"
 	"local/panel/internal/core"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -119,6 +122,7 @@ func TestAppReliabilitySyncPlanLifecycleRevisionAndRestart(t *testing.T) {
 	if _, err := svc.moduleSyncPlans(context.Background(), "schedule", input); err == nil {
 		t.Fatal("stale configuration overwritten")
 	}
+	input.ExpectedRevision = 1
 	if _, err := svc.moduleSyncPlans(context.Background(), "run-plan", input); err != nil {
 		t.Fatal(err)
 	}
@@ -307,6 +311,7 @@ func TestAppReliabilityPermissionOnlySyncAndHistoryFailure(t *testing.T) {
 	if _, err := svc.moduleSyncPlans(context.Background(), "schedule", input); err != nil {
 		t.Fatal(err)
 	}
+	input.ExpectedRevision = 1
 	if _, err := svc.moduleSyncPlans(context.Background(), "run-plan", input); err != nil {
 		t.Fatal(err)
 	}
@@ -335,6 +340,10 @@ func TestAppReliabilityPermissionOnlySyncAndHistoryFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	fixtureWrite(t, svc, source, "new.txt", "actual-write")
+	originalPlan, err := os.ReadFile(svc.syncPlanPath(input.ResourceID))
+	if err != nil {
+		t.Fatal(err)
+	}
 	if _, err = svc.moduleSyncPlans(context.Background(), "run-plan", input); err == nil {
 		t.Fatal("history failure reported success")
 	}
@@ -342,8 +351,11 @@ func TestAppReliabilityPermissionOnlySyncAndHistoryFailure(t *testing.T) {
 	if err = moduleRead(svc.syncPlanPath(input.ResourceID), &plan); err != nil {
 		t.Fatal(err)
 	}
-	if plan.Enabled || plan.LastState != "paused-error" || fixtureRead(t, svc, target, "new.txt") != "actual-write" {
-		t.Fatal("history failure not paused or partial execution hidden", plan)
+	currentPlan, readErr := os.ReadFile(svc.syncPlanPath(input.ResourceID))
+	_, targetErr := os.Lstat(filepath.Join(svc.Config.SitesDir, target, "public", "new.txt"))
+	currentHistory, historyErr := os.ReadFile(history)
+	if !svc.moduleAutoBlocked["files-sync/"+plan.ID] || readErr != nil || string(currentPlan) != string(originalPlan) || !os.IsNotExist(targetErr) || historyErr != nil || string(currentHistory) != "corrupt" {
+		t.Fatal("untrusted history must stop before business and preserve original plan/evidence", plan, targetErr)
 	}
 	plan.Enabled = true
 	plan.NextRunAt = time.Now().UTC().Format(time.RFC3339)
@@ -358,6 +370,51 @@ func TestAppReliabilityPermissionOnlySyncAndHistoryFailure(t *testing.T) {
 	out, err = svc.moduleSyncPlans(context.Background(), "run", input)
 	if err != nil || out.(map[string]any)["plans"].([]moduleSyncPlan)[0].Enabled {
 		t.Fatal("blocked automation shown enabled", out, err)
+	}
+}
+
+func TestAppReliabilityManualSyncRequiresCurrentPlanRevision(t *testing.T) {
+	svc, source, target := appReliabilityFixture(t)
+	ctx := context.Background()
+	input := core.AppModuleInput{SiteID: source, TargetSiteID: target, ResourceID: "qa-stale-plan", Interval: 60}
+	if _, err := svc.moduleSyncPlans(ctx, "schedule", input); err != nil {
+		t.Fatal(err)
+	}
+	input.ExpectedRevision = 1
+	input.Excludes = []string{"private"}
+	if _, err := svc.moduleSyncPlans(ctx, "schedule", input); err != nil {
+		t.Fatal(err)
+	}
+	fixtureWrite(t, svc, source, "copy.txt", "current plan")
+	fixtureWrite(t, svc, target, "existing.txt", "independent data")
+	path := svc.syncPlanPath(input.ResourceID)
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	targetPath := filepath.Join(svc.Config.SitesDir, target, "public", "copy.txt")
+	for _, revision := range []int64{0, 1, 3} {
+		input.ExpectedRevision = revision
+		if _, err := svc.moduleSyncPlans(ctx, "run-plan", input); err == nil || !strings.Contains(err.Error(), "重新选择计划") {
+			t.Fatalf("revision %d did not request reselection: %v", revision, err)
+		}
+		after, err := os.ReadFile(path)
+		if err != nil || string(after) != string(before) {
+			t.Fatalf("rejected revision %d changed the plan record: %v", revision, err)
+		}
+		if _, err := os.Lstat(targetPath); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("rejected revision %d reached the target: %v", revision, err)
+		}
+	}
+	input.ExpectedRevision = 2
+	if _, err := svc.moduleSyncPlans(ctx, "run-plan", input); err != nil {
+		t.Fatal(err)
+	}
+	if got := fixtureRead(t, svc, target, "copy.txt"); got != "current plan" {
+		t.Fatalf("selected revision did not copy the file: %q", got)
+	}
+	if got := fixtureRead(t, svc, target, "existing.txt"); got != "independent data" {
+		t.Fatalf("existing target data changed: %q", got)
 	}
 }
 
@@ -383,5 +440,113 @@ func TestAppReliabilityPlanIdentityMismatchRejectsAllMutations(t *testing.T) {
 	}
 	if _, err := os.Stat(svc.syncPlanPath(input.ResourceID)); err != nil {
 		t.Fatal("corrupt plan was removed", err)
+	}
+}
+
+func TestSavedSyncPlanPreviewUsesExactRevisionWithoutWrites(t *testing.T) {
+	svc, source, target := appReliabilityFixture(t)
+	const planID = "preview-qa"
+	input := core.AppModuleInput{SiteID: source, TargetSiteID: target, ResourceID: planID, Interval: 60,
+		Excludes: []string{"excluded.txt"}}
+	ctx := t.Context()
+	if _, err := svc.moduleSyncPlans(ctx, "schedule", input); err != nil {
+		t.Fatal(err)
+	}
+	fixtureWrite(t, svc, source, "original.txt", "original")
+	if _, err := svc.moduleSync(ctx, input, false); err != nil {
+		t.Fatal(err)
+	}
+	fixtureWrite(t, svc, source, "copy.txt", "new content")
+	fixtureWrite(t, svc, source, "excluded.txt", "excluded")
+	fixtureWrite(t, svc, source, "conflict.txt", "source")
+	fixtureWrite(t, svc, target, "conflict.txt", "unchanged target")
+	fixtureWrite(t, svc, target, "target-only.txt", "target only")
+	if err := svc.appendModuleEvent("files-sync", "sync", "manual", input, syncReport(false, []string{"original.txt"}, nil, "checkpoint"), nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.writeModuleRetrospectiveRecord("files-sync", "last-report.json", map[string]any{"action": "sync", "time": core.Now(), "result": syncReport(false, []string{"original.txt"}, nil, "checkpoint")}); err != nil {
+		t.Fatal(err)
+	}
+	dir := svc.moduleDir("files-sync")
+	paths := []string{svc.syncPlanPath(planID), filepath.Join(dir, source+"-"+target+".json"), filepath.Join(dir, "history.json"), filepath.Join(dir, "last-report.json")}
+	type fileState struct {
+		body []byte
+		info os.FileInfo
+	}
+	inspect := func(path string) fileState {
+		t.Helper()
+		b, e := os.ReadFile(path)
+		if e != nil {
+			t.Fatal(e)
+		}
+		info, e := os.Stat(path)
+		if e != nil {
+			t.Fatal(e)
+		}
+		return fileState{b, info}
+	}
+	before := [4]fileState{}
+	for i, path := range paths {
+		before[i] = inspect(path)
+	}
+	body := func(in core.AppModuleInput) *httptest.ResponseRecorder {
+		t.Helper()
+		raw, err := json.Marshal(in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest("POST", "/v1/app-modules/files-sync/preview-plan", bytes.NewReader(raw))
+		res := httptest.NewRecorder()
+		svc.Handler().ServeHTTP(res, req)
+		return res
+	}
+	setVersion := func(version string) {
+		t.Helper()
+		if err := moduleWrite(filepath.Join(dir, "installed.json"), map[string]any{
+			"id": "files-sync", "version": version, "installed_at": core.Now(), "settings": map[string]any{},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	selection := core.AppModuleInput{ResourceID: planID, ExpectedRevision: 1,
+		SiteID: target, TargetSiteID: source, Excludes: []string{"copy.txt"}}
+	setVersion(appcatalog.FilesSyncUnpublishedStableRevision)
+	if got := body(selection); got.Code != 409 {
+		t.Fatal("an older signed app accepted the new preview")
+	}
+	setVersion(appcatalog.FilesSyncPlanPreviewVersion)
+	for _, revision := range []int64{0, 2} {
+		stale := selection
+		stale.ExpectedRevision = revision
+		if got := body(stale); got.Code != 409 {
+			t.Fatalf("unexpected stale revision %d response: %d", revision, got.Code)
+		}
+	}
+	res := body(selection)
+	var report struct {
+		Preview   bool
+		ID        string `json:"preview_plan_id"`
+		Revision  int64  `json:"preview_plan_revision"`
+		Copied    []string
+		Conflicts []string
+		Deletes   []string
+	}
+	if res.Code != 200 || json.Unmarshal(res.Body.Bytes(), &report) != nil || !report.Preview || report.ID != planID ||
+		report.Revision != 1 || len(report.Copied) != 1 || report.Copied[0] != "copy.txt" ||
+		len(report.Conflicts) != 1 || report.Conflicts[0] != "conflict.txt" || len(report.Deletes) != 0 {
+		t.Fatal("preview did not use the saved revision, direction or exclusions", res.Code, res.Body.String())
+	}
+	for i, path := range paths {
+		after := inspect(path)
+		if !bytes.Equal(before[i].body, after.body) || !os.SameFile(before[i].info, after.info) {
+			t.Fatalf("preview changed original plan or record %s", filepath.Base(path))
+		}
+	}
+	if _, err := os.Stat(filepath.Join(svc.Config.SitesDir, target, "public", "copy.txt")); !os.IsNotExist(err) {
+		t.Fatal("preview wrote the target copy", err)
+	}
+	if fixtureRead(t, svc, target, "conflict.txt") != "unchanged target" ||
+		fixtureRead(t, svc, target, "target-only.txt") != "target only" {
+		t.Fatal("preview changed original target data")
 	}
 }

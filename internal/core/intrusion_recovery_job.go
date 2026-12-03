@@ -64,7 +64,7 @@ func runIntrusionRecoveryJob(ctx context.Context, s *Store, e *ExecutorClient, j
 				return IntrusionJobReceipt{}
 			}
 		case "install", "configure", "update", "uninstall":
-			if receipt.Version != IntrusionAppVersion || receipt.State != "pending" && receipt.State != "committed" && receipt.State != "rolled_back" ||
+			if !IntrusionTransactionalVersion(receipt.Version) || receipt.State != "pending" && receipt.State != "committed" && receipt.State != "rolled_back" ||
 				receipt.RecoveryJobID != "" && (receipt.State != "rolled_back" || !ValidID(receipt.RecoveryJobID) || receipt.RecoveryJobID == original) {
 				return IntrusionJobReceipt{}
 			}

@@ -180,7 +180,7 @@ func TestMySQLRehearsalPrivateInventoryAndOnlyOwnedAdministratorExcluded(t *test
 
 func TestMySQLRehearsalApplicationIntentBindsOriginalStageAndSQL(t *testing.T) {
 	in, c := applicationPrivilegeFixture(t, false)
-	root := t.TempDir()
+	root := privateFixtureDir(t)
 	missing := []core.DatabaseBackupDefiner{}
 	for _, n := range c.Graph.Nodes {
 		missing = append(missing, n.Account)

@@ -37,14 +37,16 @@ func TestBuildCommandRealTerminationReasons(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer os.RemoveAll(dir)
-			if err := os.Chown(dir, uid, gid); err != nil {
-				t.Fatal(err)
-			}
+			defer func() { _ = os.Chown(dir, os.Geteuid(), os.Getegid()); _ = os.RemoveAll(dir) }()
 			if err := os.Chmod(dir, 0750); err != nil {
 				t.Fatal(err)
 			}
-			log := filepath.Join(dir, "build.log")
+
+			if err := os.Chown(dir, uid, gid); err != nil {
+				t.Fatal(err)
+			}
+			logDirectory := privateFixtureDir(t)
+			log := filepath.Join(logDirectory, "build.log")
 			pidPath := filepath.Join(dir, "child.pid")
 			ctx := context.Background()
 			var cancel context.CancelFunc = func() {}

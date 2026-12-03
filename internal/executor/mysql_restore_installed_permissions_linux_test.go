@@ -18,7 +18,7 @@ func TestMySQLRestoreInstalledStateParentPermissions(t *testing.T) {
 	}
 	for _, mode := range []os.FileMode{0700, 0750, 0755} {
 		t.Run(mode.String(), func(t *testing.T) {
-			parent := t.TempDir()
+			parent := privateFixtureDir(t)
 			if e := os.Chmod(parent, mode); e != nil {
 				t.Fatal(e)
 			}
@@ -64,7 +64,7 @@ func TestMySQLRestoreStateParentRefusesUnsafeOwnershipAndLeaves(t *testing.T) {
 	}
 	for _, kind := range []string{"group-writable", "other-writable", "foreign-owner", "linked-parent", "linked-lock", "hardlinked-lock", "public-lock", "public-registry"} {
 		t.Run(kind, func(t *testing.T) {
-			base := t.TempDir()
+			base := privateFixtureDir(t)
 			if e := os.Chmod(base, 0700); e != nil {
 				t.Fatal(e)
 			}

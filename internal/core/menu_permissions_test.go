@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"encoding/json"
 	"golang.org/x/crypto/bcrypt"
 	"io"
@@ -102,6 +103,9 @@ func TestMenuRouteCeilingAndWebsiteScope(t *testing.T) {
 		{admin, "GET", "/api/system/files", true}, {admin, "GET", "/api/system/inventory", false},
 		{admin, "GET", "/api/software", true}, {admin, "POST", "/api/app-registry/nginx-waf/install", false},
 		{admin, "GET", "/api/software/nginx-waf", false}, {admin, "GET", "/api/app-modules/user-manager", false},
+		{admin, "GET", "/api/software/intrusion-prevention/inspection", false},
+		{viewer, "GET", "/api/software/intrusion-prevention/inspection", false},
+		{operator, "GET", "/api/software/intrusion-prevention/inspection", false},
 		{admin, "POST", "/api/app-modules/php-code-security/quarantine", false},
 		{admin, "POST", "/api/app-modules/php-code-security/restore-quarantine", false},
 		{admin, "POST", "/api/app-modules/php-code-security/recover-quarantine", false},
@@ -136,43 +140,64 @@ func TestMenuMutationPreservesLegacyAndProtectsLastFullAdmin(t *testing.T) {
 		{Username: "master", Role: "admin", MenuIDs: []string{"files"}, ExpectedRevision: 1},
 		{Username: "master", Role: "viewer", MenuIDs: []string{"files"}, ExpectedRevision: 1},
 	} {
-		if _, err := a.manageAppUsers(master, "update", in); err == nil {
+		if _, err := a.manageAppUsers(context.Background(), master, "update", in); err == nil {
 			t.Fatal("last full administrator restricted")
 		}
 	}
-	if _, err := a.manageAppUsers(limited, "update", AppModuleInput{Username: "master", Role: "admin", MenuIDs: []string{"panel-access"}, ExpectedRevision: 1}); err == nil {
+	if _, err := a.manageAppUsers(context.Background(), limited, "update", AppModuleInput{Username: "master", Role: "admin", MenuIDs: []string{"panel-access"}, ExpectedRevision: 1}); err == nil {
 		t.Fatal("limited administrator modified higher authority")
 	}
-	if _, err := a.manageAppUsers(limited, "create", AppModuleInput{Username: "elevated", Password: "access-test-password-long", Role: "admin", MenuIDs: []string{"terminal"}}); err == nil {
+	if _, err := a.manageAppUsers(context.Background(), limited, "create", AppModuleInput{Username: "elevated", Password: "access-test-password-long", Role: "admin", MenuIDs: []string{"terminal"}}); err == nil {
 		t.Fatal("administrator granted outside own ceiling")
 	}
-	if _, err := a.manageAppUsers(master, "update", AppModuleInput{Username: "reader", Role: "viewer", MenuIDs: []string{"overview"}}); err == nil {
+	if _, err := a.manageAppUsers(context.Background(), master, "update", AppModuleInput{Username: "reader", Role: "viewer", MenuIDs: []string{"overview"}}); err == nil {
 		t.Fatal("explicit grants without revision accepted")
 	}
 	// Existing client omitting menus must preserve a narrowed grant.
-	if _, err := a.manageAppUsers(master, "update", AppModuleInput{Username: "reader", Role: "viewer"}); err != nil {
+	if _, err := a.manageAppUsers(context.Background(), master, "update", AppModuleInput{Username: "reader", Role: "viewer"}); err != nil {
 		t.Fatal(err)
 	}
 	got, err := s.UserAccess(target.ID)
 	if err != nil || got.Revision != 2 || !reflect.DeepEqual(got.MenuIDs, []string{"files"}) {
 		t.Fatal(got, err)
 	}
-	if _, err := a.manageAppUsers(master, "update", AppModuleInput{Username: "reader", Role: "viewer", MenuIDs: []string{}, ExpectedRevision: 1}); err == nil {
+	// Historical empty grants could be saved as JSON null. Refreshing the
+	// account list must still return an empty site array and keep old rows.
+	if _, err := s.DB.Exec("UPDATE app_user_roles SET site_ids='null' WHERE user_id=?", target.ID); err != nil {
+		t.Fatal(err)
+	}
+	report, err := a.manageAppUsers(context.Background(), master, "run", AppModuleInput{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, row := range report.(map[string]any)["users"].([]map[string]any) {
+		if row["username"] == "reader" {
+			found = true
+			if !reflect.DeepEqual(row["site_ids"], []string{}) {
+				t.Fatal("legacy empty site grant did not serialize as an array", row["site_ids"])
+			}
+		}
+	}
+	if !found {
+		t.Fatal("account overview omitted the existing reader")
+	}
+	if _, err := a.manageAppUsers(context.Background(), master, "update", AppModuleInput{Username: "reader", Role: "viewer", MenuIDs: []string{}, ExpectedRevision: 1}); err == nil {
 		t.Fatal("stale revision accepted")
 	}
-	if _, err := a.manageAppUsers(master, "update", AppModuleInput{Username: "reader", Role: "viewer", MenuIDs: []string{}, ExpectedRevision: 2}); err != nil {
+	if _, err := a.manageAppUsers(context.Background(), master, "update", AppModuleInput{Username: "reader", Role: "viewer", MenuIDs: []string{}, ExpectedRevision: 2}); err != nil {
 		t.Fatal(err)
 	}
 	got, err = s.UserAccess(target.ID)
-	if err != nil || len(got.MenuIDs) != 0 || got.Revision != 3 {
+	if err != nil || len(got.MenuIDs) != 0 || !reflect.DeepEqual(got.SiteIDs, []string{}) || got.Revision != 3 {
 		t.Fatal(got, err)
 	}
 	// A second valid full administrator permits reduction of the first.
 	accessUser(t, s, "rescue", "admin", nil)
-	if _, err := a.manageAppUsers(master, "update", AppModuleInput{Username: "master", Role: "admin", MenuIDs: []string{"panel-access"}, ExpectedRevision: 1}); err != nil {
+	if _, err := a.manageAppUsers(context.Background(), master, "update", AppModuleInput{Username: "master", Role: "admin", MenuIDs: []string{"panel-access"}, ExpectedRevision: 1}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := a.manageAppUsers(limited, "delete", AppModuleInput{Username: "rescue"}); err == nil {
+	if _, err := a.manageAppUsers(context.Background(), limited, "delete", AppModuleInput{Username: "rescue"}); err == nil {
 		t.Fatal("limited administrator deleted rescue")
 	}
 }
@@ -188,7 +213,7 @@ func TestMenuHTTPChecksEveryRequestAndRevokesLogin(t *testing.T) {
 	calls := 0
 	a.Executor = &ExecutorClient{Client: &http.Client{Transport: scheduleRoundTripFunc(func(r *http.Request) (*http.Response, error) {
 		calls++
-		return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"status":{"installed":true}}`))}, nil
+		return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"status":{"id":"user-manager","installed":true}}`))}, nil
 	})}}
 	request := func(method, path, body, csrf string, cookie *http.Cookie) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(method, path, strings.NewReader(body))

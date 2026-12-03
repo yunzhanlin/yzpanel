@@ -107,7 +107,7 @@ func TestSecurityRecoveryIntrusionOriginalServiceIntents(t *testing.T) {
 					}
 					return out, err
 				}
-				interruptSecurityWriter(t, func() { _ = s.applyIntrusion(context.Background(), intrusionSettings(3), true, func(string) {}) })
+				interruptSecurityWriter(t, func() { _ = s.applyIntrusion(context.Background(), intrusionFixtureSettings(3), true, func(string) {}) })
 				s.Config.Run = original
 				id := securityTestReceipt(t, s).ID
 				if active == "active" {
@@ -256,7 +256,7 @@ func TestSecurityRecoveryForeignManifestDoesNotChangeService(t *testing.T) {
 		}
 		return out, err
 	}
-	interruptSecurityWriter(t, func() { _ = s.applyIntrusion(context.Background(), intrusionSettings(3), true, func(string) {}) })
+	interruptSecurityWriter(t, func() { _ = s.applyIntrusion(context.Background(), intrusionFixtureSettings(3), true, func(string) {}) })
 	s.Config.Run = original
 	path := s.softwareManifestPath("intrusion-prevention")
 	if err := os.Mkdir(path, 0700); err != nil {

@@ -163,20 +163,9 @@ func boundedPHPBuildSource(r runtimecatalog.Release) bool {
 	if !ok || known != r || r.Family != "php" || r.ID != "php-"+r.Version || r.URL != "https://www.php.net/distributions/php-"+r.Version+".tar.gz" {
 		return false
 	}
-	var digest string
-	switch r.ID {
-	case "php-8.2.35":
-		digest = "9db4204f0a2d1911277ae832185e07bb4c3b3559772753a70d2968ca346d6910"
-	case "php-8.3.36":
-		digest = "c93f3441f87f6ab156bef4432db215d7e61ca2c0183bb3a2aa28d9886ab59f53"
-	case "php-8.4.27":
-		digest = "5bafed9994c1a49796b25b5f61c22c9183bfe046b6acc7b363842d03c77f972f"
-	case "php-8.5.12":
-		digest = "81a0f450349e84b08eb43faa85f8a4c835684f3cc1c50471775d1317a046c525"
-	default:
-		return false
-	}
-	return r.SHA256 == digest
+	// The 8.2 and 8.3 updates ship the same pinned database input as
+	// their predecessors. 8.4 and 8.5 use upstream's string tables.
+	return runtimecatalog.PHPCompilerWitnessRequired(r)
 }
 
 func admitRuntimeReleaseBuild(r runtimecatalog.Release, extension string, read func(string) ([]byte, error)) (uint64, error) {

@@ -20,6 +20,15 @@ func outboundNamespacedDDL(raw string) string {
 	return strings.ReplaceAll(raw, "notification_deliveries", `"app_outbound_notification_deliveries"`)
 }
 
+// Fresh namespaced tables are emitted unquoted by CREATE TABLE; SQLite
+// quotes names when migrating the exact older tables with ALTER TABLE.
+// Accept only those two complete known DDL forms.
+func knownOutboundNamespacedDDL(actual, legacy string) bool {
+	quoted := outboundNamespacedDDL(legacy)
+	fresh := strings.ReplaceAll(strings.ReplaceAll(quoted, `"app_outbound_notification_channels"`, "app_outbound_notification_channels"), `"app_outbound_notification_deliveries"`, "app_outbound_notification_deliveries")
+	return actual == quoted || actual == fresh
+}
+
 func prepareOutboundNotificationNamespace(db *sql.DB) error {
 	tx, err := db.Begin()
 	if err != nil {
@@ -52,7 +61,7 @@ func prepareOutboundNotificationNamespace(db *sql.DB) error {
 	if renamed != renamedDeliveries {
 		return errors.New("应用通知命名空间不完整，未修改数据库")
 	}
-	if renamed && (newChannels.ddl != outboundNamespacedDDL(legacyOutboundChannelsDDL) || newDeliveries.ddl != outboundNamespacedDDL(legacyOutboundDeliveriesDDL)) {
+	if renamed && (!knownOutboundNamespacedDDL(newChannels.ddl, legacyOutboundChannelsDDL) || !knownOutboundNamespacedDDL(newDeliveries.ddl, legacyOutboundDeliveriesDDL)) {
 		return errors.New("应用通知命名空间结构未知，未修改数据库")
 	}
 	if !old {

@@ -18,7 +18,7 @@ func releaseFixture(t *testing.T) (string, core.DatabaseImport, mysqlJob) {
 	if os.Geteuid() != 0 {
 		t.Skip("requires private root-owned files in Linux VM")
 	}
-	base := t.TempDir()
+	base := privateFixtureDir(t)
 	if e := os.Chmod(base, 0700); e != nil {
 		t.Fatal(e)
 	}

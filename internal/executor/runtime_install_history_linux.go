@@ -127,7 +127,7 @@ func runtimeInstallLog(ctx context.Context, id, attempt string) (string, string,
 		return "", "", os.ErrNotExist
 	}
 	st := rows[selected].status
-	path := filepath.Join(runtimeAttemptCache, id, "build.log")
+	path := filepath.Join(legacyRuntimeAttemptCache, id, "build.log")
 	legacy := st.AttemptID == ""
 	if !legacy {
 		if st.Verification != nil {
@@ -144,7 +144,7 @@ func runtimeInstallLog(ctx context.Context, id, attempt string) (string, string,
 		}
 		path = a.Log
 	} else {
-		if err = ownedRuntimePath(runtimeAttemptCache, true); err != nil {
+		if err = ownedRuntimePath(legacyRuntimeAttemptCache, true); err != nil {
 			return "", "", err
 		}
 		entry, err := os.Lstat(filepath.Dir(path))

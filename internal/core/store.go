@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"local/panel/internal/appcatalog"
 	"local/panel/internal/runtimecatalog"
 	"os"
 	"path/filepath"
@@ -52,6 +53,7 @@ type Job struct {
 	CreatedAt            string `json:"created_at"`
 	UpdatedAt            string `json:"updated_at"`
 	Steps                []Step `json:"steps"`
+	RetryBlocked         bool   `json:"retry_blocked,omitempty"`
 }
 type Store struct {
 	notificationMu            sync.Mutex
@@ -113,6 +115,21 @@ func OpenStore(path string) (*Store, error) {
  CREATE TABLE IF NOT EXISTS audit_logs(id INTEGER PRIMARY KEY AUTOINCREMENT, actor TEXT NOT NULL, action TEXT NOT NULL, target TEXT NOT NULL, result TEXT NOT NULL, created_at TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS app_registry_receipts(app_id TEXT NOT NULL,scope TEXT NOT NULL,version TEXT NOT NULL,sha256 TEXT NOT NULL,target TEXT NOT NULL,updated_at TEXT NOT NULL,PRIMARY KEY(app_id,scope));
  CREATE TABLE IF NOT EXISTS app_registry_pending(job_id TEXT PRIMARY KEY,app_id TEXT NOT NULL,scope TEXT NOT NULL,version TEXT NOT NULL,sha256 TEXT NOT NULL,target TEXT NOT NULL,provider TEXT NOT NULL,created_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS disk_host_jobs(id TEXT PRIMARY KEY,actor_id TEXT NOT NULL,request TEXT NOT NULL,idempotency_key TEXT NOT NULL UNIQUE,state TEXT NOT NULL CHECK(state IN ('queued','dispatching','running','cancel_requested','uncertain','complete','partial','canceled','failed')),dispatch_sha256 TEXT NOT NULL DEFAULT '',cancel_state TEXT NOT NULL DEFAULT '',created_at TEXT NOT NULL,updated_at TEXT NOT NULL,CHECK(length(id)=32 AND length(actor_id)=32 AND length(idempotency_key)=32));
+CREATE UNIQUE INDEX IF NOT EXISTS one_active_disk_host_job ON disk_host_jobs((1)) WHERE state IN ('queued','dispatching','running','cancel_requested','uncertain');
+CREATE TABLE IF NOT EXISTS disk_host_job_results(job_id TEXT PRIMARY KEY,request_sha256 TEXT NOT NULL,result_sha256 TEXT NOT NULL,result TEXT NOT NULL,state TEXT NOT NULL CHECK(state IN ('complete','partial','canceled','failed')),created_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS disk_host_job_closures(job_id TEXT PRIMARY KEY,request_sha256 TEXT NOT NULL,closure_sha256 TEXT NOT NULL,closure TEXT NOT NULL,state TEXT NOT NULL CHECK(state IN ('complete','partial','canceled','failed')),operator_id TEXT NOT NULL,created_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS waf_config_backup_archive_pending(actor_id TEXT PRIMARY KEY,resource_id TEXT NOT NULL,sha256 TEXT NOT NULL,created_at TEXT NOT NULL,request_audit_id INTEGER NOT NULL REFERENCES audit_logs(id),CHECK(length(actor_id)=32 AND length(resource_id)=32 AND length(sha256)=64));
+CREATE TABLE IF NOT EXISTS statistics_geodata_job_archives(job_id TEXT PRIMARY KEY REFERENCES runtime_jobs(id),sha256 TEXT NOT NULL,actor_id TEXT NOT NULL,created_at TEXT NOT NULL,CHECK(length(job_id)=32 AND length(sha256)=64 AND length(actor_id)=32));
+CREATE TABLE IF NOT EXISTS waf_apply_requests(job_id TEXT PRIMARY KEY REFERENCES runtime_jobs(id),actor_id TEXT NOT NULL,app_id TEXT NOT NULL CHECK(app_id IN ('nginx-waf','apache-waf')),kind TEXT NOT NULL CHECK(kind IN ('software_install','software_configure')),idempotency_key TEXT NOT NULL UNIQUE,payload_sha256 TEXT NOT NULL,created_at TEXT NOT NULL,CHECK(length(job_id)=32 AND length(actor_id)=32 AND length(payload_sha256)=64));
+CREATE INDEX IF NOT EXISTS waf_apply_requests_actor_app ON waf_apply_requests(actor_id,app_id,job_id);
+CREATE TABLE IF NOT EXISTS app_registry_request_closures(idempotency_key TEXT PRIMARY KEY,actor_id TEXT NOT NULL,app_id TEXT NOT NULL,action TEXT NOT NULL CHECK(action IN ('install','update')),version TEXT NOT NULL,sha256 TEXT NOT NULL,created_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS runtime_native_retry_grants(job_id TEXT PRIMARY KEY REFERENCES runtime_jobs(id),actor TEXT NOT NULL,granted_at TEXT NOT NULL,consumed_at TEXT);
+CREATE TABLE IF NOT EXISTS intrusion_dispatch_states(job_id TEXT PRIMARY KEY REFERENCES runtime_jobs(id),state TEXT NOT NULL CHECK(state IN ('prepared','sent')),payload_sha256 TEXT NOT NULL CHECK(length(payload_sha256)=64));
+CREATE TABLE IF NOT EXISTS runtime_native_retry_attempts(job_id TEXT PRIMARY KEY REFERENCES runtime_jobs(id),granted_at TEXT NOT NULL,attempt_id TEXT NOT NULL,payload_sha256 TEXT NOT NULL,CHECK(length(attempt_id)=32 AND length(payload_sha256)=64));
+CREATE TABLE IF NOT EXISTS app_registry_update_requests(idempotency_key TEXT PRIMARY KEY,actor_id TEXT NOT NULL,app_id TEXT NOT NULL,version TEXT NOT NULL,sha256 TEXT NOT NULL,provider TEXT NOT NULL,scope TEXT NOT NULL,job_id TEXT NOT NULL UNIQUE REFERENCES runtime_jobs(id),created_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS app_registry_install_requests(idempotency_key TEXT PRIMARY KEY,actor_id TEXT NOT NULL,app_id TEXT NOT NULL,request_sha256 TEXT NOT NULL,version TEXT NOT NULL,sha256 TEXT NOT NULL,provider TEXT NOT NULL CHECK(provider IN ('runtime','panel-module','compose')),scope TEXT NOT NULL,target TEXT NOT NULL,job_id TEXT NOT NULL UNIQUE,runtime_job_id TEXT UNIQUE REFERENCES runtime_jobs(id),job_payload_sha256 TEXT NOT NULL,created_at TEXT NOT NULL,CHECK((provider='compose' AND runtime_job_id IS NULL) OR (provider IN ('runtime','panel-module') AND runtime_job_id IS NOT NULL AND runtime_job_id=job_id)));
+CREATE TABLE IF NOT EXISTS app_registry_compose_dispatch_refusals(job_id TEXT PRIMARY KEY REFERENCES app_registry_install_requests(job_id), created_at TEXT NOT NULL);
  INSERT OR IGNORE INTO schema_migrations VALUES(1, strftime('%Y-%m-%dT%H:%M:%SZ','now'));
  `)
 	if err != nil {
@@ -240,6 +257,10 @@ func OpenStore(path string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
+	if err = s.migrateOutboundNotifications(); err != nil {
+		db.Close()
+		return nil, err
+	}
 	if err = s.migrateRuntimeBundles(); err != nil {
 		db.Close()
 		return nil, err
@@ -277,6 +298,34 @@ func OpenStore(path string) (*Store, error) {
 		return nil, err
 	}
 	if err = s.migrateAnalytics(); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if err = s.migrateRabbitMQMigrationRequests(); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if err = s.migrateMemcachedUpdates(); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if err = s.migrateMemcachedUnixControls(); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if err = s.migrateLoadBalanceStreamControls(); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if err = s.migrateLoadBalanceStreamInstallRequests(); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if err = s.migrateIntrusionRequests(); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if err = s.migrateWAFCountryRequests(); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -470,7 +519,14 @@ func (s *Store) QueueSiteAction(id, kind, actor string) (string, error) {
 	return jobID, tx.Commit()
 }
 
-const jobSelect = `SELECT j.id,j.site_id,s.name,j.kind,j.state,j.error,j.created_at,j.updated_at,j.steps,'' AS target_id,j.payload FROM jobs j JOIN sites s ON j.site_id=s.id UNION ALL SELECT id,'',target_id,kind,state,error,created_at,updated_at,steps,target_id,'{}' FROM runtime_jobs UNION ALL SELECT j.id,'',s.name,j.kind,j.state,j.error,j.created_at,j.updated_at,j.steps,j.target_id,j.payload FROM mysql_jobs j JOIN mysql_servers s ON s.id=j.target_id UNION ALL SELECT o.id,o.site_id,s.name,'acme_certificate',o.state,o.error,o.created_at,o.updated_at,o.steps,o.site_id,'{}' FROM acme_orders o JOIN sites s ON s.id=o.site_id`
+const jobSelect = `SELECT j.id,j.site_id,s.name,j.kind,j.state,j.error,j.created_at,j.updated_at,j.steps,'' AS target_id,j.payload,0 AS retry_blocked
+FROM jobs j JOIN sites s ON j.site_id=s.id
+UNION ALL SELECT r.id,'',r.target_id,r.kind,r.state,r.error,r.created_at,r.updated_at,r.steps,r.target_id,CASE WHEN r.kind='switch_apache' THEN r.payload ELSE '{}' END,
+CASE WHEN r.kind='switch_apache' OR (` + runtimeLoadBalanceReplayBlocked + `) THEN 1 ELSE 0 END FROM runtime_jobs r
+UNION ALL SELECT j.id,'',s.name,j.kind,j.state,j.error,j.created_at,j.updated_at,j.steps,j.target_id,j.payload,0
+FROM mysql_jobs j JOIN mysql_servers s ON s.id=j.target_id
+UNION ALL SELECT o.id,o.site_id,s.name,'acme_certificate',o.state,o.error,o.created_at,o.updated_at,o.steps,o.site_id,'{}',0
+FROM acme_orders o JOIN sites s ON s.id=o.site_id`
 
 func addDatabaseJobSummary(j *Job) {
 	if j.Kind == "restore_database" {
@@ -502,7 +558,7 @@ func (s *Store) Jobs() ([]Job, error) {
 	for rows.Next() {
 		var j Job
 		var steps string
-		if err = rows.Scan(&j.ID, &j.SiteID, &j.SiteName, &j.Kind, &j.State, &j.Error, &j.CreatedAt, &j.UpdatedAt, &steps, &j.TargetID, &j.Payload); err != nil {
+		if err = rows.Scan(&j.ID, &j.SiteID, &j.SiteName, &j.Kind, &j.State, &j.Error, &j.CreatedAt, &j.UpdatedAt, &steps, &j.TargetID, &j.Payload, &j.RetryBlocked); err != nil {
 			return nil, err
 		}
 		_ = json.Unmarshal([]byte(steps), &j.Steps)
@@ -521,7 +577,7 @@ func (s *Store) Job(id string) (Job, error) {
 		return j, sql.ErrNoRows
 	}
 	var steps string
-	e := s.DB.QueryRow(`SELECT * FROM (`+jobSelect+`) WHERE id=?`, id).Scan(&j.ID, &j.SiteID, &j.SiteName, &j.Kind, &j.State, &j.Error, &j.CreatedAt, &j.UpdatedAt, &steps, &j.TargetID, &j.Payload)
+	e := s.DB.QueryRow(`SELECT * FROM (`+jobSelect+`) WHERE id=?`, id).Scan(&j.ID, &j.SiteID, &j.SiteName, &j.Kind, &j.State, &j.Error, &j.CreatedAt, &j.UpdatedAt, &steps, &j.TargetID, &j.Payload, &j.RetryBlocked)
 	if e == nil {
 		e = json.Unmarshal([]byte(steps), &j.Steps)
 		if j.Steps == nil {
@@ -539,9 +595,9 @@ func (s *Store) Recover() error {
 	if _, err := s.DB.Exec(`UPDATE runtime_jobs SET state='needs_attention',error='签名安全软件原执行结果待核对' WHERE state='running'
 		AND kind IN ('software_install','software_update') AND target_id IN ('nginx-waf','system-hardening','intrusion-prevention')
 		AND CASE WHEN json_valid(payload) THEN json_type(payload,'$.signed_security')='object'
-			AND NOT (kind='software_update' AND target_id='nginx-waf' AND json_extract(payload,'$.version')=?)
+			AND NOT (kind='software_update' AND target_id='nginx-waf' AND json_extract(payload,'$.version') IN (?,?,?))
 			AND NOT (target_id='intrusion-prevention' AND COALESCE(json_extract(payload,'$.intrusion_dispatch'),'') IN ('prepared','sent')) ELSE 0 END`,
-		wafSharedUpgradeVersion); err != nil {
+		wafSharedUpgradeVersion, appcatalog.CountryDataDebian12Version, appcatalog.CountryDataUbuntuLTSVersion); err != nil {
 		return err
 	}
 	if _, err := s.DB.Exec(`UPDATE mariadb_backup_jobs SET state='queued',updated_at=? WHERE state='running'`, Now()); err != nil {
@@ -550,7 +606,7 @@ func (s *Store) Recover() error {
 
 	_, err := s.DB.Exec(`
  UPDATE jobs SET state='queued',error='' WHERE state='running' AND kind IN ('create_site','switch_php','configure_site','enable_site','disable_site','archive_site','restore_archive') AND CASE WHEN json_valid(payload) THEN json_type(payload,'$.root_apply_request')='object' ELSE 0 END;
- UPDATE sites SET status='needs_attention' WHERE id IN (SELECT site_id FROM jobs WHERE state='running' AND kind!='backup_site'); UPDATE jobs SET state='queued',error='' WHERE state='running' AND kind='backup_site'; UPDATE jobs SET state='needs_attention',error='服务曾中断；请核对并重试，执行器将按资源标识检查已有结果。' WHERE state='running'; UPDATE runtime_jobs SET state='queued' WHERE state='running'; UPDATE mysql_jobs SET state='queued' WHERE state='running'; UPDATE acme_orders SET state='queued' WHERE state='running'`)
+ UPDATE sites SET status='needs_attention' WHERE id IN (SELECT site_id FROM jobs WHERE state='running' AND kind!='backup_site'); UPDATE jobs SET state='queued',error='' WHERE state='running' AND kind='backup_site'; UPDATE jobs SET state='needs_attention',error='服务曾中断；请核对并重试，执行器将按资源标识检查已有结果。' WHERE state='running'; UPDATE runtime_jobs SET state='needs_attention',error='Apache 原切换曾中断；仅核对原生回执，不自动重新排队。' WHERE state='running' AND kind='switch_apache'; UPDATE runtime_jobs SET state='queued' WHERE state='running' AND kind!='switch_apache' AND id NOT IN(SELECT job_id FROM load_balance_stream_install_requests) AND NOT(target_id='load-balance'AND kind IN('software_install','software_update')AND CASE WHEN json_valid(payload)THEN json_extract(payload,'$.version') ELSE '' END='1.9.0'); UPDATE mysql_jobs SET state='queued' WHERE state='running'; UPDATE acme_orders SET state='queued' WHERE state='running'`)
 	return err
 }
 func (s *Store) NextJob() (Job, error) {

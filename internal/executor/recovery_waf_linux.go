@@ -43,7 +43,7 @@ func buildRecoveryWAFPlan(v verifiedSystemBundle) (recoveryWAFPlan, error) {
 	var p recoveryWAFPlan
 	var manifest softwareManifest
 	raw := v.files["etc/panel/security-apps/nginx-waf.json"]
-	if len(raw) == 0 || json.Unmarshal(raw, &manifest) != nil || manifest.ID != "nginx-waf" || manifest.Version != core.WAFVersion && !wafLegacyVersion(manifest.Version) {
+	if len(raw) == 0 || json.Unmarshal(raw, &manifest) != nil || manifest.ID != "nginx-waf" || !wafSharedRulesVersion(manifest.Version) && !wafLegacyVersion(manifest.Version) {
 		return p, errors.New("snapshot WAF manifest is absent or unsupported")
 	}
 	cfg, err := core.DecodeWAFConfig(manifest.Settings)

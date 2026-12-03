@@ -10,7 +10,7 @@ function fixture(privacy={}) {
   let nextTimer=0;
   const storage=()=>{const values=new Map();return {getItem:k=>values.get(k)||null,setItem:(k,v)=>values.set(k,v)}};
   const document={currentScript:{src:"https://analytics.example/__yunzhan/analytics/tracker.js?site="+"a".repeat(32)+"&key="+"b".repeat(32)},title:"Test",referrer:"https://source.example/search?private=secret",visibilityState:"visible",documentElement:{scrollWidth:1000,scrollHeight:1000},addEventListener:(k,v)=>documentEvents.set(k,v)};
-  const location={pathname:"/first",search:"?token=secret&utm_campaign=launch"};
+  const location={origin:"https://analytics.example",pathname:"/first",search:"?token=secret&utm_campaign=launch"};
   class Observer {
     static supportedEntryTypes=["paint","largest-contentful-paint","layout-shift"];
     constructor(callback){this.callback=callback;}

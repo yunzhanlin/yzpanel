@@ -123,8 +123,8 @@ func fingerprintMySQL(ctx context.Context, s core.DatabaseServer, db core.Databa
 }
 func migrateMySQL(ctx context.Context, op core.DatabaseOperation, add func(string)) (core.DatabaseBackup, error) {
 	b := core.DatabaseBackup{ID: core.ID(), ServerID: op.Server.ID, DatabaseID: op.Database.ID, CreatedAt: core.Now()}
-	if op.Server.ReleaseID != "mysql-8.0.46" || op.TargetServer.ReleaseID != "mysql-8.4.11" || op.TargetServer.ID == op.Server.ID || op.TargetDatabase.ServerID != op.TargetServer.ID || op.TargetDatabase.Name != op.Database.Name {
-		return b, errors.New("迁移必须使用独立 MySQL 8.0 源与 8.4 空目标数据库")
+	if !runtimecatalog.SupportsMySQLMigration(op.Server.ReleaseID, op.TargetServer.ReleaseID) || op.TargetServer.ID == op.Server.ID || op.TargetDatabase.ServerID != op.TargetServer.ID || op.TargetDatabase.Name != op.Database.Name {
+		return b, errors.New("迁移需要受支持的 MySQL 源版本和独立的 8.4 空目标数据库")
 	}
 	source, e := readOwnedDatabase(op.Server, op.Database.ID)
 	if e != nil {
@@ -215,18 +215,15 @@ func migrateMySQL(ctx context.Context, op core.DatabaseOperation, add func(strin
 			return b, e
 		}
 	}
-	if e = verifyMySQLBackup(b); e != nil {
-		return b, e
-	}
-	if _, e = mysqlQuery(ctx, op.TargetServer, "DROP DATABASE `"+source.Name+"`; CREATE DATABASE `"+source.Name+"` CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;"); e != nil {
-		return b, e
-	}
-	file, e := os.Open(mysqlBackups + "/" + op.Server.ID + "/" + b.ID + ".sql")
+	file, _, e := openVerifiedBackup(ctx, mysqlBackups, b)
 	if e != nil {
 		return b, e
 	}
+	defer file.Close()
+	if _, e = mysqlQuery(ctx, op.TargetServer, "DROP DATABASE `"+source.Name+"`; CREATE DATABASE `"+source.Name+"` CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;"); e != nil {
+		return b, e
+	}
 	e = mysqlCommand(ctx, op.TargetServer, "mysql", []string{"--binary-mode", "--database=" + source.Name}, file, io.Discard)
-	file.Close()
 	if e != nil {
 		return b, e
 	}

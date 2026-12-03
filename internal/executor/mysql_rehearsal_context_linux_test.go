@@ -72,7 +72,7 @@ func TestMySQLRehearsalPrivilegeReferenceDoesNotChangeOriginalContext(t *testing
 
 func TestMySQLRestorePrivilegeEnvelopeRecoversOriginalPublication(t *testing.T) {
 	_, j := restoreGuardFixture(t)
-	base := t.TempDir() // A plan registry is separate from overwrite journals.
+	base := privateFixtureDir(t) // A plan registry is separate from overwrite journals.
 	p := j.Restore.Plan
 	c, e := captureMySQLRehearsalPrivileges(p.Request, func(string) (string, error) { t.Fatal("fixture SQL"); return "", nil })
 	if e != nil {
@@ -125,7 +125,7 @@ func TestMySQLRestorePrivilegeGuardKeepsRuntimeReference(t *testing.T) {
 	}
 	j.Restore.Plan.Binding = restoreRehearsalPlanBinding(j.Restore.Plan)
 	// A new guard is a new durable intent, not an upgrade of an existing one.
-	fresh := t.TempDir()
+	fresh := privateFixtureDir(t)
 	if e = saveOverwriteJournal(fresh, j); e != nil {
 		t.Fatal(e)
 	}
@@ -154,7 +154,7 @@ func adminFixtureQueries(in mysqlRehearsalRequest, c mysqlRehearsalPrivilegeCont
 func TestMySQLRehearsalAdministratorLostReplyAndNoReplay(t *testing.T) {
 	in, c := emptyPrivilegeFixture(t)
 	password := core.Hash("private test secret")
-	root := t.TempDir()
+	root := privateFixtureDir(t)
 	ready := false
 	writes := 0
 	rec := mysqlRehearsalRecord{Format: 2, Request: in, Binding: mysqlRehearsalBinding(in), BinarySHA256: core.Hash("program"), CredentialSHA256: core.Hash(password), Phase: "starting", AdministratorPhase: "prepared", CreatedAt: core.Now(), UpdatedAt: core.Now()}
@@ -204,7 +204,7 @@ func TestMySQLRehearsalAdministratorRejectsImplicitExtraDynamics(t *testing.T) {
 
 func TestMySQLRehearsalAdministratorPartialFailureStaysOriginal(t *testing.T) {
 	in, c := emptyPrivilegeFixture(t)
-	root := t.TempDir()
+	root := privateFixtureDir(t)
 	writes := 0
 	ready := false
 	rec := mysqlRehearsalRecord{Format: 2, Request: in, Binding: mysqlRehearsalBinding(in), BinarySHA256: core.Hash("program"), CredentialSHA256: core.Hash("private"), Phase: "starting", AdministratorPhase: "prepared", CreatedAt: core.Now(), UpdatedAt: core.Now()}

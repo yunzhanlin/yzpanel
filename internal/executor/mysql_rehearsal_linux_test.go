@@ -59,7 +59,7 @@ func TestMySQLRehearsalJournalAndCredentialIdentity(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Skip("root-owned Linux private record required")
 	}
-	base := t.TempDir()
+	base := privateFixtureDir(t)
 	// Go's test runner shares the fixture root with descendants; explicitly
 	// establish the same 0700 contract as the real executor's private parent.
 	if e := os.Chmod(base, 0700); e != nil {

@@ -86,7 +86,7 @@ func TestMySQLEnvironmentBindsOriginalRequestAndTotalBudget(t *testing.T) {
 
 func TestMySQLEnvironmentArchiveFDRejectsChangedBytesAndUnknownPublication(t *testing.T) {
 	in, c := environmentFixture(t)
-	base := t.TempDir()
+	base := privateFixtureDir(t)
 	e := *c.Environment
 	if err := os.WriteFile(filepath.Join(base, in.AttemptID+".sql"), []byte("sql"), 0600); err != nil {
 		t.Fatal(err)

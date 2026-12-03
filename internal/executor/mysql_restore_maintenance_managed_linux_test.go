@@ -329,7 +329,7 @@ func TestMySQLMaintenanceManagedBootstrapPinsOriginalDescriptor(t *testing.T) {
 			if os.Geteuid() != 0 {
 				t.Skip("owned Linux root fixture")
 			}
-			base := t.TempDir()
+			base := privateFixtureDir(t)
 			_ = os.Chmod(base, 0750)
 			original := []byte("[client]\nuser=root\npassword=fixture-only-secret\n")
 			name := filepath.Join(base, "root.cnf")

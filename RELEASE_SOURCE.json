@@ -1,0 +1,27 @@
+{
+  "format": 1,
+  "version": "0.1.0-dev.864-m808",
+  "source_commit": "712c679631c26a19ce7edcf51ab46fd94a836590",
+  "source_archive": {
+    "name": "panel-0.1.0-dev.864-m808-source.tar.gz",
+    "sha256": "63a02438272bd851375e8cd7bf60f8c2008743b4c85e358bf268a721f353dce0",
+    "bytes": 14332772,
+    "inputs_sha256": "c75984abca700ac531a11b45ec02ea218169d5783fa85af3117bf85a43cf3091"
+  },
+  "programmes": [
+    {
+      "architecture": "amd64",
+      "name": "panel-0.1.0-dev.864-m808-linux-amd64.tar.gz",
+      "sha256": "236b087c739396fc660cdbb9ed186c916a6e51a5e279d6801ec119fbdd24c01a",
+      "bytes": 34276810
+    },
+    {
+      "architecture": "arm64",
+      "name": "panel-0.1.0-dev.864-m808-linux-arm64.tar.gz",
+      "sha256": "bc461e308cbd3c06efd1b84574722bc828949bafe4f63448a495651e36ff8b7d",
+      "bytes": 32097729
+    }
+  ],
+  "release_url": "https://github.com/yunzhanlin/yzpanel/releases/tag/v0.1.0-dev.864-m808",
+  "application_catalogue_channel": "stable"
+}

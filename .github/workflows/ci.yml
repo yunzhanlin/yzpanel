@@ -19,15 +19,137 @@ jobs:
           cache: npm
           cache-dependency-path: web/package-lock.json
       - name: Core and portable Linux unit tests
-        run: go list ./... | grep -v '^local/panel/internal/executor$' | xargs go test
+        run: |
+          set -euo pipefail
+          go list ./... > "$RUNNER_TEMP/yzpanel-packages.txt"
+          mapfile -t packages < "$RUNNER_TEMP/yzpanel-packages.txt"
+          test "${#packages[@]}" -gt 0
+          selected=()
+          for package in "${packages[@]}"; do
+            [[ "$package" == local/panel/internal/executor ]] || selected+=("$package")
+          done
+          test "${#selected[@]}" -gt 0
+          go test -timeout=30m "${selected[@]}"
       - name: Compile all Linux executor tests and vet all packages
         run: go test -c -o /tmp/yzpanel-executor.test ./internal/executor && go vet ./...
-      - run: node --test scripts/test-panel-update-reminder.mjs
       - run: npm ci && npm run build
         working-directory: web
-      - run: go test ./internal/executor -run "^TestPanelUpdate" -count=1
-      - run: python3 -m unittest discover -s packaging -p test_online_install.py -v
-      - run: python3 -m unittest discover -s packaging -p test_yz.py -v
-      - run: python3 -m unittest discover -s packaging -p test_github_update.py -v
-      - run: python3 -m unittest discover -s packaging -p test_signed_release.py -v
-      - run: python3 -m unittest discover -s packaging -p test_update_dependencies.py -v
+      - run: node --test scripts/test-store-updates.mjs scripts/test-frontend-release.mjs
+      - name: FTP account selection preserves the requested operation
+        run: node --test scripts/test-ftp-account-selection.mjs scripts/test-nfs-report-scope.mjs
+      - name: Local store metadata retains actual installation identity and unknown states
+        run: node --test scripts/test-local-store-metadata.mjs scripts/test-local-store-baseline.mjs scripts/test-integrated-baseline.mjs scripts/test-software-state.mjs
+      - name: Actual Daily outbound workspace and historical receipt display
+        run: |
+          set -euo pipefail
+          node --test scripts/test-outbound-workspace.mjs
+          go test ./internal/core -run '^(TestRegistryNewRuntimeTargetRetainsActualPreviousPackageReceipt|TestRegistryPreviousReceiptMustBindSelectedActualRuntime)$' -count=1
+      - name: Actual Redis workspace action lifecycle
+        run: node --test scripts/test-redis-aof-replay.mjs scripts/test-redis-scope.mjs scripts/test-redis-credentials.mjs
+      - name: Panel update and SQL installation disk reserve
+        run: go test ./internal/executor -run '^(TestPanelUpdate|TestSQLPromotionSpaceCountsIndependentCopies$)' -count=1
+      - name: Complete current installer and updater regressions
+        run: |
+          python3 - <<'PYTHON'
+          import sys, unittest
+          suite = unittest.defaultTestLoader.discover('packaging', pattern='test_*.py')
+          if suite.countTestCases() == 0:
+              raise SystemExit('No installer or updater tests discovered')
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          sys.exit(not result.wasSuccessful())
+          PYTHON
+      - name: Root directory preservation and refusal boundaries
+        run: sudo python3 -I -B -m unittest discover -s packaging -p test_native_build_directories.py -v
+      - name: Actual Root Redis configuration and privilege boundary fixtures
+        run: |
+          set -euo pipefail
+          sudo "$(command -v go)" test -json ./internal/executor -run '^(TestRedisAOFMigration.*|TestRedisACLSecretClosedIdentityAndHashOnlyConfig|TestRedisPrivilege.*)$' -count=1 -timeout=90s | tee "$RUNNER_TEMP/redis-aof-root.jsonl"
+          python3 - "$RUNNER_TEMP/redis-aof-root.jsonl" <<'PYTHON'
+          import json, pathlib, sys
+          rows = [json.loads(line) for line in pathlib.Path(sys.argv[1]).read_text().splitlines() if line.strip()]
+          passed = {row.get('Test') for row in rows if row.get('Action') == 'pass'}
+          required = {'TestRedisAOFMigrationRetainsIndependentPrivateCopyAndStableNoop', 'TestRedisAOFMigrationRefusesForeignSourcesWithoutPublication', 'TestRedisAOFMigrationRefusesForeignPrivateEvidence', 'TestRedisAOFMigrationConcurrentStartsRetainOneOriginal'}
+          assert required <= passed, 'Missing Root Redis migration cases'
+          assert not any(row.get('Action') in {'fail', 'skip'} for row in rows), 'Failed or skipped Root Redis case'
+          PYTHON
+      - name: Fixed FTP compiler boundary fixtures and exact historical source witness
+        run: |
+          set -euo pipefail
+          node --test scripts/test-integrated-baseline.mjs
+          sudo "$(command -v go)" test -json ./internal/executor -run '^TestFTPRuntimeCompiler(AcceptsOnlyItsExactDirectSystemService|BlocksUpgradeWhileRunningQueuedOrFailed)$' -count=1 -timeout=90s | tee "$RUNNER_TEMP/ftp-compiler-boundary.jsonl"
+          python3 - "$RUNNER_TEMP/ftp-compiler-boundary.jsonl" <<'PYTHON'
+          import json, pathlib, sys
+          rows = [json.loads(line) for line in pathlib.Path(sys.argv[1]).read_text().splitlines() if line.strip()]
+          passed = {row.get('Test') for row in rows if row.get('Action') == 'pass'}
+          required = {'TestFTPRuntimeCompilerAcceptsOnlyItsExactDirectSystemService', 'TestFTPRuntimeCompilerBlocksUpgradeWhileRunningQueuedOrFailed'}
+          assert required <= passed, 'Missing exact FTP compiler boundary cases'
+          assert not any(row.get('Action') in {'fail', 'skip'} for row in rows), 'Failed or skipped FTP compiler boundary case'
+          PYTHON
+      - name: Fixed NFS service entries, preserved FTP commands and all delivered unit selectors
+        run: |
+          set -euo pipefail
+          python3 -I -B -m unittest discover -s packaging -p test_executor_unit_entries.py -v
+          sudo "$(command -v go)" test -json ./cmd/executor -run '^Test(NFSService|FTPService|FTPRuntimeBuildEntry)' -count=1 -timeout=90s | tee "$RUNNER_TEMP/nfs-fixed-entry.jsonl"
+          python3 - "$RUNNER_TEMP/nfs-fixed-entry.jsonl" <<'PYTHON'
+          import json, pathlib, sys
+          rows = [json.loads(line) for line in pathlib.Path(sys.argv[1]).read_text().splitlines() if line.strip()]
+          required = {'TestNFSServiceEntryAcceptsOnlyExactDaemonAndRecovery', 'TestNFSServiceActualCLIRefusesAliasesAndMixedOperations', 'TestFTPServiceEntryAcceptsOnlyExactDaemonAndRecovery', 'TestFTPServiceActualCLIRefusesAliasesAndMixedOperations', 'TestFTPRuntimeBuildEntryAcceptsOnlyFixedServiceCommand'}
+          ran = {row.get('Test') for row in rows if row.get('Action') == 'run' and row.get('Test')}
+          passed = {row.get('Test') for row in rows if row.get('Action') == 'pass' and row.get('Test')}
+          assert ran == passed == required, 'Missing, extra or unexecuted fixed service entry cases'
+          assert not any(row.get('Action') in {'fail', 'skip'} for row in rows), 'Failed or skipped fixed service entry case'
+          PYTHON
+      - name: Root NFS native client grammar and original complete model inventory
+        run: |
+          set -euo pipefail
+          sudo "$(command -v go)" test -json ./internal/executor -run '^TestNFS' -count=1 -timeout=180s | tee "$RUNNER_TEMP/nfs-native-config.jsonl"
+          python3 - "$RUNNER_TEMP/nfs-native-config.jsonl" <<'PYTHON'
+          import json, pathlib, sys
+          rows = [json.loads(line) for line in pathlib.Path(sys.argv[1]).read_text().splitlines() if line.strip()]
+          required = {
+              'TestNFSAuthenticatedMetadataSelectsCandidateNotOtherVersions',
+              'TestNFSClientSourceIPv6AndInjectionBounds',
+              'TestNFSDBusAlternativeRecognitionDoesNotAdmitOtherServiceChoices',
+              'TestNFSDaemonDropsBootstrapPrivilegesWithoutLosingSquashIdentity',
+              'TestNFSIPv6HostMaskNativeGrammarPreservesExactPolicy',
+              'TestNFSKernelMountActualIdentityNotUnitState',
+              'TestNFSKernelMountKeepsVFSAndSuperblockModesSeparate',
+              'TestNFSKernelMountModeUpdateKeepsServerAndPendingTransaction',
+              'TestNFSLiveApplyProbeFailureRollsBackAndStoppedStateRemainsStopped',
+              'TestNFSNamespaceDetachesOnlyNFSChildrenBeforeParents',
+              'TestNFSNativeAppUpdatePreservesIdleStateAndUnfinishedEvidence',
+              'TestNFSNativeConfigurationJournalRequiresCompleteCurrentNativeStartup',
+              'TestNFSNativeConfigurationReadBindsExactInvocationAndDetectsRestart',
+              'TestNFSOnlineCandidateHasLiveOwnerAndCompleteConfig',
+              'TestNFSPrivateClientAuthenticatedPackageIdentity',
+              'TestNFSPrivateClientCommandIsBoundToRuntimeAndMountIdentity',
+              'TestNFSPrivateClientDependenciesExcludeServiceAndUnrelatedUtilities',
+              'TestNFSPrivateClientExtractionRejectsAmbiguousAndLinkedPaths',
+              'TestNFSPrivateClientInstallerLockIsAllowedExclusiveAndPrivate',
+              'TestNFSPrivateClientNativeCopyModesIndependentOfServiceUmask',
+              'TestNFSPrivateClientServerCopyRequiresOriginalDigest',
+              'TestNFSPrivateClientUpgradeDependenciesKeepOriginalServer',
+              'TestNFSRecoveryRestoresCompleteConfigurationButNotExternalChanges',
+              'TestNFSServerStrictBoundsAndAnonymousWebsiteIdentity',
+              'TestNFSSiteArchivePreflightMatchesExecutionAndPreservesData',
+              'TestNFSStoreUpdateCommitsNativeApplyBeforeVersionReceipt',
+              'TestNFSUbuntu26ReviewedDBusAlternativePreservesPrivateDependencyPlan',
+          }
+          ran = {row['Test'] for row in rows if row.get('Action') == 'run' and '/' not in row.get('Test', '') and row.get('Test')}
+          passed = {row['Test'] for row in rows if row.get('Action') == 'pass' and '/' not in row.get('Test', '') and row.get('Test')}
+          missing = required - ran
+          incomplete = ran - passed
+          assert not missing and not incomplete, f'Incomplete NFS model execution: {sorted(missing | incomplete)}'
+          assert ran == passed, 'Unexpected NFS test pass without a recorded run'
+          assert not any(row.get('Action') in {'fail', 'skip'} for row in rows), 'Failed or skipped Root NFS model'
+          PYTHON
+      - name: Root complete delivered unit inventory and interrupted recovery
+        run: |
+          sudo python3 -I -B - <<'PYTHON'
+          import sys, unittest
+          suite = unittest.defaultTestLoader.discover('packaging', pattern='test_release_unit_inventory.py')
+          assert suite.countTestCases() == 4, 'Missing complete inventory regression cases'
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          assert result.testsRun == 4 and not result.skipped, 'Root inventory cases must actually execute'
+          sys.exit(not result.wasSuccessful())
+          PYTHON

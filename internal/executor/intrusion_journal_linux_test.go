@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"local/panel/internal/appcatalog"
 	"local/panel/internal/core"
 )
 
@@ -215,5 +216,43 @@ func TestIntrusionJournalConfigureRequiresExactPreviouslyManagedPolicy(t *testin
 	p.BeforePolicy.Name = "other_jail"
 	if err = intrusionJournalValidate(p); err == nil {
 		t.Fatal("foreign policy adopted")
+	}
+}
+
+func TestIntrusionJournalKeepsSupportedTargetAndRejectsLegacyUbuntu26Plan(t *testing.T) {
+	original := intrusionJournalFixture(t)
+	originalBytes, err := intrusionJournalEncode(original)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := intrusionJournalClone(t, original)
+	next.TargetVersion = appcatalog.IntrusionUbuntu26Version
+	if _, err := intrusionJournalDerive(next); err == nil {
+		t.Fatal("new package claimed the original plan format")
+	}
+	next.Format, next.JailName = 2, intrusionLegacyJailFile
+	next, err = intrusionJournalDerive(next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newBytes, err := intrusionJournalEncode(next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range []struct {
+		body    []byte
+		version string
+	}{
+		{originalBytes, appcatalog.IntrusionDebian12Version},
+		{newBytes, appcatalog.IntrusionUbuntu26Version},
+	} {
+		read, err := intrusionJournalDecode(item.body)
+		if err != nil || read.TargetVersion != item.version {
+			t.Fatal(read.TargetVersion, err)
+		}
+		roundtrip, err := intrusionJournalEncode(read)
+		if err != nil || !bytes.Equal(item.body, roundtrip) {
+			t.Fatal("stored plan changed while reading its original version", err)
+		}
 	}
 }

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { formatPanelDateTime, panelTimeZone } from "./panelTime";
-import type { AccessPlan } from "./menuPermissions";
+import { validAccessPlan, menuPermissionIDs, type AccessPlan } from "./menuPermissions";
 import { apiURL } from "./panelBase";
 import { readTrashPage, checkedTrashMutation, validRestorePath } from "./fileTrashReceipt";
 import { readFileUploadReceipt } from "./fileUploadReceipt";
@@ -122,7 +122,8 @@ const props = defineProps<{
 }>();
 const canReadSystem = computed(() => props.access === undefined || props.access?.role === "admin" && props.access.menu_ids.includes("files"));
 const canWriteSite = computed(() => props.access === undefined || !!props.access && props.access.role !== "viewer" && props.access.menu_ids.includes("files"));
-const canReadDisk = computed(() => props.access === undefined || props.access?.role === "admin" && props.access.menu_ids.length === 12);
+const canReadDisk = computed(() => props.access === undefined || validAccessPlan(props.access) && props.access.role === "admin" && props.access.menu_ids.length === menuPermissionIDs.length);
+const canUseSharedInfrastructure = canReadDisk;
 const emit = defineEmits<{ (event: "open-terminal"): void }>();
 const available = computed(() =>
   props.sites.filter(
@@ -361,15 +362,16 @@ watch(() => available.value.map(site => site.id).sort().join(","), () => {
   if (cloudOrigin.value && !available.value.some(site => site.id === cloudOrigin.value?.site)) cloudOpen.value = false;
 }, { flush: "sync" });
 async function loadMailSettings(origin: FileDeliveryOrigin) {
+  if (!canUseSharedInfrastructure.value || !deliveryCurrent(origin, "share")) { mailSettings.value = null; return; }
   const epoch = mailSettingsEpoch;
   const settings = await props.api<SMTPSettings>("/mail/smtp");
   if (epoch === mailSettingsEpoch && deliveryCurrent(origin, "share")) mailSettings.value = settings;
 }
 function mailConfigCurrent(origin: { identity: string }) {
-  return !fileManagerDisposed && canWriteSite.value && mailConfigOpen.value && mailConfigOrigin.value === origin && origin.identity === deliveryIdentity.value;
+  return !fileManagerDisposed && canUseSharedInfrastructure.value && mailConfigOpen.value && mailConfigOrigin.value === origin && origin.identity === deliveryIdentity.value;
 }
 async function openMailConfig() {
-  if (fileManagerDisposed || !canWriteSite.value || mailBusy.value || shareMailBusy.value) return;
+  if (fileManagerDisposed || !canUseSharedInfrastructure.value || mailBusy.value || shareMailBusy.value) return;
   resetMailConfig();
   const origin = Object.freeze({ identity: deliveryIdentity.value });
   mailConfigOrigin.value = origin; mailSettingsEpoch++; mailConfigOpen.value = true; mailConfigLoading.value = true;
@@ -396,7 +398,7 @@ async function saveMailConfig() {
 }
 async function sendShareMail() {
   const origin = shareOrigin.value;
-  if (!origin || !deliveryCurrent(origin, "share") || !shareURLPath.value || !mailRecipient.value.trim() || shareBusy.value || shareMailBusy.value || mailBusy.value) return;
+  if (!canUseSharedInfrastructure.value || !origin || !deliveryCurrent(origin, "share") || !shareURLPath.value || !mailRecipient.value.trim() || shareBusy.value || shareMailBusy.value || mailBusy.value) return;
   const payload = { url_path: shareURLPath.value, recipient: mailRecipient.value.trim() };
   shareMailBusy.value = true; mailError.value = "";
   try {
@@ -406,6 +408,7 @@ async function sendShareMail() {
   finally { if (deliveryCurrent(origin, "share")) shareMailBusy.value = false; }
 }
 async function openFileCloud(entry: Entry) {
+  if (!canUseSharedInfrastructure.value) return;
   const origin = deliveryOrigin(entry);
   if (!origin) return;
   resetCloud(); cloudOrigin.value = origin; cloudEntry.value = { ...entry }; cloudOpen.value = true; cloudLoading.value = true;
@@ -421,7 +424,7 @@ async function openFileCloud(entry: Entry) {
 }
 async function uploadFileCloud() {
   const origin = cloudOrigin.value;
-  if (!origin || !deliveryCurrent(origin, "cloud") || cloudLoading.value || cloudBusy.value || !cloudRemotes.value.some(item => item.enabled && item.id === cloudRemoteID.value)) return;
+  if (!canUseSharedInfrastructure.value || !origin || !deliveryCurrent(origin, "cloud") || cloudLoading.value || cloudBusy.value || !cloudRemotes.value.some(item => item.enabled && item.id === cloudRemoteID.value)) return;
   const remote = { ...cloudRemotes.value.find(item => item.id === cloudRemoteID.value)! };
   const payload = { path: origin.path, remote_id: cloudRemoteID.value };
   cloudBusy.value = true; cloudError.value = ""; cloudResult.value = null;
@@ -1978,7 +1981,7 @@ onBeforeUnmount(() => {
                       >创建压缩包</el-dropdown-item
                     ><el-dropdown-item v-if="['file', 'directory'].includes(entry.kind)" command="pin">{{ entry.pinned ? '取消置顶' : '置顶' }}</el-dropdown-item
                     ><el-dropdown-item v-if="entry.kind === 'file'" command="share">分享文件</el-dropdown-item
-                    ><el-dropdown-item v-if="entry.kind === 'file'" command="cloud">上传到云存储</el-dropdown-item
+                    ><el-dropdown-item v-if="entry.kind === 'file' && canUseSharedInfrastructure" command="cloud">上传到云存储</el-dropdown-item
                     ><el-dropdown-item v-if="isArchive(entry)" command="extract"
                       >解压到新目录</el-dropdown-item
                     ><el-dropdown-item v-if="['file', 'directory'].includes(entry.kind)" command="copy">复制</el-dropdown-item
@@ -2081,7 +2084,7 @@ onBeforeUnmount(() => {
       <button v-if="['file','directory'].includes(contextMenu.entry.kind)" role="menuitem" @click="contextAction('compress')">创建压缩包</button>
       <button v-if="['file','directory'].includes(contextMenu.entry.kind)" role="menuitem" @click="contextAction('pin')">{{ contextMenu.entry.pinned ? '取消置顶' : '置顶' }}</button>
       <button v-if="contextMenu.entry.kind === 'file'" role="menuitem" @click="contextAction('share')">分享文件</button>
-      <button v-if="contextMenu.entry.kind === 'file'" role="menuitem" @click="contextAction('cloud')">上传到云存储</button>
+      <button v-if="contextMenu.entry.kind === 'file' && canUseSharedInfrastructure" role="menuitem" @click="contextAction('cloud')">上传到云存储</button>
       <button v-if="isArchive(contextMenu.entry)" role="menuitem" @click="contextAction('extract')">解压到新目录</button>
       <button class="danger" role="menuitem" @click="contextAction('trash')">移入回收站</button>
     </template>
@@ -2106,8 +2109,8 @@ onBeforeUnmount(() => {
     <p v-if="shareBusy || shareMailBusy">正在等待原操作回复；关闭窗口不会取消已提交的操作。</p>
     <div class="file-share-form"><el-select v-model="shareHours" aria-label="分享有效期" :disabled="shareBusy"><el-option label="1 小时" :value="1" /><el-option label="24 小时" :value="24" /><el-option label="7 天" :value="168" /></el-select><el-button type="primary" :loading="shareBusy" :disabled="shareLoading || !shareOrigin" @click="createFileShare">创建链接</el-button></div>
     <div v-if="shareURL" class="file-share-url"><el-input :model-value="shareURL" readonly aria-label="新建分享链接" /><el-button :disabled="shareBusy" @click="copyShareURL">复制链接</el-button></div>
-    <div v-if="shareURL" class="file-share-mail"><el-input v-model="mailRecipient" type="email" maxlength="254" placeholder="收件人邮箱" aria-label="分享邮件收件人" :disabled="shareMailBusy || shareBusy" /><el-button type="primary" :loading="shareMailBusy" :disabled="shareBusy || !shareOrigin || !mailSettings?.enabled || !mailRecipient.trim()" @click="sendShareMail">发送邮件</el-button><el-button link :disabled="shareMailBusy || shareBusy" @click="openMailConfig">SMTP 设置</el-button></div>
-    <div v-if="shareURL && !mailSettings?.enabled" class="file-disk-note">要由面板直接发送分享链接，请先配置并启用 SMTP。</div>
+    <div v-if="shareURL && canUseSharedInfrastructure" class="file-share-mail"><el-input v-model="mailRecipient" type="email" maxlength="254" placeholder="收件人邮箱" aria-label="分享邮件收件人" :disabled="shareMailBusy || shareBusy" /><el-button type="primary" :loading="shareMailBusy" :disabled="shareBusy || !shareOrigin || !mailSettings?.enabled || !mailRecipient.trim()" @click="sendShareMail">发送邮件</el-button><el-button link :disabled="shareMailBusy || shareBusy" @click="openMailConfig">SMTP 设置</el-button></div>
+    <div v-if="shareURL && canUseSharedInfrastructure && !mailSettings?.enabled" class="file-disk-note">要由面板直接发送分享链接，请先配置并启用 SMTP。</div>
     <el-alert v-if="mailError" :title="mailError" type="error" :closable="false" />
     <el-alert v-if="shareError" :title="shareError" type="error" :closable="false" />
     <el-alert v-if="shareListError" :title="shareListError" type="error" :closable="false" />

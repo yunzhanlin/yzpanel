@@ -41,7 +41,7 @@ func (value *intrusionFilterMetadata) UnmarshalJSON(raw []byte) error {
 var intrusionFilterDigest = regexp.MustCompile(`^[a-f0-9]{64}$`)
 
 func intrusionFilterMetadataValid(value intrusionFilterMetadata) bool {
-	return value.Format == 1 && (value.Version == "1.0.2" || value.Version == "1.1.0") && intrusionFilterDigest.MatchString(value.SHA256)
+	return value.Format == 1 && intrusionVerifiedUpstreamVersion(value.Version) && intrusionFilterDigest.MatchString(value.SHA256)
 }
 
 func intrusionReadFilterMetadata(read func(string, ...string) (string, error)) (intrusionFilterMetadata, error) {
@@ -51,4 +51,8 @@ func intrusionReadFilterMetadata(read func(string, ...string) (string, error)) (
 		return intrusionFilterMetadata{}, errors.New("运行中过滤器可读元数据无法完整核对，未猜测默认匹配规则")
 	}
 	return value, nil
+}
+
+func intrusionVerifiedUpstreamVersion(version string) bool {
+	return version == "0.11.2" || version == "1.0.2" || version == "1.1.0"
 }

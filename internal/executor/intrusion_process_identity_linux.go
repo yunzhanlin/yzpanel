@@ -22,6 +22,9 @@ func intrusionProcessTicksValid(raw string) bool {
 
 func intrusionReadProcessStart(read func(string, ...string) (string, error)) (string, error) {
 	raw, err := read("/usr/bin/fail2ban-client", "get", "sshd", "process-start")
+	if errors.Is(err, errIntrusionLegacyFail2ban) {
+		return "", err
+	}
 	value := strings.TrimSuffix(raw, "\n")
 	if err != nil || raw != value+"\n" || !intrusionProcessTicksValid(value) {
 		return "", errors.New("Fail2ban 原进程内核起始身份无法核对；未仅凭相同进程号继续")

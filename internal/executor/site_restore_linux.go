@@ -306,7 +306,7 @@ func (s *Service) restoreSiteBackup(ctx context.Context, request core.SiteRestor
 	if verifyErr == nil && request.Site.Status != "stopped" {
 		client := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{Proxy: nil}}
 		var status int
-		status, verifyErr = verifySiteHomepage(ctx, client, request.Site)
+		status, verifyErr = verifySiteHomepage(ctx, client, request.Site, false)
 		if verifyErr == nil && status >= 400 {
 			verifyErr = fmt.Errorf("恢复后网站首页 HTTP %d", status)
 		}
@@ -351,4 +351,15 @@ func (s *Service) siteRestoreRoutes(m *http.ServeMux) {
 		}
 		respond(w, 200, result)
 	})
+}
+
+func rootedExists(root *os.Root, path string) (bool, error) {
+	_, e := root.Lstat(path)
+	if e == nil {
+		return true, nil
+	}
+	if errors.Is(e, os.ErrNotExist) {
+		return false, nil
+	}
+	return false, e
 }

@@ -15,6 +15,9 @@ func (s *Service) sharedWebMutationGuard() error {
 	if err := s.sharedSiteMutationGuard(); err != nil {
 		return err
 	}
+	if err := s.apacheNativeBodyNoPending(); err != nil {
+		return err
+	}
 	return s.nginxPendingGuard()
 }
 

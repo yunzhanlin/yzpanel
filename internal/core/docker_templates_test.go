@@ -81,6 +81,40 @@ func TestPhpMyAdminTemplateIsPinnedAndLoopbackOnly(t *testing.T) {
 	if strings.Contains(compose, "0.0.0.0") || strings.Contains(compose, ":latest") {
 		t.Fatal("phpMyAdmin template exposed a public port or mutable tag")
 	}
+
+	project, server := strings.Repeat("1", 32), strings.Repeat("2", 32)
+	local, err := PhpMyAdminCompose(PhpMyAdminLegacyTemplate, 18080, project, server)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, expected := range []string{
+		dockerPhpMyAdminImage,
+		"127.0.0.1:18080:80",
+		"PMA_HOST: localhost",
+		"PMA_SOCKET: /run/panel-db/mysql.sock",
+		"source: " + PhpMyAdminSocketDirectory(project, server),
+		"read_only: true",
+		"create_host_path: false",
+	} {
+		if !strings.Contains(local, expected) {
+			t.Fatalf("local phpMyAdmin template missing %q", expected)
+		}
+	}
+	if strings.Contains(local, "PMA_ARBITRARY") || strings.Contains(compose, PhpMyAdminSocketTarget) {
+		t.Fatal("phpMyAdmin mixed the external and selected local profiles")
+	}
+	for _, arch := range []string{"amd64", "arm64"} {
+		updated, err := dockerTemplateOnArchitecture(PhpMyAdmin523Template, 18081, arch)
+		if err != nil || !strings.Contains(updated, "    image: "+dockerPhpMyAdmin523Image+"\n") ||
+			!strings.Contains(updated, `"127.0.0.1:18081:80"`) ||
+			!strings.Contains(updated, `PMA_ARBITRARY: "1"`) {
+			t.Fatalf("updated %s image and external-server settings were not applied: %v", arch, err)
+		}
+	}
+	updatedLocal, err := PhpMyAdminCompose(PhpMyAdmin523Template, 18081, project, server)
+	if err != nil || updatedLocal != strings.NewReplacer(dockerPhpMyAdminImage, dockerPhpMyAdmin523Image, "18080:80", "18081:80").Replace(local) {
+		t.Fatal("phpMyAdmin update changed the selected MySQL relay settings", err)
+	}
 }
 
 func TestRegistryDatabaseTemplatesAreDigestPinnedAndPrivate(t *testing.T) {
@@ -113,11 +147,20 @@ func TestRegistryDatabaseTemplatesAreDigestPinnedAndPrivate(t *testing.T) {
 		"mem_limit: 1g",
 		`ES_JAVA_OPTS: "-Xms512m -Xmx512m"`,
 		"node.store.allow_mmap",
+		`xpack.security.enabled: "true"`,
+		`transport.host: "127.0.0.1"`,
+		" = 401",
 		"/_cluster/health",
 	} {
 		if !strings.Contains(elastic, expected) {
 			t.Fatalf("Elasticsearch template missing %q", expected)
 		}
+	}
+	otherElastic, err := dockerTemplate("elasticsearch", 19200)
+	passwordLine := regexp.MustCompile(`ELASTIC_PASSWORD: "[0-9a-f]{32,}"`)
+	first, second := passwordLine.FindString(elastic), passwordLine.FindString(otherElastic)
+	if err != nil || first == "" || second == "" || first == second {
+		t.Fatal("each Elasticsearch installation must generate its own initial password")
 	}
 	if strings.Contains(mongoOne, "0.0.0.0") || strings.Contains(elastic, "0.0.0.0") || strings.Contains(mongoOne, ":latest") || strings.Contains(elastic, ":latest") {
 		t.Fatal("registry template exposed a public port or mutable tag")

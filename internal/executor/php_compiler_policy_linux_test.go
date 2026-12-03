@@ -37,13 +37,12 @@ func TestPHPCompilerPolicyRealOptimizedBuildIgnoresInheritedOverrides(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer os.RemoveAll(dir)
-	if err := os.Chown(dir, uid, gid); err != nil {
-		t.Fatal(err)
-	}
+	defer func() { _ = os.Chown(dir, os.Geteuid(), os.Getegid()); _ = os.RemoveAll(dir) }()
 	if err := os.Chmod(dir, 0750); err != nil {
 		t.Fatal(err)
 	}
+
+	logDirectory := privateFixtureDir(t)
 	source := filepath.Join(dir, "optimized.c")
 	if err := os.WriteFile(source, []byte("#ifndef __GNUC__\n#error fixed GNU compiler required\n#endif\n#ifndef __OPTIMIZE__\n#error optimizer was disabled\n#endif\nint main(void) { return 17; }\n"), 0644); err != nil {
 		t.Fatal(err)
@@ -53,6 +52,10 @@ func TestPHPCompilerPolicyRealOptimizedBuildIgnoresInheritedOverrides(t *testing
 	if err := os.Chown(source, uid, gid); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.Chown(dir, uid, gid); err != nil {
+		t.Fatal(err)
+	}
+
 	for name, value := range map[string]string{"CC": "/untrusted/compiler", "CXX": "/untrusted/compiler", "CFLAGS": "-O0 -fplugin=/untrusted/module.so", "CXXFLAGS": "-O0", "MAKEFLAGS": "-j9999"} {
 		t.Setenv(name, value)
 	}
@@ -68,18 +71,18 @@ func TestPHPCompilerPolicyRealOptimizedBuildIgnoresInheritedOverrides(t *testing
 	defer cancel()
 	object := filepath.Join(dir, "optimized.o")
 	args := append(strings.Fields(policy["CFLAGS"]), "-c", source, "-o", object)
-	if err := buildCommand(ctx, dir, filepath.Join(dir, "build.log"), policy["CC"], args...); err != nil {
-		output, _ := os.ReadFile(filepath.Join(dir, "build.log"))
+	if err := buildCommand(ctx, dir, filepath.Join(logDirectory, "build.log"), policy["CC"], args...); err != nil {
+		output, _ := os.ReadFile(filepath.Join(logDirectory, "build.log"))
 		t.Fatalf("%v\n%s", err, output)
 	}
 	data, err := os.ReadFile(object)
 	if err != nil || len(data) < 4 || string(data[:4]) != string([]byte{127, 'E', 'L', 'F'}) {
 		t.Fatal("real optimized object was not produced", err)
 	}
-	if err := buildCommand(ctx, dir, filepath.Join(dir, "params.log"), policy["CC"], append(strings.Fields(policy["CFLAGS"]), "-Q", "--help=params")...); err != nil {
+	if err := buildCommand(ctx, dir, filepath.Join(logDirectory, "params.log"), policy["CC"], append(strings.Fields(policy["CFLAGS"]), "-Q", "--help=params")...); err != nil {
 		t.Fatal(err)
 	}
-	parameters, err := os.ReadFile(filepath.Join(dir, "params.log"))
+	parameters, err := os.ReadFile(filepath.Join(logDirectory, "params.log"))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -249,7 +249,7 @@ func TestMySQLMaintenanceWorkerLockAndFixedSandbox(t *testing.T) {
 func TestMySQLMaintenanceWorkerManagedPrivateLeaf(t *testing.T) {
 	for _, kind := range []string{"root750-parent", "linked-parent", "writable-parent", "nonprivate-leaf"} {
 		t.Run(kind, func(t *testing.T) {
-			parent := filepath.Join(t.TempDir(), "state")
+			parent := filepath.Join(privateFixtureDir(t), "state")
 			if e := os.Mkdir(parent, 0750); e != nil {
 				t.Fatal(e)
 			}

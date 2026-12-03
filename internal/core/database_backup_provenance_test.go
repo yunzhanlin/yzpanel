@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"local/panel/internal/runtimecatalog"
 )
 
 func provenanceTestBackup() DatabaseBackup {
@@ -207,5 +209,36 @@ func TestDatabaseBackupProvenanceQueueCompletionRoundTripAndReplay(t *testing.T)
 	stored, err = s.DatabaseBackup(b.ID)
 	if err != nil || stored.Provenance.CharacterSet != "latin1" {
 		t.Fatal("conflict changed stored record", err)
+	}
+}
+
+func TestMySQLBackupProvenanceBindsCompleteSecurityPatchVersion(t *testing.T) {
+	const version = "8.4.13.1"
+	backup := provenanceTestBackup()
+	backup.Version = version
+	reported := runtimecatalog.MySQLReportedVersion(version)
+	backup.Provenance.ServerVersion = reported
+	backup.Provenance.ToolSHA256 = runtimecatalog.MySQLNovemberPatchProgram("amd64", "mysqldump").SHA256
+	backup.Provenance.ToolReleaseID = "mysql-" + version
+	backup.Provenance.ToolVersion = "mysqldump  Ver " + reported + " for Linux on x86_64 (MySQL Community Server - GPL)"
+	raw, err := DatabaseBackupProvenanceJSON(backup)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored, err := ParseDatabaseBackupProvenance(raw, version)
+	if err != nil || restored.ServerVersion != reported || restored.ToolReleaseID != "mysql-"+version {
+		t.Fatalf("backup lost exact patch version: %+v %v", restored, err)
+	}
+	original := backup.Provenance.ToolVersion
+	for _, mismatch := range []string{"8.4.14", "8.4.13.1", "8.4.13.10", "8.4.13-unknown"} {
+		backup.Provenance.ToolVersion = strings.Replace(original, reported, mismatch, 1)
+		if ValidateDatabaseBackupProvenance(backup) == nil {
+			t.Fatalf("accepted an unrelated mysqldump identity: %s", mismatch)
+		}
+	}
+	backup.Provenance.ToolVersion = original
+	backup.Provenance.ToolSHA256 = Hash("another binary with the same CLI version")
+	if ValidateDatabaseBackupProvenance(backup) == nil {
+		t.Fatal("a non-patch tool borrowed the patch distribution identity")
 	}
 }

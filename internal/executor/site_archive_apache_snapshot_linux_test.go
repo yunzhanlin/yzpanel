@@ -64,6 +64,11 @@ func (m *archiveApacheUnitModel) run(ctx context.Context, bin string, args ...st
 
 func apacheArchiveSnapshotFixture(t *testing.T, active, enabled bool) (*siteArchiveTransition, runtimecatalog.Release, *archiveApacheUnitModel) {
 	t.Helper()
+	return apacheArchiveSnapshotFixtureForRelease(t, active, enabled, runtimecatalog.Apache[0])
+}
+
+func apacheArchiveSnapshotFixtureForRelease(t *testing.T, active, enabled bool, r runtimecatalog.Release) (*siteArchiveTransition, runtimecatalog.Release, *archiveApacheUnitModel) {
+	t.Helper()
 	s, target := archiveFixture(t, nil)
 	target.Status = "running"
 	target.Settings.WebServer = "apache"
@@ -78,7 +83,6 @@ func apacheArchiveSnapshotFixture(t *testing.T, active, enabled bool) (*siteArch
 	if e := os.MkdirAll(filepath.Dir(s.Config.ApacheSiteConfig), 0755); e != nil {
 		t.Fatal(e)
 	}
-	r := runtimecatalog.Apache[0]
 	content, _, e := renderApacheSitesForRelease(r, []core.Site{peer, target}, s.Config.SitesDir)
 	if e != nil {
 		t.Fatal(e)
@@ -616,4 +620,56 @@ func TestApacheArchiveSnapshotRetainsHistoricalNginxHashes(t *testing.T) {
 		t.Fatal("no actual historical Nginx evidence was verified")
 	}
 	t.Logf("actual retained pre-Apache-snapshot Nginx manifests verified: %d; current Apache manifests also verified: %d", legacy, apache)
+}
+
+func TestApacheArchiveObservesPublishedVhostOrderAndRewrite(t *testing.T) {
+	tr, release, _ := apacheArchiveSnapshotFixture(t, true, true)
+	target := &tr.record.Request.Sites[0]
+	target.Settings.Rewrite = "spa"
+	tr.record.Request.Site.Settings.Rewrite = "spa"
+	peer := tr.record.Request.Sites[1]
+	live, _, err := renderApachePublishedSites(release, []core.Site{peer, *target}, tr.s.Config.SitesDir, apachePublishedRemoteIP(release), websiteRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(tr.s.Config.ApacheSiteConfig, []byte(live), 0640); err != nil {
+		t.Fatal(err)
+	}
+	if err = tr.prepareApacheSnapshot(context.Background(), release); err != nil {
+		t.Fatal(err)
+	}
+	got := tr.record.Apache
+	if got.Format != apacheArchivePublishedFormat || !bytes.Equal(got.Original, []byte(live)) ||
+		!strings.Contains(string(got.Original), "RewriteRule ^/ /index.html [PT,L,NS]") ||
+		!strings.Contains(string(got.Candidate), "ServerName "+peer.Domain) ||
+		strings.Contains(string(got.Candidate), "ServerName "+target.Domain) || !tr.validApacheSnapshot() {
+		t.Fatal("archive failed to preserve the observed shared Apache configuration")
+	}
+	got.Original = []byte(strings.Replace(string(got.Original), "Options -Indexes -FollowSymLinks", "Options -Indexes +FollowSymLinks", 1))
+	if tr.validApacheSnapshot() {
+		t.Fatal("changed original file was incorrectly admitted as the published configuration")
+	}
+}
+
+func TestApacheArchiveKeepsHistoricalSnapshotReadable(t *testing.T) {
+	tr, release, _ := apacheArchiveSnapshotFixture(t, true, true)
+	if err := tr.prepareApacheSnapshot(context.Background(), release); err != nil {
+		t.Fatal(err)
+	}
+	older, _, candidate, _, err := archiveApacheConfigurations(tr.record.Request, release, tr.s.Config.SitesDir, apacheArchiveHistoricalFormat, false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := tr.record.Apache
+	v.Format, v.RemoteIP = apacheArchiveHistoricalFormat, false
+	v.Original, v.Candidate = []byte(older), []byte(candidate)
+	if err := os.WriteFile(tr.s.Config.ApacheSiteConfig, v.Original, 0640); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(tr.apacheStageFile(), v.Candidate, 0640); err != nil {
+		t.Fatal(err)
+	}
+	if err := tr.checkApacheSnapshot(); err != nil {
+		t.Fatal("format-1 archive record is no longer recoverable", err)
+	}
 }

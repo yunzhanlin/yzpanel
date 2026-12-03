@@ -43,7 +43,7 @@ func wholeDataJournalFixture(t *testing.T) (mysqlWholeRestoreDataFS, mysqlOverwr
 	if e = writeJSON(filepath.Join(fs.Overwrites, op.JobID+".json"), j); e != nil {
 		t.Fatal(e)
 	}
-	return mysqlWholeRestoreDataFS{Authority: fs, Plans: t.TempDir(), Environments: t.TempDir()}, j
+	return mysqlWholeRestoreDataFS{Authority: fs, Plans: privateFixtureDir(t), Environments: privateFixtureDir(t)}, j
 }
 
 func TestMySQLWholeDataJournalIdentityAndRepairReceipts(t *testing.T) {
@@ -167,7 +167,7 @@ func TestMySQLWholeRoutineRepairIsOnlyMissingOriginalTargetRights(t *testing.T) 
 func TestMySQLWholeImportUsesSameFileAndConnectionScopedOptions(t *testing.T) {
 	for _, mode := range []string{"STRICT_TRANS_TABLES", "bad'quote", "bad\\escape"} {
 		t.Run(mode, func(t *testing.T) {
-			f, e := os.CreateTemp(t.TempDir(), "source")
+			f, e := os.CreateTemp(privateFixtureDir(t), "source")
 			if e != nil {
 				t.Fatal(e)
 			}

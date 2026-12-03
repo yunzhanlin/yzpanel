@@ -18,7 +18,7 @@ import urllib.request
 REPO = 'yunzhanlin/yzpanel'
 KEY = b'-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAQ37E/wSmzoSuVoSZiGSMAFyVkBFAMgGUNnXNU/JqhcY=\n-----END PUBLIC KEY-----\n'
 KEY_SHA = '020caff21d9d7af7d4f14539b0a858fced9ce57087aa3dfc73ac49e882dda78f'
-VERIFIER_SHA = 'f538ed24d556cb7313dd5a8e05df3eaf85a85f96a6beb7bd2e3cb2e7ca29bfd1'
+VERIFIER_SHA = 'da872219c417aa0487d0c0017eb2037f4b0b759894cfc2d4ac21465d658ceb57'
 HOSTS = {'api.github.com', 'github.com', 'release-assets.githubusercontent.com', 'objects.githubusercontent.com'}
 
 def https(url):

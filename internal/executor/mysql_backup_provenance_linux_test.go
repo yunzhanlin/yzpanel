@@ -23,7 +23,7 @@ func TestMySQLBackupProvenanceArchiveIdentityAndDeletionResume(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Skip("private root-owned archive exercised on Debian12")
 	}
-	base := t.TempDir()
+	base := privateFixtureDir(t)
 	if err := os.Chmod(base, 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -171,7 +171,7 @@ func TestMySQLBackupProvenanceLegacyPendingDeletionCompatibility(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Skip("root-owned legacy cleanup receipt exercised on Debian12")
 	}
-	base := t.TempDir()
+	base := privateFixtureDir(t)
 	if err := os.Chmod(base, 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -211,11 +211,12 @@ func TestMySQLBackupProvenanceLegacyPendingDeletionCompatibility(t *testing.T) {
 }
 
 func TestRecoveryMySQLBackupProvenanceKnown62To63AndExactSchema(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "old.db")
+	path := filepath.Join(privateFixtureDir(t), "old.db")
 	s, err := core.OpenStore(path)
 	if err != nil {
 		t.Fatal(err)
 	}
+	restoreRecoveryBefore64Fixture(t, s.DB)
 	if _, err = s.DB.Exec("ALTER TABLE mysql_backups DROP COLUMN provenance_json;DELETE FROM schema_migrations WHERE version=63"); err != nil {
 		t.Fatal(err)
 	}
@@ -226,7 +227,7 @@ func TestRecoveryMySQLBackupProvenanceKnown62To63AndExactSchema(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	livePath := filepath.Join(t.TempDir(), "live.db")
+	livePath := filepath.Join(privateFixtureDir(t), "live.db")
 	if err = os.WriteFile(livePath, source, 0600); err != nil {
 		t.Fatal(err)
 	}

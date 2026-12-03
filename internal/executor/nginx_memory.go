@@ -19,6 +19,13 @@ func nginxValidationMemoryForPolicy(policy nginxValidationPolicy) (uint64, error
 	if policy.Scopes < 0 || policy.Scopes > 1024 {
 		return 0, errors.New("Nginx 原生防护内存范围无效")
 	}
+	if wafSharedRulesVersion(policy.Version) {
+		// M377–M382 measured shared rules below 196 MiB for eight scopes,
+		// including real worker handoffs. Reserve a 192 MiB base, 4 MiB per
+		// scope and another 128 MiB for the host. This admission estimate is
+		// not a native hard cap or a claim of unbounded-duration stability.
+		return (192 + uint64(policy.Scopes)*4 + 128) * nginxMemoryMiB, nil
+	}
 	switch policy.Version {
 	case "":
 		if policy.Scopes != 0 {
@@ -29,12 +36,7 @@ func nginxValidationMemoryForPolicy(policy nginxValidationPolicy) (uint64, error
 			return 0, errors.New("原规则版本不支持请求体范围，未启动配置校验")
 		}
 	case "2.1.0", "2.1.1", "2.2.0", "2.3.0", "2.4.0", "2.5.0", "2.5.1", "2.5.2":
-	case "2.6.0":
-		// M377–M382 measured shared rules below 196 MiB for eight scopes,
-		// including real worker handoffs. Reserve a 192 MiB base, 4 MiB per
-		// scope and another 128 MiB for the host. This admission estimate is
-		// not a native hard cap or a claim of unbounded-duration stability.
-		return (192 + uint64(policy.Scopes)*4 + 128) * nginxMemoryMiB, nil
+
 	default:
 		return 0, errors.New("未知 Nginx 原生防护规则格式，未启动配置校验")
 	}

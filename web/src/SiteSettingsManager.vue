@@ -22,6 +22,7 @@ interface PHPSettings {
   max_children: number;
   max_requests: number;
   process_manager?: "ondemand" | "dynamic";
+  block_process_functions?: boolean;
 }
 interface Settings {
   public_ingress?: boolean;
@@ -45,6 +46,7 @@ interface Settings {
   denied_paths?:string[];
   compression?:{enabled:boolean;level:number;min_bytes:number};
   static_cache?:{enabled:boolean;seconds:number};
+  load_balance_domain?: string;
 }
 interface Site {
   id: string;
@@ -62,6 +64,7 @@ interface Preview {
   current: string;
   candidate: string;
   config_sha: string;
+  candidate_sha?: string;
   revision: number;
 }
 const props = defineProps<{
@@ -71,6 +74,7 @@ const props = defineProps<{
   siteId: string;
   initialTab?: string;
   api: <T>(path: string, method?: string, body?: unknown, key?: string) => Promise<T>;
+  canBindLoadBalance?: boolean;
   onJob: (id: string) => Promise<void>;
 }>();
 const emit=defineEmits<{showjobs:[];showsoftware:[]}>();
@@ -128,6 +132,41 @@ const certificates = ref<
   }[]
 >([]);
 const certificateError = ref("");
+interface LoadBalanceChoice {
+  domain: string;
+  tls: boolean;
+  sticky: boolean;
+}
+const balanceEntries = ref<LoadBalanceChoice[]>([]),
+  balanceInstalled = ref(false),
+  balanceLoading = ref(false),
+  balanceError = ref("");
+let balanceRequest = 0;
+async function loadBalanceEntries() {
+  const request = ++balanceRequest;
+  balanceEntries.value = [];
+  balanceInstalled.value = false;
+  balanceError.value = "";
+  balanceLoading.value = false;
+  if (!visible.value || !props.siteId || !props.canBindLoadBalance) return;
+  balanceLoading.value = true;
+  try {
+    const result = await props.api<{ installed: boolean; entries: LoadBalanceChoice[] }>(
+      endpoint("/load-balancers"),
+    );
+    if (request !== balanceRequest) return;
+    balanceEntries.value = result.entries;
+    balanceInstalled.value = result.installed;
+  } catch (e) {
+    if (request === balanceRequest) balanceError.value = (e as Error).message;
+  } finally {
+    if (request === balanceRequest) balanceLoading.value = false;
+  }
+}
+const configuredBalance = computed(() =>
+  balanceEntries.value.some((item) => item.domain === form.value?.load_balance_domain),
+);
+
 async function loadCertificates() {
   const epoch=loadGeneration;
   certificateError.value = "";
@@ -212,6 +251,14 @@ watch(signature, () => {
   preview.value = null;
 });
 const endpoint = (suffix = "") => `/sites/${props.siteId}/settings${suffix}`;
+watch(
+  () => [visible.value, props.siteId, props.canBindLoadBalance, tab.value],
+  () => {
+    if (tab.value === "routing") void loadBalanceEntries();
+    else balanceRequest++;
+  },
+);
+
 async function load() {
   if (!props.siteId) return;
   const epoch=++loadGeneration;
@@ -384,11 +431,39 @@ const rewriteOptions = [
         <el-tab-pane label="网站目录" name="directory"><el-form label-position="top" :disabled="busy" class="settings-form">
           <el-form-item label="网站根目录"><el-input :model-value="'/srv/panel/sites/' + siteId + '/public'" readonly/></el-form-item>
           <el-form-item label="运行目录"><el-input v-model="form.document_root" aria-label="网站文档目录" placeholder="留空使用根目录，例如 app/public"/></el-form-item>
-          <el-form-item label="Web 服务"><el-radio-group :model-value="form.web_server || 'nginx'" @change="setWebServer" aria-label="Web 服务"><el-radio-button value="nginx">Nginx</el-radio-button><el-radio-button value="apache">Apache 2.4.68</el-radio-button></el-radio-group></el-form-item>
+          <el-form-item label="Web 服务"><el-radio-group :model-value="form.web_server || 'nginx'" @change="setWebServer" aria-label="Web 服务"><el-radio-button value="nginx">Nginx</el-radio-button><el-radio-button value="apache">Apache</el-radio-button></el-radio-group></el-form-item>
         </el-form></el-tab-pane>
         <el-tab-pane label="访问限制" name="access"><el-tabs model-value="denied" class="website-subtabs"><el-tab-pane label="禁止访问" name="denied"><el-form class="website-control-form" label-width="98px" :disabled="busy"><el-form-item label="禁止路径"><el-input v-model="deniedPaths" type="textarea" :rows="8" aria-label="禁止访问路径" placeholder="/private&#10;/backup"/></el-form-item></el-form></el-tab-pane></el-tabs></el-tab-pane>
         <el-tab-pane label="流量限制" name="limit"><el-tabs model-value="flow" class="website-subtabs"><el-tab-pane label="流量限制" name="flow"><el-form v-if="form.traffic_limits" class="website-control-form" label-width="98px" :disabled="busy"><el-form-item label="流量控制"><el-switch v-model="form.traffic_limits.enabled" aria-label="启用流量控制"/></el-form-item><el-form-item label="并发连接"><el-input-number v-model="form.traffic_limits.concurrent" :min="1" :max="65535" aria-label="网站并发连接"/></el-form-item><el-form-item label="单 IP 并发"><el-input-number v-model="form.traffic_limits.per_ip" :min="1" :max="65535" aria-label="单 IP 并发连接"/></el-form-item><el-form-item label="流量限制"><el-input-number v-model="form.traffic_limits.rate_kb" :min="1" :max="1048576" aria-label="单请求速率"/><span class="website-unit">KB/秒</span></el-form-item></el-form></el-tab-pane></el-tabs></el-tab-pane>
-        <el-tab-pane label="伪静态" name="routing"><el-form label-position="top" :disabled="busy" class="settings-form"><el-form-item label="服务模式"><el-radio-group v-model="form.mode" aria-label="网站服务模式"><el-radio-button value="files">网站文件</el-radio-button><el-radio-button value="proxy" :disabled="form.web_server==='apache'">反向代理</el-radio-button><el-radio-button value="redirect" :disabled="form.web_server==='apache'">重定向</el-radio-button></el-radio-group></el-form-item>            <template v-if="form.mode === 'files'"
+        <el-tab-pane label="伪静态" name="routing"><el-form label-position="top" :disabled="busy" class="settings-form"><el-form-item label="服务模式"><el-radio-group v-model="form.mode" aria-label="网站服务模式"><el-radio-button value="files">网站文件</el-radio-button><el-radio-button value="proxy" :disabled="form.web_server==='apache'">反向代理</el-radio-button><el-radio-button value="redirect" :disabled="form.web_server==='apache'">重定向</el-radio-button></el-radio-group></el-form-item>            <el-form-item v-if="canBindLoadBalance || form.load_balance_domain" label="负载均衡入口">
+              <el-select
+                v-if="canBindLoadBalance"
+                :model-value="form.load_balance_domain || ''"
+                aria-label="负载均衡入口"
+                :loading="balanceLoading"
+                :disabled="form.web_server === 'apache'"
+                @update:model-value="form.load_balance_domain = $event"
+              >
+                <el-option label="无绑定（使用原服务模式）" value="" />
+                <el-option
+                  v-if="form.load_balance_domain && !configuredBalance"
+                  :label="form.load_balance_domain + '（当前绑定）'"
+                  :value="form.load_balance_domain"
+                  disabled
+                />
+                <el-option v-for="entry in balanceEntries" :key="entry.domain"
+                  :label="entry.domain + (entry.tls ? ' · HTTPS' : ' · HTTP')"
+                  :value="entry.domain" />
+              </el-select>
+              <span v-else>{{ form.load_balance_domain }}</span>
+              <el-button v-if="canBindLoadBalance && form.load_balance_domain" link
+                @click="form.load_balance_domain = ''">解除绑定</el-button>
+              <div v-if="balanceError" class="settings-help" role="alert">{{ balanceError }}</div>
+              <div v-else-if="canBindLoadBalance && !balanceLoading && !balanceInstalled" class="settings-help">请先在软件商店安装负载均衡。</div>
+              <div v-else-if="canBindLoadBalance && !balanceLoading && !balanceEntries.length" class="settings-help">请在负载均衡的「入口与节点」保存可用的 HTTP 或 HTTPS 入口。</div>
+              <div v-if="form.load_balance_domain" class="settings-help">绑定期间使用该入口转发业务请求。解除后恢复当前选择的网站服务模式。证书、网站文件和统计采集入口由网站继续管理。</div>
+            </el-form-item>
+            <template v-if="form.mode === 'files'"
               ><el-form-item label="伪静态模板"
                 ><el-select v-model="form.rewrite" aria-label="伪静态模板"
                   ><el-option
@@ -662,6 +737,13 @@ const rewriteOptions = [
                 <el-option label="按需" value="ondemand" />
               </el-select>
               
+            </el-form-item>
+            <el-form-item label="限制 PHP 调用系统命令">
+              <el-switch
+                v-model="form.php.block_process_functions"
+                aria-label="限制 PHP 调用系统命令"
+              />
+              <small class="settings-help">禁用 exec、system、shell_exec 等进程函数。保存后应用于此网站的 PHP-FPM。</small>
             </el-form-item>
             <el-form-item label="FPM 最大子进程"
               ><el-input-number

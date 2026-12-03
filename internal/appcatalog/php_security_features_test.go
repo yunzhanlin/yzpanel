@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -23,10 +25,13 @@ func TestPHPSecurityPackageAdmissionBindsBranchRevisionAndBothCapabilities(t *te
 			if err := validatePanelRequirements(valid, func(string) bool { return true }); err != nil {
 				t.Fatal(branch, revision, err)
 			}
-			for _, available := range []func(string) bool{nil, func(string) bool { return false }, panelFeatureAvailable} {
+			for _, available := range []func(string) bool{nil, func(string) bool { return false }} {
 				if err := validatePanelRequirements(valid, available); err == nil || !strings.Contains(err.Error(), "请先升级面板") {
 					t.Fatal("unaccepted native recipe advertised as an installable package", branch, revision, err)
 				}
+			}
+			if err := validatePanelRequirements(valid, panelFeatureAvailable); (err == nil) != (runtime.GOOS == "linux") {
+				t.Fatal("compiled PHP handler availability differs from the programme platform", branch, revision, err)
 			}
 			for _, scenario := range []string{"missing", "duplicate", "extra", "foreign-id", "foreign-target-without-feature", "old-label", "future-patch", "future-revision", "provider", "route", "target", "other-branch", "bounded-only", "security-only"} {
 				if scenario == "security-only" && revision == "compat1" {
@@ -107,8 +112,12 @@ func TestPHPNewPackageFullBytesCannotBypassUnacceptedNativeCapability(t *testing
 			item := CatalogItem{ID: m.ID, Name: m.Name, Category: m.Category, Version: m.Version, Summary: m.Summary, Stage: m.Stage, Risk: m.Risk,
 				Provider: m.Delivery.Provider, Target: m.Delivery.Target, ManageRoute: m.Delivery.ManageRoute, Capabilities: m.Capabilities,
 				PackageURL: server.URL + "/dist/apps/" + m.ID + "/" + m.Version + "/manifest.json", SHA256: hex.EncodeToString(digest[:])}
-			if _, err = client.FetchManifest(context.Background(), item, t.TempDir()); err == nil {
-				t.Fatal("new package was admitted before native acceptance")
+			if _, err = client.FetchManifest(context.Background(), item, filepath.Join(t.TempDir(), "packages")); scenario == "correct-checksum-disabled-handler" && runtime.GOOS == "linux" {
+				if err != nil {
+					t.Fatal("exact fixed package rejected by the compiled Linux handlers", err)
+				}
+			} else if err == nil {
+				t.Fatal("invalid package or unsupported programme platform was admitted")
 			} else if scenario == "changed-requirements-wrong-checksum" && !strings.Contains(err.Error(), "SHA-256") {
 				t.Fatal("checksum verification was bypassed", err)
 			} else if scenario == "correct-checksum-disabled-handler" && !strings.Contains(err.Error(), PHPSecurity20261021Feature) {
@@ -130,5 +139,46 @@ func TestPHPSecurityAdmissionPreservesHistoricalSourcePackages(t *testing.T) {
 				t.Fatal("historical source was silently promoted to the new build recipe")
 			}
 		}
+	}
+}
+
+func TestPHPSecurityNovemberRequiresExactNewSourceHandler(t *testing.T) {
+	for _, branch := range []struct{ id, version string }{
+		{"php-82", "8.2.36"}, {"php-83", "8.3.37"},
+		{"php-84", "8.4.28"}, {"php-85", "8.5.13"},
+	} {
+		t.Run(branch.id, func(t *testing.T) {
+			valid := Manifest{
+				ID: branch.id, Version: branch.version + "-compat1",
+				Delivery:              Delivery{Provider: "runtime", Target: "php-" + branch.version, ManageRoute: "runtimes"},
+				RequiredPanelFeatures: []string{PHPSecurity20261119Feature},
+			}
+			available := func(feature string) bool { return feature == PHPSecurity20261119Feature }
+			if err := validatePanelRequirements(valid, available); err != nil {
+				t.Fatal(err)
+			}
+			compiled := CheckPanelRequirements(valid)
+			ready := runtime.GOOS == "linux" && (runtime.GOARCH == "amd64" || runtime.GOARCH == "arm64")
+			if ready && compiled != nil {
+				t.Fatal("the native-verified PHP build must be available", compiled)
+			}
+			if !ready && (compiled == nil || !strings.Contains(compiled.Error(), PHPSecurity20261119Feature)) {
+				t.Fatal("the November rebuild handler must remain unavailable outside verified native architectures", compiled)
+			}
+			for _, mutate := range []func(*Manifest){
+				func(m *Manifest) { m.ID = "php-81" },
+				func(m *Manifest) { m.Delivery.Target = "php-8.4.27" },
+				func(m *Manifest) { m.Version = branch.version + "-compat2" },
+				func(m *Manifest) { m.RequiredPanelFeatures = nil },
+				func(m *Manifest) { m.RequiredPanelFeatures = []string{PHPSecurity20261021Feature} },
+				func(m *Manifest) { m.Delivery.ManageRoute = "sites" },
+			} {
+				invalid := valid
+				mutate(&invalid)
+				if err := validatePanelRequirements(invalid, available); err == nil {
+					t.Fatal("invalid package accepted", invalid)
+				}
+			}
+		})
 	}
 }

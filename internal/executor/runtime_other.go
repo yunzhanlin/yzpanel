@@ -7,5 +7,5 @@ import (
 	"net/http"
 )
 
-func runtimeRoutes(m *http.ServeMux)                {}
-func phpInventory(context.Context) []map[string]any { return []map[string]any{} }
+func runtimeRoutes(m *http.ServeMux)                                {}
+func runtimeInventory(context.Context) ([]map[string]any, []string) { return nil, nil }

@@ -83,12 +83,9 @@ func TestModuleDiskSubdirectoryAndActualSize(t *testing.T) {
 }
 
 func TestModuleAtomicWriteAndNestedOwnership(t *testing.T) {
-	dir := t.TempDir()
-	root, e := os.OpenRoot(dir)
-	if e != nil {
-		t.Fatal(e)
-	}
-	defer root.Close()
+	f, site := fileFixture(t)
+	dir := filepath.Join(site, "public")
+	var e error
 	outside := filepath.Join(t.TempDir(), "owned.txt")
 	if e = os.WriteFile(outside, []byte("protected"), 0644); e != nil {
 		t.Fatal(e)
@@ -96,7 +93,6 @@ func TestModuleAtomicWriteAndNestedOwnership(t *testing.T) {
 	if e = os.Link(outside, filepath.Join(dir, "hardlink.txt")); e != nil {
 		t.Fatal(e)
 	}
-	f := &siteFiles{public: root, uid: os.Getuid(), gid: os.Getgid()}
 	if e = moduleWriteSiteFile(f, "hardlink.txt", []byte("replacement"), 0644); e != nil {
 		t.Fatal(e)
 	}

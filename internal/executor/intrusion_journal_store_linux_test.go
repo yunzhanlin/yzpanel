@@ -294,3 +294,37 @@ func TestIntrusionJournalTerminalIsClosedSchemaAndBoundToOriginalDigest(t *testi
 		})
 	}
 }
+
+func TestIntrusionSealedFormatTwoVersion110HistoryRetainsOriginalPlan(t *testing.T) {
+	plan := intrusionJournalFixture(t)
+	plan.Format = 2
+	plan.JailName = intrusionLegacyJailFile
+	plan.TargetVersion = "1.1.0"
+	plan, err := intrusionJournalDeriveForVersion(plan, uint32(os.Getegid()), "1.1.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := intrusionJournalEncode(plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := intrusionJournalDecode(raw); err == nil {
+		t.Fatal("an older Format 2 plan unexpectedly passed the current writer contract")
+	}
+	terminal := intrusionJournalTerminal{Format: 1, State: "committed", PlanSHA256: hardeningJournalDigest(raw), Plan: plan, FinishedAt: "2026-10-20T00:00:01Z"}
+	signed, err := intrusionJournalEncode(terminal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := intrusionJournalTerminalDecode(signed, plan.ID); err != nil {
+		t.Fatal(err)
+	}
+	terminal.PlanSHA256 = hardeningJournalDigest([]byte("altered synthetic terminal"))
+	changed, err := intrusionJournalEncode(terminal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := intrusionJournalTerminalDecode(changed, plan.ID); err == nil {
+		t.Fatal("an altered terminal record was trusted")
+	}
+}

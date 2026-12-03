@@ -116,7 +116,7 @@ func (s *Service) upgradeWAFLegacy(ctx context.Context, add func(string)) error 
 		return err
 	}
 	cfg.Policy.Revision++
-	return s.applyWAFTransactionChecked(ctx, cfg, false, nginx, add, &manifest)
+	return s.applyWAFTransactionChecked(ctx, cfg, false, nginx, core.WAFVersion, add, &manifest)
 }
 
 // Bind every old byte in the final transaction to the independently verified
@@ -144,8 +144,8 @@ func (s *Service) verifyWAFVersionUpgradePlan(manifest softwareManifest, cfg cor
 // published live files. Admission separately checks current site references.
 func (s *Service) verifyWAFVersionUpgradeImages(manifest softwareManifest, cfg core.WAFConfig, targetVersion string, changes []wafConfigChange) error {
 	old, err := core.DecodeWAFConfig(manifest.Settings)
-	sharedUpgrade := wafSharedRulesVersion(targetVersion) && manifest.Version == "2.5.2"
-	if targetVersion != core.WAFVersion && !wafSharedRulesVersion(targetVersion) || err != nil || !wafLegacyVersion(manifest.Version) && !sharedUpgrade || !wafHistoricalVersionValid(manifest.Version, old) || cfg.Policy.Revision != old.Policy.Revision+1 {
+	sharedAdvance := wafSharedVersionAdvance(manifest.Version, targetVersion)
+	if targetVersion != core.WAFVersion && !wafSharedRulesVersion(targetVersion) || err != nil || !wafLegacyVersion(manifest.Version) && !sharedAdvance || !wafHistoricalVersionValid(manifest.Version, old) || cfg.Policy.Revision != old.Policy.Revision+1 {
 		return errors.New("WAF 历史迁移身份或修订号异常")
 	}
 	expected := old
@@ -172,7 +172,7 @@ func (s *Service) verifyWAFVersionUpgradeImages(manifest softwareManifest, cfg c
 	}
 	nextData = append(nextData, '\n')
 	nextFiles := map[string][]byte{h: []byte(nextHTTP), v: []byte(nextServer), s.softwareManifestPath("nginx-waf"): nextData}
-	if len(changes) < 3 {
+	if len(changes) < 3 || sharedAdvance && len(changes) != 3 {
 		return errors.New("WAF 版本迁移出现额外配置变化，未开始修改")
 	}
 	seen := map[string]bool{}
@@ -181,6 +181,13 @@ func (s *Service) verifyWAFVersionUpgradeImages(manifest softwareManifest, cfg c
 			return errors.New("WAF 版本迁移不能改变原文件 UID/GID")
 		}
 		want, ok := files[change.Path]
+		if !ok && change.Path == s.wafCountryInstancePath() {
+			if seen[change.Path] || validateWAFCountryGuardFile(manifest.Version, targetVersion, change) != nil {
+				return errors.New("地域实例不属于原升级事务的唯一新成员")
+			}
+			seen[change.Path] = true
+			continue
+		}
 		if ok && !bytes.Equal(change.NextData, nextFiles[change.Path]) {
 			return errors.New("WAF 版本迁移包含策略或安装身份之外的变化")
 		}
@@ -244,7 +251,10 @@ func (s *Service) verifyWAFVersionUpgradeImages(manifest softwareManifest, cfg c
 			return errors.New("WAF 版本迁移遗漏共享规则或清单")
 		}
 	}
-	if wafSharedRulesVersion(targetVersion) && activeNginxBodyScopes(cfg) > 0 {
+	if core.WAFCountryVersion(targetVersion) && !sharedAdvance && !seen[s.wafCountryInstancePath()] {
+		return errors.New("WAF 版本迁移遗漏地域实例身份")
+	}
+	if wafSharedRulesVersion(targetVersion) && !sharedAdvance && activeNginxBodyScopes(cfg) > 0 {
 		if !seen[s.systemPath(wafSharedBodyPath)] || !seen[s.systemPath(wafNativeMetadataPath)] {
 			return errors.New("WAF 版本迁移遗漏共享请求体文件或加载器")
 		}

@@ -27,7 +27,7 @@ func restoreDispatchFixture(t *testing.T) (string, mysqlRestoreRehearsalPlan, my
 		t.Fatal(err)
 	}
 	p.Binding = restoreRehearsalPlanBinding(p)
-	base := t.TempDir()
+	base := privateFixtureDir(t)
 	if err = writeJSON(filepath.Join(base, p.Operation.JobID+".privileges.json"), mysqlRestorePrivilegeEnvelope{Format: 1, Plan: p, Context: c}); err != nil {
 		t.Fatal(err)
 	}

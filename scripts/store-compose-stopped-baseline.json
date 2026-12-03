@@ -1,0 +1,19 @@
+{
+  "file": "web/src/App.vue",
+  "current_sha256": "f39f6aa14b68dd760cee5cd98590f098ccfe238de6ef3793f92ec01746fe98e1",
+  "previous_sha256": "f2bc7af8791ffb597ab4069b14ec65a357e53016360a7a4bacfba2353330673d",
+  "changes": [
+    {
+      "current": "interface RegistryStatus { compose_ready?: boolean; compose_stopped?: boolean;",
+      "previous": "interface RegistryStatus { compose_ready?: boolean;"
+    },
+    {
+      "current": "function registryCardLabel(app: RegistryApp) {\n  const status = registryStatus(app.id);\n  if (securityRecoveryBlocked(app.target)) return securityRecoveryLabel(app.target);\n  if (status?.state_known === false) return '状态待核对';\n  if (status?.installed) {\n    if (status.healthy) return '已安装';\n    return status.compose_stopped ? '已停止' : '待核对';\n  }\n  if (app.stage === 'ready') {\n    if (status?.supported === false) return registryUnavailableLabel(status);\n    return registryComposeNotice(app.provider, status)?.label || '可安装';\n  }\n  return app.stage === 'integration' ? '接入中' : '实现中';\n}\n",
+      "previous": ""
+    },
+    {
+      "current": ">{{ registryCardLabel(app) }}</el-tag>",
+      "previous": ">{{ securityRecoveryBlocked(app.target) ? securityRecoveryLabel(app.target) : registryStatus(app.id)?.state_known === false ? '状态待核对' : registryStatus(app.id)?.installed ? (registryStatus(app.id)?.healthy ? '已安装' : '待核对') : registryStatus(app.id)?.supported === false && app.stage === 'ready' ? registryUnavailableLabel(registryStatus(app.id)) : app.stage === 'ready' ? (registryComposeNotice(app.provider, registryStatus(app.id))?.label || '可安装') : app.stage === 'integration' ? '接入中' : '实现中' }}</el-tag>"
+    }
+  ]
+}

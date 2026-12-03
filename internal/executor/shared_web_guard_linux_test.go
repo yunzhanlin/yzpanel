@@ -283,3 +283,32 @@ func TestSharedWebGuardReleasesAfterRecoveryAndKeepsUnrelatedOperationsAvailable
 		t.Fatal("read-only module operation blocked")
 	}
 }
+
+func TestSharedModuleRouteReachesValidationWithOneExecutorLock(t *testing.T) {
+	s := blockedWebService(t, "")
+	mux := http.NewServeMux()
+	s.appModuleRoutes(mux)
+	if err := moduleWrite(filepath.Join(s.moduleDir("load-balance"), "installed.json"), map[string]string{"id": "load-balance"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, action := range []string{"save", "remove"} {
+		w := httptest.NewRecorder()
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			req := httptest.NewRequest("POST", "/v1/app-modules/load-balance/"+action, bytes.NewBufferString("{}")).WithContext(ctx)
+			mux.ServeHTTP(w, req)
+		}()
+		select {
+		case <-done:
+			cancel()
+		case <-ctx.Done():
+			cancel()
+			t.Fatal("shared application handler did not reach validation", action)
+		}
+		if w.Code != 409 || !strings.Contains(w.Body.String(), "规范小写域名") {
+			t.Fatalf("%s returned %d %q", action, w.Code, w.Body.String())
+		}
+	}
+}

@@ -17,7 +17,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 )
 
@@ -52,6 +51,9 @@ func ServeRedis(id string) error {
 	if e != nil {
 		return e
 	}
+	if e = validateRedisServingAuth(instance); e != nil {
+		return e
+	}
 	release, ok := runtimecatalog.Find(instance.ReleaseID)
 	if !ok || release.Family != "redis" {
 		return errors.New("Redis 版本不在固定目录")
@@ -71,20 +73,17 @@ func ServeRedis(id string) error {
 	if e != nil {
 		return e
 	}
-	if e = os.Chown("/run/panel-redis-"+id, uid, gid); e != nil {
-		return e
-	}
-	if e = syscall.Setgroups([]int{gid}); e != nil {
-		return e
-	}
-	if e = syscall.Setgid(gid); e != nil {
-		return e
-	}
-	if e = syscall.Setuid(uid); e != nil {
-		return e
+	if instance.AuthMode == core.RedisACLAuthMode {
+		if uid <= 0 || gid <= 0 || validateRedisNewRuntimeDirectory(id, uint32(gid)) != nil {
+			return errRedisPeer
+		}
+	} else {
+		if e = os.Chown("/run/panel-redis-"+id, uid, gid); e != nil {
+			return e
+		}
 	}
 	binary := release.Prefix() + "/bin/redis-server"
-	return syscall.Exec(binary, []string{binary, filepath.Join(redisConfig(id), "redis.conf")}, []string{"PATH=/usr/bin:/bin", "LANG=C", "HOME=/nonexistent"})
+	return redisExecUnprivileged(binary, filepath.Join(redisConfig(id), "redis.conf"), uid, gid)
 }
 
 func redisPing(ctx context.Context, instance core.RedisInstance) error {
@@ -93,9 +92,9 @@ func redisPing(ctx context.Context, instance core.RedisInstance) error {
 		return errors.New("Redis 版本不存在")
 	}
 	for i := 0; i < 50; i++ {
-		out, e := RunCommand(ctx, release.Prefix()+"/bin/redis-cli", "-h", "127.0.0.1", "-p", strconv.Itoa(instance.Port), "PING")
+		out, e := redisInfoText(ctx, instance, "PING")
 		if e == nil && strings.TrimSpace(out) == "PONG" {
-			info, er := RunCommand(ctx, release.Prefix()+"/bin/redis-cli", "-h", "127.0.0.1", "-p", strconv.Itoa(instance.Port), "INFO", "server")
+			info, er := redisInfoText(ctx, instance, "INFO", "server")
 			if er == nil && strings.Contains(info, "redis_version:"+release.Version) {
 				return nil
 			}
@@ -116,6 +115,7 @@ func createRedis(ctx context.Context, instance core.RedisInstance) (ret error) {
 	if e := core.ValidateRedisInstance(instance); e != nil {
 		return e
 	}
+	instance.AuthMode = core.RedisACLAuthMode
 	release, ok := runtimecatalog.Find(instance.ReleaseID)
 	if !ok || release.Family != "redis" {
 		return errors.New("Redis 版本不在固定目录")
@@ -185,7 +185,15 @@ func createRedis(ctx context.Context, instance core.RedisInstance) (ret error) {
 	if e = os.Chown(data, uid, gid); e != nil {
 		return e
 	}
-	config := fmt.Sprintf("bind 127.0.0.1\nprotected-mode yes\nport %d\ntcp-backlog 128\ntimeout 0\ntcp-keepalive 300\ndaemonize no\nsupervised no\npidfile /run/panel-redis-%s/redis.pid\nloglevel notice\nlogfile \"\"\ndatabases 16\nalways-show-logo no\ndir %s\ndbfilename dump.rdb\nappendonly yes\nappenddirname appendonlydir\nmaxmemory %dmb\nmaxmemory-policy allkeys-lru\nrename-command CONFIG \"\"\n", instance.Port, instance.ID, data, instance.MaxMemoryMB)
+	secret, e := newRedisAuthSecret(instance)
+	if e != nil {
+		return e
+	}
+	defer func() { secret.AdminPassword = ""; secret.AppPassword = "" }()
+	if e = writeRedisAuthSecret(cfg, secret); e != nil {
+		return e
+	}
+	config := redisInstanceConfig(instance, secret)
 	if e = atomicWrite(filepath.Join(cfg, "redis.conf"), []byte(config), 0640); e != nil {
 		return e
 	}
@@ -209,17 +217,16 @@ func createRedis(ctx context.Context, instance core.RedisInstance) (ret error) {
 func inspectRedis(ctx context.Context, instance core.RedisInstance) core.RedisInstance {
 	instance.LogicalDBs = []core.RedisLogicalDB{{Index: 0}}
 	instance.Status = "stopped"
+	if validateRedisAuthMode(instance) != nil {
+		instance.Status = "needs_attention"
+		return instance
+	}
 	state, _ := RunCommand(ctx, "/usr/bin/systemctl", "is-active", redisUnit(instance.ID))
 	if strings.TrimSpace(state) != "active" {
 		return instance
 	}
 	instance.Status = "running"
-	release, ok := runtimecatalog.Find(instance.ReleaseID)
-	if !ok {
-		instance.Status = "needs_attention"
-		return instance
-	}
-	info, e := RunCommand(ctx, release.Prefix()+"/bin/redis-cli", "-h", "127.0.0.1", "-p", strconv.Itoa(instance.Port), "INFO")
+	info, e := redisInfoText(ctx, instance, "INFO")
 	if e != nil {
 		instance.Status = "needs_attention"
 		return instance
@@ -317,6 +324,8 @@ func listRedis(ctx context.Context) ([]core.RedisInstance, error) {
 }
 
 func (s *Service) redisRoutes(m *http.ServeMux) {
+	s.redisAuthRoutes(m)
+	redisPersistenceRoutes(m)
 	s.redisKeyRoutes(m)
 	m.HandleFunc("GET /v1/redis/instances", func(w http.ResponseWriter, r *http.Request) {
 		items, e := listRedis(r.Context())
@@ -335,7 +344,12 @@ func (s *Service) redisRoutes(m *http.ServeMux) {
 			respond(w, 409, map[string]string{"error": e.Error()})
 			return
 		}
-		respond(w, 201, inspectRedis(r.Context(), in))
+		created, e := readRedis(in.ID)
+		if e != nil {
+			respond(w, 409, map[string]string{"error": "Redis 实例创建记录不可读，未重放"})
+			return
+		}
+		respond(w, 201, inspectRedis(r.Context(), created))
 	})
 	m.HandleFunc("POST /v1/redis/instances/{id}/{action}", func(w http.ResponseWriter, r *http.Request) {
 		instance, e := readRedis(r.PathValue("id"))

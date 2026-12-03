@@ -23,7 +23,7 @@ func TestBackupRetentionInterruptedBoundaries(t *testing.T) {
 	}
 	for _, kind := range []string{"missing_sql", "missing_metadata", "missing_both", "changed_sql", "linked_sql", "changed_metadata", "linked_receipt", "completed_linked_server"} {
 		t.Run(kind, func(t *testing.T) {
-			base := t.TempDir()
+			base := privateFixtureDir(t)
 			if err := os.Chmod(base, 0700); err != nil {
 				t.Fatal(err)
 			}
@@ -159,7 +159,7 @@ func TestBackupAncestorLinksRefusedForDownloadAndCompletedRetention(t *testing.T
 	if os.Geteuid() != 0 {
 		t.Skip("private backup ownership requires isolated Linux root")
 	}
-	parent := t.TempDir()
+	parent := privateFixtureDir(t)
 	base := filepath.Join(parent, "original", "backup-root")
 	b := core.DatabaseBackup{ID: core.ID(), ServerID: core.ID(), DatabaseID: core.ID(), Version: "8.0.46"}
 	dir := filepath.Join(base, b.ServerID)

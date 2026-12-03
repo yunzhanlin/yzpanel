@@ -140,7 +140,7 @@ func TestWAFBuildRecordCannotOverwriteAndCancelledCommandDoesNotStart(t *testing
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if err := runWAFNativeBuildCommand(ctx, wafBuildCommand{Program: "/bin/false"}, "/missing", "/missing"); !errors.Is(err, context.Canceled) {
+	if err := runWAFNativeBuildCommand(ctx, "/missing", "/missing", "/missing", "1.22.1", 0, wafBuildCommand{Program: "/bin/false"}, "/missing"); !errors.Is(err, context.Canceled) {
 		t.Fatal("cancelled compiler started", err)
 	}
 	for _, id := range []string{"", "../outside", "not-a-job", strings.Repeat("f", 33)} {

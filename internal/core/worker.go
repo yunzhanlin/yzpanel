@@ -7,6 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"local/panel/internal/appcatalog"
+	"local/panel/internal/diskjob"
+	"local/panel/internal/loadbalancestream"
 	"local/panel/internal/nginxcontrol"
 	"local/panel/internal/runtimecatalog"
 	"log"
@@ -30,6 +33,13 @@ type ExecutorHTTPError struct {
 
 func (e *ExecutorHTTPError) Error() string { return e.Message }
 
+type executorResponseError struct {
+	status int
+	detail string
+}
+
+func (e *executorResponseError) Error() string { return e.detail }
+
 func NewExecutorClient(socket string) *ExecutorClient {
 	return &ExecutorClient{Client: &http.Client{Timeout: 90 * time.Second, Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		return (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, "unix", socket)
@@ -50,19 +60,68 @@ func (e *ExecutorClient) Call(ctx context.Context, method, path string, in, out 
 	}
 	req.Header.Set("Content-Type", "application/json")
 	client := e.Client
+	countryRPC := path == "/v1/waf/country" || strings.HasPrefix(path, "/v1/waf/country/")
 	if method == "POST" && (path == "/v1/nginx/switch" || path == "/v1/software/nginx-waf/update") && e.nginxSwitchTimeout > 0 {
 		copy := *e.Client
 		copy.Timeout = e.nginxSwitchTimeout
 		client = &copy
+	}
+	streamInstallRPC := method == http.MethodPost && path == "/v1/load-balance-stream/install-jobs"
+	streamControlRPC := method == http.MethodPost && path == "/v1/load-balance-stream/controls"
+	composeDispatchRPC := method == http.MethodPost && path == "/v1/docker/projects/jobs"
+	if countryRPC || streamInstallRPC || streamControlRPC || composeDispatchRPC {
+		guarded := *e.Client
+		if guarded.Timeout == 90*time.Second {
+			switch {
+			case streamInstallRPC:
+				guarded.Timeout = LoadBalanceStreamInstallRPCTimeout
+			case streamControlRPC:
+				guarded.Timeout = LoadBalanceStreamControlRPCTimeout
+			}
+		}
+		guarded.Jar = nil
+		guarded.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+		client = &guarded
 	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return fmt.Errorf("执行服务连接失败: %w", err)
 	}
 	defer resp.Body.Close()
-	b, err := io.ReadAll(io.LimitReader(resp.Body, 1024*1024))
+	if composeDispatchRPC && resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		return errors.New("Compose 原提交返回重定向；未转发原请求")
+	}
+	if streamInstallRPC && resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		return errors.New("TCP/UDP 原安装返回重定向；未跟随或重新提交")
+	}
+	if countryRPC && (resp.StatusCode < 200 || resp.StatusCode >= 300) && resp.StatusCode < 400 {
+		return errors.New("国家数据原控制请求返回重定向或非完整状态；未跟随、改址或重新 POST")
+	}
+	limit := int64(1024 * 1024)
+	if path == "/v1/waf/country" {
+		limit = 4096
+	}
+	if strings.HasPrefix(path, "/v1/waf/country/jobs/") {
+		limit = 32 << 10
+	}
+	if path == "/v1/disk-host-jobs/observe" {
+		limit = diskjob.ReceiptBytesMax * 3
+	}
+	if path == "/v1/disk-host-jobs/inventory" {
+		limit = diskjob.InventoryBytesMax + 16384
+	}
+	if path == "/v1/load-balance-stream/controls" || strings.HasPrefix(path, "/v1/load-balance-stream/controls/") && ValidID(strings.TrimPrefix(path, "/v1/load-balance-stream/controls/")) {
+		limit = LoadBalanceStreamNativeResultMaxBytes
+	}
+	if path == "/v1/load-balance-stream/workspace" {
+		limit = LoadBalanceStreamWorkspaceMaxBytes
+	}
+	b, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil {
 		return err
+	}
+	if int64(len(b)) > limit {
+		return errors.New("执行服务返回超过允许大小，未接受或重新提交")
 	}
 	if resp.StatusCode >= 400 {
 		_ = json.Unmarshal(b, out)
@@ -82,18 +141,31 @@ func (e *ExecutorClient) Call(ctx context.Context, method, path string, in, out 
 		}
 		return &ExecutorHTTPError{Status: resp.StatusCode, Message: x.Error, Code: x.Code, OperationID: x.OperationID}
 	}
+	if strings.HasPrefix(path, "/v1/waf/country/jobs/") {
+		if original, ok := out.(*json.RawMessage); ok {
+			if !json.Valid(b) {
+				return errors.New("国家数据原任务返回不完整 JSON，未接受或重发")
+			}
+			*original = bytes.Clone(b) // Preserve exact wire bytes, including LF.
+			return nil
+		}
+	}
 	return json.Unmarshal(b, out)
 }
 
 type ApplyRequest struct {
-	ArchiveRestore    *ArchiveRestoreIntent `json:"archive_restore,omitempty"`
-	Operation         string                `json:"operation,omitempty"`
-	AttemptID         string                `json:"attempt_id,omitempty"`
-	ExpectedConfigSHA string                `json:"expected_config_sha,omitempty"`
-	Site              Site                  `json:"site"`
-	Sites             []Site                `json:"sites,omitempty"`
-	Enabled           bool                  `json:"enabled"`
-	JobID             string                `json:"job_id"`
+	ArchiveRestore       *ArchiveRestoreIntent `json:"archive_restore,omitempty"`
+	Operation            string                `json:"operation,omitempty"`
+	AttemptID            string                `json:"attempt_id,omitempty"`
+	ExpectedConfigSHA    string                `json:"expected_config_sha,omitempty"`
+	Site                 Site                  `json:"site"`
+	Sites                []Site                `json:"sites,omitempty"`
+	Enabled              bool                  `json:"enabled"`
+	JobID                string                `json:"job_id"`
+	PreserveNginx        bool                  `json:"preserve_nginx,omitempty"`
+	PreviousSite         *Site                 `json:"previous_site,omitempty"`
+	PreviousBindingSite  *Site                 `json:"previous_binding_site,omitempty"`
+	ExpectedCandidateSHA string                `json:"expected_candidate_sha,omitempty"`
 }
 type ApplyResult struct {
 	Receipt  *SiteApplyOperation `json:"-"`
@@ -237,6 +309,7 @@ func RunWorker(ctx context.Context, s *Store, e *ExecutorClient) {
 			}
 			result := ApplyResult{}
 			enabled := j.Kind != "disable_site"
+			previousSite := site
 			previousStatus := site.Status
 			if j.Kind == "create_site" || j.Kind == "switch_php" {
 				var p JobPayload
@@ -247,7 +320,12 @@ func RunWorker(ctx context.Context, s *Store, e *ExecutorClient) {
 					enabled = p.PreviousStatus != "stopped"
 				}
 			}
-			expectedConfigSHA := ""
+			var expectedConfigSHA, expectedCandidateSHA string
+			if j.Kind == "switch_php" {
+				var p JobPayload
+				_ = json.Unmarshal([]byte(j.Payload), &p)
+				expectedConfigSHA = p.ExpectedConfigSHA
+			}
 			if j.Kind == "configure_site" {
 				var p JobPayload
 				_ = json.Unmarshal([]byte(j.Payload), &p)
@@ -258,7 +336,7 @@ func RunWorker(ctx context.Context, s *Store, e *ExecutorClient) {
 				site.Settings = *p.Settings
 				previousStatus = p.PreviousStatus
 				enabled = p.PreviousStatus != "stopped"
-				expectedConfigSHA = p.ExpectedConfigSHA
+				expectedConfigSHA, expectedCandidateSHA = p.ExpectedConfigSHA, p.ExpectedCandidateSHA
 			}
 			if enabled && site.Settings.TLS != nil {
 				material, certErr := s.CertificateMaterial(site.Settings.TLS.CertificateID)
@@ -294,9 +372,18 @@ func RunWorker(ctx context.Context, s *Store, e *ExecutorClient) {
 					}
 				}
 			}
-			err = e.ApplySitePersistent(ctx, s, j, ApplyRequest{Site: site, Sites: allSites, Enabled: enabled, JobID: j.ID, ExpectedConfigSHA: expectedConfigSHA}, &result)
+			request := ApplyRequest{Site: site, Sites: allSites, Enabled: enabled, JobID: j.ID, ExpectedConfigSHA: expectedConfigSHA}
+			if j.Kind == "configure_site" && previousSite.Settings.LoadBalanceDomain != site.Settings.LoadBalanceDomain {
+				request.PreviousBindingSite = &previousSite
+				request.ExpectedCandidateSHA = expectedCandidateSHA
+			}
+			if j.Kind == "switch_php" && previousSite.PHPVersionID != "" && site.PHPVersionID != "" && site.Settings.WebServer == "nginx" {
+				request.PreserveNginx = true
+				request.PreviousSite = &previousSite
+			}
+			err = e.ApplySitePersistent(ctx, s, j, request, &result)
 			if ctx.Err() != nil {
-				return // The accepted Root operation survives; startup observes the same attempt.
+				return
 			}
 			detail := ""
 			status := result.Status
@@ -356,6 +443,27 @@ func temporaryRuntimeObservation(err error) bool {
 }
 
 func runRuntimeJob(ctx context.Context, s *Store, e *ExecutorClient, j Job) {
+	if j.Kind == "waf_country_data" {
+		runWAFCountryDataJob(ctx, s, e, j, appcatalog.Default())
+		return
+	}
+	if j.Kind == "apache_body_build" {
+		runApacheBodyEngineJob(ctx, s, e, j)
+		return
+	}
+	if j.Kind == "network_ids_rulefeed_install" {
+		runNetworkIDSRuleFeedJob(ctx, s, e, j, appcatalog.Default())
+		return
+	}
+	if j.Kind == "statistics_geodata" {
+		runStatisticsGeoJob(ctx, s, e, j, appcatalog.Default())
+		return
+	}
+	if j.Kind == "analytics_html_build" {
+		runAnalyticsHTMLJob(ctx, s, e, j)
+		return
+	}
+
 	if j.Kind == "waf_engine_build" {
 		runWAFEngineJob(ctx, s, e, j)
 		return
@@ -393,6 +501,32 @@ func runRuntimeJob(ctx context.Context, s *Store, e *ExecutorClient, j Job) {
 				return
 			}
 		}
+		if action == "update" && j.TargetID == "intrusion-prevention" && IntrusionTransactionalVersion(payload.Version) {
+			if err := s.intrusionUpdateExecutionBinding(j); err != nil {
+				_ = s.FinishRuntime(j, err.Error(), nil)
+				return
+			}
+		}
+		if action == "update" && j.TargetID == "mobile-pwa" && MobileSignedApplicationVersion(payload.Version) {
+			if err := mobileNativeExecutionBinding(s.DB, j); err != nil {
+				_ = s.FinishRuntime(j, err.Error(), nil)
+				return
+			}
+		}
+		if j.TargetID == "load-balance" && payload.Version == loadbalancestream.AppVersion && (action == "install" || action == "update") {
+			runLoadBalanceStreamInstallJob(ctx, s, e, j)
+			return
+		}
+		if action == "install" {
+			version, err := softwareInstallExecutionVersion(s.DB, j, payload.Version)
+			if err != nil {
+				// Missing original installation authority is unresolved evidence,
+				// never permission to dispatch or retry an intrusion transaction.
+				_ = s.finishRuntime(j, err.Error(), nil, j.TargetID == "intrusion-prevention")
+				return
+			}
+			payload.Version = version
+		}
 		if intrusionJournalJob(j.TargetID, j.Kind) {
 			runIntrusionJournalJob(ctx, s, e, j, action, payload)
 			return
@@ -400,6 +534,17 @@ func runRuntimeJob(ctx context.Context, s *Store, e *ExecutorClient, j Job) {
 		if sharedWAFUpdate(j.TargetID, action, payload.Version) {
 			runWAFUpgradeJob(ctx, s, e, j)
 			return
+		}
+		if (action == "install" && (j.TargetID == "pure-ftpd" || j.TargetID == "pm2-manager" || j.TargetID == "nfs-manager")) || (action == "update" && (j.TargetID == "pure-ftpd" || j.TargetID == "nfs-manager" || j.TargetID == "pm2-manager" && (payload.Version == PM2RootVendorAppVersion || payload.Version == PM2ConfigurationArchiveAppVersion))) {
+			dependencyCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+			err := waitAppDependencies(dependencyCtx, e, j.TargetID)
+			cancel()
+			if err != nil {
+				if ctx.Err() == nil {
+					_ = s.FinishRuntime(j, err.Error(), nil)
+				}
+				return
+			}
 		}
 		var result ApplyResult
 		request, err := softwareExecutorPayload(j.TargetID, j.ID, payload.Settings, payload.Version)
@@ -458,6 +603,30 @@ func runRuntimeJob(ctx context.Context, s *Store, e *ExecutorClient, j Job) {
 		return
 	}
 
+	if j.Kind == "switch_apache" {
+		request, err := s.apacheRuntimeDispatch(ctx, j)
+		if err != nil {
+			_ = s.finishRuntime(j, err.Error(), nil, false)
+			return
+		}
+		sites, err := s.Sites()
+		if err != nil {
+			_ = s.finishRuntime(j, err.Error(), nil, false)
+			return
+		}
+		var result ApplyResult
+		err = e.Call(ctx, "POST", "/v1/apache/runtime/switch", map[string]any{"request": request, "sites": sites}, &result)
+		if ctx.Err() != nil {
+			return
+		}
+		detail := ""
+		certain := true
+		if err != nil || result.Status != "running" && result.Status != "unchanged" {
+			result, detail, certain = s.observeApacheRuntimeCompletion(ctx, e, j)
+		}
+		_ = s.finishRuntime(j, detail, result.Steps, !certain)
+		return
+	}
 	if j.Kind == "switch_nginx" {
 		sites, err := s.Sites()
 		if err != nil {
@@ -484,7 +653,7 @@ func runRuntimeJob(ctx context.Context, s *Store, e *ExecutorClient, j Job) {
 
 	var st runtimeInstallObservation
 	endpoint := "/v1/runtimes/install"
-	attempt, attemptErr := readNativeInstallAttempt(j.Payload)
+	attempt, attemptErr := s.runtimeDispatchAttempt(j)
 	if attemptErr != nil {
 		_ = s.finishRuntime(j, attemptErr.Error(), nil, true)
 		return
@@ -503,12 +672,17 @@ func runRuntimeJob(ctx context.Context, s *Store, e *ExecutorClient, j Job) {
 		args["extension_id"] = extension.ExtensionID
 		endpoint = "/v1/php/extensions/install"
 	}
+	const observationBudget = 2 * time.Minute
+	var unobservedSince time.Time
 	unavailable := false
 	observeUnavailable := func(cause error) {
 		if unavailable {
 			return
 		}
 		unavailable = true
+		if unobservedSince.IsZero() {
+			unobservedSince = time.Now()
+		}
 		steps := append([]Step{}, st.Steps...)
 		steps = append(steps, Step{Time: Now(), Message: "执行器查询暂时不可用，继续核对原安装任务；未重新提交构建"})
 		_ = s.UpdateRuntimeSteps(j.ID, steps)
@@ -536,18 +710,28 @@ func runRuntimeJob(ctx context.Context, s *Store, e *ExecutorClient, j Job) {
 			return
 		case <-tick.C:
 			var observed runtimeInstallObservation
-			if err = e.Call(ctx, "GET", "/v1/runtimes/jobs/"+j.ID, nil, &observed); err != nil {
+			pollCtx := ctx
+			cancel := func() {}
+			if !unobservedSince.IsZero() {
+				pollCtx, cancel = context.WithDeadline(ctx, unobservedSince.Add(observationBudget))
+			}
+			err = e.Call(pollCtx, "GET", "/v1/runtimes/jobs/"+j.ID, nil, &observed)
+			cancel()
+			if err != nil {
 				if ctx.Err() != nil {
 					return
 				}
 				if temporaryRuntimeObservation(err) {
 					observeUnavailable(err)
-					continue
+					if time.Since(unobservedSince) < observationBudget {
+						continue
+					}
 				}
 				// Missing or malformed evidence does not prove the build failed.
-				_ = s.finishRuntime(j, "无法核对原安装回执，构建结果待检查: "+err.Error(), st.Steps, true)
+				_ = s.finishRuntime(j, nativeInstallObservationError+err.Error(), st.Steps, true)
 				return
 			}
+			unobservedSince = time.Time{}
 			st, unavailable = observed, false
 			if attempt.ID != "" && st.AttemptID != attempt.ID {
 				_ = s.finishRuntime(j, "原安装回执不属于当前尝试，未继续或重提构建", st.Steps, true)
@@ -632,4 +816,14 @@ func waitAppDependencies(ctx context.Context, executor *ExecutorClient, id strin
 			return err
 		}
 	}
+}
+
+func temporaryRuntimeInstallObservation(err error) bool {
+	var response *executorResponseError
+	if errors.As(err, &response) {
+		return response.status == http.StatusServiceUnavailable
+	}
+	var network net.Error
+	return errors.As(err, &network) || errors.Is(err, io.EOF) ||
+		errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, context.DeadlineExceeded)
 }

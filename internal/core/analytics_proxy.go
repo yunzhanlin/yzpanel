@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+
+	"local/panel/internal/appcatalog"
 )
 
 // This value is generated from the panel's actual CLI listen address, never
@@ -52,10 +54,23 @@ func saveAnalyticsConfigTx(tx *sql.Tx, in AnalyticsConfig) (AnalyticsConfig, err
 }
 
 func sameAnalyticsRequest(a, b AnalyticsConfig) bool {
+	if a.AutoInjectHTML != nil {
+		wanted := b.AutoInjectHTML != nil && *b.AutoInjectHTML
+		if *a.AutoInjectHTML != wanted {
+			return false
+		}
+	}
+	if a.Geography != nil && (b.Geography == nil || *a.Geography != *b.Geography) {
+		return false
+	}
+	a.AutoInjectHTML, b.AutoInjectHTML = nil, nil
+	a.Geography, b.Geography = nil, nil
 	a.Key = ""
 	b.Key = ""
 	a.ProxyEndpoint = ""
 	b.ProxyEndpoint = ""
+	a.ClientAddressMode = ""
+	b.ClientAddressMode = ""
 	return a == b
 }
 
@@ -94,6 +109,7 @@ func (a *Server) configureAnalyticsProxy(w http.ResponseWriter, r *http.Request,
 	if !decode(w, r, &in) {
 		return
 	}
+	in.ClientAddressMode = ""
 	in.SiteID = r.PathValue("id")
 	in.Key = ""
 	in.ProxyEndpoint = ""
@@ -104,6 +120,14 @@ func (a *Server) configureAnalyticsProxy(w http.ResponseWriter, r *http.Request,
 	}
 	if in.Retention < 1 || in.Retention > 90 || in.Revision < 0 {
 		fail(w, 400, "保留天数为 1–90，版本必须有效")
+		return
+	}
+	if in.Geography != nil && *in.Geography && !in.Enabled {
+		fail(w, 400, "先开启浏览器采集，再开启地理分布")
+		return
+	}
+	if in.AutoInjectHTML != nil && *in.AutoInjectHTML && !in.Enabled {
+		fail(w, 400, "先开启浏览器采集，再启用 HTML 自动接入")
 		return
 	}
 	key := r.Header.Get("Idempotency-Key")
@@ -130,8 +154,8 @@ func (a *Server) configureAnalyticsProxy(w http.ResponseWriter, r *http.Request,
 	var module struct {
 		Status SoftwareAppStatus `json:"status"`
 	}
-	if err = a.Executor.Call(r.Context(), "GET", "/v1/app-modules/website-analytics", nil, &module); err != nil || !module.Status.Installed {
-		fail(w, 409, "请先安装网站分析应用")
+	if err = a.Executor.Call(r.Context(), "GET", "/v1/app-modules/website-analytics", nil, &module); err != nil || !knownInstalledAppModule("website-analytics", module.Status) {
+		fail(w, 409, "网站分析安装身份或状态待核对；未提交网站配置")
 		return
 	}
 	if in.Enabled && site.Status != "running" {
@@ -144,12 +168,39 @@ func (a *Server) configureAnalyticsProxy(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	settings := site.Settings
+	if in.AutoInjectHTML != nil {
+		settings.AnalyticsInjectHTML = *in.AutoInjectHTML
+	}
+	if !in.Enabled {
+		settings.AnalyticsInjectHTML = false
+	}
+	if settings.AnalyticsInjectHTML && !AnalyticsHTMLAppVersionSupported(module.Status.Version) {
+		fail(w, 409, "请先通过签名应用商店更新到支持 HTML 自动接入的网站分析版本")
+		return
+	}
+	requestedInjection := settings.AnalyticsInjectHTML
+	in.AutoInjectHTML = &requestedInjection
+	if in.Geography != nil {
+		settings.AnalyticsGeography = *in.Geography
+	}
+	if !in.Enabled {
+		settings.AnalyticsGeography = false
+	}
+	if settings.AnalyticsGeography && !appcatalog.AnalyticsVersionSupportsGeography(module.Status.Version) {
+		fail(w, 409, "请先从签名应用商店更新网站分析，再启用地理分布")
+		return
+	}
+	requestedGeography := settings.AnalyticsGeography
+	in.Geography = &requestedGeography
 	var baseline struct {
 		Current   string `json:"current"`
 		Candidate string `json:"candidate"`
 		ConfigSHA string `json:"config_sha"`
 	}
-	if err = a.Executor.Call(r.Context(), "POST", "/v1/sites/preview", site, &baseline); err != nil {
+	// Read-only old-config comparison must still work when an optional HTML
+	// engine failed, so the operator can opt out. Candidate preview and actual
+	// apply each independently enforce readiness before enabling injection.
+	if err = a.Executor.Call(r.Context(), "POST", "/v1/sites/preview?analytics_baseline=1", site, &baseline); err != nil {
 		fail(w, 409, "无法核对原网站配置："+err.Error())
 		return
 	}
@@ -160,8 +211,14 @@ func (a *Server) configureAnalyticsProxy(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	settings.AnalyticsEndpoint = ""
+	settings.AnalyticsProxyIdentity = ""
 	if in.Enabled {
 		settings.AnalyticsEndpoint = endpoint
+		settings.AnalyticsProxyIdentity, err = AnalyticsProxyIdentity(a.accountSecretKey, site.ID)
+		if err != nil {
+			fail(w, 409, "无法准备采集代理身份；未提交配置")
+			return
+		}
 	}
 	candidate := site
 	candidate.Settings = settings

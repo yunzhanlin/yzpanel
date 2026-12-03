@@ -22,7 +22,7 @@ func TestApacheArchiveSnapshotRejectsUnsupportedFormat(t *testing.T) {
 	if err := json.Unmarshal(b, &fields); err != nil {
 		t.Fatal(err)
 	}
-	fields["format"] = 2
+	fields["format"] = apacheArchivePublishedFormat + 1
 	b, _ = json.Marshal(fields)
 	if err := json.Unmarshal(b, tr.record.Apache); err != nil {
 		t.Fatal(err)
@@ -98,9 +98,15 @@ func TestApacheArchiveSnapshotRejectsSymlinkAboveManagedRoot(t *testing.T) {
 }
 
 func TestApacheArchivePreparationFailureCleansOnlyKnownStage(t *testing.T) {
+	// This entry point resolves the actual installed runtime. Render the
+	// fixture with that same reviewed release, without fabricating a ledger.
+	release, err := apacheRelease()
+	if err != nil {
+		t.Skip("requires a genuinely installed reviewed Apache runtime", err)
+	}
 	for _, fault := range []string{"changed-binding", "journal-parent-mode", "journal-parent-file"} {
 		t.Run(fault, func(t *testing.T) {
-			tr, _, m := apacheArchiveSnapshotFixture(t, true, true)
+			tr, _, m := apacheArchiveSnapshotFixtureForRelease(t, true, true, release)
 			original, _ := os.ReadFile(tr.s.Config.ApacheSiteConfig)
 			if fault == "journal-parent-file" {
 				if err := os.WriteFile(tr.s.siteArchiveTransactionDir(), []byte("foreign parent"), 0600); err != nil {
@@ -127,6 +133,8 @@ func TestApacheArchivePreparationFailureCleansOnlyKnownStage(t *testing.T) {
 			}
 			if _, err := tr.s.prepareSiteArchive(context.Background(), tr.record.Request); err == nil {
 				t.Fatal("preparation unexpectedly succeeded")
+			} else {
+				t.Logf("preparation refusal: %v", err)
 			}
 			if fault == "journal-parent-file" {
 				// ENOTDIR is uncertain journal state, not proved absence. Keep

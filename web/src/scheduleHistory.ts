@@ -1,4 +1,5 @@
 export interface ScheduleRunRecord {
+  log_cleanup?: boolean;
   id: string;
   schedule_id: string;
   schedule_name: string;
@@ -15,7 +16,7 @@ const validID = (value: unknown): value is string => typeof value === "string" &
 const validTime = (value: unknown) => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 function validRun(value: unknown): value is ScheduleRunRecord {
   const run = value as ScheduleRunRecord;
-  return !!run && validID(run.id) && validID(run.schedule_id) && typeof run.schedule_name === "string" &&
+  return !!run && (run.log_cleanup === undefined || typeof run.log_cleanup === "boolean") && validID(run.id) && validID(run.schedule_id) && typeof run.schedule_name === "string" &&
     ["scheduled", "manual"].includes(run.trigger) && ["queued", "running", "succeeded", "failed", "skipped"].includes(run.state) &&
     validTime(run.scheduled_for) && (run.started_at === undefined || validTime(run.started_at)) &&
     (run.finished_at === undefined || validTime(run.finished_at));

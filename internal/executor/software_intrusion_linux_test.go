@@ -177,7 +177,7 @@ func intrusionTestService(t *testing.T) (*Service, *intrusionModel) {
 	return s, m
 }
 
-func intrusionSettings(retry int) map[string]any {
+func intrusionFixtureSettings(retry int) map[string]any {
 	return map[string]any{"max_retry": retry, "find_time_minutes": 10, "ban_time_minutes": 60}
 }
 
@@ -203,7 +203,7 @@ func TestIntrusionSSHPortValidation(t *testing.T) {
 				t.Fatalf("ports=%v err=%v", ports, err)
 			}
 			if tc.want == nil {
-				if err = s.applyIntrusion(context.Background(), intrusionSettings(5), true, func(string) {}); err == nil || m.mutations != 0 {
+				if err = s.applyIntrusion(context.Background(), intrusionFixtureSettings(5), true, func(string) {}); err == nil || m.mutations != 0 {
 					t.Fatal("invalid ports triggered service mutation", err)
 				}
 				if _, err = os.Stat(s.intrusionJailPath(intrusionJailFile)); !errors.Is(err, os.ErrNotExist) {
@@ -218,7 +218,7 @@ func TestIntrusionLegacyConfigurationAndActualPortDrift(t *testing.T) {
 	s, m := intrusionTestService(t)
 	apply := func(install bool) {
 		t.Helper()
-		if err := s.applyIntrusion(context.Background(), intrusionSettings(5), install, func(string) {}); err != nil {
+		if err := s.applyIntrusion(context.Background(), intrusionFixtureSettings(5), install, func(string) {}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -282,7 +282,7 @@ func TestIntrusionInstallErrorsRestoreOriginalFilesAndServiceIntent(t *testing.T
 			}
 			m.failManifest = failure == "manifest-publication"
 			m.changePortsAfterRestart = failure == "concurrent-SSH-port-change"
-			if err := s.applyIntrusion(context.Background(), intrusionSettings(2), true, func(string) {}); err == nil {
+			if err := s.applyIntrusion(context.Background(), intrusionFixtureSettings(2), true, func(string) {}); err == nil {
 				t.Fatal("injected operation accepted")
 			}
 			s.Config.SecurityDir = manifestDir
@@ -300,7 +300,7 @@ func TestIntrusionInstallErrorsRestoreOriginalFilesAndServiceIntent(t *testing.T
 
 func TestIntrusionConfigureUninstallAndRollbackFailure(t *testing.T) {
 	s, m := intrusionTestService(t)
-	if err := s.applyIntrusion(context.Background(), intrusionSettings(5), true, func(string) {}); err != nil {
+	if err := s.applyIntrusion(context.Background(), intrusionFixtureSettings(5), true, func(string) {}); err != nil {
 		t.Fatal(err)
 	}
 	config := s.intrusionJailPath(intrusionJailFile)
@@ -316,7 +316,7 @@ func TestIntrusionConfigureUninstallAndRollbackFailure(t *testing.T) {
 		}
 	}
 	m.failOperation = "restart"
-	if err := s.applyIntrusion(context.Background(), intrusionSettings(2), false, func(string) {}); err == nil {
+	if err := s.applyIntrusion(context.Background(), intrusionFixtureSettings(2), false, func(string) {}); err == nil {
 		t.Fatal("configure failure accepted")
 	}
 	check()
@@ -326,7 +326,7 @@ func TestIntrusionConfigureUninstallAndRollbackFailure(t *testing.T) {
 	}
 	check()
 	m.failRollback = true
-	if err := s.applyIntrusion(context.Background(), intrusionSettings(2), false, func(string) {}); err == nil || !strings.Contains(err.Error(), "回滚尚未完成") {
+	if err := s.applyIntrusion(context.Background(), intrusionFixtureSettings(2), false, func(string) {}); err == nil || !strings.Contains(err.Error(), "回滚尚未完成") {
 		t.Fatal("rollback failure hidden", err)
 	}
 }
@@ -340,13 +340,13 @@ func TestIntrusionRejectsUnregisteredFileAndCorruptManifest(t *testing.T) {
 	if err := os.WriteFile(path, []byte("external"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.applyIntrusion(context.Background(), intrusionSettings(5), true, func(string) {}); err == nil || m.mutations != 0 {
+	if err := s.applyIntrusion(context.Background(), intrusionFixtureSettings(5), true, func(string) {}); err == nil || m.mutations != 0 {
 		t.Fatal("external jail overwritten", err)
 	}
 	if err := os.WriteFile(s.softwareManifestPath("intrusion-prevention"), []byte("invalid JSON"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.applyIntrusion(context.Background(), intrusionSettings(5), true, func(string) {}); err == nil || m.mutations != 0 {
+	if err := s.applyIntrusion(context.Background(), intrusionFixtureSettings(5), true, func(string) {}); err == nil || m.mutations != 0 {
 		t.Fatal("corrupt registration replaced", err)
 	}
 }
@@ -385,13 +385,13 @@ func TestIntrusionLegacyMigrationRestoresBothFilesOnFailure(t *testing.T) {
 	if err := os.Chmod(legacy, 0640); err != nil {
 		t.Fatal(err)
 	}
-	old := softwareManifest{ID: "intrusion-prevention", Version: "1.0", Settings: intrusionSettings(5), InstalledAt: "2026-10-01T00:00:00Z"}
+	old := softwareManifest{ID: "intrusion-prevention", Version: "1.0", Settings: intrusionFixtureSettings(5), InstalledAt: "2026-10-01T00:00:00Z"}
 	if err := s.writeSoftwareManifest(old); err != nil {
 		t.Fatal(err)
 	}
 	manifest, _ := os.ReadFile(s.softwareManifestPath(old.ID))
 	m.sshOutput, m.failOperation = "port 22\nport 2882\nport 2883\n", "restart"
-	if err := s.applyIntrusion(context.Background(), intrusionSettings(3), false, func(string) {}); err == nil {
+	if err := s.applyIntrusion(context.Background(), intrusionFixtureSettings(3), false, func(string) {}); err == nil {
 		t.Fatal("failed migration accepted")
 	}
 	got, _ := os.ReadFile(legacy)
@@ -410,14 +410,14 @@ func TestIntrusionLegacyMigrationRestoresBothFilesOnFailure(t *testing.T) {
 
 func TestIntrusionRejectsForeignPriorityFileDuringMigration(t *testing.T) {
 	s, m := intrusionTestService(t)
-	if err := s.writeSoftwareManifest(softwareManifest{ID: "intrusion-prevention", Version: "1.0", Settings: intrusionSettings(5)}); err != nil {
+	if err := s.writeSoftwareManifest(softwareManifest{ID: "intrusion-prevention", Version: "1.0", Settings: intrusionFixtureSettings(5)}); err != nil {
 		t.Fatal(err)
 	}
 	path := s.intrusionJailPath(intrusionJailFile)
 	if err := os.WriteFile(path, []byte("# foreign configuration\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.applyIntrusion(context.Background(), intrusionSettings(3), false, func(string) {}); err == nil || m.mutations != 0 {
+	if err := s.applyIntrusion(context.Background(), intrusionFixtureSettings(3), false, func(string) {}); err == nil || m.mutations != 0 {
 		t.Fatal("migration overwrote a foreign priority file", err)
 	}
 	data, _ := os.ReadFile(path)
@@ -433,7 +433,7 @@ func TestIntrusionRejectsInvalidRegisteredPath(t *testing.T) {
 			if err := s.writeSoftwareManifest(softwareManifest{ID: "intrusion-prevention", Version: "1.1", Previous: map[string]string{"jail_file": name}}); err != nil {
 				t.Fatal(err)
 			}
-			if err := s.applyIntrusion(context.Background(), intrusionSettings(5), false, func(string) {}); err == nil || m.mutations != 0 {
+			if err := s.applyIntrusion(context.Background(), intrusionFixtureSettings(5), false, func(string) {}); err == nil || m.mutations != 0 {
 				t.Fatal("configuration accepted invalid registered path", err)
 			}
 			if err := s.uninstallIntrusion(context.Background(), func(string) {}); err == nil || m.mutations != 0 {
@@ -450,7 +450,7 @@ func TestIntrusionLaterForeignOverrideFailsActualPortGate(t *testing.T) {
 	if err := os.WriteFile(path, []byte("[sshd]\nport = 22\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.applyIntrusion(context.Background(), intrusionSettings(5), true, func(string) {}); err == nil || !strings.Contains(err.Error(), "未覆盖全部 SSH 端口") {
+	if err := s.applyIntrusion(context.Background(), intrusionFixtureSettings(5), true, func(string) {}); err == nil || !strings.Contains(err.Error(), "未覆盖全部 SSH 端口") {
 		t.Fatal("later foreign port override accepted", err)
 	}
 	data, _ := os.ReadFile(path)
@@ -476,7 +476,7 @@ func TestIntrusionRequiresActualSSHListenersBeforeMutation(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			s, m := intrusionTestService(t)
 			m.sshOutput, m.listeners = "port 2882\n", tc.listeners
-			if err := s.applyIntrusion(context.Background(), intrusionSettings(5), true, func(string) {}); err == nil || m.mutations != 0 {
+			if err := s.applyIntrusion(context.Background(), intrusionFixtureSettings(5), true, func(string) {}); err == nil || m.mutations != 0 {
 				t.Fatal("unconfirmed SSH listener mutated protection", err)
 			}
 			if _, err := os.Stat(s.intrusionJailPath(intrusionJailFile)); !errors.Is(err, os.ErrNotExist) {
@@ -486,7 +486,7 @@ func TestIntrusionRequiresActualSSHListenersBeforeMutation(t *testing.T) {
 	}
 	s, m := intrusionTestService(t)
 	m.failListenerRead = true
-	if err := s.applyIntrusion(context.Background(), intrusionSettings(5), true, func(string) {}); err == nil || m.mutations != 0 {
+	if err := s.applyIntrusion(context.Background(), intrusionFixtureSettings(5), true, func(string) {}); err == nil || m.mutations != 0 {
 		t.Fatal("listener read failure accepted", err)
 	}
 }

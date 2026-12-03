@@ -48,7 +48,7 @@ func TestRuntimeBuildDirectoryAdoptsOnlyLegacyTaskAndSeparatesSourceFromCompiler
 		t.Fatal(err)
 	}
 	before, _ := os.Stat(source)
-	got, err := prepareRuntimeBuildDirectory(parent, id, uint32(uid))
+	got, err := prepareLegacyRuntimeBuildDirectory(parent, id, uint32(uid))
 	if err != nil || got != base {
 		t.Fatal(got, err)
 	}
@@ -72,7 +72,7 @@ func TestRuntimeBuildDirectoryAdoptsOnlyLegacyTaskAndSeparatesSourceFromCompiler
 			t.Fatal("unprivileged write boundary", item.path, err)
 		}
 	}
-	if _, err := prepareRuntimeBuildDirectory(parent, id, uint32(uid)); err != nil {
+	if _, err := prepareLegacyRuntimeBuildDirectory(parent, id, uint32(uid)); err != nil {
 		t.Fatal("idempotent original task retry failed", err)
 	}
 	final, _ := os.Stat(source)
@@ -128,7 +128,7 @@ func TestRuntimeBuildDirectoryRefusesForeignRootLinksAndWritableTasks(t *testing
 					}
 				}
 			}
-			if _, err := prepareRuntimeBuildDirectory(parent, id, uint32(uid)); err == nil {
+			if _, err := prepareLegacyRuntimeBuildDirectory(parent, id, uint32(uid)); err == nil {
 				t.Fatal("foreign cache accepted", kind)
 			}
 		})

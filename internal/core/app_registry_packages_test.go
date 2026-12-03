@@ -208,6 +208,7 @@ func TestRegistryPackageHTTPShowsSignedRestrictionsAndPreservesManagementAndJobs
 		r.Header.Set("Content-Type", "application/json")
 		r.Header.Set("Origin", a.Config.Origin)
 		r.Header.Set("X-CSRF-Token", csrf)
+		r.Header.Set("Idempotency-Key", ID())
 		if cookie != nil {
 			r.AddCookie(cookie)
 		}

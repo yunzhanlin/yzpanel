@@ -13,7 +13,7 @@ func TestIsolatedLegacyPHPTemplates(t *testing.T) {
 		if !dockerImagePattern.MatchString(image) {
 			t.Fatal("invalid digest", id, image)
 		}
-		source, e := dockerTemplate(id, 23000)
+		source, e := dockerTemplateOnArchitecture(id, 23000, "amd64")
 		if e != nil {
 			t.Fatal(e)
 		}
@@ -28,8 +28,8 @@ func TestIsolatedLegacyPHPTemplates(t *testing.T) {
 	}
 }
 func TestDualServiceTemplates(t *testing.T) {
-	for _, id := range []string{"rabbitmq", "openlitespeed"} {
-		source, e := dockerTemplate(id, 23000)
+	for _, id := range []string{"rabbitmq", OpenLiteSpeedLegacyTemplate, OpenLiteSpeed194Template} {
+		source, e := dockerTemplateOnArchitecture(id, 23000, "amd64")
 		if e != nil || strings.Count(source, `- "127.0.0.1:`) != 2 || !strings.Contains(source, "@sha256:") {
 			t.Fatal(id, e)
 		}

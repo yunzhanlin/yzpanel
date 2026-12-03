@@ -1,0 +1,15 @@
+{
+  "file": "web/src/App.vue",
+  "current_sha256": "f2bc7af8791ffb597ab4069b14ec65a357e53016360a7a4bacfba2353330673d",
+  "previous_sha256": "fa010ab7e34b29d859e9c63f1cce39843ba91eeacedc742c0d44cf8d341f7f74",
+  "changes": [
+    {
+      "current": "function openRegistryUpdateReview(app: RegistryApp) {\n  const status = registryStatus(app.id);\n  if (app.id !== \"docker-manager\" || status?.update_kind !== \"runtime-host-review\") {\n    openRegistryApp(app);\n    return;\n  }\n  const current = appRegistry.value.catalog.apps.find(row => row.id === app.id);\n  if (appRegistry.value.source.stale || !status.state_known || !status.update_available ||\n      current?.version !== app.version || current.sha256 !== app.sha256 || status.latest_version !== app.version) {\n    ElMessage.warning(\"请重新检查签名应用目录和 Docker 宿主状态\");\n    return;\n  }\n  dockerManager.value?.openHostReview(app.version, status.target_runtime_version);\n}\n",
+      "previous": ""
+    },
+    {
+      "current": "registryManualUpdateReview(registryStatus(app.id)) ? openRegistryUpdateReview(app)",
+      "previous": "registryManualUpdateReview(registryStatus(app.id)) ? openRegistryApp(app)"
+    }
+  ]
+}

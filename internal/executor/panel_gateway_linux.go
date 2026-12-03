@@ -170,12 +170,46 @@ func (s *Service) rejectWebsiteGatewayInclude() error {
 	}
 	return nil
 }
+
+const legacyGatewayLogDirectory = "/var/log/panel-gateway"
+const privateGatewayLogDirectory = "/var/lib/panel-gateway"
+
+func (s *Service) privateLogsLayout() (bool, error) {
+	if _, err := os.Lstat(s.systemPath(privateGatewayLogDirectory)); errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	} else if err != nil {
+		return false, err
+	}
+	for _, path := range []string{"/var", "/var/lib", privateGatewayLogDirectory} {
+		if err := ownedRuntimePath(s.systemPath(path), true); err != nil {
+			return false, err
+		}
+	}
+	return true, nil
+}
+
+func (s *Service) gatewayLogConfiguration() (string, string, error) {
+	private, err := s.privateLogsLayout()
+	if err != nil {
+		return "", "", err
+	}
+	if !private {
+		return legacyGatewayLogDirectory, PanelGatewayMainConfiguration(), nil
+	}
+	image := strings.Replace(PanelGatewayMainConfiguration(), legacyGatewayLogDirectory+"/error.log", privateGatewayLogDirectory+"/error.log", 1)
+	return privateGatewayLogDirectory, image, nil
+}
+
 func (s *Service) gatewayTemplateCheck() error {
 	b, err := gatewayRead(s.systemPath(gatewayMainConfig), 64*1024)
 	if err != nil {
 		return err
 	}
-	if string(b) != PanelGatewayMainConfiguration() {
+	_, expected, err := s.gatewayLogConfiguration()
+	if err != nil {
+		return err
+	}
+	if string(b) != expected {
 		return errors.New("独立网关主配置与受管模板不一致")
 	}
 	_, err = gatewayRead(s.systemPath(panelAccessConfig), 256*1024)
@@ -634,14 +668,18 @@ func MigratePanelGateway() error {
 	if err = ownedRuntimePath(dir, true); err != nil {
 		return err
 	}
+	logs, expected, err := s.gatewayLogConfiguration()
+	if err != nil {
+		return err
+	}
 	if b, e := gatewayRead(s.systemPath(gatewayMainConfig), 64*1024); e == nil {
-		if string(b) != PanelGatewayMainConfiguration() {
+		if string(b) != expected {
 			return errors.New("custom gateway configuration must be reviewed before migration")
 		}
 	} else if !errors.Is(e, os.ErrNotExist) {
 		return e
 	}
-	for _, path := range []string{"/run/panel-gateway", "/var/log/panel-gateway", "/var/cache/panel-gateway"} {
+	for _, path := range []string{"/run/panel-gateway", logs, "/var/cache/panel-gateway"} {
 		if err = os.MkdirAll(s.systemPath(path), 0755); err != nil {
 			return err
 		}
@@ -649,7 +687,7 @@ func MigratePanelGateway() error {
 			return err
 		}
 	}
-	if err = atomicWrite(s.systemPath(gatewayMainConfig), []byte(PanelGatewayMainConfiguration()), 0640); err != nil {
+	if err = atomicWrite(s.systemPath(gatewayMainConfig), []byte(expected), 0640); err != nil {
 		return err
 	}
 	candidate := strings.Replace(string(old), gatewayLegacyInclude, "", 1)

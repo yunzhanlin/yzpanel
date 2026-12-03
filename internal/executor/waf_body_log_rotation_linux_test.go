@@ -442,7 +442,7 @@ func TestWAFBodyRotationOmittedPolicyReplayAndLegacyMigration(t *testing.T) {
 	if _, err := old.prepareWAFSettings(invalid, false); err == nil {
 		t.Fatal("legacy installed package advertised rotation")
 	}
-	if err := old.updateSoftware(context.Background(), "nginx-waf", core.WAFVersion, func(string) {}); err != nil {
+	if err := applyWAFMetadataUpgradeFixture(t, old); err != nil {
 		t.Fatal("actual 2.3 migration", err)
 	}
 	after, _ := old.readSoftwareManifest("nginx-waf")

@@ -9,20 +9,6 @@ import (
 )
 
 func (a *Server) panelAccessRoutes(m *http.ServeMux) {
-	m.HandleFunc("POST /api/panel-access/login-limits/reset", a.authorize(func(w http.ResponseWriter, r *http.Request, u identity) {
-		if err := a.Store.Audit(u.Username, "toolbox.login-limits.reset", "panel", "success"); err != nil {
-			fail(w, 500, "审计保存失败")
-			return
-		}
-		a.mu.Lock()
-		for key := range a.attempts {
-			if strings.HasPrefix(key, "login:") {
-				delete(a.attempts, key)
-			}
-		}
-		a.mu.Unlock()
-		send(w, 200, map[string]bool{"ok": true})
-	}))
 	m.HandleFunc("GET /api/panel-access", a.authorize(func(w http.ResponseWriter, r *http.Request, u identity) {
 		v, e := a.Store.PanelAccess()
 		if e != nil {
@@ -120,5 +106,20 @@ func (a *Server) panelAccessRoutes(m *http.ServeMux) {
 			return
 		}
 		send(w, 200, updated)
+	}))
+
+	m.HandleFunc("POST /api/panel-access/login-limits/reset", a.authorize(func(w http.ResponseWriter, r *http.Request, u identity) {
+		if err := a.Store.Audit(u.Username, "toolbox.login-limits.reset", "panel", "success"); err != nil {
+			fail(w, 500, "审计保存失败")
+			return
+		}
+		a.mu.Lock()
+		for key := range a.attempts {
+			if strings.HasPrefix(key, "login:") {
+				delete(a.attempts, key)
+			}
+		}
+		a.mu.Unlock()
+		send(w, 200, map[string]bool{"ok": true})
 	}))
 }

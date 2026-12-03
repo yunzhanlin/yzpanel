@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"runtime/debug"
 )
 
 // age's unchanged default scrypt logN=18,r=8 needs 256 MiB for V alone.
@@ -26,4 +27,11 @@ func admitRecoverySetKDF(read func(string) ([]byte, error)) error {
 	return nil
 }
 
-func checkRecoverySetKDFMemory() error { return admitRecoverySetKDF(os.ReadFile) }
+func checkRecoverySetKDFMemory() error {
+	// A previous authenticated decrypt may leave an unreachable scrypt heap
+	// resident in this same process. Return only unused Go pages first, then
+	// measure the real host/cgroup headroom again. Active buffers and other
+	// services still count; the384MiB gate and KDF parameters stay unchanged.
+	debug.FreeOSMemory()
+	return admitRecoverySetKDF(os.ReadFile)
+}

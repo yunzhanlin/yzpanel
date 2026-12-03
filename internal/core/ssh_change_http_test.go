@@ -215,7 +215,7 @@ func TestSSHChangeLostApplyReplyAndServerRestartNeverCreateAnotherChange(t *test
 	if n != 1 || f.applies != 1 {
 		t.Fatal(n, f.applies)
 	}
-	a, err := NewServer(f.s, Config{DataDir: t.TempDir(), WebDir: t.TempDir(), Origin: "http://127.0.0.1:19100", Socket: "/missing"})
+	a, err := NewServer(f.s, Config{DataDir: f.a.Config.DataDir, WebDir: t.TempDir(), Origin: "http://127.0.0.1:19100", Socket: "/missing"})
 	if err != nil {
 		t.Fatal(err)
 	}

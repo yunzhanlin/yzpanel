@@ -41,9 +41,6 @@ func intrusionJournalTerminalDecode(raw []byte, id string) (intrusionJournalTerm
 	if record.RecoveryJobID != "" && (!core.ValidID(record.RecoveryJobID) || record.RecoveryJobID == id || record.State != "rolled_back") {
 		return record, errors.New("入侵防护终态恢复任务身份冲突")
 	}
-	if err := intrusionJournalValidate(record.Plan); err != nil {
-		return record, err
-	}
 	plan, err := intrusionJournalEncode(record.Plan)
 	if err != nil || hardeningJournalDigest(plan) != record.PlanSHA256 {
 		return record, errors.New("入侵防护终态不属于原完整计划摘要")
@@ -51,6 +48,15 @@ func intrusionJournalTerminalDecode(raw []byte, id string) (intrusionJournalTerm
 	canonical, err := intrusionJournalEncode(record)
 	if err != nil || !bytes.Equal(canonical, raw) {
 		return record, errors.New("入侵防护终态不是原完整规范记录")
+	}
+	targetVersion := intrusionPlanVersion(record.Plan)
+	// The original 1.1.0 writer emitted Format 2 plans. Only this sealed
+	// terminal record can use that target when re-deriving its exact bytes.
+	if record.Plan.Format == 2 && record.Plan.TargetVersion == "1.1.0" {
+		targetVersion = "1.1.0"
+	}
+	if err := intrusionJournalValidateVersion(record.Plan, targetVersion); err != nil {
+		return record, err
 	}
 	return record, nil
 }

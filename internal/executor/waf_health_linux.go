@@ -47,10 +47,6 @@ func (s *Service) wafNginxPID(ctx context.Context, binary string) (int, error) {
 	return n, ctx.Err()
 }
 
-func (s *Service) verifyWAFReload(ctx context.Context, cfg core.WAFConfig, nginx string) error {
-	return s.verifyWAFReloadVersion(ctx, cfg, nginx, core.WAFVersion)
-}
-
 func (s *Service) verifyWAFReloadVersion(ctx context.Context, cfg core.WAFConfig, nginx, version string) error {
 	return s.verifyWAFReloadGeneration(ctx, cfg, nginx, version, nil)
 }
@@ -86,4 +82,38 @@ func (s *Service) verifyWAFReloadGeneration(ctx context.Context, cfg core.WAFCon
 		}
 		return false
 	})
+}
+
+func verifyWAFReloadGenerationDrained(ctx context.Context, generation *wafReloadGeneration) error {
+	if generation != nil {
+		drained, err := generation.drained(ctx)
+		if err != nil {
+			return err
+		}
+		if !drained {
+			// A worker can enter its verified exit transition while the probe
+			// is in flight. Remain unconfirmed and wait within THIS probe
+			// context, never start a new budget or accept an unknown title.
+			if err := waitWAFReloadGeneration(ctx, generation); err != nil {
+				return err
+			}
+		}
+	}
+	return ctx.Err()
+}
+func verifyWAFReloadAfterHandoff(ctx context.Context, generation *wafReloadGeneration, probe func(context.Context) error) error {
+	if err := waitWAFReloadGeneration(ctx, generation); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := probe(ctx); err != nil {
+		return err
+	}
+	// A probe reply is not permission to commit if the original master or
+	// listener evidence changed while the request was in flight.
+	return verifyWAFReloadGenerationDrained(ctx, generation)
 }

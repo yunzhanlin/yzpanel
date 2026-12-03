@@ -17,8 +17,13 @@ class RecoveryGuardPackagingTests(unittest.TestCase):
         installer = (ROOT/"packaging/install.sh").read_text()
         gate = 'python3 "$HERE/recovery-guard.py" --root "$TARGET_ROOT"'
         self.assertLess(installer.index(gate), installer.index('exec python3 "$HERE/fresh-install.py"'))
-        self.assertLess(installer.index(gate), installer.index('python3 "$HERE/installer-guard.py" prepare-lock'))
-        self.assertIn(gate,installer[installer.index('flock -x 9'):installer.index('# Capture website intent')])
+        self.assertLess(installer.index(gate), installer.index('exec python3 "$HERE/upgrade-release.py" run'))
+        for name in ('upgrade-release.py','development-upgrade.py'):
+            source=(ROOT/'packaging'/name).read_text()
+            self.assertIn('def preflight(self):\n        self.recovery_quiescent()',source)
+        transaction=(ROOT/'packaging/upgrade-release.py').read_text()
+        self.assertIn('recovery.check(self.root)',transaction)
+        self.assertGreaterEqual(transaction.count('self.preflight()'),2)
         copy = next(line for line in installer.splitlines() if line.startswith('cp -a "$HERE/bin"'))
         self.assertIn('"$HERE/recovery-guard.py"', copy)
         builder = (ROOT/"packaging/build-release.sh").read_text()

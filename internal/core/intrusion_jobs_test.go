@@ -38,10 +38,9 @@ func TestIntrusionOriginalJobReconcilesWithoutSecondDispatch(t *testing.T) {
 			const target = "intrusion-prevention"
 			item := appcatalog.CatalogItem{ID: appcatalog.IntrusionRegistryID, Version: IntrusionAppVersion, SHA256: strings.Repeat("a", 64), Target: target, Provider: "panel-module"}
 			queue := func() (string, error) {
-				if tc.signed {
-					return s.queueSignedSecurityAction(item, "install", nil, "intrusion-original", "tester", signedSecurityRequest{})
-				}
-				return s.QueueSoftwareAction(target, "install", nil, "intrusion-original", "tester")
+				// The current queue requires a signed package for every new
+				// installation. Legacy observation below removes only its marker.
+				return s.queueSignedSecurityAction(item, "install", nil, "intrusion-original", "tester", signedSecurityRequest{})
 			}
 			id, err := queue()
 			if err != nil {

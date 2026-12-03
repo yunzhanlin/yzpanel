@@ -11,7 +11,7 @@ PACKAGES = (
     "ca-certificates curl nginx sqlite3 nftables openssh-server fail2ban "
     "python3-systemd acl unzip xz-utils build-essential autoconf pkg-config "
     "libxml2-dev libsqlite3-dev libssl-dev libcurl4-openssl-dev libonig-dev "
-    "libzip-dev zlib1g-dev libpng-dev libfreetype6-dev libicu-dev libpcre2-dev "
+    "libzip-dev zlib1g-dev libpng-dev libicu-dev libpcre2-dev "
     "libapr1-dev libaprutil1-dev libnghttp2-dev bison flex re2c gpg gpg-agent "
     "libnuma1 libncurses6 libtinfo6 libyajl2"
 ).split()
@@ -20,8 +20,10 @@ PACKAGES = (
 def dependencies(platform):
     if platform not in {"debian-12", "debian-13", "ubuntu-22.04", "ubuntu-24.04", "ubuntu-26.04"}:
         raise ValueError("unsupported dependency platform")
+    legacy = platform in {"debian-12", "ubuntu-22.04"}
     return PACKAGES + [
-        "libaio1" if platform in {"debian-12", "ubuntu-22.04"} else "libaio1t64",
+        "libaio1" if legacy else "libaio1t64",
+        "libfreetype6-dev" if legacy else "libfreetype-dev",
         "libjpeg-turbo8-dev" if platform.startswith("ubuntu-") else "libjpeg62-turbo-dev",
     ]
 

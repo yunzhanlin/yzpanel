@@ -136,13 +136,13 @@ func TestWAFPendingBlocksEveryWebsiteMutationBeforeAnyWrite(t *testing.T) {
 }
 
 func TestWAFTransactionEveryInterruptionRestoresExactBytes(t *testing.T) {
-	// Shared body rules add the common CRS image. Exercise every durable cut,
-	// including interruption after the eighth and final manifest publication.
-	for cut := 0; cut <= 8; cut++ {
+	// Shared body rules and the private country instance add two images.
+	// Exercise all ten durable cuts, including final manifest publication.
+	for cut := 0; cut <= 9; cut++ {
 		t.Run(string(rune('A'+cut)), func(t *testing.T) {
 			s, cfg, _ := wafBodyPlanFixture(t)
 			plan, err := s.planWAFConfiguration(cfg, false)
-			if err != nil || len(plan) != 8 {
+			if err != nil || len(plan) != 9 {
 				t.Fatal("unexpected fixture size", len(plan), err)
 			}
 			_, err = s.startWAFTransaction(plan)

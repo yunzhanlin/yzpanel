@@ -77,6 +77,9 @@ func downloadOfficialArchiveRanges(ctx context.Context, client *http.Client, r r
 	}
 	url := resp.Request.URL.String()
 	resp.Body.Close()
+	if e = checkSQLInstallSpace(filepath.Dir(dst), "下载官方数据库归档", uint64(size)); e != nil {
+		return e
+	}
 	f, e := os.OpenFile(dst, os.O_CREATE|os.O_TRUNC|os.O_RDWR, 0600)
 	if e != nil {
 		return e
@@ -260,10 +263,18 @@ func installMySQL(ctx context.Context, r runtimecatalog.Release, id string, add 
 		return e
 	}
 	for _, binary := range []string{"mysqld", "mysql", "mysqldump"} {
-		c := exec.CommandContext(ctx, temp+"/bin/"+binary, "--no-defaults", "--version")
+		program := temp + "/bin/" + binary
+		if r.Version == runtimecatalog.MySQLNovemberPatchVersion {
+			if _, err := verifiedRuntimeProgramSHA(r, program); err != nil {
+				return fmt.Errorf("MySQL %s 发布补丁程序核对失败: %w", binary, err)
+			}
+		}
+		c := exec.CommandContext(ctx, program, "--no-defaults", "--version")
 		c.Env = []string{"PATH=/usr/bin:/bin", "LANG=C", "LD_LIBRARY_PATH=" + temp + "/lib/private:" + temp + "/lib"}
 		out, er := c.CombinedOutput()
-		if er != nil || !strings.Contains(string(out), r.Version) {
+		fields := strings.Fields(string(out))
+		if er != nil || len(fields) < 4 || (fields[0] != binary && fields[0] != program) ||
+			fields[1] != "Ver" || fields[2] != runtimecatalog.MySQLReportedVersion(r.Version) || fields[3] != "for" {
 			return fmt.Errorf("MySQL %s 版本/共享库核验失败: %s", binary, string(out))
 		}
 	}
@@ -336,6 +347,9 @@ func extractDatabaseTar(tr *tar.Reader, dest, top string, keep func(string) bool
 		case tar.TypeReg, tar.TypeRegA:
 			if h.Size > 1024*1024*1024 {
 				return errors.New(label + " 单文件超过 1 GiB")
+			}
+			if e = checkSQLInstallSpace(dest, "解包 "+label+" 暂存文件", uint64(h.Size)); e != nil {
+				return e
 			}
 			if e = os.MkdirAll(filepath.Dir(target), 0755); e != nil {
 				return e

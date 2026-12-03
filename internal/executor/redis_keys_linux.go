@@ -35,14 +35,27 @@ type redisKeyPreviewItem struct {
 	Value string `json:"value"`
 }
 
+type redisStreamPreviewField struct {
+	Name      string `json:"name"`
+	Value     string `json:"value"`
+	Truncated bool   `json:"truncated"`
+}
+
+type redisStreamPreviewEntry struct {
+	ID         string                    `json:"id"`
+	FieldCount int                       `json:"field_count"`
+	Fields     []redisStreamPreviewField `json:"fields"`
+}
+
 type redisKeyPreview struct {
-	DB        int                   `json:"db"`
-	Name      string                `json:"name"`
-	Kind      string                `json:"kind"`
-	Total     int64                 `json:"total"`
-	Sampled   bool                  `json:"sampled"`
-	Truncated bool                  `json:"truncated"`
-	Items     []redisKeyPreviewItem `json:"items"`
+	DB        int                       `json:"db"`
+	Name      string                    `json:"name"`
+	Kind      string                    `json:"kind"`
+	Total     int64                     `json:"total"`
+	Sampled   bool                      `json:"sampled"`
+	Truncated bool                      `json:"truncated"`
+	Items     []redisKeyPreviewItem     `json:"items"`
+	Entries   []redisStreamPreviewEntry `json:"entries,omitempty"`
 }
 
 func redisCLIJSON(ctx context.Context, instance core.RedisInstance, db int, out any, command ...string) error {
@@ -51,6 +64,9 @@ func redisCLIJSON(ctx context.Context, instance core.RedisInstance, db int, out 
 	}
 	if inspectRedis(ctx, instance).Status != "running" {
 		return errors.New("Redis 实例未运行")
+	}
+	if instance.AuthMode == core.RedisACLAuthMode {
+		return redisSecureJSON(ctx, instance, db, out, command...)
 	}
 	release, ok := runtimecatalog.Find(instance.ReleaseID)
 	if !ok || release.Family != "redis" {
@@ -73,7 +89,60 @@ const redisTTLUpdateScript = `if redis.call('EXISTS',KEYS[1])==0 then return 'mi
 
 // Limit every item before it reaches redis-cli. Random samples avoid a blocking
 // full traversal of large hashes and sets; lists and sorted sets use the first page.
-const redisStructuredPreviewScript = `local t=redis.call('TYPE',KEYS[1]).ok; local n=0; local a={}; if t=='list' then n=redis.call('LLEN',KEYS[1]); a=redis.call('LRANGE',KEYS[1],0,19) elseif t=='hash' then n=redis.call('HLEN',KEYS[1]); a=redis.call('HRANDFIELD',KEYS[1],20,'WITHVALUES') elseif t=='set' then n=redis.call('SCARD',KEYS[1]); a=redis.call('SRANDMEMBER',KEYS[1],20) elseif t=='zset' then n=redis.call('ZCARD',KEYS[1]); a=redis.call('ZRANGE',KEYS[1],0,19,'WITHSCORES') end; local out={t,tostring(n)}; for i=1,math.min(#a,40) do out[#out+1]=string.sub(a[i],1,512) end; return out`
+const redisStructuredPreviewScript = `
+local key = KEYS[1]
+local kind = redis.call('TYPE', key).ok
+if kind == 'stream' then
+  local total = redis.call('XLEN', key)
+  local result = {kind, tostring(total)}
+  local start = '-'
+  -- Leave space for JSON quoting and command framing under redis-cli's 32 KiB cap.
+  local remaining = 24 * 1024
+  local function preview(value)
+    local head = string.sub(value, 1, 256)
+    local hex = string.gsub(head, '.', function(ch) return string.format('%02x', string.byte(ch)) end)
+    return {hex, #value > #head}
+  end
+  for i = 1, math.min(total, 20) do
+    local entry = redis.call('XRANGE', key, start, '+', 'COUNT', 1)[1]
+    if not entry then break end
+    local id, values = entry[1], entry[2]
+    local fields = {}
+    for j = 1, math.min(#values, 16), 2 do
+      local name, value = preview(values[j]), preview(values[j + 1])
+      fields[#fields + 1] = {
+        name_hex = name[1], value_hex = value[1], name_clipped = name[2], value_clipped = value[2]
+      }
+    end
+    local encoded = cjson.encode({id = id, field_count = #values / 2, fields = fields})
+    if #encoded > remaining then break end
+    result[#result + 1] = encoded
+    remaining = remaining - #encoded
+    start = '(' .. id
+  end
+  return result
+end
+
+local total, values = 0, {}
+if kind == 'list' then
+  total = redis.call('LLEN', key)
+  values = redis.call('LRANGE', key, 0, 19)
+elseif kind == 'hash' then
+  total = redis.call('HLEN', key)
+  values = redis.call('HRANDFIELD', key, 20, 'WITHVALUES')
+elseif kind == 'set' then
+  total = redis.call('SCARD', key)
+  values = redis.call('SRANDMEMBER', key, 20)
+elseif kind == 'zset' then
+  total = redis.call('ZCARD', key)
+  values = redis.call('ZRANGE', key, 0, 19, 'WITHSCORES')
+end
+local result = {kind, tostring(total)}
+for i = 1, math.min(#values, 40) do
+  result[#result + 1] = string.sub(values[i], 1, 512)
+end
+return result
+`
 
 func parseRedisStructuredPreview(raw []string, db int, name string) (redisKeyPreview, error) {
 	result := redisKeyPreview{DB: db, Name: name, Items: []redisKeyPreviewItem{}}
@@ -81,6 +150,9 @@ func parseRedisStructuredPreview(raw []string, db int, name string) (redisKeyPre
 		return result, errors.New("Redis 键预览格式无效")
 	}
 	result.Kind = raw[0]
+	if result.Kind == "stream" {
+		return parseRedisStreamPreview(raw[1:], result)
+	}
 	if result.Kind != "list" && result.Kind != "hash" && result.Kind != "set" && result.Kind != "zset" {
 		return result, errors.New("此键类型暂不支持内容预览")
 	}
@@ -118,6 +190,74 @@ func parseRedisStructuredPreview(raw []string, db int, name string) (redisKeyPre
 	return result, nil
 }
 
+func parseRedisStreamPreview(raw []string, result redisKeyPreview) (redisKeyPreview, error) {
+	formatErr := errors.New("Redis Stream 预览格式无效")
+	total, err := strconv.ParseInt(raw[0], 10, 64)
+	if err != nil || total < 0 || int64(len(raw)-1) > min(total, 20) || (total > 0 && len(raw) == 1) {
+		return result, formatErr
+	}
+	result.Total = total
+	result.Truncated = total > int64(len(raw)-1)
+	for _, encoded := range raw[1:] {
+		var entry struct {
+			ID         string `json:"id"`
+			FieldCount int    `json:"field_count"`
+			Fields     []struct {
+				NameHex      string `json:"name_hex"`
+				ValueHex     string `json:"value_hex"`
+				NameClipped  bool   `json:"name_clipped"`
+				ValueClipped bool   `json:"value_clipped"`
+			} `json:"fields"`
+		}
+		if len(encoded) > 10*1024 || json.Unmarshal([]byte(encoded), &entry) != nil ||
+			entry.FieldCount < 1 || len(entry.Fields) != min(entry.FieldCount, 8) {
+			return result, formatErr
+		}
+		ms, seq, ok := strings.Cut(entry.ID, "-")
+		for _, part := range []string{ms, seq} {
+			n, err := strconv.ParseUint(part, 10, 64)
+			if !ok || err != nil || strconv.FormatUint(n, 10) != part {
+				return result, formatErr
+			}
+		}
+		shown := redisStreamPreviewEntry{ID: entry.ID, FieldCount: entry.FieldCount}
+		for _, field := range entry.Fields {
+			name, okName := redisStreamPreviewText(field.NameHex, field.NameClipped)
+			value, okValue := redisStreamPreviewText(field.ValueHex, field.ValueClipped)
+			if !okName || !okValue {
+				return result, formatErr
+			}
+			shown.Fields = append(shown.Fields, redisStreamPreviewField{
+				Name: name, Value: value, Truncated: field.NameClipped || field.ValueClipped,
+			})
+		}
+		result.Entries = append(result.Entries, shown)
+	}
+	return result, nil
+}
+
+func redisStreamPreviewText(encoded string, clipped bool) (string, bool) {
+	if len(encoded) > 512 {
+		return "", false
+	}
+	raw, err := hex.DecodeString(encoded)
+	if err != nil || (clipped && len(raw) != 256) {
+		return "", false
+	}
+	for start := 0; start < len(raw); {
+		// A valid multibyte character can straddle the preview boundary.
+		if clipped && !utf8.FullRune(raw[start:]) {
+			return string(raw[:start]), true
+		}
+		r, size := utf8.DecodeRune(raw[start:])
+		if r == 0 || (r == utf8.RuneError && size == 1) {
+			return "[二进制内容]", true
+		}
+		start += size
+	}
+	return string(raw), true
+}
+
 func decodeRedisTextHex(raw []string) (string, string) {
 	if len(raw) == 1 && (raw[0] == "missing" || raw[0] == "large" || raw[0] == "wrong-type") {
 		return "", raw[0]
@@ -138,6 +278,11 @@ func redisCLIJSONInput(ctx context.Context, instance core.RedisInstance, db int,
 	}
 	if inspectRedis(ctx, instance).Status != "running" {
 		return errors.New("Redis 实例未运行")
+	}
+	if instance.AuthMode == core.RedisACLAuthMode {
+		// Match redis-cli -x semantics without putting values or secrets in argv.
+		args := append(append([]string{}, command...), string(input))
+		return redisSecureJSON(ctx, instance, db, out, args...)
 	}
 	release, ok := runtimecatalog.Find(instance.ReleaseID)
 	if !ok || release.Family != "redis" {

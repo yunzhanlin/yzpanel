@@ -385,3 +385,22 @@ func (s *Service) siteBackupRoutes(m *http.ServeMux) {
 		respond(w, 200, map[string]bool{"deleted": true})
 	})
 }
+
+func removeSiteBackupPair(dir, id string) error {
+	root, e := os.OpenRoot(dir)
+	if e != nil {
+		return e
+	}
+	defer root.Close()
+	for _, name := range []string{id + ".zip", id + ".json"} {
+		if e = root.Remove(name); e != nil && !errors.Is(e, os.ErrNotExist) {
+			return e
+		}
+	}
+	folder, e := os.Open(dir)
+	if e == nil {
+		e = folder.Sync()
+		folder.Close()
+	}
+	return e
+}

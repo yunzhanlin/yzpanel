@@ -3,6 +3,7 @@
 package executor
 
 import (
+	"encoding/hex"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -37,6 +38,42 @@ func TestParseRedisStructuredPreview(t *testing.T) {
 		if _, err := parseRedisStructuredPreview(raw, 0, "invalid"); err == nil {
 			t.Fatal("invalid structured preview accepted", raw)
 		}
+	}
+}
+
+func TestParseRedisStreamPreview(t *testing.T) {
+	head := strings.Repeat("a", 255)
+	clipped := hex.EncodeToString([]byte(head + "你")[:256])
+	first := `{"id":"18446744073709551615-0","field_count":3,"fields":[
+		{"name_hex":"7461736b","value_hex":"` + clipped + `","value_clipped":true},
+		{"name_hex":"7461736b","value_hex":"ff"},
+		{"name_hex":"","value_hex":"efbfbd"}
+	]}`
+	got, err := parseRedisStructuredPreview([]string{"stream", "22", first}, 4, "queue")
+	if err != nil || got.DB != 4 || got.Name != "queue" || got.Total != 22 ||
+		!got.Truncated || got.Sampled || len(got.Entries) != 1 {
+		t.Fatal(got, err)
+	}
+	entry := got.Entries[0]
+	if entry.ID != "18446744073709551615-0" || entry.FieldCount != 3 ||
+		len(entry.Fields) != 3 || entry.Fields[0] != (redisStreamPreviewField{"task", head, true}) ||
+		entry.Fields[1] != (redisStreamPreviewField{"task", "[二进制内容]", false}) ||
+		entry.Fields[2] != (redisStreamPreviewField{"", "�", false}) {
+		t.Fatal(entry)
+	}
+	for _, raw := range [][]string{
+		{"stream", "0", first},
+		{"stream", "1", strings.Replace(first, "18446744073709551615", "18446744073709551616", 1)},
+		{"stream", "1", strings.Replace(first, "ff", "zz", 1)},
+		{"stream", "1", strings.Replace(first, "field_count\":3", "field_count\":2", 1)},
+	} {
+		if _, err := parseRedisStructuredPreview(raw, 0, "queue"); err == nil {
+			t.Fatal("invalid stream preview accepted")
+		}
+	}
+	empty, err := parseRedisStructuredPreview([]string{"stream", "0"}, 2, "empty")
+	if err != nil || empty.Total != 0 || empty.Truncated || len(empty.Entries) != 0 {
+		t.Fatal(empty, err)
 	}
 }
 

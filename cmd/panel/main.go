@@ -4,6 +4,7 @@ import (
 	"context"
 	"flag"
 	"local/panel/internal/core"
+	"local/panel/internal/upgradeguard"
 	"log"
 	"net"
 	"net/http"
@@ -24,12 +25,18 @@ func main() {
 	toolbox := flag.String("toolbox", "", "root-only local yz maintenance; JSON input on stdin")
 	flag.Parse()
 	if *toolbox != "" {
+		if upgradeguard.Blocked() {
+			log.Fatal("program upgrade pending; toolbox refused")
+		}
 		if err := localToolbox(*data, *toolbox); err != nil {
 			log.Fatal(err)
 		}
 		return
 	}
 	if *recoverAccount != "" {
+		if upgradeguard.Blocked() {
+			log.Fatal("program upgrade pending; account recovery refused")
+		}
 		if e := recoverLocalAccount(*data, *recoverAccount); e != nil {
 			log.Fatal(e)
 		}
@@ -39,6 +46,9 @@ func main() {
 	host, _, err := net.SplitHostPort(*listen)
 	if err != nil || net.ParseIP(host) == nil || !net.ParseIP(host).IsLoopback() {
 		log.Fatal("development build only supports an explicit loopback listen address")
+	}
+	if err := upgradeguard.CheckStartup(); err != nil {
+		log.Fatal(err)
 	}
 	store, err := core.OpenStore(filepath.Join(*data, "panel.db"))
 	if err != nil {
@@ -58,12 +68,21 @@ func main() {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	if !staging {
-		go core.RunWorker(ctx, store, app.Executor)
-		app.StartAppDailyWorker(ctx)
-		app.StartAnalyticsMaintenance(ctx)
-		app.StartFileShareMaintenance(ctx)
+		observeLoadBalance := app.PrepareLoadBalanceStreamObservers(ctx)
+		go func() {
+			if !upgradeguard.Wait(ctx) {
+				return
+			}
+			observeLoadBalance()
+			go core.RunWorker(ctx, store, app.Executor)
+			app.StartAppDailyWorker(ctx)
+			app.StartAnalyticsMaintenance(ctx)
+			app.StartFileShareMaintenance(ctx)
+			app.StartOutboundNotifications(ctx)
+			app.StartPlatformResourceAlerts(ctx)
+		}()
 	}
-	srv := &http.Server{Addr: *listen, Handler: installationHandlerWithBootstrap(app, staging, os.Getenv("PANEL_INSTALLER_FIRST_BOOTSTRAP") == "1"), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 100 * time.Second, IdleTimeout: 60 * time.Second}
+	srv := &http.Server{Addr: *listen, Handler: upgradeguard.Handler(installationHandlerWithBootstrap(app, staging, os.Getenv("PANEL_INSTALLER_FIRST_BOOTSTRAP") == "1"), "/api/ready"), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 100 * time.Second, IdleTimeout: 60 * time.Second}
 	go func() {
 		<-ctx.Done()
 		stop, c := context.WithTimeout(context.Background(), 5*time.Second)

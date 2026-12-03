@@ -73,6 +73,54 @@ func TestIntrusionBatchDecoderIsClosedBoundedAndBindsActualProcess(t *testing.T)
 	}
 }
 
+func TestIntrusionBatchExplicitLegacyVersionIsNeverAnObservation(t *testing.T) {
+	for _, test := range []struct {
+		name, pid, payload string
+		legacy             bool
+	}{
+		{"legacy", "123", `{"format":1,"pid":"123","version":"0.11.2","observations":[]}`, true},
+		{"changed-pid", "124", `{"format":1,"pid":"123","version":"0.11.2","observations":[]}`, false},
+		{"unknown-version", "123", `{"format":1,"pid":"123","version":"0.11.2-custom","observations":[]}`, false},
+		{"missing-observations", "123", `{"format":1,"pid":"123","version":"0.11.2"}`, false},
+		{"unexpected-observation", "123", `{"format":1,"pid":"123","version":"0.11.2","observations":[{}]}`, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			values, err := intrusionDecodeReadOnlyBatch([]byte(test.payload), test.pid)
+			if values != nil || err == nil || errors.Is(err, errIntrusionLegacyFail2ban) != test.legacy {
+				t.Fatal(values, err)
+			}
+		})
+	}
+}
+
+func TestIntrusionBatchVerifiesStockFail2ban0112Metadata(t *testing.T) {
+	var batch intrusionReadOnlyBatch
+	if err := json.Unmarshal(intrusionBatchFixture(t), &batch); err != nil {
+		t.Fatal(err)
+	}
+	batch.Version = "0.11.2"
+	raw, err := json.Marshal(batch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := intrusionDecodeReadOnlyBatch(raw, batch.PID); err == nil {
+		t.Fatal("accepted metadata for a different Fail2ban daemon version")
+	}
+	for i := range batch.Observations {
+		item := &batch.Observations[i]
+		if strings.Join(item.Args, " ") == "get sshd filter-metadata" {
+			item.Value = strings.Replace(item.Value, `"version":"1.0.2"`, `"version":"0.11.2"`, 1)
+		}
+	}
+	raw, err = json.Marshal(batch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if value, err := intrusionDecodeReadOnlyBatch(raw, batch.PID); err != nil || len(value) != len(batch.Observations) {
+		t.Fatal(value, err)
+	}
+}
+
 func TestIntrusionBatchSessionSamplesAfterKernelAndDoesNotImplicitlyRetry(t *testing.T) {
 	for _, kind := range []string{"stable", "static-drift", "transport-failure"} {
 		t.Run(kind, func(t *testing.T) {

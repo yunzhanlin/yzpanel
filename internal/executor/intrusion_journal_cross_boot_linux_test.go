@@ -78,6 +78,9 @@ func TestIntrusionCrossBootRestoresOriginalWithoutReusingKernelHandles(t *testin
 			if err != nil || view.Pending == nil || view.Pending.RecoveryPermitted != (scenario == "restore") {
 				t.Fatalf("unexpected new-boot workspace: %+v, %v", view.Pending, err)
 			}
+			if view.Pending.Reboot == nil {
+				t.Fatal("cross-boot workspace omitted its independent read-only comparison")
+			}
 			job := core.ID()
 			settings := map[string]any{"transaction_id": plan.ID, "plan_sha256": hardeningJournalDigest(raw)}
 			recover := func() error {

@@ -2,9 +2,11 @@
 
 云栈面板是一款源码公开、自托管的 Linux 服务器管理面板。通过浏览器管理网站、数据库、文件和运行环境，并集中查看资源用量、日志和备份任务。
 
-**开发预览版 · Debian 12。** 提供 AMD64（x86_64）和 ARM64（aarch64）安装包。Debian 13/14 兼容性和完整生产验收仍在进行。
+**开发预览版 · Debian 12。** 提供 AMD64（x86_64）和 ARM64（aarch64）安装包。具体发行版和验收范围见版本发布说明。
 
 [使用手册](docs/handbook/README.md) · [快速安装](#快速安装) · [功能一览](#功能一览) · [在线更新](#在线更新) · [许可与二次开发](#许可与二次开发) · [版本下载](https://github.com/yunzhanlin/yzpanel/releases)
+
+当前发布为 [v0.1.0-dev.864-m808](https://github.com/yunzhanlin/yzpanel/releases/tag/v0.1.0-dev.864-m808)，提供双架构签名安装包与对应源码。面板软件商店从 [云栈应用仓库](https://github.com/yunzhanlin/yunzhan-apps) 读取正式签名目录。
 
 ## 快速安装
 
@@ -30,11 +32,11 @@ fi && sudo bash yzpanel-install.sh
 从 [GitHub 版本发布页](https://github.com/yunzhanlin/yzpanel/releases)下载对应架构的压缩包和同一版本的 `.manifest`、`.sig` 及 `signed-release.py`。将这些文件与仓库的[发布公钥](packaging/release-signing.pub)放在同一目录。按需修改下方的 `VERSION` 和 `ARCH`，版本号去掉标签开头的 `v`。
 
 ```bash
-VERSION=0.1.0-dev.731-m808
+VERSION=0.1.0-dev.864-m808
 ARCH=amd64 # ARM64 使用 arm64
 PACKAGE="panel-${VERSION}-linux-${ARCH}.tar.gz"
 
-printf '%s  %s\n' '020caff21d9d7af7d4f14539b0a858fced9ce57087aa3dfc73ac49e882dda78f' release-signing.pub | sha256sum -c - &&
+printf '%s  %s\n' '020caff21d9d7af7d4f14539b0a858fced9ce57087aa3dfc73ac49e882dda78f' release-signing.pub 'da872219c417aa0487d0c0017eb2037f4b0b759894cfc2d4ac21465d658ceb57' signed-release.py | sha256sum -c - &&
   python3 signed-release.py verify "$PACKAGE" --public-key release-signing.pub &&
   sudo install -d -o root -g root -m 0755 /usr/local/share/yzpanel &&
   sudo install -o root -g root -m 0644 release-signing.pub /usr/local/share/yzpanel/release-signing.pub &&
@@ -58,7 +60,7 @@ printf '%s  %s\n' '020caff21d9d7af7d4f14539b0a858fced9ce57087aa3dfc73ac49e882dda
 
 ## 在线更新
 
-面板从[版本发布页](https://github.com/yunzhanlin/yzpanel/releases)获取更新。具备登录提醒的版本发现新版时，可选择 **立即更新**、**忽略此版本** 或 **稍后更新**。731 版可按下面的路径手动检查。
+面板从[版本发布页](https://github.com/yunzhanlin/yzpanel/releases)获取更新。具备登录提醒的版本发现新版时，可选择 **立即更新**、**忽略此版本** 或 **稍后更新**。
 
 也可以打开 **面板设置 → 基本设置 → 系统信息 → 面板版本**，点击 **检查更新 → 一键在线更新**。面板在安装前验证签名和 SHA-256，页面会显示更新进度。
 
@@ -66,7 +68,7 @@ printf '%s  %s\n' '020caff21d9d7af7d4f14539b0a858fced9ce57087aa3dfc73ac49e882dda
 
 ## 命令行工具箱
 
-已安装 `yz` 工具箱的版本可运行 `sudo yz` 打开菜单。731 首次安装提供 `yzpanel-update`，具体操作见[面板设置与在线更新](docs/handbook/panel-settings.md)。
+已安装 `yz` 工具箱的版本可运行 `sudo yz` 打开菜单。已安装 `yzpanel-update` 的系统也可以参照[面板设置与在线更新](docs/handbook/panel-settings.md)。
 
 `yz` 常用命令如下。
 
@@ -122,7 +124,7 @@ printf '%s  %s\n' '020caff21d9d7af7d4f14539b0a858fced9ce57087aa3dfc73ac49e882dda
 
 ```bash
 (cd web && npm ci)
-bash packaging/build-release.sh 0.1.0-dev.731-m808 amd64
+bash packaging/build-release.sh 0.1.0-dev.864-m808 amd64
 ```
 
 各版本的验收范围和已知限制见[发布说明](https://github.com/yunzhanlin/yzpanel/releases)。自行发布派生版本时，请使用自己的签名密钥。

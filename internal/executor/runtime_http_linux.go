@@ -77,15 +77,41 @@ func runtimeRoutes(m *http.ServeMux) {
 			respond(w, status, map[string]string{"error": "安装状态不可核实，未修改原记录: " + e.Error()})
 			return
 		}
-		respond(w, 200, map[string]any{"job_id": st.JobID, "release_id": st.ReleaseID, "attempt_id": st.AttemptID, "state": st.State, "error": st.Error, "steps": st.Steps, "architecture": runtime.GOARCH})
+		out := map[string]any{"job_id": st.JobID, "release_id": st.ReleaseID, "attempt_id": st.AttemptID, "state": st.State, "error": st.Error, "steps": st.Steps, "architecture": runtime.GOARCH}
+		if attempt := r.URL.Query().Get("verify_php_attempt"); attempt != "" {
+			release, known := runtimecatalog.Find(st.ReleaseID)
+			if !core.ValidID(attempt) || attempt != st.AttemptID || !known ||
+				release.Family != "php" || st.ExtensionID != "" || st.State != "succeeded" || st.Error != "" {
+				respond(w, 409, map[string]string{"error": "原 PHP 安装尚无匹配的成功回执"})
+				return
+			}
+			if _, err := verifyExistingNativeRuntime(r.Context(), release, ""); err != nil {
+				respond(w, 503, map[string]string{"error": "原 PHP 安装二进制复核未通过"})
+				return
+			}
+			latest, err := readRuntimeInstallStatus(r.Context(), id, RunCommand)
+			if err != nil || latest.AttemptID != st.AttemptID || latest.ReleaseID != st.ReleaseID || latest.State != "succeeded" || latest.ExtensionID != "" || latest.Error != "" {
+				respond(w, 409, map[string]string{"error": "PHP 安装回执在复核期间发生变化"})
+				return
+			}
+			out["verified_installation"] = true
+		}
+		respond(w, 200, out)
 	})
 }
 
-func phpInventory(ctx context.Context) []map[string]any {
+func runtimeInventory(ctx context.Context) ([]map[string]any, []string) {
 	out := []map[string]any{}
+	var unverifiedPHP []string
 	for _, r := range runtimecatalog.All() {
 		m, e := LoadRuntime(r.ID)
 		if e != nil {
+			if r.Family == "php" {
+				// Check the fixed target without reading or executing an unverified program.
+				if _, err := os.Lstat(r.Prefix()); err == nil {
+					unverifiedPHP = append(unverifiedPHP, r.ID)
+				}
+			}
 			continue
 		}
 		status := "installed"
@@ -98,7 +124,7 @@ func phpInventory(ctx context.Context) []map[string]any {
 		}
 		out = append(out, item)
 	}
-	return out
+	return out, unverifiedPHP
 }
 
 func verifyRuntimeVersion(ctx context.Context, r runtimecatalog.Release) error {
@@ -142,7 +168,52 @@ func verifyRuntimeVersion(ctx context.Context, r runtimecatalog.Release) error {
 		return e
 	}
 	version := strings.TrimSpace(out.String())
-	if (r.Family == "php" && version != r.Version) || (r.Family == "nginx" && !nginxVersionAndFlagsMatch(version, r.Version, nginxConfigureFlags(r))) || (r.Family == "apache" && !strings.Contains(version, "Apache/"+r.Version)) || ((r.Family == "mysql" || r.Family == "mariadb") && !strings.Contains(version, r.Version)) || (r.Family == "docker" && !strings.Contains(version, r.Version)) || (r.Family == "redis" && !strings.Contains(version, "v="+r.Version)) || (r.Family == "node" && version != "v"+r.Version) {
+	if (r.Family == "php" && version != r.Version) || (r.Family == "nginx" && !nginxVersionAndFlagsMatch(version, r.Version, nginxConfigureFlags(r))) || (r.Family == "apache" && !strings.Contains(version, "Apache/"+r.Version)) || (r.Family == "mysql" && !runtimeVersionOutputMatches(r, version)) || (r.Family == "mariadb" && !strings.Contains(version, r.Version)) || (r.Family == "docker" && !runtimeVersionOutputMatches(r, version)) || (r.Family == "redis" && !strings.Contains(version, "v="+r.Version)) || (r.Family == "node" && version != "v"+r.Version) {
+		return errors.New("实际程序版本与精确版本目录不匹配")
+	}
+	return nil
+}
+
+func verifyRuntimeProgramVersion(ctx context.Context, r runtimecatalog.Release, binary string) error {
+	c, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	// Preserve the original default-configuration probe: bypassing php.ini
+	// would hide configuration/extension errors from inventory health status.
+	args := []string{"-r", "echo PHP_VERSION;"}
+	if r.Family == "nginx" {
+		args = []string{"-v"}
+	}
+	if r.Family == "apache" {
+		args = []string{"-v"}
+	}
+	if r.Family == "mysql" {
+		args = []string{"--no-defaults", "--version"}
+	}
+	if r.Family == "mariadb" {
+		args = []string{"--no-defaults", "--version"}
+	}
+	if r.Family == "docker" {
+		args = []string{"version", "--format", "{{.Server.Version}}"}
+	}
+	if r.Family == "redis" {
+		args = []string{"--version"}
+	}
+	if r.Family == "node" {
+		args = []string{"--version"}
+	}
+	cmd := exec.CommandContext(c, binary, args...)
+	cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C"}
+	if r.Family == "mysql" {
+		cmd.Env = mysqlEnv(r)
+	}
+	out := &boundedBuffer{max: 32768}
+	cmd.Stdout = out
+	cmd.Stderr = out
+	cmd.WaitDelay = time.Second
+	if e := cmd.Run(); e != nil {
+		return e
+	}
+	if out.truncated || !runtimeVersionOutputMatches(r, out.String()) {
 		return errors.New("实际程序版本与精确版本目录不匹配")
 	}
 	return nil

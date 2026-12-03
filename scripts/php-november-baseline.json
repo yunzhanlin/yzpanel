@@ -1,0 +1,54 @@
+{
+  "internal/core/runtime_compile_oom_upgrade.go": {
+    "current_sha256": "d07286c5d0970ef978ade88670f1980237538dc5da549546b33291d48f1f94ab",
+    "previous_sha256": "3e72b423f066ae415d9df8b663fd8a28fb4b9f9332f799270a68b973d4cab316",
+    "changes": [
+      {
+        "current": "\tif !known || r.Family != \"php\" || !runtimecatalog.PHPCompilerWitnessRequired(r) || len(steps) < 5 || len(steps) > 6 {\n",
+        "previous": "\tif !known || r.Family != \"php\" || runtimecatalog.RuntimeInstallAdmission(r) != nil || len(steps) < 5 || len(steps) > 6 {\n"
+      }
+    ]
+  },
+  "internal/core/runtime_php_publication.go": {
+    "current_sha256": "923039ba1f3f11453206ca5a3c9fc2fec343b3c550f4982324b4f917359e114c",
+    "previous_sha256": "4370a9a593cff8694202c2a5c02afdade76434ad22c445c2abb7c0eef73a9531",
+    "changes": [
+      {
+        "current": "\tif !found || r.Family != \"php\" || !runtimecatalog.PHPCompilerWitnessRequired(r) {\n",
+        "previous": "\tif !found || r.Family != \"php\" || runtimecatalog.RuntimeInstallAdmission(r) != nil {\n"
+      },
+      {
+        "current": "\tselected := r.Series == \"8.2\" || r.Series == \"8.3\"\n",
+        "previous": "\tselected := release == \"php-8.2.35\" || release == \"php-8.3.36\"\n"
+      }
+    ]
+  },
+  "internal/executor/install_linux.go": {
+    "current_sha256": "bf39063bb186b97a4ba66bc23a6983e9575b7d64f4d298895111a4a2c642aee1",
+    "previous_sha256": "355df6d33664866798e02fdd9c85e307afa272917797760f9dc9096a6e333c53",
+    "changes": [
+      {
+        "current": "const phpSecuritySourceBudget = 38 * time.Minute\n",
+        "previous": ""
+      },
+      {
+        "current": "\tfor _, r := range runtimecatalog.PHPReleases() {\n\t\tif r.URL == url && r.SHA256 == digest && runtimecatalog.RuntimeInstallAdmission(r) == nil {\n\t\t\treturn phpSecuritySourceBudget\n\t\t}\n\t}\n",
+        "previous": ""
+      },
+      {
+        "current": "\tif r.Family == \"php\" {\n\t\t// Current exact PHP sources are up to 24 MiB. Allow continuous\n\t\t// progress on slower hosts while retaining the 45-second idle guard.\n\t\tlimits.Total = runtimeSourceTotalCeiling(r.URL, r.SHA256)\n\t}\n",
+        "previous": ""
+      }
+    ]
+  },
+  "web/src/App.vue": {
+    "current_sha256": "60eab6270da22b259881e007fe3920c0ba4ad9741cd092205f78c3baf14ff183",
+    "previous_sha256": "cc29c9e3675c89ca3dfb61e411a9985dcd8ccca8a23ac53023a6776ceab1aeae",
+    "changes": [
+      {
+        "current": "              <el-alert v-if=\"phpExposure.installed.length || phpExposure.sites\" type=\"error\" :closable=\"false\" show-icon title=\"PHP 官方安全更新可用\" data-testid=\"php-security-exposure\">\n",
+        "previous": "              <el-alert v-if=\"phpExposure.installed.length || phpExposure.sites\" type=\"error\" :closable=\"false\" show-icon title=\"PHP 紧急安全更新 · CVE-2026-109618 / CVE-2026-109619\" data-testid=\"php-security-exposure\">\n"
+      }
+    ]
+  }
+}

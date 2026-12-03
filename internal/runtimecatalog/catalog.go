@@ -4,6 +4,7 @@ package runtimecatalog
 
 import (
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -18,7 +19,7 @@ type Release struct {
 	Source  string `json:"source"`
 }
 
-var PHP = []Release{
+var PHP = append(slices.Clone(phpSecurity20261119), []Release{
 	{"php-8.2.35", "php", "8.2.35", "8.2", "security", "https://www.php.net/distributions/php-8.2.35.tar.gz", "9db4204f0a2d1911277ae832185e07bb4c3b3559772753a70d2968ca346d6910", "PHP 官方源码 · 2026-10-21 官方 SHA-256 核对"},
 	{"php-8.3.36", "php", "8.3.36", "8.3", "security", "https://www.php.net/distributions/php-8.3.36.tar.gz", "c93f3441f87f6ab156bef4432db215d7e61ca2c0183bb3a2aa28d9886ab59f53", "PHP 官方源码 · 2026-10-21 官方 SHA-256 核对"},
 	{"php-8.4.27", "php", "8.4.27", "8.4", "active", "https://www.php.net/distributions/php-8.4.27.tar.gz", "5bafed9994c1a49796b25b5f61c22c9183bfe046b6acc7b363842d03c77f972f", "PHP 官方源码 · 2026-10-21 官方 SHA-256 核对"},
@@ -27,7 +28,7 @@ var PHP = []Release{
 	{"php-8.3.33", "php", "8.3.33", "8.3", "security", "https://www.php.net/distributions/php-8.3.33.tar.gz", "f43566da482abeb1614a512dabeda74967847ce8e176a977390d7a115e7812fd", "PHP 官方源码 · 2026-09-08 固定清单"},
 	{"php-8.4.25", "php", "8.4.25", "8.4", "active", "https://www.php.net/distributions/php-8.4.25.tar.gz", "5cde1da976b728fa09e6b549a4c8afcd0c180337028dacf34f73b11be50253db", "PHP 官方源码 · 2026-09-08 固定清单"},
 	{"php-8.5.10", "php", "8.5.10", "8.5", "active", "https://www.php.net/distributions/php-8.5.10.tar.gz", "f5c0ac99b85b3d677de475c2e4f509f9b4f54663f3ee5a84d6d9481a521d4100", "PHP 官方源码 · 2026-09-08 固定清单"},
-}
+}...)
 
 // These hashes were verified against the official detached PGP signatures.
 // New 1.30.6/1.31.8: D6786CE303D9A9022998DC6CC8464D549AF75C0A (pluknet.key).
@@ -41,7 +42,11 @@ var Nginx = []Release{
 
 // Apache HTTP Server is built side by side and does not replace the global
 // Nginx ingress. The digest is pinned from the official Apache SHA-256 file.
+// 2.4.71: SHA-256 and detached PGP signature verified against the official
+// httpd/KEYS signer 65B2D44FE74BD5E3DE3AC3F082781DE46D5954FA.
+// Keep historical entries byte-identical so existing manifests remain readable.
 var Apache = []Release{
+	{"apache-2.4.71", "apache", "2.4.71", "2.4", "stable", "https://downloads.apache.org/httpd/httpd-2.4.71.tar.gz", "6b0433674ded858d2ac01e95345935ce127d5d287471762f0a7f10f4969cbfe8", "Apache HTTP Server 官方源码 · SHA-256 / PGP 核对 · 2026-11-11 安全更新"},
 	{"apache-2.4.68", "apache", "2.4.68", "2.4", "stable", "https://downloads.apache.org/httpd/httpd-2.4.68.tar.gz", "ed9a9d4500fb48bb28eaffb3ba71d06ccf86d498fa13ab9f781da010cc488498", "Apache HTTP Server 官方源码 · 官方 SHA-256 清单"},
 }
 
@@ -49,6 +54,11 @@ var Apache = []Release{
 // package version. It is host software rather than a side-by-side runtime.
 var Docker = []Release{
 	{"docker-debian-26.1.5", "docker", "26.1.5", "26", "debian", "https://packages.debian.org/trixie/docker.io", "", "Debian 13 官方仓库软件包 · 固定包版本"},
+	{"docker-ce-29.10.1-trixie", "docker", "29.10.1", "29", "official", "https://docs.docker.com/engine/install/debian/", "", "Docker 官方签名仓库 · Debian 13 固定包版本 · 2026-11-24 安全修订"},
+	{"docker-ce-29.10.1-bookworm", "docker", "29.10.1", "29", "official", "https://docs.docker.com/engine/install/debian/", "", "Docker 官方签名仓库 · Debian 12 固定包版本 · 2026-11-24 安全修订"},
+	{"docker-ce-29.10.1-jammy", "docker", "29.10.1", "29", "official", "https://docs.docker.com/engine/install/ubuntu/", "", "Docker 官方签名仓库 · Ubuntu 22.04 固定包版本 · 2026-11-24 安全修订"},
+	{"docker-ce-29.10.1-noble", "docker", "29.10.1", "29", "official", "https://docs.docker.com/engine/install/ubuntu/", "", "Docker 官方签名仓库 · Ubuntu 24.04 固定包版本 · 2026-11-24 安全修订"},
+	{"docker-ce-29.10.1-resolute", "docker", "29.10.1", "29", "official", "https://docs.docker.com/engine/install/ubuntu/", "", "Docker 官方签名仓库 · Ubuntu 26.04 固定包版本 · 2026-11-24 安全修订"},
 	{"docker-ce-29.8.2-bookworm", "docker", "29.8.2", "29", "official", "https://docs.docker.com/engine/install/debian/", "", "Docker 官方签名仓库 · Debian 12 固定包版本"},
 	{"docker-ce-29.8.2-jammy", "docker", "29.8.2", "29", "official", "https://docs.docker.com/engine/install/ubuntu/", "", "Docker 官方签名仓库 · Ubuntu 22.04 固定包版本"},
 	{"docker-ce-29.8.2-noble", "docker", "29.8.2", "29", "official", "https://docs.docker.com/engine/install/ubuntu/", "", "Docker 官方签名仓库 · Ubuntu 24.04 固定包版本"},
@@ -76,46 +86,91 @@ func DockerSpecOn(major string) (DockerInstallSpec, bool) {
 	major = strings.TrimPrefix(major, "debian-")
 	switch major {
 	case "12":
-		return DockerInstallSpec{
-			ReleaseID: "docker-ce-29.8.2-bookworm", EngineVersion: "29.8.2", ComposeVersion: "5.6.0", ExternalRepo: true, Distribution: "debian", Codename: "bookworm",
-			Packages: []string{
-				"docker-ce=5:29.8.2-1~debian.12~bookworm",
-				"docker-ce-cli=5:29.8.2-1~debian.12~bookworm",
-				"containerd.io=2.3.6-1~debian.12~bookworm",
-				"docker-buildx-plugin=0.37.1-1~debian.12~bookworm",
-				"docker-compose-plugin=5.6.0-1~debian.12~bookworm",
-			},
-		}, true
+		return dockerOfficialSpec("debian", "bookworm", "~debian.12~bookworm"), true
 	case "13":
-		return DockerInstallSpec{
-			ReleaseID: "docker-debian-26.1.5", EngineVersion: "26.1.5+dfsg1", ComposeVersion: "2.26.1-4",
-			Packages: []string{
-				DockerEnginePackage + "=" + DockerEnginePackageVersion,
-				DockerCLIPackage + "=" + DockerCLIPackageVersion,
-				DockerComposePackage + "=" + DockerComposePackageVersion,
-			},
-		}, true
+		return dockerOfficialSpec("debian", "trixie", "~debian.13~trixie"), true
 	case "ubuntu-22.04", "ubuntu-24.04", "ubuntu-26.04":
 		version := strings.TrimPrefix(major, "ubuntu-")
 		codename := map[string]string{"22.04": "jammy", "24.04": "noble", "26.04": "resolute"}[version]
 		suffix := "~ubuntu." + version + "~" + codename
-		return DockerInstallSpec{
-			ReleaseID: "docker-ce-29.8.2-" + codename, EngineVersion: "29.8.2", ComposeVersion: "5.6.0", ExternalRepo: true, Distribution: "ubuntu", Codename: codename,
-			Packages: []string{
-				"docker-ce=5:29.8.2-1" + suffix,
-				"docker-ce-cli=5:29.8.2-1" + suffix,
-				"containerd.io=2.3.6-1" + suffix,
-				"docker-buildx-plugin=0.37.1-1" + suffix,
-				"docker-compose-plugin=5.6.0-1" + suffix,
-			},
-		}, true
+		return dockerOfficialSpec("ubuntu", codename, suffix), true
 	default:
 		return DockerInstallSpec{}, false
 	}
 }
 
+func dockerDebian13HistoricalSpec() DockerInstallSpec {
+	return DockerInstallSpec{
+		ReleaseID: "docker-debian-26.1.5", EngineVersion: "26.1.5+dfsg1", ComposeVersion: "2.26.1-4",
+		Packages: []string{
+			DockerEnginePackage + "=" + DockerEnginePackageVersion,
+			DockerCLIPackage + "=" + DockerCLIPackageVersion,
+			DockerComposePackage + "=" + DockerComposePackageVersion,
+		},
+	}
+}
+
+// The current packages were verified in Docker's signed stable AMD64 and
+// ARM64 indexes for Debian bookworm, trixie and Ubuntu jammy, noble and resolute.
+func dockerOfficialSpec(distribution, codename, suffix string) DockerInstallSpec {
+	return dockerOfficialPackages(distribution, codename, suffix, "29.10.1", "2.4.2-4", "0.39.1", "5.8.1")
+}
+
+func dockerOfficialPackages(distribution, codename, suffix, engine, containerdPackage, buildx, compose string) DockerInstallSpec {
+	return DockerInstallSpec{
+		ReleaseID:      "docker-ce-" + engine + "-" + codename,
+		EngineVersion:  engine,
+		ComposeVersion: compose,
+		ExternalRepo:   true,
+		Distribution:   distribution,
+		Codename:       codename,
+		Packages: []string{
+			"docker-ce=5:" + engine + "-1" + suffix,
+			"docker-ce-cli=5:" + engine + "-1" + suffix,
+			"containerd.io=" + containerdPackage + suffix,
+			"docker-buildx-plugin=" + buildx + "-1" + suffix,
+			"docker-compose-plugin=" + compose + "-1" + suffix,
+		},
+	}
+}
+
+// DockerObservedSpecOn reads installation records written before the current
+// fixed package set. Only the current DockerSpecOn is admitted for a new job.
+func DockerObservedSpecOn(platform, releaseID string) (DockerInstallSpec, bool) {
+	current, ok := DockerSpecOn(platform)
+	if !ok || current.ReleaseID == releaseID {
+		return current, ok
+	}
+	if current.Codename == "trixie" && releaseID == "docker-debian-26.1.5" {
+		return dockerDebian13HistoricalSpec(), true
+	}
+	if !current.ExternalRepo || current.Codename == "trixie" || releaseID != "docker-ce-29.8.2-"+current.Codename {
+		return DockerInstallSpec{}, false
+	}
+	_, suffix, found := strings.Cut(current.Packages[0], "-1")
+	if !found {
+		return DockerInstallSpec{}, false
+	}
+	return dockerOfficialPackages(current.Distribution, current.Codename, suffix, "29.8.2", "2.3.6-1", "0.37.1", "5.6.0"), true
+}
+
+// DockerEngineVersion recognizes an exact current or historical runtime.
+// DockerSpecOn controls new installation independently.
+func DockerEngineVersion(release Release) (string, bool) {
+	for _, candidate := range Docker {
+		if candidate.ID != release.ID || candidate.Family != release.Family || candidate.Version != release.Version {
+			continue
+		}
+		if candidate.ID == "docker-debian-26.1.5" {
+			return "26.1.5+dfsg1", true
+		}
+		return candidate.Version, true
+	}
+	return "", false
+}
+
 func All() []Release {
-	all := append([]Release{}, PHP...)
+	all := PHPReleases()
 	all = append(all, Nginx...)
 	all = append(all, Apache...)
 	all = append(all, Redis...)

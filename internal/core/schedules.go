@@ -55,6 +55,8 @@ type ScheduleRun struct {
 	Error         string `json:"error,omitempty"`
 	Log           string `json:"log,omitempty"`
 	CreatedAt     string `json:"created_at"`
+
+	LogCleanup bool `json:"log_cleanup"`
 }
 
 func (s *Store) migrateSchedules() error {
@@ -74,7 +76,8 @@ func (s *Store) migrateSchedules() error {
  CREATE TABLE IF NOT EXISTS schedule_direct_jobs(run_id TEXT PRIMARY KEY REFERENCES schedule_runs(id),attempts INTEGER NOT NULL DEFAULT 0,next_attempt_at INTEGER NOT NULL DEFAULT 0,last_error TEXT NOT NULL DEFAULT '',state TEXT NOT NULL CHECK(state IN ('pending','completed','failed')));
  CREATE TABLE IF NOT EXISTS site_schedule_cleanup_jobs(artifact_id TEXT PRIMARY KEY,schedule_id TEXT NOT NULL REFERENCES schedules(id),schedule_name TEXT NOT NULL,site_id TEXT NOT NULL,bytes INTEGER NOT NULL,sha256 TEXT NOT NULL,state TEXT NOT NULL CHECK(state IN ('pending','completed')),attempts INTEGER NOT NULL DEFAULT 0,last_error TEXT NOT NULL DEFAULT '',created_at TEXT NOT NULL,completed_at TEXT NOT NULL DEFAULT '');
  CREATE INDEX IF NOT EXISTS site_schedule_cleanup_pending ON site_schedule_cleanup_jobs(state,created_at);
-	CREATE TABLE IF NOT EXISTS schedule_scripts(schedule_id TEXT PRIMARY KEY REFERENCES schedules(id),script TEXT NOT NULL,timeout_seconds INTEGER NOT NULL CHECK(timeout_seconds BETWEEN 1 AND 60));
+	CREATE TABLE IF NOT EXISTS schedule_log_operations(run_id TEXT PRIMARY KEY REFERENCES schedule_runs(id),site_id TEXT NOT NULL REFERENCES sites(id),retention_days INTEGER NOT NULL CHECK(retention_days BETWEEN 1 AND 100),created_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS schedule_scripts(schedule_id TEXT PRIMARY KEY REFERENCES schedules(id),script TEXT NOT NULL,timeout_seconds INTEGER NOT NULL CHECK(timeout_seconds BETWEEN 1 AND 60));
 	CREATE TABLE IF NOT EXISTS schedule_run_scripts(run_id TEXT PRIMARY KEY REFERENCES schedule_runs(id),script TEXT NOT NULL,timeout_seconds INTEGER NOT NULL CHECK(timeout_seconds BETWEEN 1 AND 60),script_sha256 TEXT NOT NULL);
 	CREATE TABLE IF NOT EXISTS schedule_php_scripts(schedule_id TEXT PRIMARY KEY REFERENCES schedules(id),site_id TEXT NOT NULL REFERENCES sites(id));
 	CREATE TABLE IF NOT EXISTS schedule_run_php_scripts(run_id TEXT PRIMARY KEY REFERENCES schedule_runs(id),site_id TEXT NOT NULL REFERENCES sites(id),php_version_id TEXT NOT NULL);
@@ -422,11 +425,11 @@ func (s *Store) DeleteSchedule(id string, revision int64, confirm, actor string,
 
 func scanScheduleRun(row interface{ Scan(...any) error }) (ScheduleRun, error) {
 	var v ScheduleRun
-	e := row.Scan(&v.ID, &v.ScheduleID, &v.ScheduleName, &v.Trigger, &v.State, &v.ScheduledFor, &v.StartedAt, &v.FinishedAt, &v.JobID, &v.ArtifactID, &v.Error, &v.Log, &v.CreatedAt, &v.ContextFormat)
+	e := row.Scan(&v.ID, &v.ScheduleID, &v.ScheduleName, &v.Trigger, &v.State, &v.ScheduledFor, &v.StartedAt, &v.FinishedAt, &v.JobID, &v.ArtifactID, &v.Error, &v.Log, &v.CreatedAt, &v.ContextFormat, &v.LogCleanup)
 	return v, e
 }
 
-const scheduleRunSelect = `SELECT id,schedule_id,schedule_name,trigger,state,scheduled_for,started_at,finished_at,job_id,artifact_id,error,log,created_at,context_format FROM schedule_runs`
+const scheduleRunSelect = `SELECT id,schedule_id,schedule_name,trigger,state,scheduled_for,started_at,finished_at,job_id,artifact_id,error,log,created_at,context_format,EXISTS(SELECT 1 FROM schedule_log_operations WHERE run_id=schedule_runs.id) FROM schedule_runs`
 
 func (s *Store) ScheduleRuns(limit int) ([]ScheduleRun, error) {
 	if limit < 1 || limit > 500 {

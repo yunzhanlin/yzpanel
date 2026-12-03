@@ -4,8 +4,10 @@ package executor
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
+	"os"
 	"time"
 
 	"local/panel/internal/core"
@@ -34,7 +36,8 @@ func (s *Service) intrusionMutationRoutes(m *http.ServeMux) {
 			respond(w, 400, map[string]string{"error": "防入侵操作无效"})
 			return
 		}
-		if (action == "install" || action == "update" || action == "migrate") && in.Version != intrusionTransactionVersion {
+		if (action == "install" || action == "update") && !core.IntrusionTransactionalVersion(in.Version) ||
+			action == "migrate" && in.Version != intrusionTransactionVersion {
 			respond(w, 409, map[string]string{"error": "防入侵操作未绑定当前精确处理器版本"})
 			return
 		}
@@ -54,11 +57,18 @@ func (s *Service) intrusionMutationRoutes(m *http.ServeMux) {
 			return
 		}
 		defer unlock()
+		if _, err := s.readSoftwareManifest("intrusion-prevention"); err != nil && !errors.Is(err, os.ErrNotExist) {
+			respond(w, 409, map[string]any{"error": "防入侵原安装身份无法核对；未执行变更", "state_unknown": true})
+			return
+		}
 		result := core.ApplyResult{Steps: []core.Step{}}
 		add := func(message string) {
 			result.Steps = append(result.Steps, core.Step{Time: core.Now(), Message: message})
 		}
 		ctx = context.WithValue(r.Context(), intrusionJobContextKey{}, in.JobID)
+		if action == "install" || action == "update" {
+			ctx = context.WithValue(ctx, intrusionVersionContextKey{}, in.Version)
+		}
 		if action == "migrate" {
 			err = s.startIntrusionMigrationWorker(ctx, in.JobID, add)
 		} else if action == "recover" {

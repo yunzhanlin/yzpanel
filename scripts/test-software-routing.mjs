@@ -34,3 +34,30 @@ test('all card actions use the shared routing and SSH fields have an explicit ID
   assert(security.includes('!isSecuritySoftware(app.id)'));
   assert(security.includes('!isSecuritySoftware(selected.value.id)'));
 });
+
+test('actual Redis store route waits for the mounted manager and drops obsolete actor or view intents', async () => {
+  const {createRequire}=await import('node:module');
+  const {ref,watch,nextTick,effectScope}=createRequire(import.meta.url)('../web/node_modules/vue');
+  const app=fs.readFileSync(new URL('../web/src/App.vue',import.meta.url),'utf8');
+  const start=app.indexOf('watch([redisManager, view, pendingRedisOpen,');
+  const end=app.indexOf('async function openSiteBackup',start);
+  const routeStart=app.indexOf('function openRegistryApp('),routeEnd=app.indexOf('async function installRegistryApp',routeStart);
+  const clearStart=app.indexOf('function clearAccessData('),clearEnd=app.indexOf('  inventoryRefreshGate.reset()',clearStart);
+  assert(start>=0&&end>start&&routeStart>=0&&routeEnd>routeStart&&clearStart>=0&&clearEnd>clearStart);
+  const pending=app.match(/^const pendingRedisOpen = ref<number \| null>\(null\);$/m)?.[0];assert(pending);
+  const body=`let accessEpoch=3;${pending}\n${app.slice(start,end)}\n${app.slice(routeStart,routeEnd)}\n${app.slice(clearStart,clearEnd)}}\nreturn {open:openRegistryApp,clear:clearAccessData,pending:pendingRedisOpen};`;
+  const code=ts.transpileModule(body,{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
+  function make(allowed=true,initialView='software'){
+    const scope=effectScope(),manager=ref(null),view=ref(initialView),access=ref({}),permitted=ref(allowed),navigation=[],opened=[];
+    let control;scope.run(()=>{control=new Function('ref','watch','redisManager','view','accessPlan','canOpenView','go',code)(ref,watch,manager,view,access,()=>permitted.value,key=>{navigation.push(key);view.value=key;});});
+    return {...control,manager,view,permitted,navigation,opened,mount:()=>{manager.value={open:()=>opened.push('opened')};},stop:()=>scope.stop()};
+  }
+  const target={id:'redis',provider:'runtime',manage_route:'databases'};
+  let c=make();try{c.open(target);await nextTick();assert.deepEqual(c.navigation,['databases']);assert.equal(c.opened.length,0);c.mount();await nextTick();assert.equal(c.opened.length,1);assert.equal(c.pending.value,null);}finally{c.stop();}
+  c=make(true,'databases');try{c.mount();await nextTick();c.open(target);c.open(target);await nextTick();assert.equal(c.opened.length,1);c.open(target);await nextTick();assert.equal(c.opened.length,2);}finally{c.stop();}
+  c=make();try{c.open(target);await nextTick();c.view.value='sites';await nextTick();c.mount();await nextTick();assert.equal(c.opened.length,0);assert.equal(c.pending.value,null);}finally{c.stop();}
+  c=make();try{c.open(target);await nextTick();c.permitted.value=false;await nextTick();c.mount();await nextTick();assert.equal(c.opened.length,0);assert.equal(c.pending.value,null);}finally{c.stop();}
+  c=make();try{c.open(target);await nextTick();c.clear();c.mount();await nextTick();assert.equal(c.opened.length,0);assert.equal(c.pending.value,null);}finally{c.stop();}
+  c=make(false);try{c.open(target);c.mount();await nextTick();assert.deepEqual(c.navigation,[]);assert.equal(c.opened.length,0);}finally{c.stop();}
+  c=make();try{c.open({id:'nginx',provider:'runtime',manage_route:'runtimes'});await nextTick();assert.deepEqual(c.navigation,['runtimes']);assert.equal(c.pending.value,null);}finally{c.stop();}
+});

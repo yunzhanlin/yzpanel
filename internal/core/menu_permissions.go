@@ -1,6 +1,7 @@
 package core
 
 import (
+ "context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -73,20 +74,13 @@ func parseMenuIDs(role, raw string) ([]string, error) {
 	return normalizeMenuIDs(role, ids)
 }
 
-type accessReader interface{ QueryRow(string, ...any) *sql.Row }
+type accessReader interface {
+ QueryRow(string,...any)*sql.Row
+ QueryRowContext(context.Context,string,...any)*sql.Row
+}
 
-func readUserAccess(db accessReader, id string) (UserAccess, error) {
-	var access UserAccess
-	var sites, menus string
-	err := db.QueryRow(`SELECT COALESCE(r.role,'admin'),COALESCE(r.site_ids,'[]'),COALESCE(m.menu_ids,'null'),COALESCE(m.revision,1) FROM users u LEFT JOIN app_user_roles r ON r.user_id=u.id LEFT JOIN app_user_menus m ON m.user_id=u.id WHERE u.id=?`, id).Scan(&access.Role, &sites, &menus, &access.Revision)
-	if err != nil {
-		return access, err
-	}
-	if err = json.Unmarshal([]byte(sites), &access.SiteIDs); err != nil {
-		return access, err
-	}
-	access.MenuIDs, err = parseMenuIDs(access.Role, menus)
-	return access, err
+func readUserAccess(db accessReader,id string)(UserAccess,error){
+ return readUserAccessContext(context.Background(),db,id)
 }
 func (s *Store) UserAccess(id string) (UserAccess, error) { return readUserAccess(s.DB, id) }
 func containsMenu(ids []string, id string) bool {
@@ -227,6 +221,40 @@ func accessAllowsMenus(access UserAccess, r *http.Request) bool {
 
 func completeAdminCount(tx *sql.Tx) (int, error) {
 	rows, err := tx.Query(`SELECT COALESCE(r.role,'admin'),COALESCE(m.menu_ids,'null') FROM users u LEFT JOIN app_user_roles r ON r.user_id=u.id LEFT JOIN app_user_menus m ON m.user_id=u.id`)
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+	count := 0
+	for rows.Next() {
+		var role, raw string
+		if err = rows.Scan(&role, &raw); err != nil {
+			return 0, err
+		}
+		ids, parseErr := parseMenuIDs(role, raw)
+		if parseErr == nil && fullAdministrator(UserAccess{Role: role, MenuIDs: ids}) {
+			count++
+		}
+	}
+	return count, rows.Err()
+}
+
+func readUserAccessContext(ctx context.Context, db interface { QueryRowContext(context.Context,string,...any)*sql.Row }, id string) (UserAccess, error) {
+	var access UserAccess
+	var sites, menus string
+	err := db.QueryRowContext(ctx, `SELECT COALESCE(r.role,'admin'),COALESCE(r.site_ids,'[]'),COALESCE(m.menu_ids,'null'),COALESCE(m.revision,1) FROM users u LEFT JOIN app_user_roles r ON r.user_id=u.id LEFT JOIN app_user_menus m ON m.user_id=u.id WHERE u.id=?`, id).Scan(&access.Role, &sites, &menus, &access.Revision)
+	if err != nil {
+		return access, err
+	}
+	if err = json.Unmarshal([]byte(sites), &access.SiteIDs); err != nil {
+		return access, err
+	}
+	access.MenuIDs, err = parseMenuIDs(access.Role, menus)
+	return access, err
+}
+
+func completeAdminCountContext(ctx context.Context, tx *sql.Tx) (int, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT COALESCE(r.role,'admin'),COALESCE(m.menu_ids,'null') FROM users u LEFT JOIN app_user_roles r ON r.user_id=u.id LEFT JOIN app_user_menus m ON m.user_id=u.id`)
 	if err != nil {
 		return 0, err
 	}

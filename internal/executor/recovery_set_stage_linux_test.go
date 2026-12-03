@@ -22,7 +22,7 @@ import (
 func recoveryStageFixture(t *testing.T) (string, string, []byte, recoverySetManifest, []byte, []byte) {
 	t.Helper()
 	original := siteBackups
-	siteBackups = filepath.Join(t.TempDir(), "source")
+	siteBackups = filepath.Join(privateFixtureDir(t), "source")
 	t.Cleanup(func() { siteBackups = original })
 	input, password, output, archive, control := recoverySetTestFiles(t)
 	if _, err := ExportRecoverySet(context.Background(), input, password, output); err != nil {
@@ -61,7 +61,7 @@ func TestRecoverySetStagingPortableAndNoOverwrite(t *testing.T) {
 		t.Skip("root recovery staging")
 	}
 	input, password, cipher, _, data, control := recoveryStageFixture(t)
-	output := filepath.Join(t.TempDir(), "verified-stage")
+	output := filepath.Join(privateFixtureDir(t), "verified-stage")
 	r, err := StageRecoverySet(context.Background(), input, password, output)
 	sum := sha256.Sum256(cipher)
 	if err != nil || !r.StagingPublished || r.StagedFiles != 3 || r.Members != 1 || r.StagingDirectory != output || r.Published || r.RestoreDestinationWritten || r.WholeMachineRestored || r.CipherSHA256 != hex.EncodeToString(sum[:]) {
@@ -106,7 +106,7 @@ func TestRecoverySetStagingPortableAndNoOverwrite(t *testing.T) {
 			t.Fatal("existing staged inode changed", path, err)
 		}
 	}
-	existing := filepath.Join(t.TempDir(), "keep")
+	existing := filepath.Join(privateFixtureDir(t), "keep")
 	os.WriteFile(existing, []byte("original"), 0600)
 	if _, err := StageRecoverySet(context.Background(), input, password, existing); err == nil {
 		t.Fatal("existing regular file replaced")
@@ -124,7 +124,7 @@ func TestRecoverySetResumeAuthenticatedPartialPreservesOriginalInodes(t *testing
 	input, pass, _, _, _, _ := recoveryStageFixture(t)
 	password, _ := os.ReadFile(pass)
 	secret := strings.TrimRight(string(password), "\r\n")
-	output := filepath.Join(t.TempDir(), "partial")
+	output := filepath.Join(privateFixtureDir(t), "partial")
 	r, err := stageRecoverySetPassword(context.Background(), input, secret, output)
 	if err != nil {
 		t.Fatal(err)
@@ -161,7 +161,7 @@ func TestRecoverySetStagingRejectsInvalidInputs(t *testing.T) {
 	_, password, cipher, _, _, _ := recoveryStageFixture(t)
 	for _, kind := range []string{"wrong_password", "truncated", "trailing_cipher", "tampered_cipher", "unsafe_parent", "input_symlink", "input_hardlink", "parent_symlink"} {
 		t.Run(kind, func(t *testing.T) {
-			base := t.TempDir()
+			base := privateFixtureDir(t)
 			input := filepath.Join(base, "input.age")
 			output := filepath.Join(base, "stage")
 			body := append([]byte(nil), cipher...)
@@ -232,7 +232,7 @@ func TestRecoverySetStagingManifestFailureRollsBack(t *testing.T) {
 			case "cancelled":
 				cancel()
 			}
-			base := t.TempDir()
+			base := privateFixtureDir(t)
 			input, output := filepath.Join(base, "input.age"), filepath.Join(base, "stage")
 			os.WriteFile(input, recoverySetTestEnvelope(t, m, control, body, extra), 0600)
 			if _, err := StageRecoverySet(ctx, input, password, output); err == nil {
@@ -255,7 +255,7 @@ func TestRecoverySetStagingCLIInterruptionKeepsDestinationAbsent(t *testing.T) {
 		t.Skip("requires the reviewed root CLI")
 	}
 	input, password, _, _, _, _ := recoveryStageFixture(t)
-	base := t.TempDir()
+	base := privateFixtureDir(t)
 	output := filepath.Join(base, "stage")
 	cmd := exec.Command(cli, "--stage-recovery-set", input, "--passphrase-file", password, "--recovery-stage-output", output)
 	var logs bytes.Buffer

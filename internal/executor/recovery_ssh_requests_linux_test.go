@@ -91,7 +91,7 @@ func TestRecoveryCoreSSHRequestsRejectChangedBindingsLostDecisionsAndForeignSche
 		"foreign-schema":         `ALTER TABLE security_ssh_requests ADD COLUMN extra TEXT`,
 		// Schema63 now records backup provenance. Exercise a truly unknown
 		// version rather than failing fixture setup on its existing receipt.
-		"unknown-migration": `INSERT INTO schema_migrations VALUES(64,strftime('%Y-%m-%dT%H:%M:%SZ','now'))`,
+		"unknown-migration": `INSERT INTO schema_migrations VALUES(69,strftime('%Y-%m-%dT%H:%M:%SZ','now'))`,
 	}
 	for name, statement := range cases {
 		t.Run(name, func(t *testing.T) {

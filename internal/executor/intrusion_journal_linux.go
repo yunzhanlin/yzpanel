@@ -15,11 +15,19 @@ import (
 	"strconv"
 	"strings"
 
+	"local/panel/internal/appcatalog"
 	"local/panel/internal/core"
 )
 
-const intrusionTransactionVersion = "1.1.0"
+const intrusionTransactionVersion = core.IntrusionAppVersion
 const intrusionJournalBytes = 256 << 10
+
+// The journal format is unchanged. Retained 1.1.0 plans must still derive
+// their original byte-identical targets; reading or recovering them never
+// substitutes the current package version or creates a new operation.
+func intrusionManagedVersion(version string) bool {
+	return version == "1.1.0" || core.IntrusionSignedVersion(version)
+}
 
 // These are identities, not paths, command templates or persisted nft input.
 // Recovery must observe the live sets again. Historical IPs in KernelBefore
@@ -142,9 +150,16 @@ func intrusionJournalDerive(plan intrusionJournalPlan) (intrusionJournalPlan, er
 }
 
 func intrusionJournalDeriveForGroup(plan intrusionJournalPlan, createdGID uint32) (intrusionJournalPlan, error) {
+	return intrusionJournalDeriveForVersion(plan, createdGID, intrusionPlanVersion(plan))
+}
+
+func intrusionJournalDeriveForVersion(plan intrusionJournalPlan, createdGID uint32, targetVersion string) (intrusionJournalPlan, error) {
 	plan.Files = slices.Clone(plan.Files)
+	if plan.Format == 1 && plan.TargetVersion == appcatalog.IntrusionUbuntu26Version {
+		return plan, errors.New("防入侵 1.1.3 不使用旧版事务记录格式")
+	}
 	jailName, nameErr := intrusionJournalJailName(plan)
-	if nameErr != nil || !core.ValidID(plan.ID) || !hardeningCanonicalTime(plan.StartedAt) || !hardeningBootID.MatchString(plan.BootID) || plan.TargetVersion != intrusionTransactionVersion || len(plan.Files) != 3 {
+	if nameErr != nil || !core.ValidID(plan.ID) || !hardeningCanonicalTime(plan.StartedAt) || !hardeningBootID.MatchString(plan.BootID) || (plan.TargetVersion != targetVersion && !(plan.Format == 1 && intrusionManagedVersion(plan.TargetVersion))) || len(plan.Files) != 3 {
 		return plan, errors.New("入侵防护事务格式、原任务或固定目标无效")
 	}
 	if plan.Action != "configure" && plan.Action != "update" && plan.Action != "install" && plan.Action != "uninstall" {
@@ -199,11 +214,15 @@ func intrusionJournalDeriveForGroup(plan intrusionJournalPlan, createdGID uint32
 			return plan, errors.New("原清单与不可变计划的 Jail 身份冲突；未重解释旧格式")
 		}
 		installedAt = old.InstalledAt
+		if cmp, valid := appcatalog.CompareVersions(plan.TargetVersion, old.Version); !valid || cmp < 0 {
+			return plan, errors.New("旧事务不能降级或接管新版防入侵清单")
+		}
+		installedAt = old.InstalledAt
 	}
 	if plan.Action == "update" && !reflect.DeepEqual(oldSettings, plan.TargetSettings) {
 		return plan, errors.New("入侵防护更新不能偷偷改动原限额")
 	}
-	if plan.Action == "configure" && old.Version != intrusionTransactionVersion {
+	if plan.Action == "configure" && old.Version != targetVersion && !(plan.Format == 1 && old.Version == plan.TargetVersion && intrusionManagedVersion(old.Version)) {
 		return plan, errors.New("原版本须先完成受审更新，配置操作不能隐式升级")
 	}
 	jail := plan.Files[0].Before
@@ -226,7 +245,7 @@ func intrusionJournalDeriveForGroup(plan intrusionJournalPlan, createdGID uint32
 	if plan.Action == "install" {
 		// BeforeSettings above requires all three known-absent fixed files.
 		// The actual base Jail, its current bans and filters remain in place.
-	} else if old.Version == intrusionTransactionVersion {
+	} else if intrusionManagedVersion(old.Version) {
 		var policy intrusionManagedPolicy
 		if !policyFile.Exists || decodeIntrusionV2JSON(policyFile.Data, &policy) != nil || intrusionPolicyValidate(policy) != nil || !reflect.DeepEqual(policy, plan.BeforePolicy) {
 			return plan, errors.New("原受管策略文件与实际动作范围不一致")
@@ -280,7 +299,7 @@ func intrusionJournalDeriveForGroup(plan intrusionJournalPlan, createdGID uint32
 	if err != nil {
 		return plan, err
 	}
-	manifest := softwareManifest{ID: "intrusion-prevention", Version: intrusionTransactionVersion, Settings: settings, InstalledAt: installedAt}
+	manifest := softwareManifest{ID: "intrusion-prevention", Version: plan.TargetVersion, Settings: settings, InstalledAt: installedAt}
 	if plan.Format == 2 {
 		manifest.Previous = map[string]string{"jail_file": jailName}
 	}
@@ -358,7 +377,18 @@ func intrusionInstallGroupAllowed(gid uint32) bool {
 	return err == nil && gid == uint32(panelGID)
 }
 
+func intrusionPlanVersion(plan intrusionJournalPlan) string {
+	if plan.Format == 2 && core.IntrusionTransactionalVersion(plan.TargetVersion) {
+		return plan.TargetVersion
+	}
+	return intrusionTransactionVersion
+}
+
 func intrusionJournalValidate(plan intrusionJournalPlan) error {
+	return intrusionJournalValidateVersion(plan, intrusionPlanVersion(plan))
+}
+
+func intrusionJournalValidateVersion(plan intrusionJournalPlan, targetVersion string) error {
 	createdGID := uint32(os.Getegid())
 	// The executor writes under root:panel. Installer and recovery checks
 	// also read those same records under root:root. Validate the sealed group
@@ -370,7 +400,7 @@ func intrusionJournalValidate(plan intrusionJournalPlan) error {
 		}
 		createdGID = owner.GID
 	}
-	expected, err := intrusionJournalDeriveForGroup(plan, createdGID)
+	expected, err := intrusionJournalDeriveForVersion(plan, createdGID, targetVersion)
 	if err != nil {
 		return err
 	}

@@ -22,6 +22,10 @@ import time
 import urllib.request
 import uuid
 
+# Helpers execute from a checksum-bound release, including forward recovery.
+# Importing them must never add unindexed bytecode to that immutable payload.
+sys.dont_write_bytecode = True
+
 RESUME_SERVICE = b'''[Unit]
 Description=Resume an interrupted first panel installation
 After=network-online.target
@@ -47,7 +51,7 @@ ROOT_DIRS = '''/var/lib/panel-updater /opt/panel/runtimes /opt/panel/php-extensi
 /var/lib/panel-build-deps /var/backups/panel/system /var/backups/panel/mysql
 /var/backups/panel/mariadb /var/backups/panel/sites /srv/panel/sites /srv/panel/mysql
 /srv/panel/redis /srv/panel/mariadb /srv/panel/sftp /var/cache/panel-nginx
-/var/log/apache2 /var/log/panel-gateway /var/cache/panel-gateway /etc/panel/security-apps
+/var/cache/panel-gateway /etc/panel/security-apps
 /etc/panel/waf /etc/panel/waf/http.d /etc/panel/waf/server.d /etc/panel/sites-archive
 /srv/panel/sites/.archives /etc/systemd/system/nginx.service.d /etc/fail2ban/jail.d'''.split()
 
@@ -133,8 +137,9 @@ class Fresh:
         allowed = self.file_names(self.release(r), r['platform']) | {'/etc/panel-release'}
         if r['files'] and set(r['files']) != allowed:
             raise ValueError('invalid first install configuration paths')
-        for item in r['files'].values():
-            if set(item) != {'before','after','mode','gid'} or item['mode'] not in (0o600,0o640,0o644) or not isinstance(item['gid'],int) or item['gid'] < 0:
+        for name, item in r['files'].items():
+            modes = (0o755,) if name == '/usr/local/sbin/yzpanel-update' else (0o600,0o640,0o644)
+            if set(item) != {'before','after','mode','gid'} or item['mode'] not in modes or not isinstance(item['gid'],int) or item['gid'] < 0:
                 raise ValueError('invalid first install file payload')
             for key in ('before','after'):
                 if item[key] is not None:
@@ -157,10 +162,14 @@ class Fresh:
                  '/etc/panel/panel-access.conf','/etc/panel/firewall.nft','/etc/fail2ban/jail.d/panel-sshd.local'}
         if (source/'install-updater.py').is_file():
             names |= {'/etc/panel/release-signing.pub','/usr/local/sbin/yzpanel-update'}
-            if (source/'updater/yz.py').is_file(): names.add('/usr/local/sbin/yz')
         for f in (source / 'systemd').iterdir():
-            if not re.fullmatch(r'panel(?:-[a-z0-9@-]+)?\.(service|timer)', f.name):
+            # This one signed Apache cache namespace mount is already part of
+            # the normal release/upgrade inventory. No arbitrary mount name,
+            # directory, symlink or nonregular unit becomes installable here.
+            if not (re.fullmatch(r'panel(?:-[a-z0-9@-]+)?\.(service|timer)', f.name)
+                    or f.name == r'var-cache-panel\x2dapache\x2dbody.mount'):
                 raise ValueError('invalid first install managed unit')
+            self.g.ordinary(f)
             names.add('/etc/systemd/system/' + f.name)
         if self.g.mysql_recovery_policy_source(source) is not None:
             names.add('/etc/systemd/system/panel-mysql-restore-recovery-.service.d/10-namespace.conf')
@@ -191,6 +200,7 @@ class Fresh:
     def preflight(self, source, platform):
         module(source/"waf-state-directory.py", "fresh_waf_state").prepare(self.g.root, False)
         module(source/"waf-build-directories.py", "fresh_waf_build").prepare(self.g.root, False)
+        module(source/"native-build-directories.py", "fresh_native_build").prepare(self.g.root, False)
         if self.g.mysql_recovery_policy_source(source) is not None: self.g.mysql_recovery_policy_host()
         for name in self.file_names(source, platform) | {'/opt/panel/current','/etc/panel-release','/etc/panel','/var/lib/panel',
                 '/var/lib/panel-executor','/var/lib/panel-tasks','/srv/panel','/etc/systemd/system/nginx.service'}:
@@ -296,6 +306,8 @@ class Fresh:
         if value is None: self.g.atomic(path,data)
 
     def packages(self, r):
+        source = self.verify_source(r)
+        packages = module(source/"update-dependencies.py", "fresh_dependencies").dependencies(r["platform"])
         self.mask(r)
         self.own_marker(self.g.writing,r['nonce'].encode())
         self.own_marker(self.g.staging_env,STAGING)
@@ -306,20 +318,19 @@ class Fresh:
             run('/usr/bin/apt-get','-f','install','-y','--no-install-recommends',env=env)
             run('/usr/bin/dpkg','--configure','-a',env=env)
         run('/usr/bin/apt-get','update',env=env)
-        packages = '''ca-certificates curl nginx sqlite3 nftables openssh-server fail2ban python3-systemd acl unzip xz-utils build-essential autoconf pkg-config libxml2-dev libsqlite3-dev libssl-dev libcurl4-openssl-dev libonig-dev libzip-dev zlib1g-dev libpng-dev libfreetype6-dev libicu-dev libpcre2-dev libapr1-dev libaprutil1-dev libnghttp2-dev bison flex re2c gpg gpg-agent libnuma1 libncurses6 libtinfo6 libyajl2'''.split()
-        packages += ['libaio1' if r['platform'] in ('debian-12','ubuntu-22.04') else 'libaio1t64', 'libjpeg-turbo8-dev' if r['platform'].startswith('ubuntu') else 'libjpeg62-turbo-dev']
         run('/usr/bin/apt-get','install','-y','--no-install-recommends',*packages,env=env)
         table = subprocess.run(['/usr/sbin/nft','list','table','inet','panel'],capture_output=True,text=True)
         if table.returncode == 0: raise ValueError('foreign firewall table appeared before managed configuration')
         if 'No such file or directory' not in table.stderr: raise ValueError('cannot prove initial firewall table absent')
-        self.accounts_and_directories()
-        source = self.verify_source(r)
+        native = module(source/"native-build-directories.py", "fresh_native_build")
+        logs = native.prepare_application_logs(self.g.root, True)
+        self.accounts_and_directories(legacy_logs=logs == native.LEGACY_GATEWAY_LOG)
         module(source/"waf-state-directory.py", "fresh_waf_state").prepare(self.g.root, True)
         module(source/"waf-build-directories.py", "fresh_waf_build").prepare(self.g.root, True)
         self.prepare_files(r)
         r['phase'] = 'writing'; self.save(r)
 
-    def accounts_and_directories(self):
+    def accounts_and_directories(self, legacy_logs=True):
         self.g.intrusion_startup_parent()
         for name, home in USERS.items():
             try: account = pwd.getpwnam(name)
@@ -330,7 +341,10 @@ class Fresh:
                 account = pwd.getpwnam(name)
             if account.pw_dir != home or account.pw_shell != '/usr/sbin/nologin' or account.pw_uid == 0 or account.pw_gid != grp.getgrnam(name).gr_gid:
                 raise ValueError('first install account changed: ' + name)
-        for name in ['/etc/panel','/srv/panel',*ROOT_DIRS]:
+        root_dirs = [*ROOT_DIRS]
+        if legacy_logs:
+            root_dirs.append('/var/log/apache2')
+        for name in ['/etc/panel','/srv/panel',*root_dirs]:
             p = self.g.path(name); self.g.mkdir(p); p.chmod(0o755)
         for name in ('/var/lib/panel-updater','/var/lib/panel-executor/admin-scripts','/var/lib/panel-executor/sftp-jobs','/var/lib/panel-executor/sftp-users','/var/lib/panel-executor/docker-jobs','/etc/panel/compose','/etc/panel/sites-archive','/srv/panel/sites/.archives','/var/backups/panel/system'):
             self.g.path(name).chmod(0o700)
@@ -380,7 +394,6 @@ class Fresh:
             if hashlib.sha256(key).hexdigest()!=updater.PUBLIC_KEY_SHA256:raise ValueError('first install release public key mismatch')
             files['/etc/panel/release-signing.pub']=(key,0o644,0)
             files['/usr/local/sbin/yzpanel-update']=(updater.COMMAND_BYTES,0o755,0)
-            if (source/'updater/yz.py').is_file(): files['/usr/local/sbin/yz']=(updater.TOOLBOX_COMMAND_BYTES,0o755,0)
         namespace=self.g.mysql_recovery_policy_source(source)
         if namespace is not None:
             self.g.mysql_recovery_policy_host()
@@ -406,8 +419,11 @@ table inet panel {
 ''',0o640,0)
         output = run('/usr/sbin/sshd','-T',capture_output=True,text=True).stdout
         files['/etc/fail2ban/jail.d/panel-sshd.local']=(ssh_jail_image(output),0o644,0)
+        native = module(source/"native-build-directories.py", "fresh_native_unit")
         for f in (source/'systemd').iterdir():
-            files['/etc/systemd/system/'+f.name]=(f.read_bytes().replace(b'/opt/panel/bin/',b'/opt/panel/current/bin/').replace(b'/opt/panel/web',b'/opt/panel/current/web').replace(b'development ',b''),0o644,0)
+            raw = native.logging_unit_image(self.g.root, f.name, f.read_bytes())
+            raw = raw.replace(b'/opt/panel/bin/',b'/opt/panel/current/bin/').replace(b'/opt/panel/web',b'/opt/panel/current/web').replace(b'development ',b'')
+            files['/etc/systemd/system/'+f.name] = (raw,0o644,0)
         files['/etc/panel-release']=(('version='+r['candidate']+'\narch='+r['arch']+'\n').encode(),0o644,0)
         payload = {}
         for name,(data,mode,gid) in files.items():
@@ -484,6 +500,12 @@ table inet panel {
             item=r['files'][name];actual=self.optional(self.g.path(name))
             if actual!=base64.b64decode(item['after']): raise ValueError('first install validation file changed: '+name)
         self.switch(r)
+        # Prepare the same fixed native sandbox mounts as the ordinary updater,
+        # after original config validation and before any daemon starts. This
+        # also repairs a missing prerequisite on the original resumed phase;
+        # existing foreign ownership, modes, ACLs or links remain a refusal.
+        source = self.release(r)
+        module(source/'native-build-directories.py','fresh_native_build').prepare(self.g.root,True)
         self.own_marker(self.g.staging_env,STAGING)
         self.g.remove_marker(self.g.writing,r['nonce'].encode())
         self.unmask(r)

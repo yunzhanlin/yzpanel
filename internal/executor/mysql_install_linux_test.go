@@ -36,7 +36,7 @@ func TestMySQLArchiveBoundary(t *testing.T) {
 				}
 			}
 			w.Close()
-			dest := t.TempDir()
+			dest := privateFixtureDir(t)
 			e := extractMySQLTar(tar.NewReader(&b), dest, "mysql-test")
 			if (e == nil) != c.valid {
 				t.Fatalf("valid=%v error=%v", c.valid, e)

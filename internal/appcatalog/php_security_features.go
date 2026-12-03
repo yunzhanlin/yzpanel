@@ -6,12 +6,11 @@ import (
 	"strings"
 )
 
+const PHPSecurity20261119Feature = "php-security-20261119-v1"
 const PHPSecurity20261021Feature = "php-security-20261021-v1"
 const PHPBoundedNativeBuildFeature = "php-bounded-native-build-v1"
 
-// These capabilities are deliberately not advertised by panelFeatureAvailable
-// until complete native PHP installation and recovery acceptance is finished.
-// Recognizing the exact manifest contract must not authorize its installation.
+// October package identities remain independent of November store admission.
 func phpSecurityBinding(id string) (string, bool) {
 	switch id {
 	case "php-82":
@@ -26,7 +25,38 @@ func phpSecurityBinding(id string) (string, bool) {
 	return "", false
 }
 
+// Only this exact package revision can request the November source handler.
+// Keep recognizing the October packages independently for historical receipts.
+func validatePHPSecurityNovember(m Manifest, available func(string) bool) (bool, error) {
+	versions := map[string]string{"php-82": "8.2.36", "php-83": "8.3.37", "php-84": "8.4.28", "php-85": "8.5.13"}
+	version := versions[m.ID]
+	base, _, _ := strings.Cut(m.Version, "-")
+	hasFeature := false
+	for _, feature := range m.RequiredPanelFeatures {
+		hasFeature = hasFeature || feature == PHPSecurity20261119Feature
+	}
+	targetScoped := false
+	for _, known := range versions {
+		targetScoped = targetScoped || m.Delivery.Target == "php-"+known
+	}
+	if !hasFeature && !targetScoped && (version == "" || base != version) {
+		return false, nil
+	}
+	if version == "" || m.Version != version+"-compat1" || m.Delivery.Provider != "runtime" ||
+		m.Delivery.Target != "php-"+version || m.Delivery.ManageRoute != "runtimes" ||
+		len(m.RequiredPanelFeatures) != 1 || !hasFeature {
+		return true, errors.New("PHP 11 月安全更新须绑定精确包版本、官方运行时和对应面板处理器")
+	}
+	if available == nil || !available(PHPSecurity20261119Feature) {
+		return true, fmt.Errorf("面板处理器不支持 %s；请先升级面板，未安装或更新应用", PHPSecurity20261119Feature)
+	}
+	return true, nil
+}
+
 func validatePHPSecurityRequirement(m Manifest, available func(string) bool) (bool, error) {
+	if matched, err := validatePHPSecurityNovember(m, available); matched {
+		return true, err
+	}
 	has := false
 	for _, feature := range m.RequiredPanelFeatures {
 		has = has || feature == PHPSecurity20261021Feature || feature == PHPBoundedNativeBuildFeature

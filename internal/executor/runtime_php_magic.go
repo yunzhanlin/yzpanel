@@ -39,18 +39,20 @@ type runtimeMagicSpec struct {
 
 func runtimeMagicSpecification(id string) (runtimeMagicSpec, bool) {
 	switch id {
-	case "php-8.2.35":
+	case "php-8.2.35", "php-8.2.36":
+		r, _ := runtimecatalog.Find(id)
 		return runtimeMagicSpec{
-			archiveSHA: "9db4204f0a2d1911277ae832185e07bb4c3b3559772753a70d2968ca346d6910",
+			archiveSHA: r.SHA256,
 			inputSHA:   "d2375f7306b94d7b35f42cd9afc83f54b3072936fc1dfb90eac2add22d60ef5a",
 			outputSHA:  "b8528004d579be8fe0ec95b4c3283b5436178514a8ed90cd575d284b4a1b7ef2",
 			dataSHA:    "2aa3463ba3b5e4a1e729c5d288719a8b666510c51bd32e1083fbc6068f16f27e",
 			rawBytes:   42528803,
 			dataBytes:  7015032,
 		}, true
-	case "php-8.3.36":
+	case "php-8.3.36", "php-8.3.37":
+		r, _ := runtimecatalog.Find(id)
 		return runtimeMagicSpec{
-			archiveSHA: "c93f3441f87f6ab156bef4432db215d7e61ca2c0183bb3a2aa28d9886ab59f53",
+			archiveSHA: r.SHA256,
 			inputSHA:   "9e18775970ba5aa3efab3912de48b7baaa90128c8ccb9880465d80422ff9537f",
 			outputSHA:  "bd830cbc5483a42b524c6322843b1917b967692325ca6b2da4ea0d55d0f242fe",
 			dataSHA:    "e49c1e50fdfcb2c60d170559ff6bcb2417ff2a7c157e0c2d2602d1d554507031",

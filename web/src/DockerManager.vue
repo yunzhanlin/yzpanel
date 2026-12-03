@@ -1,10 +1,18 @@
 <script setup lang="ts">
 import { formatPanelDateTime } from "./panelTime";
+import DockerContainerMetrics from "./DockerContainerMetrics.vue";
+import DockerVolumeReferences from "./DockerVolumeReferences.vue";
+import RabbitMQQueues from "./RabbitMQQueues.vue";
+import MongoDBDatabases from "./MongoDBDatabases.vue";
+import OpenLiteSpeedListeners from "./OpenLiteSpeedListeners.vue";
+import RabbitMQMigrationPreflight from "./RabbitMQMigrationPreflight.vue";
 import { randomId } from "./randomId";
-import { computed, ref } from "vue";
+import { composeHostPortSettings, isComposeHostPort, isPhpMyAdminTemplate } from "./composeHostPorts";
+import { canBindDockerProjectSite } from "./dockerProjectSiteBinding";
+import { dockerCreateFingerprint, dockerCreateStorageKey, readDockerCreateRequest, type RetainedDockerCreate } from "./dockerCreateRequest";
+import { computed, ref, watch, onBeforeUnmount } from "vue";
+import { canOpenAppModule, type AccessPlan } from "./menuPermissions";
 import { ElMessage, ElMessageBox } from "element-plus";
-const credentialsOpen=ref(false),credentials=ref<unknown>();
-async function showCredentials(item:DockerProject){try{credentials.value=await props.api(`/docker/projects/${item.id}/credentials`,"POST",{});credentialsOpen.value=true}catch(e){ElMessage.error(e instanceof Error?e.message:String(e))}}
 import {
   Box,
   Delete,
@@ -43,6 +51,8 @@ interface DockerContainer {
     Type: string;
   }[];
   Labels: Record<string, string>;
+  PanelProtected?: boolean;
+  PanelProtectionReason?: string;
 }
 interface DockerImage {
   Id: string;
@@ -78,11 +88,90 @@ interface DockerProject {
   running: number;
   state: string;
   template_id?: string;
+  initial_credentials?: boolean;
+  mysql_server_id?: string;
+  healthy?: number;
   host_port?: number;
   site_name?: string;
   created_at: string;
 }
+
+const credentialTemplates = {
+  rabbitmq: {
+    usernameKey: "RABBITMQ_DEFAULT_USER", passwordKey: "RABBITMQ_DEFAULT_PASS",
+    defaultUsername: "", primary: "管理界面（HTTP）", secondary: "消息连接（AMQP）",
+  },
+  mongodb: {
+    usernameKey: "MONGO_INITDB_ROOT_USERNAME", passwordKey: "MONGO_INITDB_ROOT_PASSWORD",
+    defaultUsername: "", primary: "数据库连接（MongoDB）", secondary: null,
+  },
+  openlitespeed: {
+    usernameKey: null, passwordKey: "CLOUDSTACK_ADMIN_PASSWORD",
+    defaultUsername: "admin", primary: "网站（HTTP）", secondary: "WebAdmin 管理端口",
+  },
+  elasticsearch: {
+    usernameKey: null, passwordKey: "ELASTIC_PASSWORD",
+    defaultUsername: "elastic", primary: "检索接口（HTTP）", secondary: null,
+  },
+} as const;
+
+function isRabbitMQTemplate(value?: string): boolean {
+  return value === "rabbitmq" || value === "rabbitmq-440";
+}
+
+type CredentialTemplate = keyof typeof credentialTemplates | "openlitespeed-194" | "openlitespeed-194-php8337" | "rabbitmq-440" | "mongodb-8038" | "elasticsearch-snapshot" | "elasticsearch-957-snapshot";
+interface CredentialDetails {
+  projectName: string;
+  template: CredentialTemplate;
+  username: string;
+  password: string;
+  endpoints: { label: string; address: string }[];
+}
+
+const credentialsOpen = ref(false);
+const credentials = ref<CredentialDetails>();
+const credentialsLoading = ref(false);
+const credentialsError = ref("");
+const passwordVisible = ref(false);
+
+function isElasticsearchSnapshotTemplate(value?: string): value is "elasticsearch-snapshot" | "elasticsearch-957-snapshot" {
+  return value === "elasticsearch-snapshot" || value === "elasticsearch-957-snapshot";
+}
+
+function isCredentialTemplate(value?: string): value is CredentialTemplate {
+  return value === "openlitespeed-194" || value === "openlitespeed-194-php8337" || value === "rabbitmq-440" || value === "mongodb-8038" || isElasticsearchSnapshotTemplate(value) || (value !== undefined && Object.hasOwn(credentialTemplates, value));
+}
+
+function readCredentials(item: DockerProject, value: unknown): CredentialDetails {
+  const template = item.template_id;
+  if (!isCredentialTemplate(template) || !value || typeof value !== "object") {
+    throw new Error("无法核对项目凭据");
+  }
+  const response = value as Record<string, unknown>;
+  const credentialTemplate = (template === "openlitespeed-194" || template === "openlitespeed-194-php8337") ? "openlitespeed" :
+    template === "rabbitmq-440" ? "rabbitmq" : template === "mongodb-8038" ? "mongodb" :
+    isElasticsearchSnapshotTemplate(template) ? "elasticsearch" : template;
+  const definition = credentialTemplates[credentialTemplate];
+  const port = response.host_port;
+  const fields = response.credentials;
+  if (response.project_id !== item.id || response.template_id !== template ||
+      !isComposeHostPort(template, port) ||
+      (item.host_port && port !== item.host_port) || !fields || typeof fields !== "object") {
+    throw new Error("无法核对项目凭据");
+  }
+  const secrets = fields as Record<string, unknown>;
+  const username = definition.usernameKey ? secrets[definition.usernameKey] : definition.defaultUsername;
+  const password = secrets[definition.passwordKey];
+  if (typeof username !== "string" || !username || typeof password !== "string" || !password) {
+    throw new Error("项目缺少初始账号或密码");
+  }
+  const endpoints: CredentialDetails["endpoints"] = [{ label: definition.primary, address: `127.0.0.1:${port}` }];
+  if (definition.secondary) endpoints.push({ label: definition.secondary, address: `127.0.0.1:${port + 1}` });
+  return { projectName: item.name, template, username, password, endpoints };
+}
+
 interface DockerTemplate {
+  compatibility_detail?: string;
   id: string;
   name: string;
   image: string;
@@ -91,6 +180,8 @@ interface DockerTemplate {
 }
 interface DockerJob {
   job_id: string;
+  kind?: string;
+  project_id?: string;
   state: string;
   error?: string;
   message?: string;
@@ -99,11 +190,31 @@ interface DockerJob {
 }
 const props = defineProps<{
   api: <T>(path: string, method?: string, body?: unknown, idempotencyKey?: string) => Promise<T>;
+  csrf: string;
+  access: AccessPlan | null;
+  rabbitMQTargetSHA?: string;
+  canMigrateRabbitMQ?: boolean;
 }>();
+const emit = defineEmits<{ "rabbitmq-changed": [] }>();
+const inventoryNames = {
+  overview: "引擎概览",
+  containers: "容器",
+  images: "镜像",
+  projects: "Compose 项目",
+  networks: "网络",
+  volumes: "卷",
+  templates: "应用模板",
+};
+type InventoryPart = keyof typeof inventoryNames;
+const inventoryParts = Object.keys(inventoryNames) as InventoryPart[];
+const inventoryState = ref<Partial<Record<InventoryPart, "loading" | "unavailable">>>({});
+const inventoryFailures = computed(() =>
+  inventoryParts.filter(part => inventoryState.value[part] === "unavailable").map(part => inventoryNames[part]),
+);
 const visible = ref(false),
-  loading = ref(false),
   busy = ref(false),
-  tab = ref("projects"),
+  tab = ref<Exclude<InventoryPart, "overview" | "templates">>("projects"),
+  loading = computed(() => inventoryState.value[tab.value] === "loading"),
   overview = ref<Overview | null>(null),
   containers = ref<DockerContainer[]>([]),
   images = ref<DockerImage[]>([]),
@@ -119,6 +230,338 @@ const visible = ref(false),
   logsOpen = ref(false),
   logs = ref(""),
   logsName = ref("");
+const managedTemplate = ref<"phpmyadmin">();
+const hostReview = ref<{ packageVersion: string; engineVersion?: string }>();
+const metricsContainer = ref<DockerContainer>();
+const volumeReference = ref("");
+const hostVolume = ref("");
+const rabbitQueues = ref<DockerProject>();
+const mongoDatabases = ref<DockerProject>();
+const openLiteSpeedListeners = ref<DockerProject>();
+const rabbitMigration = ref<DockerProject>();
+type ElasticSnapshotRow = {
+  snapshot: string;
+  indices: string[] | null;
+  index_count: number;
+  state: string;
+  start_time_in_millis: number;
+  restorable: boolean;
+};
+type ElasticSnapshotInventory = {
+  project_id: string;
+  repository_ready: boolean;
+  snapshots: ElasticSnapshotRow[];
+  next?: string;
+};
+type ElasticIndexOverview = {
+  project_id: string;
+  indices: { name: string; state: "open" | "closed" }[];
+  truncated: boolean;
+};
+const elasticIndexOverview = ref<ElasticIndexOverview>();
+const elasticIndexPrefix = ref("");
+const elasticIndexPage = ref(1);
+const elasticIndexError = ref("");
+watch(elasticIndexPrefix, () => {
+  elasticIndexOverview.value = undefined;
+  elasticIndexPage.value = 1;
+  elasticIndexError.value = "";
+});
+const elasticIndexRows = computed(() => {
+  const offset = (elasticIndexPage.value - 1) * 20;
+  return elasticIndexOverview.value?.indices.slice(offset, offset + 20) || [];
+});
+const elasticInventory = ref<ElasticSnapshotInventory>();
+const elasticInventoryCursors = ref<string[]>([]);
+const elasticSnapshotStates: Record<string, string> = {
+  IN_PROGRESS: "进行中", SUCCESS: "已完成", FAILED: "失败", PARTIAL: "部分完成", INCOMPATIBLE: "不兼容",
+};
+const elasticSnapshotProject = ref<DockerProject>();
+const elasticSnapshotMode = ref<"create" | "restore">("create");
+const elasticSnapshotForm = ref({ index: "", snapshot: "", restore_index: "", password: "" });
+const elasticSnapshotResult = ref("");
+const elasticSnapshotStatus = ref<"success" | "warning">("success");
+const elasticSnapshotSubmitted = ref<string[]>([]);
+type ElasticPolicySettings = { daily_time: string; expire_days: number; min_count: number; max_count: number };
+type ElasticPolicy = {
+  project_id: string;
+  index: string;
+  revision?: string;
+  settings?: ElasticPolicySettings;
+  next_execution_millis?: number;
+  last_success?: string;
+  last_failure?: string;
+};
+const elasticPolicy = ref<ElasticPolicy>();
+const elasticPolicySettings = ref<ElasticPolicySettings>({ daily_time: "01:30", expire_days: 30, min_count: 3, max_count: 30 });
+const elasticPolicyMessage = ref("");
+const elasticPolicyAction = ref<"save" | "remove">();
+const elasticPolicyInputValid = computed(() => {
+  const { daily_time, expire_days, min_count, max_count } = elasticPolicySettings.value;
+  return /^(0[0-9]|1[0-9]|2[0-3]):[0-5][0-9]$/.test(daily_time) &&
+    [expire_days, min_count, max_count].every(Number.isInteger) &&
+    expire_days >= 1 && expire_days <= 3650 && min_count >= 1 && max_count <= 1000 && min_count <= max_count;
+});
+
+const elasticSnapshotOperation = computed(() => {
+  const { index, snapshot, restore_index } = elasticSnapshotForm.value;
+  return JSON.stringify([elasticSnapshotMode.value, index, snapshot,
+    elasticSnapshotMode.value === "restore" ? restore_index : ""]);
+});
+const canSubmitElasticSnapshot = computed(() =>
+  elasticSnapshotValid.value && !elasticSnapshotSubmitted.value.includes(elasticSnapshotOperation.value));
+const elasticSnapshotOpen = computed({
+  get: () => Boolean(elasticSnapshotProject.value),
+  set: (open: boolean) => { if (!open) closeElasticSnapshots(); },
+});
+const elasticSnapshotName = /^[a-z0-9][a-z0-9_-]{0,79}$/;
+const elasticRestoreIndex = /^restored-[a-z0-9][a-z0-9_-]{0,36}-[a-f0-9]{32}$/;
+function generateElasticRestoreIndex() {
+  const index = elasticSnapshotForm.value.index;
+  if (elasticSnapshotName.test(index)) {
+    elasticSnapshotForm.value.restore_index = `restored-${index.slice(0, 37)}-${randomId().replaceAll("-", "")}`;
+    elasticSnapshotResult.value = "";
+  }
+}
+const elasticSnapshotValid = computed(() => {
+  const { index, snapshot, restore_index, password } = elasticSnapshotForm.value;
+  if (!elasticSnapshotName.test(index) || !elasticSnapshotName.test(snapshot) || !password) return false;
+  return elasticSnapshotMode.value === "create" ||
+    (elasticRestoreIndex.test(restore_index) && restore_index !== index);
+});
+const visibleProjects = computed(() =>
+  managedTemplate.value ? projects.value.filter(project => isPhpMyAdminTemplate(project.template_id)) : projects.value,
+);
+
+function openRabbitQueues(item: DockerProject) {
+  if (contextCurrent(contextToken()) && isRabbitMQTemplate(item.template_id) && item.state === "running" && /^[a-f0-9]{32}$/.test(item.id)) {
+    rabbitQueues.value = item;
+  }
+}
+
+function isMongoDBTemplate(template?: string) {
+  return template === "mongodb" || template === "mongodb-8038";
+}
+
+function openMongoDatabases(item: DockerProject) {
+  if (contextCurrent(contextToken()) && isMongoDBTemplate(item.template_id) && item.state === "running" && /^[a-f0-9]{32}$/.test(item.id)) {
+    mongoDatabases.value = item;
+  }
+}
+
+function isOpenLiteSpeedTemplate(template?: string) {
+  return template === "openlitespeed" || template === "openlitespeed-194" || template === "openlitespeed-194-php8337";
+}
+
+function openListenerCheck(item: DockerProject) {
+  if (contextCurrent(contextToken()) && isOpenLiteSpeedTemplate(item.template_id) && item.state === "running" && /^[a-f0-9]{32}$/.test(item.id)) {
+    openLiteSpeedListeners.value = item;
+  }
+}
+
+function openRabbitMigration(item: DockerProject) {
+  if (contextCurrent(contextToken()) && isRabbitMQTemplate(item.template_id) && /^[a-f0-9]{32}$/.test(item.id)) {
+    rabbitMigration.value = item;
+  }
+}
+
+function closeElasticSnapshots() {
+  elasticPolicy.value = undefined;
+  elasticPolicyAction.value = undefined;
+  elasticPolicyMessage.value = "";
+  elasticIndexOverview.value = undefined;
+  elasticIndexPrefix.value = "";
+  elasticIndexPage.value = 1;
+  elasticIndexError.value = "";
+  elasticInventory.value = undefined;
+  elasticInventoryCursors.value = [];
+  elasticSnapshotProject.value = undefined;
+  elasticSnapshotForm.value = { index: "", snapshot: "", restore_index: "", password: "" };
+  elasticSnapshotResult.value = "";
+  elasticSnapshotMode.value = "create";
+  elasticSnapshotSubmitted.value = [];
+}
+
+function openElasticSnapshots(item: DockerProject) {
+  if (!contextCurrent(contextToken()) || props.canMigrateRabbitMQ !== true ||
+      !isElasticsearchSnapshotTemplate(item.template_id) || item.state !== "running" || !/^[a-f0-9]{32}$/.test(item.id)) return;
+  closeElasticSnapshots();
+  elasticSnapshotProject.value = item;
+}
+
+async function loadElasticIndexOverview() {
+  const project = elasticSnapshotProject.value;
+  const token = contextToken();
+  const { password } = elasticSnapshotForm.value;
+  const prefix = elasticIndexPrefix.value.trim();
+  if (!project || !contextCurrent(token) || props.canMigrateRabbitMQ !== true || busy.value || !password) return;
+  elasticIndexOverview.value = undefined;
+  elasticIndexPage.value = 1;
+  elasticIndexError.value = "";
+  if (prefix && !elasticSnapshotName.test(prefix)) {
+    elasticIndexError.value = "索引前缀只能包含小写字母、数字、连字符和下划线，且须以字母或数字开头";
+    return;
+  }
+  const current = () => elasticSnapshotProject.value === project && props.canMigrateRabbitMQ === true;
+  const api = contextAPI(token, current);
+  const ticket = startBusy();
+  try {
+    const overview = await api<ElasticIndexOverview>(
+      `/docker/projects/${project.id}/elasticsearch-indexes/overview`, "POST", { password, prefix },
+    );
+    if (overview.project_id !== project.id) throw new Error("索引概览与当前项目不一致");
+    elasticIndexOverview.value = overview;
+  } catch (error) {
+    if (contextCurrent(token) && current() && !(error instanceof ObsoleteContext)) {
+      elasticIndexError.value = error instanceof Error ? error.message : "无法读取索引概览";
+    }
+  } finally {
+    finishBusy(token, ticket);
+  }
+}
+
+async function loadElasticSnapshotInventory(direction: "first" | "next" | "previous" = "first") {
+  const project = elasticSnapshotProject.value;
+  const token = contextToken();
+  const password = elasticSnapshotForm.value.password;
+  const cursors = elasticInventoryCursors.value;
+  const cursor = direction === "next" ? elasticInventory.value?.next :
+    direction === "previous" ? cursors.at(-2) : "";
+  if (!project || !contextCurrent(token) || props.canMigrateRabbitMQ !== true || busy.value || !password || (direction === "next" && !cursor) || (direction === "previous" && cursors.length < 2)) return;
+  const current = () => elasticSnapshotProject.value === project && props.canMigrateRabbitMQ === true;
+  const api = contextAPI(token, current);
+  const ticket = startBusy();
+  elasticSnapshotResult.value = "";
+  try {
+    const page = await api<ElasticSnapshotInventory>(
+      `/docker/projects/${project.id}/elasticsearch-snapshots/inventory`, "POST", { password, cursor },
+    );
+    if (page.project_id !== project.id) throw new Error("快照清单与当前项目不一致");
+    elasticInventory.value = page;
+    elasticInventoryCursors.value = direction === "next" ? [...cursors, cursor || ""] :
+      direction === "previous" ? cursors.slice(0, -1) : [""];
+  } catch (error) {
+    if (contextCurrent(token) && current() && !(error instanceof ObsoleteContext)) {
+      elasticSnapshotStatus.value = "warning";
+      elasticSnapshotResult.value = error instanceof Error ? error.message : "无法读取快照清单";
+    }
+  } finally {
+    finishBusy(token, ticket);
+  }
+}
+
+function selectElasticSnapshot(row: ElasticSnapshotRow) {
+  if (busy.value || !row.restorable || !row.indices || row.indices.length !== 1) return;
+  elasticSnapshotMode.value = "restore";
+  elasticSnapshotForm.value.index = row.indices[0];
+  elasticSnapshotForm.value.snapshot = row.snapshot;
+  generateElasticRestoreIndex();
+}
+
+async function changeElasticPolicy(action: "read" | "save" | "remove") {
+  const project = elasticSnapshotProject.value;
+  const token = contextToken();
+  const form = elasticSnapshotForm.value;
+  const { index, password } = form;
+  const previous = elasticPolicy.value;
+  if (!project || !contextCurrent(token) || props.canMigrateRabbitMQ !== true || busy.value ||
+      !elasticSnapshotName.test(index) || !password || (action !== "read" && previous?.index !== index)) return;
+  if (action === "save" && !elasticPolicyInputValid.value) return;
+  if (action === "remove" && !previous?.revision) return;
+  const current = () => elasticSnapshotProject.value === project && props.canMigrateRabbitMQ === true;
+  const api = contextAPI(token, current);
+  const ticket = startBusy();
+  elasticPolicyAction.value = undefined;
+  elasticPolicyMessage.value = "";
+  try {
+    const result = await api<ElasticPolicy>(`/docker/projects/${project.id}/elasticsearch-policies/${action}`, "POST", {
+      index, password,
+      ...(action !== "read" && previous?.revision ? { revision: previous.revision } : {}),
+      ...(action === "save" ? { settings: { ...elasticPolicySettings.value } } : {}),
+    });
+    if (result.project_id !== project.id || result.index !== index) throw new Error("快照策略与当前项目或索引不一致");
+    elasticPolicy.value = result;
+    elasticPolicySettings.value = result.settings ? { ...result.settings } :
+      { daily_time: "01:30", expire_days: 30, min_count: 3, max_count: 30 };
+    if (action === "save") elasticPolicyMessage.value = "快照策略已保存。";
+    if (action === "remove") elasticPolicyMessage.value = "已停止自动创建和保留清理。";
+  } catch (error) {
+    if (contextCurrent(token) && current() && !(error instanceof ObsoleteContext)) {
+      elasticPolicy.value = undefined;
+      elasticPolicyMessage.value = error instanceof Error ? error.message : "快照策略结果待核对";
+    }
+  } finally {
+    form.password = "";
+    finishBusy(token, ticket);
+  }
+}
+
+function elasticSnapshotStarted(milliseconds: number) {
+  return milliseconds > 0 ? new Date(milliseconds).toLocaleString() : "—";
+}
+
+async function submitElasticSnapshot(observe = false) {
+  const item = elasticSnapshotProject.value;
+  const token = contextToken();
+  if (!item || !contextCurrent(token) || props.canMigrateRabbitMQ !== true || busy.value ||
+      !(observe ? elasticSnapshotValid : canSubmitElasticSnapshot).value) return;
+  const mode = elasticSnapshotMode.value;
+  const action = observe ? "status" : mode;
+  const form = elasticSnapshotForm.value;
+  const body = {
+    index: form.index, snapshot: form.snapshot, password: form.password,
+    ...(mode === "restore" ? { restore_index: form.restore_index } : {}),
+  };
+  const current = () => elasticSnapshotProject.value === item && props.canMigrateRabbitMQ === true;
+  const api = contextAPI(token, current);
+  const ticket = startBusy();
+  elasticSnapshotResult.value = "";
+  if (!observe) elasticSnapshotSubmitted.value.push(elasticSnapshotOperation.value);
+  try {
+    const result = await api<{
+      project_id: string; index: string; snapshot: string; restore_index?: string; state: string;
+    }>(`/docker/projects/${item.id}/elasticsearch-snapshots/${action}`, "POST", body);
+    if (result.project_id !== item.id || result.index !== body.index || result.snapshot !== body.snapshot ||
+        (result.restore_index || "") !== (body.restore_index || "") ||
+        (!observe && result.state !== "accepted") ||
+        (observe && !["missing", "running", "complete", "failed"].includes(result.state))) {
+      throw new Error("原请求结果无法核对");
+    }
+    elasticSnapshotStatus.value = "success";
+    if (observe) {
+      const restoring = mode === "restore";
+      const labels: Record<string, string> = {
+        missing: restoring ? "尚无恢复目标索引。" : "尚未发现所选快照。",
+        running: restoring ? "目标索引的主分片尚未全部就绪。" : "快照正在进行。",
+        complete: restoring ? "目标索引的主分片已就绪，请核对内容。" : "所选源索引快照已完成。",
+        failed: "原快照失败或不完整。",
+      };
+      elasticSnapshotStatus.value = result.state === "complete" ? "success" : "warning";
+      elasticSnapshotResult.value = labels[result.state];
+      return;
+    }
+    elasticSnapshotResult.value = mode === "create"
+      ? `已提交快照 ${body.snapshot}。等待 Elasticsearch 完成后再恢复。`
+      : `已提交恢复到 ${body.restore_index}。请在检索接口检查索引及数据。`;
+  } catch (error) {
+    if (contextCurrent(token) && current() && !(error instanceof ObsoleteContext)) {
+      elasticSnapshotStatus.value = "warning";
+      elasticSnapshotResult.value = error instanceof Error ? error.message : "原快照请求待核对";
+    }
+  } finally {
+    body.password = "";
+    form.password = "";
+    finishBusy(token, ticket);
+  }
+}
+
+function phpMyAdminURL(project: DockerProject): string {
+  if (!isPhpMyAdminTemplate(project.template_id) || project.state !== "running" ||
+      project.services !== 1 || project.running !== 1 || project.healthy !== 1 ||
+      !isComposeHostPort("phpmyadmin", project.host_port)) return "";
+  return `http://127.0.0.1:${project.host_port}/`;
+}
+
 const projectForm = ref({
   name: "",
   mode: "template",
@@ -127,6 +570,7 @@ const projectForm = ref({
   compose:
     "services:\n  app:\n    image: alpine:3.22\n    restart: unless-stopped\n",
 });
+const projectPorts = computed(() => composeHostPortSettings(projectForm.value.templateId));
 const bindingForm = ref({ name: "", slug: "", domain: "" });
 const networkForm = ref({ name: "", internal: false });
 const form = ref({
@@ -139,6 +583,111 @@ const form = ref({
   command: "",
   environment: "",
 });
+const pendingCreate=ref<RetainedDockerCreate|null>(null),originalCreateJob=ref<DockerJob|null>(null),createRecoveryError=ref(""),createBlocked=ref(false);
+const createActor=()=>(props.access as (AccessPlan & {user_id?:string})|null)?.user_id||"";
+let managerEpoch = 0, alive = true, resetting = false, loadSequence = 0, logSequence = 0, credentialSequence = 0, bindingEpoch = 0, projectEpoch=0, busySequence = 0;
+const authority = () => JSON.stringify([props.csrf, props.access]);
+function contextToken() { return { epoch: managerEpoch, authority: authority() }; }
+function contextCurrent(token: ReturnType<typeof contextToken>) {
+  return alive && visible.value && Boolean(props.csrf) && canOpenAppModule(props.access, "docker-manager") && token.epoch === managerEpoch && token.authority === authority();
+}
+class ObsoleteContext extends Error {}
+function contextAPI(token: ReturnType<typeof contextToken>, current = () => true) {
+  return async <T>(path: string, method?: string, body?: unknown, key?: string): Promise<T> => {
+    if (!contextCurrent(token) || !current()) throw new ObsoleteContext();
+    const value = await props.api<T>(path, method, body, key);
+    if (!contextCurrent(token) || !current()) throw new ObsoleteContext();
+    return value;
+  };
+}
+const validVolumeReferenceName = (name: string) => /^[A-Za-z0-9][A-Za-z0-9_.-]{0,254}$/.test(name);
+const referenceableVolumes = computed(() => volumes.value.filter(item => validVolumeReferenceName(item.Name)));
+function openVolumeReference(name: string) {
+  if (!contextCurrent(contextToken()) || inventoryState.value.volumes ||
+      !referenceableVolumes.value.some(item => item.Name === name)) return;
+  volumeReference.value = name;
+}
+async function volumeReferenceAPI<T>(path: string): Promise<T> {
+  const volume = volumeReference.value;
+  return contextAPI(contextToken(), () => volume !== "" && volume === volumeReference.value)<T>(path);
+}
+function startBusy() { busy.value = true; return ++busySequence; }
+function finishBusy(token: ReturnType<typeof contextToken>, ticket: number) { if (contextCurrent(token) && ticket === busySequence) busy.value = false; }
+function reportError(token: ReturnType<typeof contextToken>, error: unknown) {
+  if (contextCurrent(token) && !(error instanceof ObsoleteContext) && error instanceof Error && error.message) ElMessage.error(error.message);
+}
+function resetManager() {
+  if (resetting) return;
+  resetting = true;
+  try {
+    managerEpoch++; loadSequence++; logSequence++; credentialSequence++; bindingEpoch++; busySequence++;
+    visible.value = false; inventoryState.value = {}; busy.value = false;
+    managedTemplate.value = undefined; hostReview.value = undefined;
+    volumeReference.value = ""; hostVolume.value = "";
+    overview.value = null; containers.value = []; images.value = []; projects.value = []; networks.value = []; volumes.value = []; templates.value = [];
+    credentialsOpen.value = false; clearCredentials(); logsOpen.value = false; logs.value = ""; logsName.value = ""; metricsContainer.value = undefined; rabbitQueues.value = undefined; rabbitMigration.value = undefined;
+    mongoDatabases.value = undefined;
+    openLiteSpeedListeners.value = undefined;
+    closeElasticSnapshots();
+    createOpen.value = false; projectOpen.value = false; bindingOpen.value = false; networkOpen.value = false; bindingProject.value = null;
+    form.value = { name: "", image: "", restart: "unless-stopped", hostPort: "", containerPort: "", protocol: "tcp", command: "", environment: "" };
+    projectForm.value = { name: "", mode: "template", templateId: "nginx-static", hostPort: "18080", compose: "" };
+    bindingForm.value = { name: "", slug: "", domain: "" }; networkForm.value = { name: "", internal: false };
+    pendingCreate.value=null;originalCreateJob.value=null;createRecoveryError.value="";createBlocked.value=false;
+    // Already submitted jobs and retained original requests belong to the server/history.
+    // Closing this UI must neither cancel them nor discard/replay their request keys.
+  } finally { resetting = false; }
+}
+watch(() => [props.csrf, JSON.stringify(props.access)], resetManager, { flush: "sync" });
+watch(visible, value => { if (!value) resetManager(); }, { flush: "sync" });
+function clearCredentials() {
+  credentials.value = undefined;
+  credentialsLoading.value = false;
+  credentialsError.value = "";
+  passwordVisible.value = false;
+}
+watch(credentialsOpen, value => {
+  if (!value) {
+    credentialSequence++;
+    clearCredentials();
+  }
+}, { flush: "sync" });
+watch(logsOpen, value => { if (!value) { logSequence++; logs.value = ""; logsName.value = ""; } }, { flush: "sync" });
+watch(() => [bindingOpen.value, bindingProject.value?.id], () => { bindingEpoch++; }, { flush: "sync" });
+watch(projectOpen,()=>{projectEpoch++;},{flush:"sync"});
+watch(elasticSnapshotOperation, () => { elasticSnapshotResult.value = ""; });
+onBeforeUnmount(() => { alive = false; resetManager(); });
+
+async function showCredentials(item: DockerProject) {
+  const token = contextToken();
+  if (!contextCurrent(token) || !isCredentialTemplate(item.template_id)) return;
+  clearCredentials();
+  credentialsLoading.value = true;
+  credentialsOpen.value = true;
+  const sequence = ++credentialSequence, current = () => credentialsOpen.value && sequence === credentialSequence;
+  try {
+    const response = await contextAPI(token, current)<unknown>(`/docker/projects/${item.id}/credentials`, "POST", {});
+    if (contextCurrent(token) && current()) credentials.value = readCredentials(item, response);
+  } catch {
+    if (contextCurrent(token) && current()) credentialsError.value = "无法读取此项目的初始凭据，请重新打开后重试。";
+  } finally {
+    if (contextCurrent(token) && current()) credentialsLoading.value = false;
+  }
+}
+
+async function copyCredential(field: "username" | "password") {
+  const token = contextToken();
+  const sequence = credentialSequence;
+  const current = () => contextCurrent(token) && credentialsOpen.value && sequence === credentialSequence;
+  const details = credentials.value;
+  if (!current() || !details || (field === "password" && !passwordVisible.value)) return;
+  try {
+    await navigator.clipboard.writeText(details[field]);
+    if (current()) ElMessage.success(field === "password" ? "已复制密码" : "已复制用户名");
+  } catch {
+    if (current()) ElMessage.error("无法访问剪贴板，请手动复制。");
+  }
+}
 const taggedImages = computed(() =>
   images.value
     .flatMap((image) => image.RepoTags || [])
@@ -147,6 +696,52 @@ const taggedImages = computed(() =>
 const short = (id: string) => id.replace(/^sha256:/, "").slice(0, 12);
 const nameOf = (item: DockerContainer) =>
   item.Names?.[0]?.replace(/^\//, "") || short(item.Id);
+type ContainerAction = "start" | "stop" | "restart" | "pause" | "unpause";
+
+const containerStates = {
+  created: { label: "已创建", tone: "info" },
+  running: { label: "运行中", tone: "success" },
+  paused: { label: "已暂停", tone: "warning" },
+  restarting: { label: "重启中", tone: "warning" },
+  exited: { label: "已退出", tone: "info" },
+  dead: { label: "异常停止", tone: "danger" },
+  removing: { label: "正在移除", tone: "warning" },
+} as const;
+
+function containerState(item: DockerContainer) {
+  if (retainedContainer(item)) return { label: "镜像保留（受保护）", tone: "info" as const };
+  if (Object.hasOwn(containerStates, item.State)) return containerStates[item.State as keyof typeof containerStates];
+  return { label: "状态未知", tone: "info" as const };
+}
+
+function containerActions(item: DockerContainer): ContainerAction[] {
+  if (retainedContainer(item)) return [];
+  switch (item.State) {
+    case "running": return ["stop", "restart", "pause"];
+    case "paused": return ["unpause"];
+    case "restarting": return ["stop"];
+    case "created":
+    case "exited": return ["start"];
+    default: return [];
+  }
+}
+
+const containerActionLabels: Record<ContainerAction, { title: string; result: string; tone: "success" | "warning" | "primary" }> = {
+  start: { title: "启动", result: "容器已启动", tone: "success" },
+  stop: { title: "停止", result: "容器已停止", tone: "warning" },
+  restart: { title: "重启", result: "容器已重启", tone: "primary" },
+  pause: { title: "暂停", result: "容器已暂停", tone: "warning" },
+  unpause: { title: "恢复", result: "容器已恢复", tone: "success" },
+};
+
+function canRemoveContainer(item: DockerContainer) {
+  return !retainedContainer(item) && ["created", "exited", "dead"].includes(item.State);
+}
+
+function retainedContainer(item: DockerContainer) {
+  return item.PanelProtected === true || item.Names?.some(name => name.replace(/^\//, "").startsWith("yunzhan-retain-memcached-")) || item.Labels?.["io.yunzhan.owner"] === "yunzhan.memcached-image-retention.v1" || Object.hasOwn(item.Labels || {}, "io.yunzhan.retention-sha256");
+}
+const retentionWarning = "应用更新原镜像保留锚点必须保持未启动，禁止通用操作或删除";
 const bytes = (n: number) =>
   n >= 1073741824
     ? (n / 1073741824).toFixed(1) + " GB"
@@ -157,70 +752,107 @@ const date = (seconds: number) =>
   formatPanelDateTime(seconds * 1000);
 
 async function load() {
-  loading.value = true;
-  try {
-    const [
-      status,
-      containerData,
-      imageData,
-      projectData,
-      networkData,
-      volumeData,
-      templateData,
-    ] = await Promise.all([
-      props.api<Overview>("/docker"),
-      props.api<{ containers: DockerContainer[] }>("/docker/containers"),
-      props.api<{ images: DockerImage[] }>("/docker/images"),
-      props.api<{ projects: DockerProject[] }>("/docker/projects"),
-      props.api<{ networks: DockerNetwork[] }>("/docker/networks"),
-      props.api<{ volumes: DockerVolume[] }>("/docker/volumes"),
-      props.api<{ templates: DockerTemplate[] }>("/docker/templates"),
-    ]);
-    overview.value = status;
-    containers.value = containerData.containers || [];
-    images.value = imageData.images || [];
-    projects.value = projectData.projects || [];
-    networks.value = networkData.networks || [];
-    volumes.value = volumeData.volumes || [];
-    templates.value = templateData.templates || [];
-  } catch (e) {
-    ElMessage.error((e as Error).message);
-  } finally {
-    loading.value = false;
+  const token = contextToken(), sequence = ++loadSequence;
+  const current = () => contextCurrent(token) && sequence === loadSequence;
+  if (!current()) return;
+  const api = contextAPI(token, current);
+  for (const part of inventoryParts) inventoryState.value[part] = "loading";
+
+  async function readPart<T>(part: InventoryPart, path: string, apply: (value?: T) => void) {
+    try {
+      const value = await api<T>(path);
+      if (!current()) return;
+      apply(value);
+      delete inventoryState.value[part];
+    } catch {
+      if (!current()) return;
+      apply(undefined);
+      inventoryState.value[part] = "unavailable";
+    }
   }
+
+  await Promise.all([
+    readPart<Overview>("overview", "/docker", value => { overview.value = value ?? null; }),
+    readPart<{ containers: DockerContainer[] }>("containers", "/docker/containers", value => { containers.value = value?.containers ?? []; }),
+    readPart<{ images: DockerImage[] }>("images", "/docker/images", value => { images.value = value?.images ?? []; }),
+    readPart<{ projects: DockerProject[] }>("projects", "/docker/projects", value => { projects.value = value?.projects ?? []; }),
+    readPart<{ networks: DockerNetwork[] }>("networks", "/docker/networks", value => { networks.value = value?.networks ?? []; }),
+    readPart<{ volumes: DockerVolume[] }>("volumes", "/docker/volumes", value => { volumes.value = value?.volumes ?? []; }),
+    readPart<{ templates: DockerTemplate[] }>("templates", "/docker/templates", value => { templates.value = value?.templates ?? []; }),
+  ]);
 }
-function open() {
+
+function open(template?: "phpmyadmin") {
+  if (!alive || !props.csrf || !canOpenAppModule(props.access, "docker-manager")) return;
+  hostReview.value = undefined;
+  managedTemplate.value = template;
+  if (template) tab.value = "projects";
+  visible.value = true;
+  restoreCreateRequest();
+  void load();
+}
+function openHostReview(packageVersion: string, engineVersion?: string) {
+  if (!alive || !props.csrf || !canOpenAppModule(props.access, "docker-manager")) return;
+  resetManager();
+  hostReview.value = { packageVersion, engineVersion };
   visible.value = true;
   void load();
 }
 async function openTemplate(templateId: string) {
+  if (!alive || !props.csrf || !canOpenAppModule(props.access, "docker-manager")) return;
+  hostReview.value = undefined;
+  managedTemplate.value = undefined;
   visible.value = true;
+  const token = contextToken();
   await load();
-  if (!templates.value.some((template) => template.id === templateId)) {
-    ElMessage.error("应用模板暂不可用");
+  if (!contextCurrent(token)) return;
+  if (inventoryState.value.templates || inventoryState.value.containers) {
+    ElMessage.error("应用模板或容器端口清单尚未核对，请刷新后重试");
+    return;
+  }
+  const template = templates.value.find((item) => item.id === templateId);
+  if (!template || template.compatibility_detail) {
+    ElMessage.error(template?.compatibility_detail || "应用模板暂不可用");
     return;
   }
   newProject();
   projectForm.value.templateId = templateId;
   const occupied = new Set(containers.value.flatMap((item) => item.Ports?.map((port) => port.PublicPort) || []));
-  let port = 18080;
-  while (occupied.has(port) && port < 65535) port++;
-  projectForm.value.hostPort = String(port);
+  const ports = composeHostPortSettings(templateId);
+  let port = ports.preferred;
+  while (port <= ports.max && (occupied.has(port) || (ports.usesNextPort && occupied.has(port + 1)))) port++;
+  projectForm.value.hostPort = port <= ports.max ? String(port) : "";
   projectOpen.value = true;
 }
-defineExpose({ open, openTemplate });
+defineExpose({ open, openTemplate, openHostReview });
 
-async function waitJob(job: DockerJob) {
+async function waitJob(job: DockerJob, token: ReturnType<typeof contextToken>, compose = false, expectedProject?: string) {
+  const api = contextAPI(token);
+  const id = job?.job_id, project = job?.project_id;
+  function validate(value: DockerJob) {
+    if (!value || !/^[a-f0-9]{32}$/.test(id || "") || value.job_id !== id || (value.kind || "") !== (compose ? "compose" : "") ||
+      compose && (!/^[a-f0-9]{32}$/.test(project || "") || value.project_id !== project || expectedProject !== undefined && value.project_id !== expectedProject) ||
+      !compose && value.project_id !== undefined && value.project_id !== "")
+      throw new Error("Docker 任务身份无法核对；请在任务列表核对原任务，未自动重发");
+    if (!["queued", "running", "succeeded", "failed"].includes(value.state) || value.error !== undefined && (typeof value.error !== "string" || value.error.length > 4096) ||
+      value.state !== "failed" && Boolean(value.error))
+      throw new Error("Docker 任务状态无法核对；保留原任务，未自动重发");
+  }
+  validate(job);
   const deadline = Date.now() + 20 * 60 * 1000;
   while (["queued", "running"].includes(job.state) && Date.now() < deadline) {
     await new Promise((resolve) => setTimeout(resolve, 900));
-    job = await props.api<DockerJob>(`/docker/jobs/${job.job_id}`);
+    job = await api<DockerJob>(`/docker/job-observations/${id}`);
+    validate(job);
   }
+  if (!contextCurrent(token)) throw new ObsoleteContext();
   if (job.state !== "succeeded")
     throw new Error(job.error || "Docker 作业未完成");
   return job;
 }
 async function pull() {
+  const token = contextToken(); if (!contextCurrent(token)) return;
+  const api = contextAPI(token);
   let image = "";
   try {
     const result = await ElMessageBox.prompt(
@@ -233,23 +865,25 @@ async function pull() {
         inputValidator: (value: string) => !!value.trim() || "请输入镜像名称",
       },
     );
+    if (!contextCurrent(token)) return;
     image = result.value.trim();
   } catch {
     return;
   }
-  busy.value = true;
+  const ticket = startBusy();
   try {
-    let job = await props.api<DockerJob>("/docker/jobs", "POST", {
+    let job = await api<DockerJob>("/docker/jobs", "POST", {
       action: "pull",
       image,
     });
-    job = await waitJob(job);
+    job = await waitJob(job, token);
+    if (!contextCurrent(token)) return;
     ElMessage.success(`镜像 ${job.image} 已拉取`);
     await load();
   } catch (e) {
-    ElMessage.error((e as Error).message);
+    reportError(token, e);
   } finally {
-    busy.value = false;
+    finishBusy(token, ticket);
   }
 }
 function newContainer() {
@@ -277,7 +911,9 @@ function parseEnvironment() {
     });
 }
 async function createContainer() {
-  busy.value = true;
+  const token = contextToken(); if (!contextCurrent(token)) return;
+  const api = contextAPI(token);
+  const ticket = startBusy();
   try {
     const ports = [];
     if (form.value.hostPort || form.value.containerPort) {
@@ -292,62 +928,73 @@ async function createContainer() {
     const command = form.value.command.trim()
       ? ["sh", "-c", form.value.command.trim()]
       : [];
-    let job = await props.api<DockerJob>("/docker/jobs", "POST", {
+    const name = form.value.name.trim();
+    let job = await api<DockerJob>("/docker/jobs", "POST", {
       action: "create",
       image: form.value.image.trim(),
-      name: form.value.name.trim(),
+      name,
       restart: form.value.restart,
       ports,
       environment: parseEnvironment(),
       command,
     });
-    job = await waitJob(job);
+    job = await waitJob(job, token);
+    if (!contextCurrent(token)) return;
     createOpen.value = false;
-    ElMessage.success(`容器 ${form.value.name} 已创建`);
+    ElMessage.success(`容器 ${name} 已创建`);
     await load();
   } catch (e) {
-    ElMessage.error((e as Error).message);
+    reportError(token, e);
   } finally {
-    busy.value = false;
+    finishBusy(token, ticket);
   }
 }
 async function action(
   item: DockerContainer,
-  actionName: "start" | "stop" | "restart",
+  actionName: ContainerAction,
 ) {
-  busy.value = true;
+  if (retainedContainer(item)) { ElMessage.warning(retentionWarning); return; }
+  if (busy.value || !containerActions(item).includes(actionName) || !/^[a-f0-9]{64}$/.test(item.Id)) return;
+  const token = contextToken(); if (!contextCurrent(token)) return;
+  const api = contextAPI(token);
+  const ticket = startBusy();
   try {
-    await props.api(`/docker/containers/${item.Id}/${actionName}`, "POST", {});
-    ElMessage.success(
-      { start: "容器已启动", stop: "容器已停止", restart: "容器已重启" }[
-        actionName
-      ],
-    );
+    await api(`/docker/containers/${item.Id}/${actionName}`, "POST", {});
+    if (!contextCurrent(token)) return;
+    ElMessage.success(containerActionLabels[actionName].result);
     await load();
   } catch (e) {
-    ElMessage.error((e as Error).message);
+    reportError(token, e);
+    if (contextCurrent(token)) await load();
   } finally {
-    busy.value = false;
+    finishBusy(token, ticket);
   }
 }
 async function showLogs(item: DockerContainer) {
-  busy.value = true;
+  const token = contextToken(); if (!contextCurrent(token)) return;
+  logs.value = ""; logsName.value = nameOf(item); logsOpen.value = true;
+  const sequence = ++logSequence, current = () => logsOpen.value && sequence === logSequence;
+  const api = contextAPI(token, current);
+  const ticket = startBusy();
   try {
-    const data = await props.api<{ logs: string }>(
+    const data = await api<{ logs: string }>(
       `/docker/containers/${item.Id}/logs`,
     );
     logs.value = data.logs || "暂无日志输出";
     logsName.value = nameOf(item);
     logsOpen.value = true;
   } catch (e) {
-    ElMessage.error((e as Error).message);
+    if (current()) reportError(token, e);
   } finally {
-    busy.value = false;
+    finishBusy(token, ticket);
   }
 }
 async function removeContainer(item: DockerContainer) {
-  if (item.State === "running") {
-    ElMessage.warning("请先停止容器，再执行删除");
+  if (retainedContainer(item)) { ElMessage.warning(retentionWarning); return; }
+  const token = contextToken(); if (!contextCurrent(token)) return;
+  const api = contextAPI(token); let ticket = 0;
+  if (!canRemoveContainer(item)) {
+    ElMessage.warning("请确认容器已停止，再执行删除");
     return;
   }
   const id = short(item.Id);
@@ -363,19 +1010,22 @@ async function removeContainer(item: DockerContainer) {
         type: "warning",
       },
     );
-    busy.value = true;
-    await props.api(`/docker/containers/${item.Id}`, "DELETE", {
+    if (!contextCurrent(token)) return;
+    ticket = startBusy();
+    await api(`/docker/containers/${item.Id}`, "DELETE", {
       confirm_id: result.value,
     });
     ElMessage.success("容器已删除");
     await load();
   } catch (e) {
-    if (e instanceof Error && e.message) ElMessage.error(e.message);
+    reportError(token, e);
   } finally {
-    busy.value = false;
+    finishBusy(token, ticket);
   }
 }
 async function removeImage(item: DockerImage) {
+  const token = contextToken(); if (!contextCurrent(token)) return;
+  const api = contextAPI(token); let ticket = 0;
   const id = short(item.Id);
   try {
     const result = await ElMessageBox.prompt(
@@ -389,8 +1039,9 @@ async function removeImage(item: DockerImage) {
         type: "warning",
       },
     );
-    busy.value = true;
-    await props.api(
+    if (!contextCurrent(token)) return;
+    ticket = startBusy();
+    await api(
       `/docker/images/${item.Id.replace(/^sha256:/, "")}`,
       "DELETE",
       { confirm_id: result.value },
@@ -398,17 +1049,19 @@ async function removeImage(item: DockerImage) {
     ElMessage.success("镜像已删除");
     await load();
   } catch (e) {
-    if (e instanceof Error && e.message) ElMessage.error(e.message);
+    reportError(token, e);
   } finally {
-    busy.value = false;
+    finishBusy(token, ticket);
   }
 }
 
 function newProject() {
+  restoreCreateRequest();
+  if(pendingCreate.value||createBlocked.value){projectOpen.value=true;return;}
   projectForm.value = {
     name: "",
     mode: "template",
-    templateId: templates.value[0]?.id || "nginx-static",
+    templateId: templates.value.find((item) => !item.compatibility_detail)?.id || "nginx-static",
     hostPort: "18080",
     compose:
       "services:\n  app:\n    image: alpine:3.22\n    restart: unless-stopped\n",
@@ -416,7 +1069,16 @@ function newProject() {
   projectOpen.value = true;
 }
 async function createProject() {
-  busy.value = true;
+  const token = contextToken(),epoch=projectEpoch; if (!contextCurrent(token)||!projectOpen.value||busy.value) return;
+  restoreCreateRequest();if(pendingCreate.value||createBlocked.value)return;
+  const { mode, templateId, hostPort } = projectForm.value;
+  if (mode === "template" && !isComposeHostPort(templateId, Number(hostPort))) {
+    ElMessage.error(`请输入 1024–${composeHostPortSettings(templateId).max} 之间的本机端口。`);
+    return;
+  }
+  const current=()=>projectOpen.value&&projectEpoch===epoch;
+  const api = contextAPI(token,current);
+  const ticket = startBusy();
   try {
     const body =
       projectForm.value.mode === "template"
@@ -432,26 +1094,81 @@ async function createProject() {
             host_port: 0,
             compose: projectForm.value.compose,
           };
-    await waitJob(await props.api<DockerJob>("/docker/projects", "POST", body));
+    const actor=createActor(),storageKey=dockerCreateStorageKey(actor);
+    if(!storageKey)throw new Error("无法核对创建请求所属账户，未提交");
+    const fingerprint=await dockerCreateFingerprint(body);
+    if(!contextCurrent(token)||!current())return;
+    const retained:RetainedDockerCreate={format:1,actor,key:randomId(),fingerprint};
+    sessionStorage.setItem(storageKey,JSON.stringify(retained));
+    pendingCreate.value=retained;originalCreateJob.value=null;createRecoveryError.value="";
+    const completed=await waitJob(await api<DockerJob>("/docker/projects", "POST", body,retained.key), token, true);
+    if (!contextCurrent(token)||!current()) return;
+    finishCreateRequest(retained,completed);
     projectOpen.value = false;
     ElMessage.success(`Compose 项目 ${body.name} 已创建并启动`);
     await load();
   } catch (e) {
-    ElMessage.error((e as Error).message);
+    if(contextCurrent(token)&&current()&&!(e instanceof ObsoleteContext))createRecoveryError.value=(e instanceof Error?e.message:"创建结果未确认；请只核对原任务").slice(0,4096);
+    if(contextCurrent(token)&&current()&&(e as {status?:number;requestNotAccepted?:boolean})?.status===400&&(e as {requestNotAccepted?:boolean})?.requestNotAccepted===true){
+      const retained=pendingCreate.value,key=dockerCreateStorageKey(createActor());
+      if(retained&&retained.actor===createActor()&&sessionStorage.getItem(key)===JSON.stringify(retained)){sessionStorage.removeItem(key);pendingCreate.value=null;}
+    }
+    reportError(token, e);
   } finally {
-    busy.value = false;
+    finishBusy(token, ticket);
   }
 }
+function restoreCreateRequest(){
+  const actor=createActor(),key=dockerCreateStorageKey(actor);
+  if(!key){createBlocked.value=true;createRecoveryError.value="无法核对原请求所属账户，未提交创建";return;}
+  try{
+    const raw=sessionStorage.getItem(key),retained=readDockerCreateRequest(raw,actor);
+    if(raw&&!retained){createBlocked.value=true;createRecoveryError.value="原创建请求记录无法核对；未覆盖记录或重新创建";return;}
+    pendingCreate.value=retained;createBlocked.value=false;
+  }catch{createBlocked.value=true;createRecoveryError.value="浏览器无法保留原始创建请求，未提交创建";}
+}
+function finishCreateRequest(retained:RetainedDockerCreate,job:DockerJob){
+  if(createActor()!==retained.actor||pendingCreate.value?.key!==retained.key||job.kind!=="compose"||!/^[a-f0-9]{32}$/.test(job.job_id)||!/^[a-f0-9]{32}$/.test(job.project_id||"")||!["succeeded","failed"].includes(job.state))throw new Error("原始创建完成回执无法核对，未清除原请求");
+  const key=dockerCreateStorageKey(retained.actor),raw=sessionStorage.getItem(key);
+  if(raw!==JSON.stringify(retained))throw new Error("原创建请求记录已改变，未清除其他请求");
+  sessionStorage.removeItem(key);pendingCreate.value=null;originalCreateJob.value=null;createRecoveryError.value="";createBlocked.value=false;
+}
+async function checkOriginalCreate(){
+  const token=contextToken(),retained=pendingCreate.value;
+  if(!retained||!contextCurrent(token)||busy.value||retained.actor!==createActor())return;
+  const current=()=>pendingCreate.value?.key===retained.key&&createActor()===retained.actor,api=contextAPI(token,current),ticket=startBusy();
+  try{
+    const out=await api<{found:boolean;job_id?:string;project_id?:string;pending?:boolean;job?:DockerJob;error?:string}>("/docker/project-requests/"+retained.key);
+    if(out?.found===false){createRecoveryError.value="尚未发现原请求回执；未重发请求，请核对后台任务";return;}
+    if(out?.found!==true||!/^[a-f0-9]{32}$/.test(out.job_id||"")||!/^[a-f0-9]{32}$/.test(out.project_id||""))throw new Error("原创建请求身份无法核对，未重新创建");
+    if(out.pending===true&&!out.job){createRecoveryError.value="原请求已保存，执行状态尚未确认；未重新创建";return;}
+    const job=out.job;
+    if(!job||job.job_id!==out.job_id||job.project_id!==out.project_id||job.kind!=="compose"||!["queued","running","succeeded","failed"].includes(job.state)||job.state!=="failed"&&Boolean(job.error))throw new Error("原创建任务回执无法核对，未重新创建");
+    originalCreateJob.value=job;
+    if(job.state==="succeeded"){
+      finishCreateRequest(retained,job);projectOpen.value=false;ElMessage.success("已核对原始创建任务成功，未重复提交");await load();
+    }else createRecoveryError.value=job.state==="failed"?(job.error||"原任务失败，保留原回执"): "原始创建任务仍在执行；仅核对，不重新提交";
+  }catch(e){if(contextCurrent(token)&&current()&&!(e instanceof ObsoleteContext))createRecoveryError.value=(e instanceof Error?e.message:"原任务暂时无法核对").slice(0,4096);reportError(token,e);}
+  finally{finishBusy(token,ticket);}
+}
+function acknowledgeFailedCreate(){
+  const retained=pendingCreate.value,job=originalCreateJob.value;
+  if(!retained||!job||job.state!=="failed"||!contextCurrent(contextToken())||busy.value)return;
+  try{finishCreateRequest(retained,job);newProject();}catch(e){reportError(contextToken(),e);}
+}
 function openBinding(item: DockerProject) {
+  if (!contextCurrent(contextToken())) return;
   bindingProject.value = item;
   const slug = item.name.toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-|-$/g, "").slice(0, 32);
   bindingForm.value = { name: item.name + " 网站", slug: /^[a-z][a-z0-9-]{2,31}$/.test(slug) ? slug : "wordpress-site", domain: "" };
   bindingOpen.value = true;
 }
 async function bindProjectSite() {
+  const token = contextToken(), epoch = bindingEpoch;
   const item = bindingProject.value;
-  if (!item) return;
-  busy.value = true;
+  const current = () => bindingOpen.value && bindingProject.value?.id === item?.id && epoch === bindingEpoch;
+  if (!item || !contextCurrent(token) || !current()) return;
+  const api = contextAPI(token, current), ticket = startBusy();
   try {
     const body = { ...bindingForm.value, domain: bindingForm.value.domain.trim().toLowerCase() };
     const signature = JSON.stringify([item.id, body]);
@@ -459,38 +1176,48 @@ async function bindProjectSite() {
     let pending: { signature: string; key: string } | null = null;
     try { pending = stored ? JSON.parse(stored) : null; } catch { /* Ignore stale browser state. */ }
     const key = pending?.signature === signature ? pending.key : randomId();
-    sessionStorage.setItem("panel-pending-app-site", JSON.stringify({ signature, key }));
-    const result = await props.api<{ job_id: string }>(`/docker/projects/${item.id}/sites`, "POST", body, key);
+    const retainedRequest = JSON.stringify({ signature, key });
+    sessionStorage.setItem("panel-pending-app-site", retainedRequest);
+    const result = await api<{ job_id: string }>(`/docker/projects/${item.id}/sites`, "POST", body, key);
+    if (!/^[a-f0-9]{32}$/.test(result?.job_id || "")) throw new Error("网站创建任务身份无法核对；保留原请求，未自动重发");
     const deadline = Date.now() + 3 * 60 * 1000;
-    let state = "queued", error = "";
+    let state = "queued", error = "", siteID = "";
     while (["queued", "running"].includes(state) && Date.now() < deadline) {
       await new Promise((resolve) => setTimeout(resolve, 900));
-      const job = await props.api<{ state: string; error?: string }>(`/jobs/${result.job_id}`);
+      const job = await api<{ id: string; site_id: string; kind: string; state: string; error: string }>(`/jobs/${result.job_id}`);
+      if (!job || job.id !== result.job_id || job.kind !== "create_site" || !/^[a-f0-9]{32}$/.test(job.site_id || "") || siteID && job.site_id !== siteID)
+        throw new Error("网站创建任务身份无法核对；保留原请求，未自动重发");
+      if (!["queued", "running", "succeeded", "failed", "needs_attention"].includes(job.state) || typeof job.error !== "string" || ["queued", "running", "succeeded"].includes(job.state) && job.error !== "")
+        throw new Error("网站创建任务状态无法核对；保留原请求，未自动重发");
+      siteID = job.site_id;
       state = job.state;
-      error = job.error || "";
+      error = job.error;
     }
-    if (state !== "running") throw new Error(error || "网站创建任务需要在任务列表中处理");
-    sessionStorage.removeItem("panel-pending-app-site");
+    if (state !== "succeeded") throw new Error(error || "网站创建任务尚未确认成功，请在任务列表核对原任务；保留原请求，未自动重发");
+    if (sessionStorage.getItem("panel-pending-app-site") === retainedRequest) sessionStorage.removeItem("panel-pending-app-site");
     bindingOpen.value = false;
     ElMessage.success(`网站 ${body.domain} 已绑定，域名请解析到本机并在网站设置中启用公网入口`);
   } catch (e) {
-    ElMessage.error((e as Error).message);
+    if (current()) reportError(token, e);
   } finally {
-    busy.value = false;
+    finishBusy(token, ticket);
   }
 }
 async function projectAction(
   item: DockerProject,
   actionName: "start" | "stop" | "restart" | "update",
 ) {
-  busy.value = true;
+  const token = contextToken(); if (!contextCurrent(token)) return;
+  const api = contextAPI(token);
+  const ticket = startBusy();
   try {
-    const job = await props.api<DockerJob>(
+    const job = await api<DockerJob>(
       `/docker/projects/${item.id}/${actionName}`,
       "POST",
       {},
     );
-    await waitJob(job);
+    await waitJob(job, token, true, item.id);
+    if (!contextCurrent(token)) return;
     ElMessage.success(
       {
         start: "项目已启动",
@@ -501,27 +1228,33 @@ async function projectAction(
     );
     await load();
   } catch (e) {
-    ElMessage.error((e as Error).message);
+    reportError(token, e);
   } finally {
-    busy.value = false;
+    finishBusy(token, ticket);
   }
 }
 async function showProjectLogs(item: DockerProject) {
-  busy.value = true;
+  const token = contextToken(); if (!contextCurrent(token)) return;
+  logs.value = ""; logsName.value = item.name; logsOpen.value = true;
+  const sequence = ++logSequence, current = () => logsOpen.value && sequence === logSequence;
+  const api = contextAPI(token, current);
+  const ticket = startBusy();
   try {
-    const data = await props.api<{ logs: string }>(
+    const data = await api<{ logs: string }>(
       `/docker/projects/${item.id}/logs`,
     );
     logs.value = data.logs || "暂无日志输出";
     logsName.value = item.name;
     logsOpen.value = true;
   } catch (e) {
-    ElMessage.error((e as Error).message);
+    if (current()) reportError(token, e);
   } finally {
-    busy.value = false;
+    finishBusy(token, ticket);
   }
 }
 async function removeProject(item: DockerProject) {
+  const token = contextToken(); if (!contextCurrent(token)) return;
+  const api = contextAPI(token); let ticket = 0;
   try {
     const result = await ElMessageBox.prompt(
       `请输入项目名称 ${item.name} 确认删除。命名卷和镜像会保留。`,
@@ -535,18 +1268,23 @@ async function removeProject(item: DockerProject) {
         type: "warning",
       },
     );
-    busy.value = true;
+    if (!contextCurrent(token)) return;
+    ticket = startBusy();
     await waitJob(
-      await props.api<DockerJob>(`/docker/projects/${item.id}`, "DELETE", {
+      await api<DockerJob>(`/docker/projects/${item.id}`, "DELETE", {
         confirm_name: result.value,
       }),
+      token,
+      true,
+      item.id,
     );
+    if (!contextCurrent(token)) return;
     ElMessage.success("项目已删除，命名卷和镜像已保留");
     await load();
   } catch (e) {
-    if (e instanceof Error && e.message) ElMessage.error(e.message);
+    reportError(token, e);
   } finally {
-    busy.value = false;
+    finishBusy(token, ticket);
   }
 }
 function newNetwork() {
@@ -554,19 +1292,23 @@ function newNetwork() {
   networkOpen.value = true;
 }
 async function createNetwork() {
-  busy.value = true;
+  const token = contextToken(); if (!contextCurrent(token)) return;
+  const api = contextAPI(token);
+  const ticket = startBusy();
   try {
-    await props.api("/docker/networks", "POST", networkForm.value);
+    await api("/docker/networks", "POST", { ...networkForm.value });
     networkOpen.value = false;
     ElMessage.success("Docker 网络已创建");
     await load();
   } catch (e) {
-    ElMessage.error((e as Error).message);
+    reportError(token, e);
   } finally {
-    busy.value = false;
+    finishBusy(token, ticket);
   }
 }
 async function createVolume() {
+  const token = contextToken(); if (!contextCurrent(token)) return;
+  const api = contextAPI(token); let ticket = 0;
   try {
     const result = await ElMessageBox.prompt(
       "输入新卷名称。卷由 local 驱动创建。",
@@ -578,14 +1320,15 @@ async function createVolume() {
         inputValidator: (value: string) => !!value.trim() || "请输入卷名称",
       },
     );
-    busy.value = true;
-    await props.api("/docker/volumes", "POST", { name: result.value.trim() });
+    if (!contextCurrent(token)) return;
+    ticket = startBusy();
+    await api("/docker/volumes", "POST", { name: result.value.trim() });
     ElMessage.success("Docker 卷已创建");
     await load();
   } catch (e) {
-    if (e instanceof Error && e.message) ElMessage.error(e.message);
+    reportError(token, e);
   } finally {
-    busy.value = false;
+    finishBusy(token, ticket);
   }
 }
 const managed = (labels: Record<string, string> | null) =>
@@ -602,6 +1345,8 @@ const orphanComposeVolume = (item: DockerVolume) => {
 const deletableVolume = (item: DockerVolume) =>
   managed(item.Labels) || orphanComposeVolume(item);
 async function removeNetwork(item: DockerNetwork) {
+  const token = contextToken(); if (!contextCurrent(token)) return;
+  const api = contextAPI(token); let ticket = 0;
   try {
     const result = await ElMessageBox.prompt(
       `请输入网络名称 ${item.Name} 确认删除。`,
@@ -615,19 +1360,22 @@ async function removeNetwork(item: DockerNetwork) {
         type: "warning",
       },
     );
-    busy.value = true;
-    await props.api(`/docker/networks/${item.Id}`, "DELETE", {
+    if (!contextCurrent(token)) return;
+    ticket = startBusy();
+    await api(`/docker/networks/${item.Id}`, "DELETE", {
       confirm_name: result.value,
     });
     ElMessage.success("Docker 网络已删除");
     await load();
   } catch (e) {
-    if (e instanceof Error && e.message) ElMessage.error(e.message);
+    reportError(token, e);
   } finally {
-    busy.value = false;
+    finishBusy(token, ticket);
   }
 }
 async function removeVolume(item: DockerVolume) {
+  const token = contextToken(); if (!contextCurrent(token)) return;
+  const api = contextAPI(token); let ticket = 0;
   try {
     const result = await ElMessageBox.prompt(
       `请输入卷名称 ${item.Name} 确认删除。被容器引用时会拒绝。`,
@@ -641,16 +1389,17 @@ async function removeVolume(item: DockerVolume) {
         type: "warning",
       },
     );
-    busy.value = true;
-    await props.api(`/docker/volumes/${item.Name}`, "DELETE", {
+    if (!contextCurrent(token)) return;
+    ticket = startBusy();
+    await api(`/docker/volumes/${item.Name}`, "DELETE", {
       confirm_name: result.value,
     });
     ElMessage.success("Docker 卷已删除");
     await load();
   } catch (e) {
-    if (e instanceof Error && e.message) ElMessage.error(e.message);
+    reportError(token, e);
   } finally {
-    busy.value = false;
+    finishBusy(token, ticket);
   }
 }
 </script>
@@ -658,12 +1407,51 @@ async function removeVolume(item: DockerVolume) {
 <template>
   <el-dialog
     v-model="visible"
-    title="Docker 管理"
+    :title="hostReview ? 'Docker 宿主核对' : managedTemplate ? 'phpMyAdmin 管理' : 'Docker 管理'"
     width="min(1180px, 96vw)"
     :close-on-click-modal="false"
     class="docker-dialog"
   >
-    <div v-if="overview" class="docker-summary">
+    <template v-if="hostReview">
+      <div class="docker-summary">
+        <div>
+          <span>当前运行的 Engine</span>
+          <strong>{{ inventoryState.overview || !overview?.available || !overview.active ? "待核对" : overview.version }}</strong>
+          <small v-if="!inventoryState.overview && overview?.architecture">{{ overview.architecture }}</small>
+        </div>
+        <div>
+          <span>目标 Engine</span><strong>{{ hostReview.engineVersion || "待核对" }}</strong>
+          <small>签名应用包 {{ hostReview.packageVersion }}</small>
+        </div>
+        <div>
+          <span>运行中的容器</span>
+          <strong>{{ inventoryState.overview || !overview?.available || !overview.active ? "待核对" : overview.running }}</strong>
+          <small v-if="!inventoryState.overview && overview?.available && overview.active">共 {{ overview.containers }} 个容器</small>
+        </div>
+        <div>
+          <span>Compose 项目 / 数据卷</span>
+          <strong>{{ inventoryState.projects ? "待核对" : projects.length }} / {{ inventoryState.volumes ? "待核对" : volumes.length }}</strong>
+          <small v-if="!inventoryState.overview && overview?.storage_driver">{{ overview.storage_driver }}</small>
+        </div>
+      </div>
+      <el-alert v-if="inventoryFailures.length" :title="inventoryFailures.join('、') + '读取失败'" type="warning" :closable="false" />
+      <div class="docker-toolbar">
+        <el-button :icon="Refresh" :disabled="inventoryParts.some(part => inventoryState[part] === 'loading')" @click="load">刷新清单</el-button>
+        <div v-if="referenceableVolumes.length && !inventoryState.volumes" class="host-volume-reference">
+          <label>
+            数据卷
+            <select v-model="hostVolume">
+              <option value="">请选择数据卷</option>
+              <option v-for="item in referenceableVolumes" :key="item.Name" :value="item.Name">{{ item.Name }}</option>
+            </select>
+          </label>
+          <el-button :disabled="!hostVolume || !referenceableVolumes.some(item => item.Name === hostVolume)"
+            @click="openVolumeReference(hostVolume)">查看卷引用</el-button>
+        </div>
+      </div>
+    </template>
+    <template v-else>
+    <div v-if="overview && !managedTemplate" class="docker-summary">
       <div>
         <span>Engine</span><strong>{{ overview.version }}</strong
         ><small>API {{ overview.api_version }}</small>
@@ -682,7 +1470,7 @@ async function removeVolume(item: DockerVolume) {
       </div>
     </div>
     <div class="docker-toolbar">
-      <el-tabs v-model="tab">
+      <el-tabs v-if="!managedTemplate" v-model="tab">
         <el-tab-pane label="Compose 项目" name="projects" />
         <el-tab-pane label="容器" name="containers" />
         <el-tab-pane label="镜像" name="images" />
@@ -697,7 +1485,7 @@ async function removeVolume(item: DockerVolume) {
           v-if="tab === 'images'"
           type="primary"
           :icon="Plus"
-          :disabled="busy"
+          :disabled="busy || !!inventoryState[tab]"
           @click="pull"
           >拉取镜像</el-button
         >
@@ -705,25 +1493,25 @@ async function removeVolume(item: DockerVolume) {
           v-if="tab === 'containers'"
           type="primary"
           :icon="Plus"
-          :disabled="busy || !images.length"
+          :disabled="busy || !!inventoryState.containers || !!inventoryState.images || !images.length"
           data-docker-create
           @click="newContainer"
           >创建容器</el-button
         >
         <el-button
-          v-if="tab === 'projects'"
+          v-if="tab === 'projects' && !managedTemplate"
           type="primary"
           :icon="Plus"
-          :disabled="busy"
+          :disabled="busy || (!pendingCreate && !!inventoryState.projects)"
           data-compose-create
           @click="newProject"
-          >创建项目</el-button
+          >{{ pendingCreate ? "核对原创建" : "创建项目" }}</el-button
         >
         <el-button
           v-if="tab === 'networks'"
           type="primary"
           :icon="Plus"
-          :disabled="busy"
+          :disabled="busy || !!inventoryState[tab]"
           @click="newNetwork"
           >创建网络</el-button
         >
@@ -731,20 +1519,33 @@ async function removeVolume(item: DockerVolume) {
           v-if="tab === 'volumes'"
           type="primary"
           :icon="Plus"
-          :disabled="busy"
+          :disabled="busy || !!inventoryState[tab]"
           @click="createVolume"
           >创建卷</el-button
         >
       </div>
     </div>
+    <el-alert
+      v-if="inventoryFailures.length"
+      title="部分 Docker 清单暂时不可用"
+      :description="inventoryFailures.join('、') + '。可刷新重试。'"
+      type="warning"
+      :closable="false"
+    />
     <div v-loading="loading" class="docker-list">
-      <template v-if="tab === 'projects'">
+      <p v-if="inventoryState[tab] === 'unavailable'" role="status">
+        {{ inventoryNames[tab] }}清单读取失败，请刷新重试。
+      </p>
+      <template v-else-if="tab === 'projects'">
+        <p v-if="managedTemplate && visibleProjects.some(project => phpMyAdminURL(project))">
+          管理地址只监听服务器回环端口。远程浏览时，请先将该端口转发到本机，再用数据库账号登录。
+        </p>
         <div class="docker-row project-row docker-columns">
           <span>项目</span><span>服务</span><span>容器</span><span>状态</span
           ><span>操作</span>
         </div>
         <div
-          v-for="item in projects"
+          v-for="item in visibleProjects"
           :key="item.id"
           class="docker-row project-row"
           :data-compose-project="item.name"
@@ -752,6 +1553,8 @@ async function removeVolume(item: DockerVolume) {
           <div>
             <strong>{{ item.name }}</strong
             ><small>{{ item.engine_name }} · {{ item.id.slice(0, 12) }}</small><small v-if="item.site_name">网站：{{ item.site_name }}</small>
+            <small v-if="phpMyAdminURL(item)"><code>{{ phpMyAdminURL(item) }}</code></small>
+            <small v-if="isPhpMyAdminTemplate(item.template_id) && item.mysql_server_id">数据库：云栈 MySQL</small>
           </div>
           <span>{{ item.services }} 个服务</span>
           <span>{{ item.running }} / {{ item.containers }} 运行</span>
@@ -772,14 +1575,25 @@ async function removeVolume(item: DockerVolume) {
                     ? "已停止"
                     : "暂无容器"
               }}</el-tag
-            ><small>{{
+            ><small>{{ Number.isSafeInteger(item.healthy) ? item.healthy : "未知" }} / {{ item.services }} 健康检查通过</small><small>{{
               formatPanelDateTime(item.created_at)
             }}</small>
           </div>
           <div class="docker-actions">
-            <el-button v-if="['mongodb','rabbitmq','openlitespeed'].includes(item.template_id||'')" link type="primary" :disabled="busy" @click="showCredentials(item)">访问凭据</el-button>
+            <el-button v-if="isCredentialTemplate(item.template_id) && (!(item.template_id === 'elasticsearch' || isElasticsearchSnapshotTemplate(item.template_id)) || item.initial_credentials)" link type="primary" :disabled="busy" @click="showCredentials(item)">访问凭据</el-button>
+            <el-button v-if="isElasticsearchSnapshotTemplate(item.template_id) && canMigrateRabbitMQ" link type="primary"
+              :disabled="busy || item.state !== 'running'" @click="openElasticSnapshots(item)">索引快照</el-button>
+            <el-button v-if="isRabbitMQTemplate(item.template_id)" link type="primary" :disabled="busy || item.state !== 'running'"
+              @click="openRabbitQueues(item)">查看队列</el-button>
+            <el-button v-if="isMongoDBTemplate(item.template_id)" link type="primary" :disabled="busy || item.state !== 'running'"
+              @click="openMongoDatabases(item)">查看数据库</el-button>
+            <el-button v-if="isOpenLiteSpeedTemplate(item.template_id)" link type="primary" :disabled="busy || item.state !== 'running'"
+              @click="openListenerCheck(item)">检查监听</el-button>
+            <el-button v-if="item.template_id === 'rabbitmq' || item.template_id === 'rabbitmq-440' && canMigrateRabbitMQ" link type="primary"
+              :disabled="busy" @click="openRabbitMigration(item)">RabbitMQ 迁移</el-button>
+            <el-link v-if="phpMyAdminURL(item)" type="primary" :href="phpMyAdminURL(item)" target="_blank" rel="noopener noreferrer">打开 phpMyAdmin</el-link>
             <el-button
-              v-if="(item.template_id === 'wordpress-blog' || item.template_id === 'openlitespeed' || item.template_id?.startsWith('php-legacy-')) && item.state === 'running' && !item.site_name"
+              v-if="canBindDockerProjectSite(item)"
               link
               type="success"
               :disabled="busy"
@@ -836,12 +1650,12 @@ async function removeVolume(item: DockerVolume) {
           </div>
         </div>
         <el-empty
-          v-if="!loading && !projects.length"
-          description="还没有 Compose 项目，可使用应用模板或受限 Compose 创建"
+          v-if="!loading && !visibleProjects.length"
+          :description="managedTemplate ? '暂无 phpMyAdmin 实例' : '还没有 Compose 项目，可使用应用模板或受限 Compose 创建'"
           :image-size="72"
         />
       </template>
-      <template v-if="tab === 'containers'">
+      <template v-else-if="tab === 'containers'">
         <div class="docker-row docker-columns">
           <span>名称 / ID</span><span>镜像</span><span>端口</span
           ><span>状态</span><span>操作</span>
@@ -855,6 +1669,7 @@ async function removeVolume(item: DockerVolume) {
           <div>
             <strong>{{ nameOf(item) }}</strong
             ><small>{{ short(item.Id) }}</small>
+            <small v-if="retainedContainer(item)">{{ item.PanelProtectionReason || retentionWarning }}</small>
           </div>
           <span>{{ item.Image }}</span>
           <span>{{
@@ -867,37 +1682,24 @@ async function removeVolume(item: DockerVolume) {
           }}</span>
           <div>
             <el-tag
-              :type="item.State === 'running' ? 'success' : 'info'"
+              :type="containerState(item).tone"
               size="small"
-              >{{ item.State === "running" ? "运行中" : "已停止" }}</el-tag
+              >{{ containerState(item).label }}</el-tag
             ><small>{{ item.Status }}</small>
           </div>
           <div class="docker-actions">
             <el-button
-              v-if="item.State !== 'running'"
+              v-for="operation in containerActions(item)"
+              :key="operation"
               link
-              type="success"
-              :icon="VideoPlay"
-              :disabled="busy"
-              @click="action(item, 'start')"
-              >启动</el-button
+              :type="containerActionLabels[operation].tone"
+              :icon="operation === 'start' || operation === 'unpause' ? VideoPlay : undefined"
+              :disabled="busy || !/^[a-f0-9]{64}$/.test(item.Id)"
+              @click="action(item, operation)"
+              >{{ containerActionLabels[operation].title }}</el-button
             >
-            <el-button
-              v-else
-              link
-              type="warning"
-              :disabled="busy"
-              @click="action(item, 'stop')"
-              >停止</el-button
-            >
-            <el-button
-              v-if="item.State === 'running'"
-              link
-              type="primary"
-              :disabled="busy"
-              @click="action(item, 'restart')"
-              >重启</el-button
-            >
+            <el-button link type="primary" :disabled="busy || !/^[a-f0-9]{64}$/.test(item.Id)"
+              @click="metricsContainer = item">诊断</el-button>
             <el-button
               link
               type="primary"
@@ -910,7 +1712,7 @@ async function removeVolume(item: DockerVolume) {
               link
               type="danger"
               :icon="Delete"
-              :disabled="busy"
+              :disabled="busy || !canRemoveContainer(item)"
               @click="removeContainer(item)"
               >删除</el-button
             >
@@ -922,7 +1724,7 @@ async function removeVolume(item: DockerVolume) {
           :image-size="72"
         />
       </template>
-      <template v-if="tab === 'images'">
+      <template v-else-if="tab === 'images'">
         <div class="docker-row image-row docker-columns">
           <span>仓库标签</span><span>镜像 ID</span><span>大小</span
           ><span>创建时间</span><span>操作</span>
@@ -957,7 +1759,7 @@ async function removeVolume(item: DockerVolume) {
           :image-size="72"
         />
       </template>
-      <template v-if="tab === 'networks'">
+      <template v-else-if="tab === 'networks'">
         <div class="docker-row resource-row docker-columns">
           <span>网络</span><span>驱动</span><span>范围</span><span>容器</span
           ><span>操作</span>
@@ -993,7 +1795,7 @@ async function removeVolume(item: DockerVolume) {
           </div>
         </div>
       </template>
-      <template v-if="tab === 'volumes'">
+      <template v-else-if="tab === 'volumes'">
         <div class="docker-row resource-row docker-columns">
           <span>卷</span><span>驱动</span><span>范围</span><span>挂载点</span
           ><span>操作</span>
@@ -1014,6 +1816,8 @@ async function removeVolume(item: DockerVolume) {
           ><span>{{ item.Scope }}</span
           ><code>{{ item.Mountpoint }}</code>
           <div class="docker-actions">
+            <el-button v-if="validVolumeReferenceName(item.Name)" link type="primary"
+              :disabled="busy || !!inventoryState.volumes" @click="openVolumeReference(item.Name)">使用情况</el-button>
             <el-button
               v-if="deletableVolume(item)"
               link
@@ -1034,6 +1838,7 @@ async function removeVolume(item: DockerVolume) {
         />
       </template>
     </div>
+    </template>
     <template #footer
       ><el-button :disabled="busy" @click="visible = false"
         >关闭</el-button
@@ -1125,7 +1930,13 @@ async function removeVolume(item: DockerVolume) {
     width="min(780px, 95vw)"
     :close-on-click-modal="false"
   >
-    <el-form label-position="top" @submit.prevent="createProject">
+    <section v-if="pendingCreate || createBlocked || createRecoveryError" class="docker-create-receipt" role="status">
+      <p>{{ createRecoveryError || "已保留原始创建请求；只核对原任务，不重复创建。" }}</p>
+      <p v-if="originalCreateJob">原任务：{{ originalCreateJob.job_id }} · {{ originalCreateJob.state }}</p>
+      <el-button v-if="pendingCreate" :disabled="busy" @click="checkOriginalCreate">核对原创建任务</el-button>
+      <el-button v-if="originalCreateJob?.state === 'failed'" :disabled="busy" @click="acknowledgeFailedCreate">已核对失败，允许新建</el-button>
+    </section>
+    <el-form label-position="top" :disabled="Boolean(pendingCreate) || createBlocked" @submit.prevent="createProject">
       <div class="docker-form-grid">
         <el-form-item label="项目名称"
           ><el-input
@@ -1150,9 +1961,10 @@ async function removeVolume(item: DockerVolume) {
               :key="item.id"
               :label="`${item.name} · ${item.image}`"
               :value="item.id"
+              :disabled="Boolean(item.compatibility_detail)"
               ><strong>{{ item.name }}</strong
               ><span class="template-option">{{
-                item.description
+                item.compatibility_detail || item.description
               }}</span></el-option
             ></el-select
           ></el-form-item
@@ -1164,7 +1976,7 @@ async function removeVolume(item: DockerVolume) {
             placeholder="例如 18080"
           />
           <div class="form-help">
-            只监听 127.0.0.1；需要公网访问时再通过受管 Nginx 站点反向代理。
+            只监听 127.0.0.1。{{ projectPorts.detail }}需要公网访问时可绑定受管 Nginx 站点。
           </div></el-form-item
         >
       </template>
@@ -1192,6 +2004,7 @@ async function removeVolume(item: DockerVolume) {
         type="primary"
         :loading="busy"
         :disabled="
+          busy || Boolean(pendingCreate) || createBlocked ||
           !projectForm.name ||
           (projectForm.mode === 'template'
             ? !projectForm.templateId || !projectForm.hostPort
@@ -1251,6 +2064,149 @@ async function removeVolume(item: DockerVolume) {
       ></template
     >
   </el-dialog>
+  <el-dialog v-model="elasticSnapshotOpen" :title="`索引快照 · ${elasticSnapshotProject?.name || 'Elasticsearch'}`"
+    width="min(790px, 94vw)" :close-on-click-modal="false" destroy-on-close>
+    <el-form label-position="top" :disabled="busy" @submit.prevent="submitElasticSnapshot()">
+      <el-form-item label="操作">
+        <el-radio-group v-model="elasticSnapshotMode">
+          <el-radio-button value="create">创建快照</el-radio-button>
+          <el-radio-button value="restore">恢复到新索引</el-radio-button>
+        </el-radio-group>
+      </el-form-item>
+      <el-form-item label="源索引"><el-input v-model="elasticSnapshotForm.index" maxlength="80" /></el-form-item>
+      <el-form-item label="快照名称"><el-input v-model="elasticSnapshotForm.snapshot" maxlength="80" /></el-form-item>
+      <el-form-item v-if="elasticSnapshotMode === 'restore'" label="恢复目标">
+        <el-input v-model="elasticSnapshotForm.restore_index" maxlength="80" placeholder="restored-…" />
+        <el-button link type="primary" :disabled="!elasticSnapshotName.test(elasticSnapshotForm.index)"
+          @click="generateElasticRestoreIndex">生成新索引名</el-button>
+      </el-form-item>
+      <el-form-item label="当前 elastic 密码">
+        <el-input v-model="elasticSnapshotForm.password" type="password" autocomplete="off" maxlength="512" />
+      </el-form-item>
+      <el-alert v-if="elasticSnapshotResult" :title="elasticSnapshotResult" :type="elasticSnapshotStatus" :closable="false" />
+    </el-form>
+    <details class="elastic-snapshot-inventory">
+      <summary>索引概览</summary>
+      <el-form label-position="top" :disabled="busy" @submit.prevent="loadElasticIndexOverview">
+        <el-form-item label="索引名称前缀">
+          <el-input v-model="elasticIndexPrefix" maxlength="80" clearable />
+        </el-form-item>
+        <el-button native-type="submit" :disabled="!elasticSnapshotForm.password">读取索引</el-button>
+      </el-form>
+      <el-alert v-if="elasticIndexError" :title="elasticIndexError" type="warning" :closable="false" />
+      <template v-if="elasticIndexOverview">
+        <p role="status">
+          {{ elasticIndexOverview.truncated ? "显示前 1000 个匹配索引。可以按名称前缀缩小范围。" : `共 ${elasticIndexOverview.indices.length} 个匹配索引` }}
+        </p>
+        <el-table :data="elasticIndexRows" empty-text="没有匹配的索引">
+          <el-table-column prop="name" label="索引" min-width="170" show-overflow-tooltip />
+          <el-table-column label="状态" width="86">
+            <template #default="{ row }">{{ row.state === "open" ? "开启" : "关闭" }}</template>
+          </el-table-column>
+          <el-table-column label="操作" width="96">
+            <template #default="{ row }">
+              <el-button v-if="elasticSnapshotMode === 'create' && row.state === 'open' && elasticSnapshotName.test(row.name)"
+                link type="primary" :disabled="busy" @click="elasticSnapshotForm.index = row.name">使用索引</el-button>
+            </template>
+          </el-table-column>
+        </el-table>
+        <el-pagination v-if="elasticIndexOverview.indices.length > 20"
+          v-model:current-page="elasticIndexPage" layout="prev, pager, next" :pager-count="5"
+          :page-size="20" :total="elasticIndexOverview.indices.length" />
+      </template>
+    </details>
+    <section aria-label="快照清单">
+      <el-button :disabled="busy || !elasticSnapshotForm.password" @click="loadElasticSnapshotInventory()">
+        {{ elasticInventory ? "刷新快照清单" : "读取快照清单" }}
+      </el-button>
+      <template v-if="elasticInventory">
+        <p v-if="!elasticInventory.repository_ready" role="status">创建首次快照时会初始化仓库。</p>
+        <el-table v-else :data="elasticInventory.snapshots" empty-text="此仓库没有快照" class="elastic-snapshot-inventory">
+          <el-table-column prop="snapshot" label="快照" min-width="145" show-overflow-tooltip />
+          <el-table-column label="索引" min-width="120" show-overflow-tooltip>
+            <template #default="{ row }">
+              {{ row.indices?.join("、") || "—" }}
+              <span v-if="row.index_count > (row.indices?.length || 0)">等 {{ row.index_count }} 个索引</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="状态" min-width="95">
+            <template #default="{ row }">{{ elasticSnapshotStates[row.state] }}</template>
+          </el-table-column>
+          <el-table-column label="开始时间" min-width="140">
+            <template #default="{ row }">{{ elasticSnapshotStarted(row.start_time_in_millis) }}</template>
+          </el-table-column>
+          <el-table-column label="操作" width="88">
+            <template #default="{ row }">
+              <el-button link type="primary" :disabled="busy || !row.restorable" @click="selectElasticSnapshot(row)">恢复</el-button>
+            </template>
+          </el-table-column>
+        </el-table>
+        <div v-if="elasticInventoryCursors.length > 1 || elasticInventory.next" class="elastic-snapshot-inventory">
+          <el-button :disabled="busy || !elasticSnapshotForm.password || elasticInventoryCursors.length <= 1"
+            @click="loadElasticSnapshotInventory('previous')">上一页</el-button>
+          <el-button :disabled="busy || !elasticSnapshotForm.password || !elasticInventory.next"
+            @click="loadElasticSnapshotInventory('next')">下一页</el-button>
+        </div>
+      </template>
+    </section>
+    <details class="elastic-snapshot-inventory">
+      <summary>自动快照与保留</summary>
+      <p>使用上方的源索引和管理员密码。保留策略只处理此策略生成的快照。</p>
+      <el-button :disabled="busy || !elasticSnapshotName.test(elasticSnapshotForm.index) || !elasticSnapshotForm.password"
+        @click="changeElasticPolicy('read')">读取策略</el-button>
+      <p v-if="elasticPolicyMessage" role="status">{{ elasticPolicyMessage }}</p>
+      <el-form v-if="elasticPolicy?.index === elasticSnapshotForm.index" label-position="top" :disabled="busy"
+        class="elastic-snapshot-inventory" @submit.prevent>
+        <p v-if="!elasticPolicy.settings">尚未启用自动快照。</p>
+        <template v-else>
+          <p v-if="elasticPolicy.next_execution_millis">下次运行 {{ elasticSnapshotStarted(elasticPolicy.next_execution_millis) }}</p>
+          <p v-if="elasticPolicy.last_success">最近成功 {{ elasticPolicy.last_success }}</p>
+          <p v-if="elasticPolicy.last_failure">最近失败 {{ elasticPolicy.last_failure }}</p>
+        </template>
+        <el-form-item label="每天执行时间（UTC）">
+          <el-input v-model="elasticPolicySettings.daily_time" type="time" />
+        </el-form-item>
+        <el-form-item label="保留天数">
+          <el-input-number v-model="elasticPolicySettings.expire_days" :min="1" :max="3650" :step="1" :precision="0" />
+        </el-form-item>
+        <el-form-item label="最少保留份数">
+          <el-input-number v-model="elasticPolicySettings.min_count" :min="1" :max="1000" :step="1" :precision="0" />
+        </el-form-item>
+        <el-form-item label="最多保留份数">
+          <el-input-number v-model="elasticPolicySettings.max_count" :min="1" :max="1000" :step="1" :precision="0" />
+        </el-form-item>
+        <el-button type="primary" :disabled="busy || !elasticPolicyInputValid || !elasticSnapshotForm.password"
+          @click="elasticPolicyAction = 'save'">保存策略</el-button>
+        <el-button v-if="elasticPolicy.settings" :disabled="busy || !elasticSnapshotForm.password"
+          @click="elasticPolicyAction = 'remove'">停用策略</el-button>
+        <div v-if="elasticPolicyAction" class="elastic-snapshot-inventory" role="group" aria-label="确认快照策略">
+          <p>{{ elasticPolicyAction === "save" ? "启用后将定期创建快照，并按所填规则清理该策略生成的快照。" : "停用后保留已有快照。" }}</p>
+          <el-button :disabled="busy" @click="elasticPolicyAction = undefined">取消</el-button>
+          <el-button :disabled="busy || !elasticSnapshotForm.password" type="primary"
+            @click="changeElasticPolicy(elasticPolicyAction)">
+            {{ elasticPolicyAction === "save" ? "确认保存" : "确认停用" }}
+          </el-button>
+        </div>
+      </el-form>
+    </details>
+    <template #footer>
+      <el-button @click="closeElasticSnapshots">关闭</el-button>
+      <el-button :disabled="busy || !elasticSnapshotValid" @click="submitElasticSnapshot(true)">核对状态</el-button>
+      <el-button type="primary" :loading="busy" :disabled="!canSubmitElasticSnapshot"
+        @click="submitElasticSnapshot()">{{ elasticSnapshotMode === "create" ? "提交快照" : "提交恢复" }}</el-button>
+    </template>
+  </el-dialog>
+  <RabbitMQQueues v-if="rabbitQueues" :key="rabbitQueues.id" :api="api" :project="rabbitQueues"
+    @close="rabbitQueues = undefined" />
+  <MongoDBDatabases v-if="mongoDatabases" :key="mongoDatabases.id" :api="api" :project="mongoDatabases"
+    @close="mongoDatabases = undefined" />
+  <OpenLiteSpeedListeners v-if="openLiteSpeedListeners" :key="openLiteSpeedListeners.id" :api="api" :project="openLiteSpeedListeners"
+    @close="openLiteSpeedListeners = undefined" />
+  <RabbitMQMigrationPreflight v-if="rabbitMigration" :key="rabbitMigration.id" :api="api" :project="rabbitMigration"
+    :targetSHA="rabbitMQTargetSHA || ''" :can-migrate="canMigrateRabbitMQ === true"
+    @changed="load(); emit('rabbitmq-changed')" @close="rabbitMigration = undefined" />
+  <DockerContainerMetrics v-if="metricsContainer" :key="metricsContainer.Id" :api="api" :id="metricsContainer.Id"
+    :name="nameOf(metricsContainer)" @close="metricsContainer = undefined" />
   <el-dialog
     v-model="logsOpen"
     :title="logsName + ' · 最近日志'"
@@ -1261,13 +2217,76 @@ async function removeVolume(item: DockerVolume) {
       ><el-button @click="logsOpen = false">关闭</el-button></template
     ></el-dialog
   >
-  <el-dialog v-model="credentialsOpen" title="访问凭据 · 仅管理员可读取" width="640px" destroy-on-close @closed="credentials=undefined">
-    <el-alert title="凭据不会缓存到浏览器。请妥善保存；面板只记录读取操作，不记录密码内容。" type="warning" :closable="false"/>
-    <pre style="white-space:pre-wrap;overflow-wrap:anywhere">{{JSON.stringify(credentials,null,2)}}</pre>
+  <el-dialog v-model="credentialsOpen" title="连接信息与初始凭据" width="min(640px, 94vw)" destroy-on-close>
+    <p v-if="credentialsLoading" role="status">正在读取项目凭据…</p>
+    <el-alert v-else-if="credentialsError" :title="credentialsError" type="error" :closable="false" />
+    <template v-else-if="credentials">
+      <h3 class="credential-project">{{ credentials.projectName }}</h3>
+      <p>地址仅在服务器本机可用。远程连接请使用 SSH 隧道。</p>
+      <dl class="credential-details">
+        <template v-for="endpoint in credentials.endpoints" :key="endpoint.label">
+          <dt>{{ endpoint.label }}</dt>
+          <dd><code>{{ endpoint.address }}</code></dd>
+        </template>
+        <template v-if="isMongoDBTemplate(credentials.template)">
+          <dt>认证数据库</dt>
+          <dd><code>admin</code></dd>
+        </template>
+        <dt>用户名</dt>
+        <dd>
+          <code>{{ credentials.username }}</code>
+          <el-button link type="primary" @click="copyCredential('username')">复制用户名</el-button>
+        </dd>
+        <dt>密码</dt>
+        <dd>
+          <code v-if="passwordVisible">{{ credentials.password }}</code>
+          <span v-else>已隐藏</span>
+          <el-button link type="primary" :aria-pressed="passwordVisible" @click="passwordVisible = !passwordVisible">
+            {{ passwordVisible ? "隐藏密码" : "显示密码" }}
+          </el-button>
+          <el-button v-if="passwordVisible" link type="primary" @click="copyCredential('password')">复制密码</el-button>
+        </dd>
+      </dl>
+      <p>应用内修改过密码时，请使用修改后的密码。</p>
+    </template>
+    <template #footer>
+      <el-button @click="credentialsOpen = false">关闭</el-button>
+    </template>
+  </el-dialog>
+  <el-dialog :model-value="!!volumeReference" title="Docker 卷使用情况" width="min(620px, 94vw)"
+    append-to-body destroy-on-close @update:model-value="(open: boolean) => { if (!open) volumeReference = ''; }">
+    <DockerVolumeReferences v-if="volumeReference" :volume="volumeReference" :api="volumeReferenceAPI" />
   </el-dialog>
 </template>
 
 <style scoped>
+.host-volume-reference,.host-volume-reference label{display:flex;align-items:center;gap:8px;min-width:0}
+.host-volume-reference{flex-wrap:wrap}
+.host-volume-reference select{min-width:0;max-width:min(54vw,300px);height:30px;border:1px solid var(--el-border-color);border-radius:4px;background:var(--el-bg-color);color:var(--el-text-color-primary)}
+.credential-project {
+  margin-top: 0;
+  overflow-wrap: anywhere;
+}
+.credential-details {
+  display: grid;
+  gap: 10px 18px;
+  grid-template-columns: minmax(100px, max-content) minmax(0, 1fr);
+}
+.credential-details dd {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.credential-details code {
+  min-width: 0;
+}
+@media (max-width: 520px) {
+  .credential-details { grid-template-columns: minmax(0, 1fr); }
+  .credential-details dd { margin-bottom: 6px; }
+}
 .docker-summary {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
@@ -1453,4 +2472,5 @@ async function removeVolume(item: DockerVolume) {
     grid-template-columns: 1fr;
   }
 }
+.elastic-snapshot-inventory { margin-top: 12px; }
 </style>

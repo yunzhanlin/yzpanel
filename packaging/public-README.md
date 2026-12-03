@@ -9,11 +9,7 @@
 在干净的 Debian 12 服务器执行：
 
 ```bash
-if command -v curl >/dev/null 2>&1; then
-  curl -fsSL https://raw.githubusercontent.com/yunzhanlin/yzpanel/main/install.sh -o yzpanel-install.sh
-else
-  wget -O yzpanel-install.sh https://raw.githubusercontent.com/yunzhanlin/yzpanel/main/install.sh
-fi && sudo bash yzpanel-install.sh
+if command -v curl >/dev/null; then curl -fsSL https://raw.githubusercontent.com/yunzhanlin/yzpanel/main/install.sh -o yzpanel-install.sh; else wget -O yzpanel-install.sh https://raw.githubusercontent.com/yunzhanlin/yzpanel/main/install.sh; fi && sudo bash yzpanel-install.sh
 ```
 
 确认安装目录及服务器 IP 后自动下载并验签安装包、选择空闲端口，完成后显示 `http://IP:端口/随机入口/`。账号、密码和入口在首次安装时生成；交互终端显示初始账号和密码，非交互执行只提示服务器 root 私有凭据文件。已有面板或网站数据库环境会拒绝首装，请从原面板设置更新。云安全组需要放行实际面板端口。
@@ -35,8 +31,6 @@ sudo python3 signed-release.py install panel-0.1.0-dev.720-m751-linux-amd64.tar.
 安装完成后在服务器的 root 私有文件 `/etc/panel/first-login.json` 查看随机入口及首次账号。不要将该文件上传到仓库。
 
 ## 在线更新
-
-管理员登录后会自动检查新版本，弹窗提供“立即更新”“忽略此版本”“稍后更新”。忽略选择按当前浏览器、面板入口和管理员保留，只屏蔽该版本；稍后选择保留到本标签页下次重新登录。设置页仍可随时手动检查并更新。普通用户不请求管理员更新接口。
 
 在 **面板设置 → 基本设置 → 系统信息 → 面板版本** 点击 **检查更新**，有新版本时点击 **一键在线更新** 并确认。页面显示下载、验签、预检和更新状态；服务短暂断开或刷新页面后继续读取原请求，成功后自动刷新为新版本。
 
@@ -61,31 +55,4 @@ bash packaging/build-release.sh 0.1.0-dev.720-m751 amd64
 
 本仓库只包含程序源码、测试、构建配置及公开文档，不包含服务器密码、用户数据、网站文件、数据库、备份、私钥或本地验收证据。
 
-本版本的许可范围见随附的[云栈面板源码公开许可协议](LICENSE)。个人和企业可部署官方原版用于自身运维。二次开发版须在面板底部显著保留原项目链接，商用须取得书面授权。已授予的 Apache-2.0 权利继续有效，第三方组件沿用[各自的许可证](THIRD_PARTY_NOTICES.txt)。
-
-## 命令行工具箱
-
-安装或更新后，在服务器输入 `sudo yz` 打开菜单，也可直接输入编号：
-
-| 命令 | 功能 |
-| --- | --- |
-| `yz 1` / `yz restart` | 重启面板 |
-| `yz 2` / `yz stop` | 停止面板 |
-| `yz 3` / `yz start` | 启动面板 |
-| `yz 4` / `yz reload` | 重启面板 API 以重载配置 |
-| `yz 5` | 修改管理员密码 |
-| `yz 6` | 修改管理员用户名 |
-| `yz 8` | 修改面板 HTTP 或 HTTPS 端口 |
-| `yz 10` | 清除面板登录频率限制 |
-| `yz 12` | 取消域名绑定，保留 HTTP 安全入口 |
-| `yz 13` | 取消面板 IP 白名单 |
-| `yz 14` / `yz info` | 查看面板地址和管理员 |
-| `yz 22` | 查看最近面板错误日志 |
-| `yz 24` | 关闭管理员动态口令认证 |
-| `yz 26` / `yz check` | 检查 GitHub 更新 |
-| `yz 27` / `yz update` | 仅更新面板 |
-| `yz 28` / `yz status` | 查看面板服务状态 |
-| `yz 29` | 生成新的十位随机安全入口 |
-| `yz 30` | 查看原更新任务状态 |
-
-密码在终端隐藏输入，不通过命令行参数传递；修改账户后撤销该账户现有会话。入口变更使用设置页相同的预检、修订检查和受控回退，不改网站和数据库服务。
+项目自有代码采用 Apache-2.0；第三方依赖保留各自许可，见 `THIRD_PARTY_NOTICES.txt`。界面和功能参考常见服务器面板，未包含第三方商业面板的专有源码。

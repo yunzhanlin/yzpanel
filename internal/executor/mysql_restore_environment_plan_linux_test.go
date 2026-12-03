@@ -106,7 +106,7 @@ func preparationFixture(t *testing.T) (string, mysqlRestorePreparation, mysqlRes
 	if !validMySQLRestorePreparation(intent) {
 		t.Fatal("intent fixture")
 	}
-	base := t.TempDir()
+	base := privateFixtureDir(t)
 	if err := writeJSON(filepath.Join(base, p.Operation.JobID+".capture-intent.json"), intent); err != nil {
 		t.Fatal(err)
 	}
@@ -119,7 +119,7 @@ func TestMySQLRestorePreparationUnknownCaptureDoesNotReplay(t *testing.T) {
 	before, _ := os.ReadFile(path)
 	calls := 0
 	client := mysqlBackupClient{query: func(string) (string, error) { calls++; return "", nil }, command: func(string, []string, io.Reader, io.Writer) error { calls++; return nil }}
-	if _, err := prepareRestoreRehearsalPlanSourceAt(t.Context(), base, "/must-not-read-backup", t.TempDir(), p.Operation, false, true, client); err == nil || calls != 0 {
+	if _, err := prepareRestoreRehearsalPlanSourceAt(t.Context(), base, "/must-not-read-backup", privateFixtureDir(t), p.Operation, false, true, client); err == nil || calls != 0 {
 		t.Fatal("uncertain original capture replayed", err, calls)
 	}
 	if _, err := prepareRestoreRehearsalPlanSourceAt(t.Context(), base, "/must-not-read-backup", "", p.Operation, false, false, client); err == nil || calls != 0 {
@@ -141,7 +141,7 @@ func TestMySQLRestorePreparationUnknownCaptureDoesNotReplay(t *testing.T) {
 	if err = checkMySQLBackupPreparationUseAt(t.Context(), base, other); err != nil {
 		t.Fatal("unrelated archive blocked", err)
 	}
-	private := t.TempDir()
+	private := privateFixtureDir(t)
 	if err = restorePreparationAttemptAbsent(private, intent); err != nil {
 		t.Fatal(err)
 	}
@@ -195,7 +195,7 @@ func TestMySQLRestoreEnvironmentJointPlanRecoveryWithoutRecapture(t *testing.T) 
 	if !validRestoreRehearsalPlan(p) {
 		t.Fatal("joint plan fixture")
 	}
-	environments := t.TempDir()
+	environments := privateFixtureDir(t)
 	if err = os.WriteFile(filepath.Join(environments, p.Request.AttemptID+".sql"), []byte("sql"), 0600); err != nil {
 		t.Fatal(err)
 	}

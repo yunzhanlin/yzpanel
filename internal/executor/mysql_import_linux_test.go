@@ -16,7 +16,7 @@ func TestSQLImportStagingAndBoundaries(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Skip("root ownership is checked in Linux VM")
 	}
-	base := t.TempDir()
+	base := privateFixtureDir(t)
 	os.Chmod(base, 0700)
 	body := "CREATE TABLE notes(id INT);\n"
 	v := core.DatabaseImport{ID: core.ID(), ServerID: core.ID(), Name: "notes", Bytes: int64(len(body))}

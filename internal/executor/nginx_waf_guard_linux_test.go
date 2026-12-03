@@ -3,6 +3,7 @@
 package executor
 
 import (
+	"bytes"
 	"encoding/json"
 	"local/panel/internal/core"
 	"local/panel/internal/runtimecatalog"
@@ -447,5 +448,56 @@ func TestNginxWAFJointGuardPrivateReaderRejectsAmbiguousOrLinkedRecords(t *testi
 				t.Fatal("private reader accepted/rejected wrong record", kind, err)
 			}
 		})
+	}
+}
+
+func TestNginxWAFClosedGuardRetainsReviewedYZ2Evidence(t *testing.T) {
+	s, guard := nginxWAFGuardFixture(t)
+	for _, engine := range []*wafEngineBuildRecord{&guard.WAF.OldEngine, &guard.WAF.NewEngine} {
+		engine.Engine = "3.0.17-yz2"
+		engine.AssetSHA = wafEngineYZ2AssetPins()
+		delete(engine.SourceSHA, "nginx-yajl")
+		if err := wafBuildRecordContract(*engine); err == nil {
+			t.Fatal("the historical engine must not pass the live engine contract")
+		}
+	}
+
+	for i := range guard.WAF.Files.Changes {
+		change := &guard.WAF.Files.Changes[i]
+		if change.Path != s.systemPath(wafSharedBodyPath) && !strings.Contains(change.Path, "/body.d/") {
+			continue
+		}
+		from := []byte("# managed native WAF engine 3.0.17-yz4 / connector ")
+		to := []byte("# managed native WAF engine 3.0.17-yz2 / connector ")
+		change.OldData = bytes.Replace(change.OldData, from, to, 1)
+		change.NextData = bytes.Replace(change.NextData, from, to, 1)
+		guard.WAF.Files.Digests[change.Path+":old"] = core.Hash(string(change.OldData))
+		guard.WAF.Files.Digests[change.Path+":next"] = core.Hash(string(change.NextData))
+	}
+	for _, state := range []string{"committed", "rolled_back", "aborted"} {
+		guard.State = state
+		if err := validateNginxGuard(s, guard); err != nil {
+			t.Fatalf("historical %s guard: %v", state, err)
+		}
+		if !wafGuardPreCountryInstance(guard, "2.6.0", "2.6.0") ||
+			wafGuardPreCountryInstance(guard, "2.5.2", "2.6.0") {
+			t.Fatal("only an unchanged, closed legacy release can omit the original country instance")
+		}
+	}
+	guard.State = "pending"
+	if err := validateNginxGuard(s, guard); err == nil || wafGuardPreCountryInstance(guard, "2.6.0", "2.6.0") {
+		t.Fatal("pending recovery must still require the current engine and country instance")
+	}
+	guard.State = "committed"
+	current := guard
+	modern := *guard.WAF
+	modern.NewEngine = wafFixtureReadyRecord()
+	current.WAF = &modern
+	if wafGuardPreCountryInstance(current, "2.6.0", "2.6.0") {
+		t.Fatal("current engine records must not omit the country instance")
+	}
+	guard.WAF.OldEngine.AssetSHA["modsecurity-NOTICES.txt"] = strings.Repeat("0", 64)
+	if err := validateNginxGuard(s, guard); err == nil {
+		t.Fatal("changed historical asset was accepted")
 	}
 }

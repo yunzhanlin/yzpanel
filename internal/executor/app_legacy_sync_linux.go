@@ -75,40 +75,36 @@ func legacyExec(ctx context.Context, container, script string, input []byte) ([]
 	return out.Bytes(), nil
 }
 func (s *Service) moduleSyncLegacy(ctx context.Context, in core.AppModuleInput, preview bool) (any, error) {
-	metadata, _, e := readComposeMetadata(in.TargetProjectID)
+	// Preview remains read-only. An actual synchronization shares the existing
+	// runtime/Compose mutation interlock with project/container updates.
+	if !preview {
+		bound, unlock, err := composeLock(ctx)
+		if err != nil {
+			return nil, err
+		}
+		defer unlock()
+		ctx = bound
+	}
+	authority, e := openLegacySyncAuthority(dockerProjects, in.TargetProjectID)
 	if e != nil {
 		return nil, e
 	}
-	if _, ok := core.LegacyPHPImages[metadata.TemplateID]; !ok {
-		return nil, errors.New("目标必须是固定隔离 PHP 模板")
-	}
-	var listed []struct {
-		ID     string            `json:"Id"`
-		Labels map[string]string `json:"Labels"`
-	}
-	if _, e = dockerRequest(ctx, "GET", "/containers/json", nil, &listed, 2<<20); e != nil {
+	defer authority.directory.Close()
+	if e = authority.check(ctx, legacySyncDockerRead); e != nil {
 		return nil, e
 	}
-	container := ""
-	for _, v := range listed {
-		if v.Labels["com.docker.compose.project"] == metadata.Engine && v.Labels["com.docker.compose.service"] == "php" {
-			if container != "" {
-				return nil, errors.New("PHP 服务实例不唯一")
-			}
-			container = v.ID
-		}
-	}
-	if !dockerObjectPattern.MatchString(container) {
-		return nil, errors.New("PHP 服务未运行")
-	}
+	container := authority.container
 	source, e := s.openFiles(in.SiteID)
 	if e != nil {
 		return nil, e
 	}
 	defer source.Close()
-	a, partial, e := scanModuleFiles(ctx, source.public, in.Excludes, nil)
+	a, partial, e := scanModuleFiles(ctx, source, in.Excludes, nil)
 	if e != nil || partial {
 		return nil, errors.New("来源扫描不完整")
+	}
+	if e = authority.check(ctx, legacySyncDockerRead); e != nil {
+		return nil, e
 	}
 	raw, e := legacyExec(ctx, container, legacyInventoryPHP, nil)
 	if e != nil {
@@ -144,7 +140,7 @@ func (s *Service) moduleSyncLegacy(ctx context.Context, in core.AppModuleInput, 
 	sort.Strings(conflicts)
 	if !preview {
 		for _, p := range copies {
-			data, err := readModuleFile(source.public, p)
+			data, err := readModuleFile(source, p)
 			if err != nil {
 				return nil, err
 			}
@@ -152,7 +148,17 @@ func (s *Service) moduleSyncLegacy(ctx context.Context, in core.AppModuleInput, 
 				return nil, errors.New("同步时来源改变")
 			}
 			payload, _ := json.Marshal(map[string]any{"path": p, "data": base64.StdEncoding.EncodeToString(data), "expected": b[p].SHA, "expected_mode": b[p].Mode, "expected_size": b[p].Size, "mode": a[p].Mode, "sha256": a[p].SHA})
-			if _, e = legacyExec(ctx, container, legacyWritePHP, payload); e != nil {
+			e = withDockerMutation(ctx, func(bound context.Context) error {
+				if err := authority.check(bound, legacySyncDockerRead); err != nil {
+					return err
+				}
+				result, err := legacyExec(bound, container, legacyWritePHP, payload)
+				if err != nil {
+					return err
+				}
+				return legacySyncWriteReceipt(result, a[p].SHA)
+			})
+			if e != nil {
 				return nil, e
 			}
 			old[p] = a[p]
@@ -160,11 +166,32 @@ func (s *Service) moduleSyncLegacy(ctx context.Context, in core.AppModuleInput, 
 				return nil, e
 			}
 		}
+		if e = authority.check(ctx, legacySyncDockerRead); e != nil {
+			return nil, e
+		}
 		if e = moduleWrite(checkpoint, old); e != nil {
 			return nil, e
 		}
 	}
+	if e = authority.check(ctx, legacySyncDockerRead); e != nil {
+		return nil, e
+	}
 	result := syncReport(preview, copies, conflicts, filepath.Base(checkpoint))
 	result["target_project_id"] = in.TargetProjectID
 	return result, nil
+}
+
+func legacySyncWriteReceipt(raw []byte, expected string) error {
+	if len(raw) == 0 || len(raw) > 256 || len(expected) != 64 || !dockerObjectPattern.MatchString(expected) {
+		return errLegacySyncAuthority
+	}
+	f, err := dockerPullJSONObject(raw)
+	if err != nil || len(f) != 1 || memcachedDaemonJSON(raw) != nil {
+		return errLegacySyncAuthority
+	}
+	var digest string
+	if json.Unmarshal(f["sha256"], &digest) != nil || digest != expected {
+		return errLegacySyncAuthority
+	}
+	return nil
 }

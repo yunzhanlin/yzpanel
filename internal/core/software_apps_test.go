@@ -10,6 +10,16 @@ func TestBuiltinSoftwareUpdateQueuesOnlyCompiledVersionAndPreservesConfiguration
 		t.Run(id, func(t *testing.T) {
 			s := testStore(t)
 			job, err := s.QueueSoftwareAction(id, "update", map[string]any{"profile": "off"}, "builtin-update-fixed-version", "admin")
+			if id == "intrusion-prevention" {
+				if err == nil || job != "" {
+					t.Fatal("unsigned intrusion update was admitted", job, err)
+				}
+				var count int
+				if e := s.DB.QueryRow(`SELECT count(*) FROM runtime_jobs`).Scan(&count); e != nil || count != 0 {
+					t.Fatal("unsigned refusal created a task", count, e)
+				}
+				return
+			}
 			if err != nil {
 				t.Fatal("compiled builtin update cannot be queued", err)
 			}

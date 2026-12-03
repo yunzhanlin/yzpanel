@@ -36,7 +36,7 @@ func TestMySQLRehearsalAdmissionWriterWaitsAcrossProcess(t *testing.T) {
 		f.Close()
 		return
 	}
-	parent := t.TempDir()
+	parent := privateFixtureDir(t)
 	if err := os.Chmod(parent, 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -89,7 +89,7 @@ func TestMySQLRehearsalAdmissionWaitCancellationAndInvalidState(t *testing.T) {
 		t.Skip("root-owned Linux admission required")
 	}
 	t.Run("canceled_before_open_does_not_create_registry", func(t *testing.T) {
-		base := filepath.Join(t.TempDir(), "uncreated")
+		base := filepath.Join(privateFixtureDir(t), "uncreated")
 		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
 		if f, err := waitMySQLRehearsalAdmission(ctx, base); f != nil || !errors.Is(err, context.Canceled) {
@@ -100,7 +100,7 @@ func TestMySQLRehearsalAdmissionWaitCancellationAndInvalidState(t *testing.T) {
 		}
 	})
 	t.Run("held_writer_honors_deadline_and_reader_still_nonblocking", func(t *testing.T) {
-		base := filepath.Join(t.TempDir(), "registry")
+		base := filepath.Join(privateFixtureDir(t), "registry")
 		writer, err := lockMySQLRehearsalAdmission(base, true)
 		if err != nil {
 			t.Fatal(err)
@@ -120,7 +120,7 @@ func TestMySQLRehearsalAdmissionWaitCancellationAndInvalidState(t *testing.T) {
 		}
 	})
 	t.Run("unsafe_leaf_is_not_retried_as_busy", func(t *testing.T) {
-		base := filepath.Join(t.TempDir(), "registry")
+		base := filepath.Join(privateFixtureDir(t), "registry")
 		if err := os.Mkdir(base, 0700); err != nil {
 			t.Fatal(err)
 		}

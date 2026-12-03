@@ -59,11 +59,23 @@ func (s *Store) registryReceipts() (map[string]registryReceipt, error) {
 // A queued request is not an installation. Persist the receipt only after its
 // real job succeeded; failures leave the previous version untouched.
 func (a *Server) reconcileRegistryReceipts(ctx context.Context) error {
-	rows, err := a.Store.DB.Query(`SELECT p.job_id,p.app_id,p.scope,p.version,p.sha256,p.target,p.provider
+	return a.reconcileRegistryReceiptsFor(ctx, "", "")
+}
+
+// Country data can follow a successful WAF install before a store refresh.
+// With a scope, commit only succeeded jobs for that exact application.
+func (a *Server) reconcileRegistryReceiptsFor(ctx context.Context, appID, scope string) error {
+	// Keep failed native updates' original signed pending identity for an
+	// explicit retry. Exclude them from the bounded batch so old failures
+	// cannot prevent newer successful jobs from receiving their receipts.
+	rows, err := a.Store.DB.QueryContext(ctx, `SELECT p.job_id,p.app_id,p.scope,p.version,p.sha256,p.target,p.provider
 		FROM app_registry_pending p LEFT JOIN runtime_jobs j ON j.id=p.job_id
-		WHERE p.provider='compose' OR j.state IN ('succeeded','failed')
-		OR (j.state='needs_attention' AND CASE WHEN json_valid(j.payload) THEN json_type(j.payload,'$.signed_security') IS NULL ELSE 1 END)
-		ORDER BY p.created_at LIMIT 64`)
+		WHERE (p.provider='compose' OR j.state IN ('succeeded','failed')
+		OR (j.state='needs_attention' AND CASE WHEN json_valid(j.payload) THEN json_type(j.payload,'$.signed_security') IS NULL ELSE 1 END))
+		AND (?='' OR (p.app_id=? AND p.scope=? AND j.state='succeeded'))
+		AND NOT (p.provider='runtime' AND j.state IN ('failed','needs_attention')
+		AND EXISTS(SELECT 1 FROM app_registry_update_requests u WHERE u.job_id=p.job_id))
+		ORDER BY p.created_at LIMIT 64`, appID, appID, scope)
 	if err != nil {
 		return err
 	}
@@ -84,11 +96,21 @@ func (a *Server) reconcileRegistryReceipts(ctx context.Context) error {
 	for _, v := range pending {
 		state := ""
 		if v.Provider == "compose" {
-			var result DockerJobResult
-			if err = a.Executor.Call(ctx, http.MethodGet, "/v1/docker/jobs/"+v.JobID, nil, &result); err != nil {
+			socketInstall := v.AppID == "memcached" && v.Version == appcatalog.MemcachedUnixVersion
+			if socketInstall && !a.Store.hasOriginalMemcachedInstallReceipt(ctx, v) {
 				continue
 			}
-			if result.ProjectID != v.Scope {
+			var result DockerJobResult
+			// The legacy Docker observer takes the mutation lock, whose pending
+			// census includes this very installation. The original Socket job
+			// instead exposes its independently verified, read-only Root result.
+			path := registryComposeInstallJobPath(v.AppID, v.Version, v.JobID)
+			if a.Executor == nil || a.Executor.Call(ctx, http.MethodGet, path, nil, &result) != nil ||
+				result.ProjectID != v.Scope {
+				continue
+			}
+			if socketInstall && (result.JobID != v.JobID || result.Kind != "compose" ||
+				result.State != "succeeded" && result.State != "failed") {
 				continue
 			}
 			state = result.State
@@ -155,4 +177,18 @@ func (a *Server) reconcileRegistryReceipts(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// Keep settlement tied to the same retained, versioned request that produced
+// the independent result. A bare project ID or an uncertain result is not a receipt.
+func (s *Store) hasOriginalMemcachedInstallReceipt(ctx context.Context, want registryReceipt) bool {
+	var actor, key string
+	if !ValidID(want.JobID) || want.Target != "memcached-cache" ||
+		s.DB.QueryRowContext(ctx, `SELECT actor_id,idempotency_key FROM app_registry_install_requests WHERE job_id=?`, want.JobID).Scan(&actor, &key) != nil {
+		return false
+	}
+	binding, found, err := s.registryInstallBinding(want.AppID, actor, key)
+	return err == nil && found && binding.JobID == want.JobID && binding.Provider == want.Provider &&
+		binding.Scope == want.Scope && binding.Target == want.Target &&
+		binding.Version == want.Version && binding.SHA256 == want.SHA256
 }

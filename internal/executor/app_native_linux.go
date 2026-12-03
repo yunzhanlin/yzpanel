@@ -29,24 +29,34 @@ var moduleResourceID = regexp.MustCompile(`^[a-z][a-z0-9-]{2,31}$`)
 const appNativeRoot = "/opt/panel/app-modules"
 
 func (s *Service) moduleCommand(ctx context.Context, timeout time.Duration, name string, args ...string) (string, error) {
-	if s.Config.SystemRoot != "/" {
-		return s.Config.Run(ctx, name, args...)
-	}
+	return s.moduleCommandEnvironment(ctx, timeout, name, nil, args...)
+}
+
+// Callers supply only compiled/validated native environment, never API values.
+func (s *Service) moduleCommandEnvironment(ctx context.Context, timeout time.Duration, name string, environment []string, args ...string) (string, error) {
 	c, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	cmd := exec.CommandContext(c, name, args...)
-	cmd.Env = []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LANG=C", "DEBIAN_FRONTEND=noninteractive"}
-	if name == "/usr/bin/apt-get" {
-		cmd.Env = append(cmd.Env, "NEEDRESTART_MODE=l")
-	}
-	out := &boundedBuffer{max: 128 << 10}
-	cmd.Stdout = out
-	cmd.Stderr = out
-	cmd.WaitDelay = time.Second
-	if e := cmd.Run(); e != nil {
-		return "", fmt.Errorf("%s: %w: %s", filepath.Base(name), e, out.String())
-	}
-	return out.String(), nil
+	return fixedAPTCommand(c, name, args, func(fixed []string) (string, error) {
+		if s.Config.SystemRoot != "/" {
+			return s.Config.Run(c, name, fixed...)
+		}
+		cmd := exec.CommandContext(c, name, fixed...)
+		cmd.Env = []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LANG=C", "DEBIAN_FRONTEND=noninteractive"}
+		cmd.Env = append(cmd.Env, environment...)
+		if name == "/usr/bin/apt-get" {
+			// Report pending restarts; dependency setup must not restart websites
+			// or unrelated services behind the administrator's back.
+			cmd.Env = append(cmd.Env, "NEEDRESTART_MODE=l")
+		}
+		out := &boundedBuffer{max: 128 << 10}
+		cmd.Stdout = out
+		cmd.Stderr = out
+		cmd.WaitDelay = time.Second
+		if e := cmd.Run(); e != nil {
+			return "", fmt.Errorf("%s: %w: %s", filepath.Base(name), e, out.String())
+		}
+		return out.String(), nil
+	})
 }
 func (s *Service) appDependencies(ctx context.Context, id string) error {
 	if s.Config.SystemRoot != "/" {
@@ -85,21 +95,85 @@ func (s *Service) appDependencies(ctx context.Context, id string) error {
 	}
 }
 
+// The dedicated WAF dependency process must use the same managed selection
+// as the executor. New(Config{}) intentionally does not default NginxBin or
+// SitesDir and therefore cannot prove the actual Nginx version.
+func appDependencyService(id string) *Service {
+	if id == "nginx-waf" || id == "website-analytics" || id == "apache-waf" {
+		return nativeWAFService()
+	}
+	return New(Config{})
+}
+
 // Runs only in a dedicated root unit with a fixed package list, never a shell command from the API.
 func InstallAppDependencies(id string) (err error) {
-	if id != "pure-ftpd" && id != "nfs-manager" && id != "pm2-manager" && id != "nginx-waf" {
+	if id != "pure-ftpd" && id != "nfs-manager" && id != "pm2-manager" && id != "nginx-waf" && id != "website-analytics" && id != "network-threat-detection" && id != "apache-waf" {
 		return errors.New("依赖模块无效")
 	}
 	s := appDependencyService(id)
+	if id == "pm2-manager" {
+		if err := s.pm2RootVendorPreparationAllowed(); err != nil {
+			return err // Before replacing even the dependency result record.
+		}
+	}
+	if id == "apache-waf" {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		err := s.apacheBodyRuntimeReady(ctx)
+		cancel()
+		if err != nil {
+			return err // Read-only prerequisite, before any dependency-result write.
+		}
+	}
+	if id == "network-threat-detection" && !s.moduleInstalled(id) {
+		return errors.New("IDS 应用未安装；不准备留存或不存在的应用")
+	}
 	if err = moduleWrite(filepath.Join(s.moduleDir(id), "dependency-result.json"), map[string]any{"ok": false, "state": "installing", "time": core.Now()}); err != nil {
 		return err
 	}
 	defer func() {
 		_ = moduleWrite(filepath.Join(s.moduleDir(id), "dependency-result.json"), map[string]any{"ok": err == nil, "error": fmt.Sprint(err), "time": core.Now(), "lock_sha256": core.Hash(string(pm2Lock))})
 	}()
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
+	budget := 8 * time.Minute
+	if id == "network-threat-detection" {
+		budget = 18 * time.Minute
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), budget)
 	defer cancel()
-	packages := map[string][]string{"pure-ftpd": {"pure-ftpd"}, "nfs-manager": {"nfs-common"}, "pm2-manager": {"nodejs", "npm"}}[id]
+	if id == "pm2-manager" {
+		_, err = s.buildPM2RootVendor(ctx)
+		return err
+	}
+	if id == "nfs-manager" {
+		return installPrivateNFSRuntime(ctx)
+	}
+	if id == "network-threat-detection" {
+		return preparePrivateThreatIDSService(ctx)
+	}
+	packages := map[string][]string{"pure-ftpd": {"build-essential", "pkg-config", "libssl-dev", "libsodium-dev", "patch"}, "pm2-manager": {"nodejs", "npm"}}[id]
+	if id == "apache-waf" {
+		packages = apacheBodyBuildDependencies()
+		if s.wafBuildPackagesReady(packages) {
+			return nil
+		}
+	}
+	if id == "website-analytics" {
+		nginx, selectionErr := s.nginxBinary()
+		if selectionErr != nil {
+			return selectionErr
+		}
+		version, selectionErr := s.moduleCommand(ctx, 5*time.Second, nginx, "-v")
+		match := wafNginxVersionPattern.FindStringSubmatch(strings.TrimSpace(version))
+		if selectionErr != nil || len(match) != 2 {
+			return errors.New("无法核对 HTML 引擎实际 Nginx")
+		}
+		if _, ok := analyticsHTMLSources(match[1]); !ok {
+			return errors.New("HTML 引擎实际 Nginx 未在固定构建清单中")
+		}
+		packages = append([]string{}, analyticsHTMLBuildDependencies...)
+		if s.wafBuildPackagesReady(packages) {
+			return nil
+		}
+	}
 	if id == "nginx-waf" {
 		var selectionErr error
 		packages, selectionErr = s.wafCurrentBuildPackages(ctx)
@@ -114,27 +188,26 @@ func InstallAppDependencies(id string) (err error) {
 	if privateNode {
 		packages = nil
 	}
-	if id == "pure-ftpd" {
-		if _, e := os.Stat("/usr/sbin/pure-ftpd"); e != nil {
-			if _, e = s.moduleCommand(ctx, time.Minute, "/usr/bin/systemctl", "mask", "pure-ftpd.service"); e != nil {
-				return e
-			}
-		}
-	}
 	if len(packages) > 0 {
 		if _, err = s.moduleCommand(ctx, 2*time.Minute, "/usr/bin/apt-get", "update"); err != nil {
 			return err
 		}
 		args := []string{"install", "-y", "--no-install-recommends"}
-		if id == "nginx-waf" {
+		if id == "nginx-waf" || id == "website-analytics" || id == "apache-waf" {
 			args = append(args, "--no-upgrade")
 		}
-		if _, err = s.moduleCommand(ctx, 5*time.Minute, "/usr/bin/apt-get", append(args, packages...)...); err != nil {
+		if _, err = s.moduleCommand(ctx, 5*time.Minute, "/usr/bin/apt-get", append(append(append([]string{}, args...), "--download-only"), packages...)...); err != nil {
+			return err
+		}
+		if _, err = s.moduleCommand(ctx, 5*time.Minute, "/usr/bin/apt-get", append(append(append([]string{}, args...), "--no-download"), packages...)...); err != nil {
 			return err
 		}
 	}
-	if id == "nginx-waf" && !s.wafBuildPackagesReady(packages) {
+	if (id == "nginx-waf" || id == "website-analytics" || id == "apache-waf") && !s.wafBuildPackagesReady(packages) {
 		return errors.New("WAF 固定构建依赖未通过实际包状态核对")
+	}
+	if id == "pure-ftpd" {
+		return installPrivateFTPRuntime(ctx)
 	}
 	if id == "pm2-manager" {
 		dir := filepath.Join(appNativeRoot, "pm2")
@@ -198,10 +271,13 @@ func ensurePM2PrivateNode(ctx context.Context, dir string) error {
 	if err = copyBuildTree(source, stage); err != nil {
 		return err
 	}
-	return os.Rename(stage, prefix)
+	if err = os.Rename(stage, prefix); err != nil {
+		return err
+	}
+	return syncRuntimeDirs(filepath.Dir(prefix))
 }
 func (s *Service) installPureFTP(ctx context.Context) error {
-	if !exists(s.systemPath("/usr/sbin/pure-ftpd")) {
+	if s.validateFTPRuntime() != nil {
 		if e := s.appDependencies(ctx, "pure-ftpd"); e != nil {
 			return e
 		}
@@ -210,91 +286,192 @@ func (s *Service) installPureFTP(ctx context.Context) error {
 	if e := os.MkdirAll(dir, 0700); e != nil {
 		return e
 	}
+	if !s.moduleInstalled("pure-ftpd") {
+		if e := s.activateFTPRuntime(ctx); e != nil {
+			return e
+		}
+	}
 	db := filepath.Join(dir, "users.pdb")
 	if !exists(db) {
 		text := filepath.Join(dir, "users.passwd")
-		if e := atomicWrite(text, nil, 0600); e != nil {
+		if !exists(text) {
+			if e := atomicWrite(text, nil, 0600); e != nil {
+				return e
+			}
+		} else if _, e := ftpPrivateRead(text, 1<<20); e != nil {
 			return e
 		}
-		if _, e := s.moduleCommand(ctx, 20*time.Second, "/usr/bin/pure-pw", "mkdb", db, "-f", text); e != nil {
+		binary, e := s.ftpBinary("pure-pw")
+		if e != nil {
+			return e
+		}
+		if _, e := s.moduleCommand(ctx, 20*time.Second, binary, "mkdb", db, "-f", text); e != nil {
 			return e
 		}
 	}
 	cert := filepath.Join(dir, "server.pem")
 	if !exists(cert) {
-		if _, e := s.moduleCommand(ctx, 20*time.Second, "/usr/bin/openssl", "req", "-x509", "-newkey", "rsa:3072", "-nodes", "-days", "365", "-subj", "/CN=localhost", "-keyout", cert, "-out", cert); e != nil {
+		data, e := generateLocalFTPCertificate()
+		if e != nil {
 			return e
 		}
-		if e := os.Chmod(cert, 0600); e != nil {
+		if e = atomicWrite(cert, data, 0600); e != nil {
 			return e
 		}
 	}
-	returnErr := error(nil)
-	_, returnErr = s.Config.Run(ctx, "/usr/bin/systemctl", "enable", "--now", "panel-pure-ftpd.service")
-	return returnErr
+	return nil
 }
 func (s *Service) moduleFTP(ctx context.Context, action string, in core.AppModuleInput) (any, error) {
 	dir := s.moduleDir("pure-ftpd")
-	text, db := filepath.Join(dir, "users.passwd"), filepath.Join(dir, "users.pdb")
+	text := filepath.Join(dir, "users.passwd")
 	if action == "run" {
-		out, e := s.moduleCommand(ctx, 20*time.Second, "/usr/bin/pure-pw", "list", "-f", text)
-		return map[string]any{"users": out, "bind": "127.0.0.1:2121", "passive_ports": "30000-30049", "tls_required": true, "certificate": filepath.Join(dir, "server.pem")}, e
+		passwd, e := ftpPrivateRead(text, 1<<20)
+		if e != nil {
+			return nil, e
+		}
+		users, e := ftpPublicUsers(passwd, s.Config.SitesDir)
+		if e != nil {
+			return nil, e
+		}
+		for _, row := range users {
+			if siteID, ok := row["site_id"].(string); ok {
+				if f, err := s.openFiles(siteID); err == nil {
+					count, size, err := readFTPQuota(f)
+					f.Close()
+					if err == nil {
+						row["quota_usage_files"], row["quota_usage_bytes"] = count, size
+					} else {
+						row["quota_usage_known"] = false
+					}
+				}
+			}
+		}
+		config, e := s.ftpConfig()
+		if e != nil {
+			return nil, e
+		}
+		_, cert, certErr := s.ftpCertificate(config)
+		state, _ := s.Config.Run(ctx, "/usr/bin/systemctl", "is-active", "panel-pure-ftpd.service")
+		enabled, _ := s.Config.Run(ctx, "/usr/bin/systemctl", "is-enabled", "panel-pure-ftpd.service")
+		runtimeBinary, runtimeErr := s.ftpBinary("pure-ftpd")
+		report := map[string]any{"users": users, "config": config, "service_active": strings.TrimSpace(state) == "active", "boot_enabled": strings.TrimSpace(enabled) == "enabled", "tls_required": true, "data_tls_required": true, "certificate": cert, "firewall_changed": false, "soft_quota": true, "shared_home_counter": true, "recovery_pending": s.ftpRecoveryPending(), "runtime_binary": runtimeBinary, "account_limits_ready": runtimeErr == nil && s.ftpManagedDaemon(runtimeBinary)}
+		if runtimeErr != nil {
+			report["runtime_error"] = runtimeErr.Error()
+		}
+		if certErr != nil {
+			report["certificate_error"] = certErr.Error()
+		}
+		return report, nil
+	}
+	if action == "service-config" {
+		return s.configureFTP(ctx, in)
+	}
+	if action == "recover-service" {
+		lock, e := s.lockFTP()
+		if e != nil {
+			return nil, e
+		}
+		defer lock.Close()
+		active, e := s.recoverFTPTransaction()
+		if e != nil {
+			return nil, e
+		}
+		if e = s.recoverFTPAccounts(); e != nil {
+			return nil, e
+		}
+		runtimeActive, e := s.recoverFTPRuntime()
+		if e != nil {
+			return nil, e
+		}
+		active = active || runtimeActive
+		if active {
+			if _, e = s.Config.Run(ctx, "/usr/bin/systemctl", "restart", "panel-pure-ftpd.service"); e != nil {
+				return nil, e
+			}
+		}
+		return map[string]any{"ok": true, "recovered": true, "was_active": active}, nil
+	}
+	if action == "start" || action == "stop" || action == "probe" {
+		if action == "stop" {
+			_, e := s.Config.Run(ctx, "/usr/bin/systemctl", "disable", "--now", "panel-pure-ftpd.service")
+			return map[string]any{"ok": e == nil, "service_active": false, "accounts_retained": true}, e
+		}
+		if s.ftpRecoveryPending() {
+			return nil, errors.New("FTP 有待恢复事务，请先恢复并刷新")
+		}
+		config, e := s.ftpConfig()
+		if e != nil {
+			return nil, e
+		}
+		data, _, e := s.ftpCertificate(config)
+		if e != nil {
+			return nil, e
+		}
+		if action == "start" {
+			if _, e = s.Config.Run(ctx, "/usr/bin/systemctl", "enable", "--now", "panel-pure-ftpd.service"); e != nil {
+				return nil, e
+			}
+		}
+		e = s.ftpReady(ctx, config, data)
+		return map[string]any{"ok": e == nil, "tls_verified": e == nil, "credentials_sent": false}, e
 	}
 	if !moduleResourceID.MatchString(in.Username) {
 		return nil, errors.New("FTP 用户名需为 3–32 位小写标识")
 	}
-	backup, e := backupFile(text)
+	return s.mutateFTPAccount(ctx, action, in)
+}
+
+// All account mutations are staged and committed by mutateFTPAccount. Kept as
+// a focused fixed-argument operation; it never receives live database paths.
+func (s *Service) ftpAccountCommand(ctx context.Context, action string, in core.AppModuleInput, text string) error {
+	binary, e := s.ftpBinary("pure-pw")
 	if e != nil {
-		return nil, e
-	}
-	dbBackup, e := backupFile(db)
-	if e != nil {
-		return nil, e
-	}
-	rollback := func(err error) (any, error) {
-		if restoreErr := restoreFiles([]fileBackup{backup, dbBackup}); restoreErr != nil {
-			return nil, errors.New("FTP 账户操作失败，账户文件回滚失败，请检查服务端备份")
-		}
-		return nil, err
+		return e
 	}
 	if action == "create" {
 		if len(in.Password) < 16 || len(in.Password) > 72 || strings.ContainsAny(in.Password, "\r\n\x00") {
-			return nil, errors.New("密码需为 16–72 字节，不能含换行")
+			return errors.New("密码需为 16–72 字节，不能含换行")
 		}
 		if e := s.ensureModuleSiteIdentity(ctx, in.SiteID); e != nil {
-			return nil, e
+			return e
 		}
 		f, e := s.openFiles(in.SiteID)
 		if e != nil {
-			return nil, e
+			return e
 		}
 		defer f.Close()
 		if f.uid == 0 {
-			return nil, errors.New("拒绝 root 所有的网站")
+			return errors.New("拒绝 root 所有的网站")
 		}
 		home := filepath.Join(s.Config.SitesDir, in.SiteID, "public")
-		_, e = runCommandInput(ctx, []byte(in.Password+"\n"+in.Password+"\n"), "/usr/bin/pure-pw", "useradd", in.Username, "-f", text, "-u", strconv.Itoa(f.uid), "-g", strconv.Itoa(f.gid), "-d", home)
+		_, e = runCommandInput(ctx, []byte(in.Password+"\n"+in.Password+"\n"), binary, "useradd", in.Username, "-f", text, "-u", strconv.Itoa(f.uid), "-g", strconv.Itoa(f.gid), "-d", home)
 		if e != nil {
-			return rollback(errors.New("FTP 用户创建失败，用户名可能已存在"))
+			return errors.New("FTP 用户创建失败，用户名可能已存在")
 		}
 	} else if action == "password" {
 		if len(in.Password) < 16 || len(in.Password) > 72 || strings.ContainsAny(in.Password, "\r\n\x00") {
-			return nil, errors.New("密码需为 16–72 字节，不能含换行")
+			return errors.New("密码需为 16–72 字节，不能含换行")
 		}
-		if _, e = runCommandInput(ctx, []byte(in.Password+"\n"+in.Password+"\n"), "/usr/bin/pure-pw", "passwd", in.Username, "-f", text); e != nil {
-			return rollback(errors.New("FTP 密码更新失败，请确认账户存在"))
+		if _, e = runCommandInput(ctx, []byte(in.Password+"\n"+in.Password+"\n"), binary, "passwd", in.Username, "-f", text); e != nil {
+			return errors.New("FTP 密码更新失败，请确认账户存在")
 		}
 	} else if action == "delete" {
-		if _, e = s.moduleCommand(ctx, 20*time.Second, "/usr/bin/pure-pw", "userdel", in.Username, "-f", text); e != nil {
-			return rollback(e)
+		if _, e = s.moduleCommand(ctx, 20*time.Second, binary, "userdel", in.Username, "-f", text); e != nil {
+			return errors.New("FTP 账户删除失败")
+		}
+	} else if action == "account-limits" {
+		limits, err := validatedFTPLimits(in)
+		if err != nil {
+			return err
+		}
+		_, e = s.moduleCommand(ctx, 20*time.Second, binary, append([]string{"usermod", in.Username, "-f", text}, limits.arguments()...)...)
+		if e != nil {
+			return errors.New("FTP 账户限制更新失败")
 		}
 	} else {
-		return nil, errors.New("FTP 操作无效")
+		return errors.New("FTP 操作无效")
 	}
-	if _, e = s.moduleCommand(ctx, 20*time.Second, "/usr/bin/pure-pw", "mkdb", db, "-f", text); e != nil {
-		return rollback(e)
-	}
-	return map[string]any{"ok": true, "username": in.Username, "action": action}, nil
+	return nil
 }
 func (s *Service) installPM2(ctx context.Context) error {
 	if !s.appDependencyReady("pm2-manager") {
@@ -304,14 +481,16 @@ func (s *Service) installPM2(ctx context.Context) error {
 }
 
 type pm2App struct {
-	ID        string `json:"id"`
-	SiteID    string `json:"site_id"`
-	Entry     string `json:"entry"`
-	Port      int    `json:"port"`
-	CreatedAt string `json:"created_at"`
-	Instances int    `json:"instances"`
-	MemoryMB  int    `json:"memory_mb"`
-	Revision  int64  `json:"revision"`
+	ID                string   `json:"id"`
+	SiteID            string   `json:"site_id"`
+	Entry             string   `json:"entry"`
+	Port              int      `json:"port"`
+	CreatedAt         string   `json:"created_at"`
+	Instances         int      `json:"instances"`
+	MemoryMB          int      `json:"memory_mb"`
+	Revision          int64    `json:"revision"`
+	EnvironmentCipher string   `json:"environment_cipher,omitempty"`
+	EnvironmentKeys   []string `json:"environment_keys,omitempty"`
 }
 
 func pm2Limits(instances, memoryMB int) (int, int, error) {
@@ -327,32 +506,62 @@ func pm2Limits(instances, memoryMB int) (int, int, error) {
 	return instances, memoryMB, nil
 }
 
-// A successful systemd start only proves the supervisor was spawned. Confirm
-// that the selected local application port actually becomes ready before
-// committing deployment success. No application request bodies are sent.
+// A cold PM2 supervisor also loads its cluster and spawns the website worker.
+// Allow that bounded startup within Core's 75-second action deadline, leaving
+// room for the existing 12/15-second cleanup or rollback. This does not turn an
+// active supervisor into success: the actual loopback port must become ready.
+const pm2ReadinessTimeout = 45 * time.Second
+
+// A successful systemd start and an unrelated TCP listener cannot prove this
+// project is ready. Every production path uses the owned-listener inspection;
+// the separate wait helper makes deadline behavior independently testable.
 func (s *Service) pm2Ready(ctx context.Context, unit string, port int) error {
-	probeCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	return waitForPM2OwnedReadiness(ctx, func(probe context.Context) error {
+		return s.verifyPM2OwnedLoopback(probe, unit, port)
+	})
+}
+
+func waitForPM2OwnedReadiness(ctx context.Context, inspect func(context.Context) error) error {
+	probeCtx, cancel := context.WithTimeout(ctx, pm2ReadinessTimeout)
 	defer cancel()
 	tick := time.NewTicker(200 * time.Millisecond)
 	defer tick.Stop()
 	for {
-		state, err := s.Config.Run(probeCtx, "/usr/bin/systemctl", "is-active", unit)
-		if err == nil && strings.TrimSpace(state) == "active" {
-			conn, err := (&net.Dialer{Timeout: 500 * time.Millisecond}).DialContext(probeCtx, "tcp", fmt.Sprintf("127.0.0.1:%d", port))
-			if err == nil {
-				conn.Close()
-				return nil
-			}
+		if inspect(probeCtx) == nil && probeCtx.Err() == nil {
+			return nil
 		}
 		select {
 		case <-probeCtx.Done():
-			return errors.New("PM2 应用未在指定回环端口就绪，请检查应用日志和 HOST / PORT 配置")
+			return errors.New("PM2 应用的回环监听及进程归属未能就绪，请检查应用日志和 HOST / PORT 配置")
 		case <-tick.C:
 		}
 	}
 }
 
 func (s *Service) modulePM2(ctx context.Context, action string, in core.AppModuleInput) (any, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if action == "configuration" {
+		return s.pm2ConfigurationReport(in)
+	}
+	if action == "archive-configurations" {
+		return s.archivePM2Configurations(ctx, in)
+	}
+	if action == "recover-configuration-archive" {
+		return s.recoverPM2ConfigurationArchive(ctx, in)
+	}
+	if action == "restore-configuration-archive" {
+		return s.restorePM2ConfigurationArchive(ctx, in)
+	}
+	if action == "stop" {
+		return s.stopPM2PreservingEvidence(ctx, in)
+	}
+	configuration, err := s.pm2ConfigRecords()
+	if err != nil && action != "run" {
+		return nil, err
+	}
+	configurationErr := err
 	dir := filepath.Join(s.moduleDir("pm2-manager"), "apps")
 	if action == "run" {
 		paths, _ := filepath.Glob(filepath.Join(dir, "*.json"))
@@ -362,10 +571,37 @@ func (s *Service) modulePM2(ctx context.Context, action string, in core.AppModul
 			if e := moduleRead(p, &app); e != nil {
 				return nil, e
 			}
-			state, _ := s.Config.Run(ctx, "/usr/bin/systemctl", "is-active", "panel-pm2@"+app.ID)
-			out = append(out, map[string]any{"app": app, "state": strings.TrimSpace(state)})
+			if app.ID != strings.TrimSuffix(filepath.Base(p), ".json") || !moduleResourceID.MatchString(app.ID) || !core.ValidID(app.SiteID) {
+				return nil, errors.New("PM2 原项目与网站身份无法核对，未展示其他服务")
+			}
+			state, stateErr := s.readPM2UnitState(ctx, "panel-pm2@"+app.ID+".service")
+			row := map[string]any{"app": publicPM2App(app), "state": state.ActiveState, "state_known": stateErr == nil, "boot_enabled": state.UnitFileState == "enabled"}
+			if pm2ConfigPending(configuration, app.ID) {
+				row["configuration_state"] = "needs_attention"
+			}
+			if configurationErr != nil {
+				row["configuration_state"] = "unknown"
+			}
+			if stateErr != nil {
+				row["state"] = "unknown"
+				row["boot_enabled"] = nil
+				row["error"] = stateErr.Error()
+			}
+			out = append(out, row)
 		}
-		return map[string]any{"apps": out, "pm2_version": "7.0.4"}, nil
+		var page map[string]any
+		if configurationErr != nil {
+			page = map[string]any{"configuration_inventory_complete": false, "configuration_transactions": []any{}, "configuration_error": configurationErr.Error(), "automatic_replay": false}
+		} else {
+			var pageErr error
+			page, pageErr = publicPM2ConfigPage(configuration, core.AppModuleInput{Limit: 64})
+			if pageErr != nil {
+				return nil, pageErr
+			}
+		}
+		page["apps"] = out
+		page["pm2_version"] = "7.0.4"
+		return page, nil
 	}
 	if !moduleResourceID.MatchString(in.ResourceID) {
 		return nil, errors.New("PM2 标识无效")
@@ -374,6 +610,12 @@ func (s *Service) modulePM2(ctx context.Context, action string, in core.AppModul
 	unit := "panel-pm2@" + in.ResourceID + ".service"
 	var app pm2App
 	if action == "create" {
+		if err := s.pm2RootVendorReady(ctx); err != nil {
+			return nil, err
+		}
+		if pm2ConfigPending(configuration, in.ResourceID) {
+			return nil, errors.New("PM2 原配置事务尚未恢复，未创建项目")
+		}
 		instances, memoryMB, limitErr := pm2Limits(in.Instances, in.MemoryMB)
 		if limitErr != nil {
 			return nil, limitErr
@@ -417,6 +659,9 @@ func (s *Service) modulePM2(ctx context.Context, action string, in core.AppModul
 			}
 		}
 		app = pm2App{ID: in.ResourceID, SiteID: in.SiteID, Entry: in.Entry, Port: in.Port, CreatedAt: core.Now(), Instances: instances, MemoryMB: memoryMB, Revision: 1}
+		if e = s.patchPM2Environment(&app, in.EnvironmentPatch); e != nil {
+			return nil, e
+		}
 		if e = moduleWrite(path, app); e != nil {
 			return nil, e
 		}
@@ -432,15 +677,93 @@ func (s *Service) modulePM2(ctx context.Context, action string, in core.AppModul
 			_ = os.Remove(path)
 			return nil, e
 		}
-		return map[string]any{"app": app, "ok": true}, nil
+		return map[string]any{"app": publicPM2App(app), "ok": true}, nil
 	}
 	if e := moduleRead(path, &app); e != nil {
 		return nil, errors.New("PM2 项目不存在")
 	}
+	if action == "deployment" {
+		return s.pm2DeploymentStatus(ctx, app.ID)
+	}
+	if action == "cancel-deployment" {
+		job, err := s.pm2LastDeployment(app.ID)
+		if err != nil {
+			return nil, err
+		}
+		if _, err = s.Config.Run(ctx, "/usr/bin/systemctl", "stop", "panel-pm2-deploy@"+job.ID); err != nil {
+			return nil, err
+		}
+	}
+	projectLock, err := s.lockPM2Project(app.ID)
+	if err != nil {
+		return nil, err
+	}
+	defer projectLock.Close()
+	// A generation archive covers every project. Serialize journal mutations
+	// as well as the per-project live manifest; read-only and stop stay independent.
+	if action == "update" || action == "recover-configuration" || action == "cancel-configuration-request" {
+		journalLease, leaseErr := s.lockPM2ConfigurationJournal()
+		if leaseErr != nil {
+			return nil, leaseErr
+		}
+		defer journalLease.Close()
+		if err := s.pm2NoPendingConfigurationArchives(); err != nil {
+			return nil, err
+		}
+	}
+	// Re-read the live manifest after acquiring the interprocess project lock.
+	if e := moduleRead(path, &app); e != nil {
+		return nil, e
+	}
+	if app.ID != in.ResourceID || !core.ValidID(app.SiteID) {
+		return nil, errors.New("PM2 项目清单身份不匹配")
+	}
+	configuration, err = s.pm2ConfigRecords()
+	if err != nil {
+		return nil, err
+	}
+	if action == "update" {
+		before, e := s.pm2ConfigLiveBytes(app.ID)
+		if e != nil {
+			return nil, e
+		}
+		if out, known, e := s.pm2ConfigurationDuplicateIncludingArchives(in, before, configuration); known {
+			return out, e
+		}
+	}
+	if pm2ConfigPending(configuration, app.ID) && action != "logs" && action != "recover-configuration" && action != "cancel-configuration-request" {
+		return nil, errors.New("PM2 配置事务未完成，请先查看并显式恢复；未重放原操作")
+	}
+	if action != "dependencies" && action != "logs" && action != "recover-deployment" && action != "cancel-deployment" && action != "archive-deployments" {
+		if job, err := s.pm2LastDeployment(app.ID); err == nil {
+			if job.State == "queued" || job.State == "running" || job.State == "switching" || job.State == "needs_attention" {
+				return nil, errors.New("依赖部署尚未完成或需要恢复，请先查看部署记录")
+			}
+		} else if !os.IsNotExist(err) {
+			return nil, err
+		}
+	}
 	switch action {
+	case "cancel-configuration-request":
+		return s.cancelPM2ConfigurationRequest(ctx, in)
+	case "recover-configuration":
+		return s.recoverPM2Configuration(ctx, in, configuration)
+	case "archive-deployments":
+		return s.archivePM2Deployments(app.ID)
+	case "recover-deployment", "cancel-deployment":
+		return s.recoverPM2Deployment(ctx, app)
+	case "dependencies":
+		return s.queuePM2Dependencies(ctx, app, in.ExpectedRevision, in.AllowInstallScripts)
 	case "update":
 		if in.ExpectedRevision != app.Revision {
 			return nil, errors.New("PM2 配置已变化，请重新选择项目后保存")
+		}
+		beforeState, e := s.readPM2UnitState(ctx, unit)
+		if e != nil {
+			return nil, e
+		}
+		if beforeState.ActiveState == "failed" {
+			return nil, errors.New("PM2 原服务失败，请先显式停止或启动并核对，再保存配置")
 		}
 		previous, e := backupFile(path)
 		if e != nil {
@@ -496,33 +819,17 @@ func (s *Service) modulePM2(ctx context.Context, action string, in core.AppModul
 				}
 			}
 		}
+		currentState, e := s.readPM2UnitState(ctx, unit)
+		if e != nil || currentState != beforeState {
+			return nil, errors.New("PM2 运行状态在保存前已变化，未修改项目；请刷新后重试")
+		}
 		app.Revision++
-		if e = moduleWrite(path, app); e != nil {
+		if e = s.patchPM2Environment(&app, in.EnvironmentPatch); e != nil {
 			return nil, e
 		}
-		if _, e = s.Config.Run(ctx, "/usr/bin/systemctl", "restart", unit); e == nil {
-			e = s.pm2Ready(ctx, unit, app.Port)
-		}
-		if e != nil {
-			rollbackCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-			defer cancel()
-			restoreErr := restoreFiles([]fileBackup{previous})
-			_, restartErr := s.Config.Run(rollbackCtx, "/usr/bin/systemctl", "restart", unit)
-			if restartErr == nil {
-				restartErr = s.pm2Ready(rollbackCtx, unit, old.Port)
-			}
-			if restoreErr != nil || restartErr != nil {
-				return nil, errors.New("PM2 更新失败且恢复旧配置或重启失败，请核对项目")
-			}
-			return nil, e
-		}
-		return map[string]any{"app": app, "ok": true}, nil
+		return s.applyPM2Configuration(ctx, in, previous.data, app, beforeState)
 	case "start", "stop", "restart":
-		_, e := s.Config.Run(ctx, "/usr/bin/systemctl", action, unit)
-		if e == nil && action != "stop" {
-			e = s.pm2Ready(ctx, unit, app.Port)
-		}
-		return map[string]any{"id": app.ID, "action": action, "ok": e == nil}, e
+		return s.controlPM2(ctx, app, action, unit)
 	case "logs":
 		out, e := s.Config.Run(ctx, "/usr/bin/journalctl", "-u", unit, "-n", "100", "--no-pager", "-o", "cat")
 		return map[string]any{"logs": out}, e
@@ -609,6 +916,14 @@ func ServePM2(id string) error {
 		return errors.New("PM2 标识无效")
 	}
 	s := New(Config{SitesDir: "/srv/panel/sites"})
+	check, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if err := s.pm2RootVendorReady(check); err != nil {
+		return err // Before decrypting credentials, changing identities or executing JavaScript.
+	}
+	if e := s.checkPM2ConfigurationStart(context.Background(), id); e != nil {
+		return e
+	}
 	var app pm2App
 	if e := moduleRead(filepath.Join(s.moduleDir("pm2-manager"), "apps", id+".json"), &app); e != nil {
 		return e
@@ -621,6 +936,10 @@ func ServePM2(id string) error {
 		return limitErr
 	}
 	app.Instances, app.MemoryMB = instances, memoryMB
+	environment, e := s.readPM2Environment(app)
+	if e != nil {
+		return e
+	}
 	f, e := s.openFiles(app.SiteID)
 	if e != nil {
 		return e
@@ -661,20 +980,54 @@ func ServePM2(id string) error {
 		return e
 	}
 	binary := pm2NodeBinaryOn(runtimecatalog.HostPlatform())
-	return syscall.Exec(binary, []string{binary, appNativeRoot + "/pm2/node_modules/pm2/bin/pm2-runtime", "start", app.Entry, "--name", id, "--instances", strconv.Itoa(app.Instances), "--max-memory-restart", strconv.Itoa(app.MemoryMB) + "M"}, []string{"PATH=" + filepath.Dir(binary) + ":/usr/bin:/bin", "LANG=C", "HOME=" + home, "PM2_HOME=" + home, "NODE_ENV=production", "HOST=127.0.0.1", "PORT=" + strconv.Itoa(app.Port)})
+	return syscall.Exec(binary, []string{binary, appNativeRoot + "/pm2/node_modules/pm2/bin/pm2-runtime", "start", app.Entry, "--name", id, "--instances", strconv.Itoa(app.Instances), "--max-memory-restart", strconv.Itoa(app.MemoryMB) + "M"}, pm2Environment(binary, home, app.Port, environment))
 }
 
 type nfsMount struct {
 	ID       string `json:"id"`
 	Source   string `json:"source"`
 	ReadOnly bool   `json:"read_only"`
+	Port     int    `json:"port,omitempty"`
 }
 
 func validNFSSource(source string) bool {
 	host, path, ok := strings.Cut(source, ":")
-	return ok && (core.ValidDomain(host) || net.ParseIP(host) != nil) && strings.HasPrefix(path, "/") && !strings.Contains(path, "..") && !strings.ContainsAny(path, " \t\r\n\x00;") && len(source) < 512
+	if strings.HasPrefix(source, "[") {
+		end := strings.Index(source, "]:")
+		if end < 2 {
+			return false
+		}
+		host, path, ok = source[1:end], source[end+2:], true
+		ip := net.ParseIP(host)
+		if ip == nil || ip.To4() != nil || ip.IsUnspecified() || ip.IsMulticast() {
+			return false
+		}
+	} else {
+		if ip := net.ParseIP(host); ip != nil {
+			if ip.To4() == nil || ip.IsUnspecified() || ip.IsMulticast() {
+				return false
+			}
+		} else if !core.ValidDomain(host) {
+			return false
+		}
+	}
+	return ok && strings.HasPrefix(path, "/") && !strings.Contains(path, "..") && !strings.ContainsAny(path, " \\\t\r\n\x00;:") && len(source) < 512
+}
+func nfsClientTransport(source string) string {
+	if strings.HasPrefix(source, "[") {
+		return "tcp6"
+	}
+	return "tcp"
 }
 func (s *Service) moduleNFS(ctx context.Context, action string, in core.AppModuleInput) (any, error) {
+	if strings.HasPrefix(action, "server-") || strings.HasPrefix(action, "export-") {
+		return s.moduleNFSServer(ctx, action, in)
+	}
+	lock, err := s.lockNFSFile("clients.lock")
+	if err != nil {
+		return nil, err
+	}
+	defer lock.Close()
 	dir := filepath.Join(s.moduleDir("nfs-manager"), "mounts")
 	if action == "run" {
 		paths, _ := filepath.Glob(filepath.Join(dir, "*.json"))
@@ -685,7 +1038,15 @@ func (s *Service) moduleNFS(ctx context.Context, action string, in core.AppModul
 				return nil, e
 			}
 			mounted, _ := s.Config.Run(ctx, "/usr/bin/systemctl", "is-active", "panel-nfs@"+m.ID)
-			out = append(out, map[string]any{"mount": m, "state": strings.TrimSpace(mounted), "path": "/srv/panel/nfs/" + m.ID})
+			present, mountErr := s.nfsMountStatus(m)
+			entry := map[string]any{"mount": m, "state": strings.TrimSpace(mounted), "path": "/srv/panel/nfs/" + m.ID, "actual_mounted": present && mountErr == nil}
+			if mountErr != nil {
+				entry["mount_error"] = mountErr.Error()
+				if present {
+					entry["kernel_mount_present"] = true
+				}
+			}
+			out = append(out, entry)
 		}
 		return map[string]any{"mounts": out}, nil
 	}
@@ -695,18 +1056,41 @@ func (s *Service) moduleNFS(ctx context.Context, action string, in core.AppModul
 	path := filepath.Join(dir, in.ResourceID+".json")
 	unit := "panel-nfs@" + in.ResourceID + ".service"
 	if action == "mount" {
-		if !validNFSSource(in.Source) {
+		if !validNFSSource(in.Source) || in.Port < 0 || in.Port > 65535 {
 			return nil, errors.New("NFS 来源地址无效")
 		}
 		if exists(path) {
 			return nil, errors.New("挂载已存在")
 		}
-		if e := moduleWrite(path, nfsMount{in.ResourceID, in.Source, in.ReadOnly}); e != nil {
+		paths, err := filepath.Glob(filepath.Join(dir, "*.json"))
+		if err != nil || len(paths) >= 64 {
+			return nil, errors.New("NFS 客户端最多登记 64 个挂载")
+		}
+		candidate := nfsMount{ID: in.ResourceID, Source: in.Source, ReadOnly: in.ReadOnly, Port: in.Port}
+		if present, err := s.nfsMountStatus(candidate); err != nil || present {
+			return nil, errors.New("挂载目录已有外部或未登记挂载；不接管、不删除原挂载")
+		}
+		if e := moduleWrite(path, nfsMount{ID: in.ResourceID, Source: in.Source, ReadOnly: in.ReadOnly, Port: in.Port}); e != nil {
 			return nil, e
 		}
 		if _, e := s.Config.Run(ctx, "/usr/bin/systemctl", "enable", "--now", unit); e != nil {
-			_ = os.Remove(path)
+			// Keep the manifest if cleanup failed; never leave an enabled unit
+			// with a deleted record after an incomplete mount.
+			_, stopErr := s.Config.Run(context.WithoutCancel(ctx), "/usr/bin/systemctl", "disable", "--now", unit)
+			var saved nfsMount
+			readErr := moduleRead(path, &saved)
+			present, mountErr := s.nfsMountStatus(saved)
+			if stopErr == nil && readErr == nil && mountErr == nil && !present {
+				_ = os.Remove(path)
+			}
 			return nil, e
+		}
+		var saved nfsMount
+		if e := moduleRead(path, &saved); e != nil {
+			return nil, e
+		}
+		if present, e := s.nfsMountStatus(saved); e != nil || !present {
+			return nil, errors.New("NFS 单元已启动但真实受管挂载未验证；记录已保留")
 		}
 		return map[string]any{"mounted": in.ResourceID, "path": "/srv/panel/nfs/" + in.ResourceID}, nil
 	}
@@ -715,8 +1099,23 @@ func (s *Service) moduleNFS(ctx context.Context, action string, in core.AppModul
 		if e := moduleRead(path, &m); e != nil {
 			return nil, errors.New("挂载不存在")
 		}
+		present, e := s.nfsMountStatus(m)
+		if e != nil {
+			return nil, e
+		}
+		if present {
+			// Re-arm ExecStop after a prior busy-unmount failure. The fixed
+			// mount helper accepts only the already matching kernel mount;
+			// it does not stack or replace an existing mount.
+			if _, e = s.Config.Run(ctx, "/usr/bin/systemctl", "start", unit); e != nil {
+				return nil, e
+			}
+		}
 		if _, e := s.Config.Run(ctx, "/usr/bin/systemctl", "disable", "--now", unit); e != nil {
 			return nil, e
+		}
+		if present, e := s.nfsMountStatus(m); e != nil || present {
+			return nil, errors.New("NFS 挂载仍存在或身份不可验证；未删除配置，不使用强制卸载")
 		}
 		return map[string]any{"unmounted": m.ID}, os.Remove(path)
 	}
@@ -727,11 +1126,16 @@ func NFSMountOperation(id string, unmount bool) error {
 		return errors.New("挂载标识无效")
 	}
 	s := New(Config{})
+	lock, err := s.lockNFSFile("client-helper.lock")
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
 	var m nfsMount
 	if e := moduleRead(filepath.Join(s.moduleDir("nfs-manager"), "mounts", id+".json"), &m); e != nil {
 		return e
 	}
-	if m.ID != id || !validNFSSource(m.Source) {
+	if m.ID != id || !validNFSSource(m.Source) || m.Port < 0 || m.Port > 65535 {
 		return errors.New("挂载清单无效")
 	}
 	target := filepath.Join("/srv/panel/nfs", id)
@@ -744,142 +1148,33 @@ func NFSMountOperation(id string, unmount bool) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if unmount {
-		_, e := s.moduleCommand(ctx, 25*time.Second, "/usr/bin/umount", target)
+		present, e := s.nfsMountStatus(m)
+		if e != nil || !present {
+			return e
+		}
+		_, e = s.moduleCommand(ctx, 25*time.Second, "/usr/bin/umount", target)
 		return e
 	}
-	option := "rw"
-	if m.ReadOnly {
-		option = "ro"
+	if present, e := s.nfsMountStatus(m); e != nil || present {
+		return e
 	}
-	_, e := s.moduleCommand(ctx, 25*time.Second, "/usr/bin/mount", "-t", "nfs", "-o", option+",nosuid,nodev,noexec,vers=4.2,timeo=50,retrans=2", m.Source, target)
-	return e
+	runtime, e := s.nfsRuntime()
+	if e != nil {
+		return e
+	}
+	command, args, e := nfsClientMountCommand(runtime, m)
+	if e != nil {
+		return e
+	}
+	_, e = s.moduleCommand(ctx, 25*time.Second, command, args...)
+	if e != nil {
+		return e
+	}
+	if present, e := s.nfsMountStatus(m); e != nil || !present {
+		return errors.New("NFS mount 命令完成，但实际受管挂载未通过验证")
+	}
+	return nil
 }
-
-func (s *Service) moduleLoadBalance(ctx context.Context, action string, in core.AppModuleInput) (any, error) {
-	if moduleWritesSharedWeb("load-balance", action) {
-		if err := s.sharedWebMutationGuard(); err != nil {
-			return nil, err
-		}
-	}
-	if !core.ValidDomain(in.Domain) {
-		return nil, errors.New("负载均衡域名无效")
-	}
-	id := core.Hash(in.Domain)[:20]
-	dir := filepath.Join(s.moduleDir("load-balance"), "balancers")
-	metadata := filepath.Join(dir, id+".json")
-	conf := filepath.Join(s.Config.ConfDir, "load-balance-"+id+".conf")
-	if action == "probe" {
-		var saved core.AppModuleInput
-		if e := moduleRead(metadata, &saved); e != nil {
-			return nil, errors.New("入口不存在")
-		}
-		nodes := []any{}
-		for _, n := range saved.Nodes {
-			conn, e := net.DialTimeout("tcp", n.Address, 2*time.Second)
-			if conn != nil {
-				conn.Close()
-			}
-			nodes = append(nodes, map[string]any{"address": n.Address, "healthy": e == nil})
-		}
-		return map[string]any{"domain": saved.Domain, "port": saved.Port, "nodes": nodes}, nil
-	}
-	nginx, e := s.nginxBinary()
-	if e != nil {
-		return nil, e
-	}
-	old, e := backupFile(conf)
-	if e != nil {
-		return nil, e
-	}
-	oldMetadata, e := backupFile(metadata)
-	if e != nil {
-		return nil, e
-	}
-	verification := in
-	if action == "remove" {
-		if !exists(metadata) {
-			return nil, errors.New("入口不存在")
-		}
-		if e = json.Unmarshal(oldMetadata.data, &verification); e != nil || verification.Domain != in.Domain || verification.Port < 20000 || verification.Port > 60000 {
-			return nil, errors.New("负载均衡入口记录无法核验，拒绝移除配置")
-		}
-		if e = os.Remove(conf); e != nil {
-			return nil, e
-		}
-	} else if action == "save" {
-		if in.Port < 20000 || in.Port > 60000 || len(in.Nodes) < 2 || len(in.Nodes) > 16 {
-			return nil, errors.New("端口应为 20000–60000，节点应为 2–16 个")
-		}
-		var previous core.AppModuleInput
-		_ = moduleRead(metadata, &previous)
-		if !old.existed || previous.Port != in.Port {
-			listener, e := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", in.Port))
-			if e != nil {
-				return nil, errors.New("入口端口已占用")
-			}
-			listener.Close()
-		}
-		var content strings.Builder
-		fmt.Fprintf(&content, "upstream panel_lb_%s {\n", id)
-		if in.Sticky {
-			content.WriteString("  ip_hash;\n")
-		}
-		for _, node := range in.Nodes {
-			host, port, e := net.SplitHostPort(node.Address)
-			if e != nil || net.ParseIP(host) == nil || port == "" {
-				return nil, errors.New("上游必须使用固定 IP:端口")
-			}
-			p, e := strconv.Atoi(port)
-			if e != nil || p < 1 || p > 65535 || node.Weight < 1 || node.Weight > 100 {
-				return nil, errors.New("上游端口或权重无效")
-			}
-			ip := net.ParseIP(host)
-			if ip.IsLinkLocalUnicast() || ip.IsMulticast() || ip.IsUnspecified() {
-				return nil, errors.New("拒绝元数据、组播和未指定地址")
-			}
-			backup := ""
-			if node.Backup {
-				if in.Sticky {
-					return nil, errors.New("粘滞模式不能使用备用节点")
-				}
-				backup = " backup"
-			}
-			fmt.Fprintf(&content, "  server %s weight=%d max_fails=1 fail_timeout=5s%s;\n", node.Address, node.Weight, backup)
-		}
-		fmt.Fprintf(&content, "}\nserver { listen 127.0.0.1:%d; server_name %s; location = %s { access_log off; add_header X-Panel-LB-Ready %s always; return 204; } location / { proxy_pass http://panel_lb_%s; proxy_set_header Host $host; proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for; proxy_connect_timeout 2s; proxy_read_timeout 30s; proxy_next_upstream error timeout http_502 http_503 http_504; } }\n", in.Port, in.Domain, loadBalanceReadyPath, loadBalanceReadyToken(in), id)
-		if e = atomicWrite(conf, []byte(content.String()), 0644); e != nil {
-			return nil, e
-		}
-	} else {
-		return nil, errors.New("负载均衡操作无效")
-	}
-	if action == "remove" {
-		e = os.Remove(metadata)
-	} else {
-		e = moduleWrite(metadata, core.AppModuleInput{Domain: in.Domain, Port: in.Port, Nodes: in.Nodes, Sticky: in.Sticky})
-	}
-	if e != nil {
-		_ = restoreFiles([]fileBackup{old, oldMetadata})
-		return nil, e
-	}
-	if _, e = s.validateNginxFile(ctx, nginx, s.Config.NginxConf); e == nil {
-		_, e = s.Config.Run(ctx, "/usr/bin/systemctl", "reload", "nginx")
-	}
-	if e == nil {
-		e = waitLoadBalanceApplied(ctx, verification, action == "remove")
-	}
-	if e != nil {
-		_ = restoreFiles([]fileBackup{old, oldMetadata})
-		_, _ = s.Config.Run(context.Background(), "/usr/bin/systemctl", "reload", "nginx")
-		return nil, e
-	}
-	if action == "remove" {
-		return map[string]any{"removed": in.Domain}, nil
-	}
-	return map[string]any{"domain": in.Domain, "port": in.Port, "nodes": in.Nodes, "ok": true}, nil
-}
-
-const apacheWAFInclude = "IncludeOptional /etc/panel/security-apps/modules/apache-waf/rules.conf\n"
 
 func (s *Service) apacheModuleWAF(ctx context.Context, install bool) error {
 	if err := s.sharedWebMutationGuard(); err != nil {
@@ -902,16 +1197,7 @@ func (s *Service) apacheModuleWAF(ctx context.Context, install bool) error {
 		return errors.New("请先创建一个 Apache 网站")
 	}
 	if install {
-		rules := `# CloudStack Apache request firewall: fixed auditable request rules, not a full CRS engine.
-RewriteEngine On
-RewriteOptions InheritDownBefore
-RewriteCond %{REQUEST_METHOD} ^(?:TRACE|TRACK)$ [NC,OR]
-RewriteCond %{HTTP_USER_AGENT} (sqlmap|nikto|masscan|acunetix|nessus|wpscan) [NC,OR]
-RewriteCond %{QUERY_STRING} (union(?:%20|\+)+select|(?:%3c|<)script|/etc/passwd|%2e%2e%2f) [NC,OR]
-RewriteCond %{REQUEST_URI} (/etc/passwd|\.\./|%2e%2e%2f) [NC]
-RewriteRule ^ - [F,L]
-Header always set X-Panel-Apache-WAF active
-`
+		rules := apacheWAFInitialRules
 		if e = atomicWrite(path, []byte(rules), 0644); e != nil {
 			return e
 		}
@@ -960,6 +1246,28 @@ func (s *Service) enableAnalyticsLogs(ctx context.Context) error {
 		return e
 	}
 	source := string(previous.data)
+	// Current request-ID statistics already owns this exact log format and
+	// private loaded-worker probe. Observe it without rewriting its source,
+	// installed receipt, nonce or historical request identity.
+	if strings.Contains(source, statisticsNginxRequestFormat) {
+		reader, err := s.statisticsLogReadLockContext(ctx)
+		if err != nil {
+			return err
+		}
+		defer reader.Close()
+		stable, err := s.statisticsLogTransactionService().statisticsLogStableBackup(s.Config.NginxConf)
+		if err != nil || !stable.existed || string(stable.data) != source {
+			return errors.New("统计日志配置在核对前变化，原配置保留")
+		}
+		if _, changed, err := statisticsRequestIDNginxConfig(stable.data); err != nil || changed {
+			return errors.New("已有请求标识日志格式不可核对，未降级或重写")
+		}
+		nonce, err := statisticsHealthConfigNonce(stable.data, s.statisticsHealthSocket())
+		if err != nil || nonce == "" {
+			return errors.New("请求标识日志缺少原生生效证据，未重写原配置")
+		}
+		return s.waitStatisticsHealth(ctx, stable.data)
+	}
 	pattern := regexp.MustCompile(`(?m)^\s*log_format panel_site escape=json '[^\n]*';`)
 	if !pattern.MatchString(source) {
 		return errors.New("找不到受管网站日志格式，拒绝改写自定义日志配置")
@@ -1000,24 +1308,30 @@ func (s *Service) enableAnalyticsLogs(ctx context.Context) error {
 
 func (s *Service) appDependencyReady(id string) bool {
 	switch id {
-	case "nginx-waf":
-		packages, err := s.wafCurrentBuildPackages(context.Background())
-		return err == nil && s.wafBuildPackagesReady(packages)
-	case "pure-ftpd":
-		return exists(s.systemPath("/usr/sbin/pure-ftpd"))
-	case "pm2-manager":
-		if runtimecatalog.HostPlatform() == "ubuntu-22.04" && !exists(s.systemPath(pm2NodeBinaryOn("ubuntu-22.04"))) {
+	case "apache-waf":
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		return s.apacheBodyBuildReady(ctx) == nil
+	case "network-threat-detection":
+		runtime, err := s.threatIDSRuntime()
+		if err != nil || threatIDSRequireSupported(runtime.Package.Version) != nil || s.threatIDSUpgradeNoPending() != nil {
 			return false
 		}
-		var result struct {
-			OK      bool   `json:"ok"`
-			LockSHA string `json:"lock_sha256"`
-		}
-		st, e := os.Stat(s.systemPath(appNativeRoot))
-		lock, lockErr := os.ReadFile(s.systemPath(appNativeRoot + "/pm2/package-lock.json"))
-		return e == nil && lockErr == nil && core.Hash(string(lock)) == core.Hash(string(pm2Lock)) && st.Mode().Perm()&0005 == 0005 && moduleRead(filepath.Join(s.moduleDir(id), "dependency-result.json"), &result) == nil && result.OK && result.LockSHA == core.Hash(string(pm2Lock)) && exists(s.systemPath(appNativeRoot+"/pm2/node_modules/pm2/bin/pm2"))
+		_, err = s.threatIDSUnitRecord(runtime)
+		return err == nil
+	case "website-analytics":
+		return s.wafBuildPackagesReady(analyticsHTMLBuildDependencies)
+	case "nginx-waf":
+		return s.wafCurrentBuildDependenciesReady()
+	case "pure-ftpd":
+		return s.validateFTPRuntime() == nil
+	case "pm2-manager":
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		return s.pm2RootVendorReady(ctx) == nil
 	case "nfs-manager":
-		return exists(s.systemPath("/sbin/mount.nfs")) || exists(s.systemPath("/usr/sbin/mount.nfs"))
+		v, err := s.nfsRuntime()
+		return err == nil && (v.Format == 2 || exists(s.systemPath("/sbin/mount.nfs")) || exists(s.systemPath("/usr/sbin/mount.nfs")))
 	}
 	return false
 }
@@ -1051,18 +1365,28 @@ func (s *Service) appDependencyRoutes(m *http.ServeMux) {
 	for _, method := range []string{"GET", "POST"} {
 		m.HandleFunc(method+" /v1/app-dependencies/{id}", func(w http.ResponseWriter, r *http.Request) {
 			id := r.PathValue("id")
-			if id != "pure-ftpd" && id != "pm2-manager" && id != "nfs-manager" && id != "nginx-waf" {
+			if id != "pure-ftpd" && id != "pm2-manager" && id != "nfs-manager" && id != "nginx-waf" && id != "website-analytics" && id != "network-threat-detection" && id != "apache-waf" {
 				respond(w, 400, map[string]string{"error": "依赖标识无效"})
 				return
 			}
 			unit := "panel-app-dependencies@" + id
+			if id == "pm2-manager" && r.Method == "POST" {
+				if err := s.pm2RootVendorPreparationAllowed(); err != nil {
+					respond(w, 409, map[string]string{"error": err.Error()})
+					return
+				}
+			}
 			state, _ := s.Config.Run(r.Context(), "/usr/bin/systemctl", "show", "--property=ActiveState", "--value", unit)
 			state = strings.TrimSpace(state)
 			if state == "activating" || state == "active" {
 				respond(w, 200, map[string]string{"state": "running"})
 				return
 			}
-			if s.appDependencyReady(id) {
+			ready := s.appDependencyReady(id)
+			if id == "nfs-manager" {
+				ready = s.nfsPrivateClientReady()
+			}
+			if ready {
 				respond(w, 200, map[string]string{"state": "ready"})
 				return
 			}

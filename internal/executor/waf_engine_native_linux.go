@@ -55,6 +55,8 @@ type wafEngineBuildRecord struct {
 	Steps          []core.Step       `json:"steps"`
 	ABIValidated   bool              `json:"module_abi_validated"`
 	ProductionUsed bool              `json:"production_loaded"`
+
+	CompilerCollection string `json:"compiler_collection_contract,omitempty"`
 }
 
 var wafNginxVersionPattern = regexp.MustCompile(`^nginx version: nginx/([0-9]+\.[0-9]+\.[0-9]+)(?:\s|$)`)
@@ -231,10 +233,17 @@ func runWAFEngineBuildContext(parent context.Context, id string) (err error) {
 	if err := os.Chmod(sourceCache, 0755); err != nil {
 		return err
 	}
-	workNames := map[string]string{"modsecurity": "modsecurity", "modsecurity-nginx": "connector", "owasp-crs": "crs", "nginx-build": "nginx"}
+	workNames := map[string]string{
+		"modsecurity": "modsecurity", "modsecurity-nginx": "connector",
+		"owasp-crs": "crs", "nginx-yajl": "yajl", "nginx-build": "nginx",
+	}
 	for _, source := range sources {
 		if err := step("下载、固定摘要校验及完整预检源码：" + source.Name + " " + source.Version); err != nil {
 			return err
+		}
+		workName, ok := workNames[source.Name]
+		if !ok {
+			return errors.New("WAF 源码未绑定审核工作目录")
 		}
 		archive := filepath.Join(build, source.Name+".tar.gz")
 		cached := filepath.Join(sourceCache, source.Name+"-"+source.SHA256+".tar.gz")
@@ -251,10 +260,13 @@ func runWAFEngineBuildContext(parent context.Context, id string) (err error) {
 		if err := copyWAFNativeFile(ctx, cached, archive, wafNativeSourceBytes, os.Geteuid()); err != nil {
 			return err
 		}
-		if err := extractWAFEngineSource(ctx, source, archive, filepath.Join(work, workNames[source.Name])); err != nil {
+		if err := extractWAFEngineSource(ctx, source, archive, filepath.Join(work, workName)); err != nil {
 			return err
 		}
 		record.SourceSHA[source.Name] = source.SHA256
+	}
+	if err := collectNginxPrivateYAJLHeaders(ctx, work, assets); err != nil {
+		return err
 	}
 	buildUser, err := user.Lookup("panel-build")
 	if err != nil {
@@ -290,19 +302,25 @@ func runWAFEngineBuildContext(parent context.Context, id string) (err error) {
 	if err := os.Chown(prefix, uid, gid); err != nil {
 		return err
 	}
+	if err := prepareNginxPrivateYAJL(ctx, assets, prefix, uid, gid); err != nil {
+		return err
+	}
 	plan, err := wafNativeBuildPlan(work, prefix, assets, record.NginxVersion)
 	if err != nil {
 		return err
 	}
-	for _, command := range plan {
+	for index, command := range plan {
 		if err := step(command.Label); err != nil {
 			return err
 		}
-		if err := runWAFNativeBuildCommand(ctx, command, filepath.Join(build, "build.log"), work); err != nil {
+		if err := runWAFNativeBuildCommand(ctx, work, prefix, assets, record.NginxVersion, index, command, filepath.Join(build, "build.log")); err != nil {
 			return err
 		}
 	}
 	if err := sealWAFNativeTree(prefix, uid); err != nil {
+		return err
+	}
+	if err := verifyNginxPrivateYAJLLinkage(ctx, s, prefix); err != nil {
 		return err
 	}
 	module := filepath.Join(work, "nginx", "nginx-"+record.NginxVersion, "objs/ngx_http_modsecurity_module.so")
@@ -648,4 +666,36 @@ func createWAFBuildRecord(path string, record wafEngineBuildRecord) error {
 		return err
 	}
 	return f.Sync()
+}
+
+func privateBuildDiskBudget(cache, label string) error {
+	var stat syscall.Statfs_t
+	if err := syscall.Statfs(cache, &stat); err != nil {
+		return err
+	}
+	if stat.Bsize < 1 || stat.Bavail*uint64(stat.Bsize) < 1<<30 {
+		return fmt.Errorf("%s 源码构建需至少 1 GiB 可用空间，未开始修改", label)
+	}
+	var bytes int64
+	var count int
+	return filepath.WalkDir(cache, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		count++
+		if count > 300000 {
+			return fmt.Errorf("%s 私有构建缓存条目达到上限，需安全归档", label)
+		}
+		st, err := os.Lstat(p)
+		if err != nil {
+			return err
+		}
+		if st.Mode().IsRegular() {
+			bytes += st.Size()
+			if bytes > 6<<30 {
+				return fmt.Errorf("%s 私有构建缓存超过 6 GiB，保留现有证据并停止新构建", label)
+			}
+		}
+		return nil
+	})
 }

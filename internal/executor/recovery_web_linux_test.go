@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"syscall"
 	"testing"
@@ -360,7 +361,7 @@ func recoveryWebSnapshotFixture(t *testing.T) (verifiedSystemBundle, recoverySet
 	if err != nil {
 		t.Fatal(err)
 	}
-	v := verifiedSystemBundle{manifest: systemBackupManifest{Arch: "amd64"}, files: map[string][]byte{"var/lib/panel/panel.db": raw}}
+	v := verifiedSystemBundle{manifest: systemBackupManifest{Arch: runtime.GOARCH}, files: map[string][]byte{"var/lib/panel/panel.db": raw}}
 	m := recoverySetManifest{Members: []recoverySetMember{{Kind: "site", Path: "backups/sites/" + id + "/" + strings.Repeat("3", 32) + ".zip", Site: &core.SiteBackup{SiteID: id, ID: strings.Repeat("3", 32)}}}}
 	return v, m
 }
@@ -391,6 +392,9 @@ func TestRecoveryWebPlanRefusesMissingAndUnboundMembers(t *testing.T) {
 				m.Members = append(m.Members, m.Members[0])
 			case "wrong_arch":
 				v.manifest.Arch = "arm64"
+				if runtime.GOARCH == "arm64" {
+					v.manifest.Arch = "amd64"
+				}
 			case "wrong_nginx":
 				v.files["etc/panel/nginx/active.json"] = []byte(`{"id":"php-8.4.25"}`)
 			}

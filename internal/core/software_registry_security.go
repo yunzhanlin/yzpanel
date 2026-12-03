@@ -45,8 +45,8 @@ func (a *Server) replaySignedRegistryAction(w http.ResponseWriter, r *http.Reque
 		fail(w, 503, "无法核对原签名软件任务")
 		return true
 	}
-	var p softwareActionPayload
-	if json.Unmarshal([]byte(raw), &p) != nil || p.Package == nil ||
+	p, parseErr := parseSoftwareActionEnvelope(raw, target, action)
+	if parseErr != nil || p.Package == nil ||
 		p.Package.ActorID == "" && p.Package.RequestSHA256 == "" {
 		return false
 	}
@@ -95,8 +95,14 @@ func (p softwareActionPayload) verifySignedSecurity(target, action string) error
 	if p.Package == nil {
 		return nil // built-in and historical jobs use their original protocol
 	}
-	if !p.Package.valid(target) || (action != "install" && action != "update") ||
-		p.Version == "" || p.Version != SoftwareImplementationVersion(target) {
+	supportedVersion := p.Version != "" && p.Version == SoftwareImplementationVersion(target)
+	if target == "nginx-waf" {
+		supportedVersion = NginxWAFReleaseSupported(p.Version)
+	}
+	if target == "intrusion-prevention" {
+		supportedVersion = IntrusionTransactionalVersion(p.Version)
+	}
+	if !p.Package.valid(target) || action != "install" && action != "update" || !supportedVersion {
 		return errors.New("签名安全软件包与当前固定处理器或原任务不一致")
 	}
 	return nil
@@ -150,6 +156,10 @@ func (s *Store) queueSignedSecurityAction(item appcatalog.CatalogItem, action st
 }
 
 func (s *Store) queueSignedSecurityActionWithReview(item appcatalog.CatalogItem, action string, settings map[string]any, key, actor string, request signedSecurityRequest, verifyOnly bool) (string, error) {
+	return s.queueSignedSecurityActionIntegrated(item, action, settings, key, actor, request, verifyOnly, nil)
+}
+
+func (s *Store) queueSignedSecurityActionIntegrated(item appcatalog.CatalogItem, action string, settings map[string]any, key, actor string, request signedSecurityRequest, verifyOnly bool, bind func(*sql.Tx, string, bool) error) (string, error) {
 	p := softwareActionPayload{Version: item.Version, VerifyWAFOnly: verifyOnly, Package: &signedSecurityPackage{
 		AppID: item.ID, SHA256: item.SHA256, ActorID: request.actorID, RequestSHA256: request.sha256,
 	}}
@@ -159,7 +169,7 @@ func (s *Store) queueSignedSecurityActionWithReview(item appcatalog.CatalogItem,
 	if err := p.verifySignedSecurity(item.Target, action); err != nil {
 		return "", err
 	}
-	return s.queueSoftwareActionWithPackage(item.Target, action, settings, item.Version, key, actor, p.Package, p.VerifyWAFOnly)
+	return s.queueSoftwareActionIntegrated(item.Target, action, settings, item.Version, key, actor, p.Package, p.VerifyWAFOnly, bind)
 }
 
 func signedSecurityRetry(tx *sql.Tx, kind, target, raw, job string) error {

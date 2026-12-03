@@ -103,16 +103,24 @@ func decodeFileAction(w http.ResponseWriter, r *http.Request, in *FileAction) bo
 func (a *Server) fileRoutes(m *http.ServeMux) {
 	a.fileShareRoutes(m)
 	m.HandleFunc("POST /api/sites/{id}/files/cloud-upload", a.authorize(func(w http.ResponseWriter, r *http.Request, u identity) {
+		if !a.fileSharedInfrastructureAllowed(r.Context(), u) {
+			fail(w, 403, "使用全局 WebDAV 凭据需要当前完整管理员授权")
+			return
+		}
 		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(30 * time.Minute))
 		siteID := r.PathValue("id")
 		if _, e := a.Store.Site(siteID); e != nil {
 			fail(w, 404, "站点不存在")
 			return
 		}
-		var in FileCloudUpload
-		if !decode(w, r, &in) {
+		var input struct {
+			Path     string `json:"path"`
+			RemoteID string `json:"remote_id"`
+		}
+		if !decode(w, r, &input) {
 			return
 		}
+		in := FileCloudUpload{Path: input.Path, RemoteID: input.RemoteID}
 		if !ValidFilePath(in.Path, false) || !ValidID(in.RemoteID) {
 			fail(w, 400, "文件路径或远端标识无效")
 			return

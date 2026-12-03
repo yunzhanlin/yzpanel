@@ -8,7 +8,17 @@ interface RegistryAvailability {
   installed_package_version?: string;
 }
 
+export function registryComposeNotice(provider: string, status?: { compose_ready?: boolean }): { label: string; detail: string } | undefined {
+  if (provider !== "compose" || status?.compose_ready === true) return undefined;
+  if (status?.compose_ready === false) {
+    return { label: "Docker 未就绪", detail: "请启动 Docker 并确认 Compose 可用，再检查更新。" };
+  }
+  return { label: "Docker 状态待核对", detail: "尚未确认 Docker 和 Compose 可用，请检查更新后重试。" };
+}
+
 export function registryUnavailableLabel(status?: RegistryAvailability): string {
+  if (status?.update_kind === "module-prerequisite") return "需准备运行环境";
+  if (status?.update_kind === "runtime-record-review") return "版本待核对";
   if (status?.package_state === "unverified") return "清单待核对";
   if (status?.package_state === "incompatible") return "系统待适配";
   if (status?.package_state === "panel-upgrade" || status?.package_state === "verified") return "需升级面板";
@@ -16,6 +26,7 @@ export function registryUnavailableLabel(status?: RegistryAvailability): string 
 }
 
 export function registryUpdateLabel(status?: RegistryAvailability): string {
+  if (status?.update_kind === "module-prerequisite") return "需准备运行环境";
   if (status?.update_supported && (status.update_kind === "runtime-package-review" || status.update_kind === "waf-package-review")) return "核对应用包";
   if (status?.update_supported) return "更新应用";
   if (status?.update_kind === "runtime-record-review") return "核对版本记录";

@@ -118,6 +118,11 @@ func checkedScheduleContext(raw, digest string, run ScheduleRun, scheduleID, kin
 }
 
 func saveScheduleRunContext(tx *sql.Tx, run ScheduleRun, v Schedule, actor, key string) error {
+	if v.Kind == "log_cleanup" {
+		if _, err := tx.Exec(`INSERT INTO schedule_log_operations(run_id,site_id,retention_days,created_at) VALUES(?,?,?,?)`, run.ID, v.TargetID, v.RetentionCount, run.CreatedAt); err != nil {
+			return err
+		}
+	}
 	raw, e := json.Marshal(v)
 	if e != nil {
 		return e

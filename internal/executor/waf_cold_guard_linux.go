@@ -22,7 +22,7 @@ func (s *Service) validateWAFColdGuard(g nginxGuard) error {
 	if w.SoftwareJobID != "" && (!core.ValidID(w.SoftwareJobID) || w.SoftwareJobID == g.JobID) {
 		return errors.New("WAF 软件任务与迁移尝试身份不符")
 	}
-	if err := wafBuildRecordContract(w.OldEngine); err != nil {
+	if err := wafGuardBuildRecordContract(g.State, w.OldEngine); err != nil {
 		return err
 	}
 	if !sameNginxWAFEngine(w.OldEngine, w.NewEngine) || w.OldEngine.NginxBinary != nginxGuardReleaseBinary(g.OldID) || w.OldEngine.NginxReleaseID != "" && w.OldEngine.NginxReleaseID != g.OldID {
@@ -49,8 +49,12 @@ func (s *Service) validateWAFColdGuard(g nginxGuard) error {
 	}
 	manifest, ok := changes[s.softwareManifestPath("nginx-waf")]
 	var before, after softwareManifest
-	if !ok || !manifest.OldExists || !manifest.NextExists || manifest.OldMode != 0600 || manifest.NextMode != 0600 || decodeNginxGuardObject(manifest.OldData, &before) != nil || decodeNginxGuardObject(manifest.NextData, &after) != nil || before.ID != "nginx-waf" || after.ID != before.ID || before.InstalledAt != after.InstalledAt || wafSharedRulesVersion(before.Version) || !wafSharedRulesVersion(after.Version) {
+	if !ok || !manifest.OldExists || !manifest.NextExists || manifest.OldMode != 0600 || manifest.NextMode != 0600 || decodeNginxGuardObject(manifest.OldData, &before) != nil || decodeNginxGuardObject(manifest.NextData, &after) != nil || before.ID != "nginx-waf" || after.ID != before.ID || before.InstalledAt != after.InstalledAt || !wafSharedRulesVersion(after.Version) || wafSharedRulesVersion(before.Version) && !wafSharedVersionAdvance(before.Version, after.Version) {
 		return errors.New("WAF 冷迁移清单不是已知旧格式到共享格式")
+	}
+	instance, exists := changes[s.wafCountryInstancePath()]
+	if core.WAFCountryVersion(after.Version) && (!exists || validateWAFCountryGuardFile(before.Version, after.Version, instance) != nil) {
+		return errors.New("冷迁移遗漏或改变原地域实例事务")
 	}
 	oldCfg, err := core.DecodeWAFConfig(before.Settings)
 	if err != nil {
@@ -71,10 +75,20 @@ func (s *Service) validateWAFColdGuard(g nginxGuard) error {
 	if err != nil || expectedMain != string(main.OldData) {
 		return errors.New("WAF 冷迁移主配置与原引擎不符")
 	}
+	if wafSharedVersionAdvance(before.Version, after.Version) {
+		metadata, err := wafNativeHTTPConfig(oldCfg, before.Version)
+		shared, sharedErr := wafSharedBodyPolicyFile(w.OldEngine.JobID)
+		if err != nil || sharedErr != nil ||
+			!wafUnchangedSharedUpgradeMember(changes[s.systemPath(wafNativeMetadataPath)], metadata) ||
+			!wafUnchangedSharedUpgradeMember(changes[s.systemPath(wafSharedBodyPath)], wafClosedHistoryBodyText(g.State, w.OldEngine, shared)) {
+			return errors.New("WAF 兼容版更新缺少原共享加载器或基础规则")
+		}
+	}
 	h, v := wafFiles(s)
-	allowed := map[string]bool{s.systemPath(nginxActiveFile): true, s.Config.NginxConf: true, s.softwareManifestPath("nginx-waf"): true, h: true, v: true, s.systemPath(wafNativeMetadataPath): true, s.systemPath(wafSharedBodyPath): true}
+	allowed := map[string]bool{s.systemPath(nginxActiveFile): true, s.Config.NginxConf: true, s.softwareManifestPath("nginx-waf"): true, s.wafCountryInstancePath(): true, h: true, v: true, s.systemPath(wafNativeMetadataPath): true, s.systemPath(wafSharedBodyPath): true}
 	for _, site := range oldCfg.Body.Sites {
-		if _, on := core.WAFEffectiveBodyPolicy(oldCfg, site.SiteID); !on {
+		policy, on := core.WAFEffectiveBodyPolicy(oldCfg, site.SiteID)
+		if !on {
 			continue
 		}
 		body := s.systemPath("/etc/panel/waf/body.d/" + site.SiteID + ".conf")
@@ -85,6 +99,12 @@ func (s *Service) validateWAFColdGuard(g nginxGuard) error {
 		}
 		if _, ok := changes[body]; !ok {
 			return errors.New("WAF 冷迁移遗漏原网站请求体规则")
+		}
+		if wafSharedVersionAdvance(before.Version, after.Version) {
+			rules, err := wafBodyPolicyFileVersion(policy, site.SiteID, oldCfg.Body.EngineJobID, before.Version)
+			if err != nil || !wafUnchangedSharedUpgradeMember(changes[body], wafClosedHistoryBodyText(g.State, w.OldEngine, rules)) {
+				return errors.New("WAF 兼容版更新改变网站的原请求体规则")
+			}
 		}
 		allowed[body], allowed[path] = true, true
 	}
@@ -103,4 +123,9 @@ func (s *Service) validateWAFColdGuard(g nginxGuard) error {
 	// Both historical and target bytes, unchanged policy, installation identity
 	// and the single revision increment are authenticated without live reads.
 	return s.verifyWAFVersionUpgradeImages(before, nextCfg, after.Version, changed)
+}
+
+func wafUnchangedSharedUpgradeMember(change wafConfigChange, expected string) bool {
+	return change.OldExists && change.NextExists && change.OldMode == 0640 && change.NextMode == 0640 &&
+		string(change.OldData) == expected && bytes.Equal(change.OldData, change.NextData)
 }

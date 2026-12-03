@@ -50,6 +50,11 @@ func (s *Service) validateWAFPassiveGuard(g nginxGuard) error {
 	if !ok || !manifest.OldExists || !manifest.NextExists || manifest.OldMode != 0600 || manifest.NextMode != 0600 || decodeNginxGuardObject(manifest.OldData, &before) != nil || decodeNginxGuardObject(manifest.NextData, &after) != nil || before.ID != "nginx-waf" || after.ID != before.ID || !wafSharedRulesVersion(after.Version) {
 		return errors.New("WAF 软件更新缺少精确清单图像")
 	}
+	instance, exists := files[s.wafCountryInstancePath()]
+	missingHistoricalInstance := !exists && wafGuardPreCountryInstance(g, before.Version, after.Version)
+	if core.WAFCountryVersion(after.Version) && !missingHistoricalInstance && (!exists || validateWAFCountryGuardFile(before.Version, after.Version, instance) != nil) {
+		return errors.New("WAF 元数据任务遗漏或改变地域安装实例")
+	}
 	cfg, err := core.DecodeWAFConfig(before.Settings)
 	if err != nil || !wafHistoricalVersionValid(before.Version, cfg) {
 		return errors.New("WAF 软件更新原策略版本无效")
@@ -60,7 +65,7 @@ func (s *Service) validateWAFPassiveGuard(g nginxGuard) error {
 	}
 	active := activeNginxBodyScopes(cfg)
 	if w.SoftwareMode == "metadata" {
-		if active != 0 || activeNginxBodyScopes(next) != 0 || wafSharedRulesVersion(before.Version) {
+		if active != 0 || activeNginxBodyScopes(next) != 0 || wafSharedRulesVersion(before.Version) && !wafSharedVersionAdvance(before.Version, after.Version) {
 			return errors.New("无原生范围迁移不能包含生效中的请求体规则")
 		}
 	} else if g.State != "committed" || !wafSharedRulesVersion(before.Version) || !bytes.Equal(manifest.OldData, manifest.NextData) {
@@ -68,7 +73,7 @@ func (s *Service) validateWAFPassiveGuard(g nginxGuard) error {
 	}
 	engineID := ""
 	if active > 0 {
-		if cfg.Body == nil || cfg.Body.EngineJobID != w.OldEngine.JobID || wafBuildRecordContract(w.OldEngine) != nil || !sameNginxWAFEngine(w.OldEngine, w.NewEngine) || w.OldEngine.NginxBinary != nginxGuardReleaseBinary(g.OldID) || w.OldEngine.NginxReleaseID != "" && w.OldEngine.NginxReleaseID != g.OldID {
+		if cfg.Body == nil || cfg.Body.EngineJobID != w.OldEngine.JobID || wafGuardBuildRecordContract(g.State, w.OldEngine) != nil || !sameNginxWAFEngine(w.OldEngine, w.NewEngine) || w.OldEngine.NginxBinary != nginxGuardReleaseBinary(g.OldID) || w.OldEngine.NginxReleaseID != "" && w.OldEngine.NginxReleaseID != g.OldID {
 			return errors.New("WAF 无操作回执的原生引擎不符")
 		}
 		engineID = cfg.Body.EngineJobID
@@ -96,14 +101,14 @@ func (s *Service) validateWAFPassiveGuard(g nginxGuard) error {
 		if err != nil {
 			return err
 		}
-		expected[s.systemPath(wafNativeMetadataPath)], expected[s.systemPath(wafSharedBodyPath)] = metadata, shared
+		expected[s.systemPath(wafNativeMetadataPath)], expected[s.systemPath(wafSharedBodyPath)] = metadata, wafClosedHistoryBodyText(g.State, w.OldEngine, shared)
 		for _, site := range cfg.Body.Sites {
 			if policy, on := core.WAFEffectiveBodyPolicy(cfg, site.SiteID); on {
 				text, err := wafBodyPolicyFileVersion(policy, site.SiteID, engineID, before.Version)
 				if err != nil {
 					return err
 				}
-				expected[s.systemPath("/etc/panel/waf/body.d/"+site.SiteID+".conf")] = text
+				expected[s.systemPath("/etc/panel/waf/body.d/"+site.SiteID+".conf")] = wafClosedHistoryBodyText(g.State, w.OldEngine, text)
 				if c, exists := files[filepath.Join(s.Config.ConfDir, site.SiteID+".conf")]; !exists || !c.OldExists {
 					return errors.New("WAF 无操作回执遗漏原生网站")
 				}
@@ -125,7 +130,7 @@ func (s *Service) validateWAFPassiveGuard(g nginxGuard) error {
 	}
 	changed := []wafConfigChange{}
 	for _, c := range w.Files.Changes {
-		if _, ok := expected[c.Path]; !ok && c.Path != manifest.Path && c.Path != main.Path && c.Path != selector.Path && c.Path != s.systemPath(wafNativeMetadataPath) && c.Path != s.systemPath(wafSharedBodyPath) {
+		if _, ok := expected[c.Path]; !ok && c.Path != manifest.Path && c.Path != main.Path && c.Path != selector.Path && c.Path != s.systemPath(wafNativeMetadataPath) && c.Path != s.systemPath(wafSharedBodyPath) && c.Path != s.wafCountryInstancePath() {
 			id := strings.TrimSuffix(filepath.Base(c.Path), ".conf")
 			if filepath.Dir(c.Path) != s.Config.ConfDir || !core.ValidID(id) || !c.OldExists || !strings.HasPrefix(string(c.OldData), "# managed by panel; site="+id) {
 				return errors.New("WAF 软件更新包含无关路径")

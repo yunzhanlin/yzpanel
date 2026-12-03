@@ -18,7 +18,7 @@ func TestSiteHomepageMismatchReportsBoundedMarkerEvidence(t *testing.T) {
 	client := &http.Client{Transport: siteTestTransport(func(r *http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: 200, Header: http.Header{"X-Panel-Config": []string{marker}}, Body: io.NopCloser(strings.NewReader("private-page-body")), Request: r}, nil
 	})}
-	code, err := verifySiteHomepage(context.Background(), client, site)
+	code, err := verifySiteHomepage(context.Background(), client, site, false)
 	if code != 200 || err == nil {
 		t.Fatal("old generation was accepted", code, err)
 	}
@@ -130,5 +130,69 @@ func TestSiteIngressDiagnosticsCheckEachAliasAndRejectTrailingContent(t *testing
 		if !errors.As(err, &evidence) || evidence.Domain != "alias.localhost" || strings.Join(calls, ",") != "diagnostic.localhost,alias.localhost" {
 			t.Fatal("alias or exact-body check lost", err, calls)
 		}
+	}
+}
+
+func TestSiteIngressRecognizesImplicitDefaultNginxHealthMarker(t *testing.T) {
+	const original = "ecefe29b17b58b1ada7035829074d9e8500017473c0afd4f2cbe175ce8ec85ef"
+	for _, tc := range []struct {
+		name      string
+		legacy    bool
+		configure func(*core.Site)
+		header    bool
+		ok        bool
+	}{
+		{"historical default", true, nil, true, true},
+		{"strict current marker", false, nil, true, false},
+		{"missing header", true, nil, false, false},
+		{"edited settings", true, func(site *core.Site) { site.Settings.DocumentRoot = "public" }, true, false},
+		{"same settings at a newer revision", true, func(site *core.Site) { site.SettingsRevision = 1 }, true, true},
+		{"Apache binding", true, func(site *core.Site) { site.Settings.WebServer = "apache" }, true, false},
+		{"PHP binding", true, func(site *core.Site) { site.PHPVersionID = "php-8.4.27" }, true, false},
+		{"foreign site", true, func(site *core.Site) { site.ID = core.ID() }, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			site := core.Site{ID: core.ID(), Domain: "legacy.localhost", Status: "running"}
+			marker := "panel:" + site.ID + ":" + original
+			if tc.configure != nil {
+				tc.configure(&site)
+			}
+			client := &http.Client{Transport: siteTestTransport(func(r *http.Request) (*http.Response, error) {
+				if r.Host != site.Domain || r.URL.Path != siteHealthPath(site) {
+					t.Fatal("unexpected site or path", r.Host, r.URL.Path)
+				}
+				header := http.Header{}
+				if tc.header {
+					header.Set("X-Panel-Config", core.Hash(marker))
+				}
+				return &http.Response{StatusCode: http.StatusOK, Header: header, Body: io.NopCloser(strings.NewReader(marker))}, nil
+			})}
+			if err := verifySiteIngressMarkers(context.Background(), client, site, tc.legacy); (err == nil) != tc.ok {
+				t.Fatal("unexpected legacy marker result", err)
+			}
+		})
+	}
+}
+
+func TestSiteHomepageChecksLegacyNginxSettingsOnlyInCompatibilityMode(t *testing.T) {
+	site := core.Site{
+		ID: core.ID(), Domain: "historical.localhost", Status: "running", SettingsRevision: 8,
+		Settings: core.SiteSettings{Domains: []string{"historical-alias.localhost"}},
+	}
+	original := core.Hash(legacyNginxHealthBody(site))
+	client := &http.Client{Transport: siteTestTransport(func(r *http.Request) (*http.Response, error) {
+		header := http.Header{}
+		header.Set("X-Panel-Config", original)
+		return &http.Response{StatusCode: http.StatusOK, Header: header, Body: io.NopCloser(strings.NewReader("home")), Request: r}, nil
+	})}
+	if _, err := verifySiteHomepage(context.Background(), client, site, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := verifySiteHomepage(context.Background(), client, site, false); err == nil {
+		t.Fatal("strict verification accepted a historical marker")
+	}
+	site.Settings.Domains = []string{"other-alias.localhost"}
+	if _, err := verifySiteHomepage(context.Background(), client, site, true); err == nil {
+		t.Fatal("verification accepted a different domain binding")
 	}
 }

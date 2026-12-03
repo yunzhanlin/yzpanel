@@ -19,5 +19,8 @@ ProtectHome=true
 ProtectSystem=strict
 ReadWritePaths=/var/lib/panel-updater /opt/panel/app-modules /var/lib/panel-waf /var/cache/panel-waf-body /opt/panel/runtimes /etc/panel /etc/nginx /etc/sysctl.d /etc/fail2ban /srv/panel/sites /srv/panel/redis /srv/panel/mariadb /var/lib/panel-executor /var/lib/panel-tasks /var/backups/panel/mysql /var/backups/panel/mariadb /var/backups/panel/sites /var/backups/panel/system /var/backups/panel/recovery-exports /run/panel-executor /var/log/nginx /var/log/apache2 /run/panel-nginx /var/cache/panel-nginx /run/panel-gateway /var/log/panel-gateway /var/cache/panel-gateway
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+ReadWritePaths=-/var/lib/panel-network-ids
+ReadWritePaths=/var/cache/panel-apache-body
+ReadWritePaths=/var/lib/panel-apache-body
 [Install]
 WantedBy=multi-user.target

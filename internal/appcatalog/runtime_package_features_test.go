@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
@@ -71,7 +72,7 @@ func TestRuntimePackageManifestFullBytesBindActualCompiledHandler(t *testing.T) 
 				t.Fatal(err)
 			}
 			item := CatalogItem{ID: m.ID, Name: m.Name, Category: m.Category, Version: m.Version, Summary: m.Summary, Stage: m.Stage, Risk: m.Risk, Provider: m.Delivery.Provider, Target: m.Delivery.Target, ManageRoute: m.Delivery.ManageRoute, Capabilities: m.Capabilities, PackageURL: server.URL + "/dist/apps/nginx/" + m.Version + "/manifest.json", SHA256: hex.EncodeToString(digest[:])}
-			_, err = client.FetchManifest(context.Background(), item, t.TempDir())
+			_, err = client.FetchManifest(context.Background(), item, filepath.Join(t.TempDir(), "packages"))
 			if scenario == "supported" {
 				if (err == nil) != (runtime.GOOS == "linux") {
 					t.Fatal("actual compiled action handler ignored", err)

@@ -10,6 +10,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"local/panel/internal/runtimecatalog"
 )
 
 const (
@@ -44,8 +46,8 @@ type DatabaseBackupProvenance struct {
 	StoredObjectsJSON string `json:"stored_objects_json,omitempty"`
 }
 
-var mysqlBackupVersion = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+$`)
-var mysqlBackupToolVersion = regexp.MustCompile(`\bVer ([0-9]+\.[0-9]+\.[0-9]+)\b`)
+var mysqlBackupVersion = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+(?:\.[0-9]+)?$`)
+var mysqlBackupToolVersion = regexp.MustCompile(`\bVer ([^ ]+)(?: |$)`)
 var mysqlBackupSQLToken = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
 var mysqlBackupSQLMode = regexp.MustCompile(`^[A-Z0-9_,]*$`)
 var mysqlBackupSHA = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -67,10 +69,11 @@ func ValidateDatabaseBackupProvenance(b DatabaseBackup) error {
 		return nil
 	}
 	version := mysqlBackupToolVersion.FindStringSubmatch(p.ToolVersion)
+	reported := runtimecatalog.MySQLReportedVersion(b.Version)
 	if p.Format != 1 || p.Engine != "mysql" || !ValidDatabaseName(p.DatabaseName) ||
-		!mysqlBackupVersion.MatchString(b.Version) || p.ServerVersion != b.Version ||
+		!mysqlBackupVersion.MatchString(b.Version) || p.ServerVersion != reported ||
 		p.Tool != "mysqldump" || p.ToolReleaseID != "mysql-"+b.Version ||
-		len(p.ToolVersion) > 256 || len(version) != 2 || version[1] != b.Version ||
+		len(p.ToolVersion) > 256 || len(version) != 2 || version[1] != reported ||
 		!mysqlBackupSHA.MatchString(p.ToolSHA256) ||
 		!mysqlBackupSQLToken.MatchString(p.CharacterSet) || !mysqlBackupSQLToken.MatchString(p.Collation) ||
 		len(p.SQLMode) > 2048 || !mysqlBackupSQLMode.MatchString(p.SQLMode) ||
@@ -79,6 +82,11 @@ func ValidateDatabaseBackupProvenance(b DatabaseBackup) error {
 		p.RequiresNoDDL != (p.SnapshotMode == MySQLSnapshotTransaction) ||
 		p.RestoreScope != "same_database_exact_version" || !p.OverwritesCurrentData {
 		return errors.New("MySQL 备份来源信息或恢复条件无效")
+	}
+	if b.Version == runtimecatalog.MySQLNovemberPatchVersion &&
+		p.ToolSHA256 != runtimecatalog.MySQLNovemberPatchProgram("arm64", "mysqldump").SHA256 &&
+		p.ToolSHA256 != runtimecatalog.MySQLNovemberPatchProgram("amd64", "mysqldump").SHA256 {
+		return errors.New("MySQL 安全补丁备份工具摘要与签名归档不符")
 	}
 	for _, c := range p.ToolVersion {
 		if c < 32 || c > 126 {

@@ -22,7 +22,7 @@ func rehearsalCleanupFixture(t *testing.T) (string, mysqlRehearsalCleanupFS, mys
 	if os.Geteuid() != 0 {
 		t.Skip("root-owned Linux cleanup fixture required")
 	}
-	parent := t.TempDir()
+	parent := privateFixtureDir(t)
 	os.Chmod(parent, 0700)
 	fs := mysqlRehearsalCleanupFS{public: filepath.Join(parent, "public"), private: filepath.Join(parent, "public/private")}
 	if e := os.MkdirAll(fs.private, 0700); e != nil {

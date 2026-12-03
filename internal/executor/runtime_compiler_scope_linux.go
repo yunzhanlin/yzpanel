@@ -387,3 +387,78 @@ func (s *runtimeCompilerScope) writeCollectionDiagnostics(log *os.File) error {
 	_, err = io.WriteString(&cappedLog{File: log, Remaining: (64 << 20) - st.Size()}, out.String())
 	return err
 }
+
+type nativeCompilerAuthority uint8
+const (
+	nativeRuntimeCompilerAuthority nativeCompilerAuthority = iota
+	nativeApacheCompilerAuthority
+	nativeNginxWAFCompilerAuthority
+	nativeAnalyticsHTMLCompilerAuthority
+)
+func beginApacheBodyCompilerScope() (*runtimeCompilerScope, error) {
+	return beginNativeCompilerScope(nativeApacheCompilerAuthority)
+}
+func beginNginxWAFCompilerScope() (*runtimeCompilerScope, error) {
+	return beginNativeCompilerScope(nativeNginxWAFCompilerAuthority)
+}
+func beginNativeCompilerScope(authority nativeCompilerAuthority) (*runtimeCompilerScope, error) {
+	if os.Geteuid() != 0 {
+		return nil, errors.New("编译监督必须在专用 root 服务内执行")
+	}
+	text, err := os.ReadFile("/proc/self/cgroup")
+	if err != nil {
+		return nil, err
+	}
+	var path string
+	switch authority {
+	case nativeApacheCompilerAuthority:
+		path, err = decodeApacheBodyCompilerCgroup(string(text))
+	case nativeRuntimeCompilerAuthority:
+		path, err = decodeRuntimeCompilerCgroup(string(text))
+	case nativeNginxWAFCompilerAuthority:
+		path, err = decodeNginxWAFCompilerCgroup(string(text))
+	case nativeAnalyticsHTMLCompilerAuthority:
+		path, err = decodeAnalyticsHTMLCompilerCgroup(string(text))
+	default:
+		return nil, errors.New("编译监督授权类别未知，未执行或回收进程")
+	}
+	if err != nil {
+		return nil, err
+	}
+	var fs syscall.Statfs_t
+	if err := syscall.Statfs("/sys/fs/cgroup", &fs); err != nil || fs.Type != unix.CGROUP2_SUPER_MAGIC {
+		return nil, errors.New("运行时构建需要可核实的 cgroup v2；未退回宽泛进程终止")
+	}
+	root, err := os.OpenRoot(filepath.Join("/sys/fs/cgroup", path))
+	if err != nil {
+		return nil, err
+	}
+	scope := &runtimeCompilerScope{Path: path, Root: root, pidfds: map[int]compilerProcessReference{}}
+	// Refuse an unavailable stable-PID interface before launching a compiler;
+	// discovering it only during cancellation would leave collection unproved.
+	pidfd, err := unix.PidfdOpen(os.Getpid(), 0)
+	if err != nil {
+		root.Close()
+		return nil, errors.New("本内核不能提供稳定进程引用，未执行编译或退回宽泛进程终止")
+	}
+	task, taskErr := compilerPIDFDTask(pidfd)
+	unix.Close(pidfd)
+	if taskErr != nil || task != os.Getpid() {
+		root.Close()
+		return nil, errors.New("内核不能提供稳定进程引用的完整回收状态，未执行编译")
+	}
+	members, err := scope.members()
+	if err != nil || len(members) != 1 || members[0] != os.Getpid() {
+		root.Close()
+		return nil, errors.New("构建服务已有其他进程，未启动新编译或终止未知成员")
+	}
+	if err := apacheBodyCompilerSubreaper(); err != nil {
+		root.Close()
+		return nil, err
+	}
+	if empty, err := compilerHasNoChildren(); err != nil || !empty {
+		root.Close()
+		return nil, errors.New("构建服务已有其他进程或未回收子进程，未启动新编译或消费未知退出状态")
+	}
+	return scope, nil
+}

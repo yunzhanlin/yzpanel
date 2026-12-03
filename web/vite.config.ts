@@ -21,6 +21,7 @@ export default defineConfig({
   },
   build: {
     chunkSizeWarningLimit: 1200,
+    rollupOptions: { output: { chunkFileNames: chunk => `assets/${chunk.name.replace(/[^A-Za-z0-9_-]/g, "-")}-[hash].js` } },
     // The panel serves fonts from the same origin under its content policy.
     assetsInlineLimit: filePath => filePath.endsWith(".woff2") ? false : undefined,
   },

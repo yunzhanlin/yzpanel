@@ -45,6 +45,11 @@ func promoteRuntime(ctx context.Context, r runtimecatalog.Release, id, source st
 	if e := os.MkdirAll(filepath.Dir(r.Prefix()), 0755); e != nil {
 		return e
 	}
+	if isSQLRuntime(r) {
+		if e := checkSQLPromotionSpace(source, filepath.Dir(r.Prefix())); e != nil {
+			return e
+		}
+	}
 	temp := r.Prefix() + ".pending-" + id + "-" + attempt.ID
 	if e := copyRuntimeBuildTree(r, source, temp); e != nil {
 		return e
@@ -56,7 +61,10 @@ func promoteRuntime(ctx context.Context, r runtimecatalog.Release, id, source st
 	if e = atomicWrite(filepath.Join(temp, ".panel-runtime.json"), b, 0644); e != nil {
 		return e
 	}
-	return os.Rename(temp, r.Prefix())
+	if e = os.Rename(temp, r.Prefix()); e != nil {
+		return e
+	}
+	return syncRuntimeDirs(filepath.Dir(r.Prefix()), filepath.Dir(filepath.Dir(r.Prefix())))
 }
 
 func installRedis(ctx context.Context, r runtimecatalog.Release, id string, add func(string) error) error {

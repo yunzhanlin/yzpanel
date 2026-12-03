@@ -223,7 +223,7 @@ func TestIntrusionStartupOriginWireAndExactTable(t *testing.T) {
 
 func TestIntrusionStartupOriginDurableRecordsAndScope(t *testing.T) {
 	p := intrusionStartupProtectionFixture(t, intrusionStartupProtectionFixtureRows())
-	root, e := os.OpenRoot(t.TempDir())
+	root, e := os.OpenRoot(privateFixtureDir(t))
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -302,7 +302,7 @@ func TestIntrusionStartupOriginDurableRecordsAndScope(t *testing.T) {
 	}
 	for _, kind := range []string{"partial", "link", "fifo", "public-mode"} {
 		t.Run(kind, func(t *testing.T) {
-			base := t.TempDir()
+			base := privateFixtureDir(t)
 			r, e := os.OpenRoot(base)
 			if e != nil {
 				t.Fatal(e)
