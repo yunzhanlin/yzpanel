@@ -17,14 +17,14 @@ import (
 // This helper is not an API and never accepts panel/plugin command strings.
 // A dedicated bounded systemd unit supplies memory/PID/CPU constraints; this
 // runner supplies cancellation of the process group and a capped private log.
-func runWAFNativeBuildCommand(ctx context.Context, command wafBuildCommand, logPath, buildHome string) error {
+func runWAFNativeBuildCommand(ctx context.Context, work, prefix, assets, version string, index int, command wafBuildCommand, logPath string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := validateWAFBuildCommand(command); err != nil {
+	if err := validateNginxWAFSourceBuildCommand(work, prefix, assets, version, index, command); err != nil {
 		return err
 	}
-	return runBoundedNativeBuildCommand(ctx, command, logPath, buildHome, false)
+	return runBoundedNativeBuildCommand(ctx, command, logPath, work, false)
 }
 
 func runApacheBodyNativeBuildCommand(ctx context.Context, paths apacheBodyBuildPaths, index int, command wafBuildCommand, logPath, buildHome string) error {

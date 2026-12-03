@@ -16,6 +16,7 @@ const wafBodyEngineVersion = "3.0.17-yz4"
 const wafBodyConnectorVersion = "1.0.4-yz2"
 const wafBodyCRSVersion = "4.30.0"
 const wafBodyYAJLVersion = "2.1.0-debian5-yz1"
+const wafBodyYAJLGitCommit = "a0ecdde0c042b9256170f2f8890dd9451a4240aa"
 
 type wafEngineSource struct {
 	Name, Version, URL, SHA256, Verification string

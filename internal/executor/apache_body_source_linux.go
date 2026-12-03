@@ -61,7 +61,7 @@ func extractApacheBodySource(ctx context.Context, source wafEngineSource, archiv
 		// Debian's SHA-pinned orig archive is a Git export with exactly this
 		// global comment. Do not accept arbitrary PAX path/size/link metadata
 		// or weaken the existing strict ModSecurity/Nginx extraction policy.
-		return extractPinnedSourceArchive(ctx, archive, destination, prefix, source.SHA256, "a0ecdde0c042b9256170f2f8890dd9451a4240aa")
+		return extractPinnedSourceArchive(ctx, archive, destination, prefix, source.SHA256, wafBodyYAJLGitCommit)
 	}
 	return extractPinnedWAFSource(ctx, archive, destination, prefix, source.SHA256)
 }
