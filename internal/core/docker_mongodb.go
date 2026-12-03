@@ -136,7 +136,7 @@ func (a *Server) dockerMongoDBRoutes(m *http.ServeMux) {
 			fail(w, http.StatusBadRequest, "MongoDB 项目标识或查询参数无效")
 			return
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
+		ctx, cancel := context.WithTimeout(r.Context(), 50*time.Second)
 		defer cancel()
 		var report MongoDBDatabaseReport
 		if err := a.Executor.Call(ctx, http.MethodGet, "/v1/docker/projects/"+id+"/mongodb-databases", nil, &report); err != nil {

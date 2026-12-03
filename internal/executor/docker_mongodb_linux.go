@@ -103,7 +103,9 @@ func runMongoDBListDatabases(ctx context.Context, containerID string) ([]core.Mo
 	if !core.ValidDockerContainerID(containerID) {
 		return nil, errMongoDBInventoryIdentity
 	}
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	// The fixed database command is bounded inside mongosh. The outer deadline
+	// also covers loading mongosh and establishing its local connection.
+	ctx, cancel := context.WithTimeout(ctx, 35*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "/usr/bin/docker", "--host", "unix:///run/docker.sock", "exec", "--user", "mongodb", containerID,
 		"/usr/bin/mongosh", "--norc", "--quiet", "mongodb://127.0.0.1:27017/admin?directConnection=true&serverSelectionTimeoutMS=3500",
@@ -112,6 +114,9 @@ func runMongoDBListDatabases(ctx context.Context, containerID string) ([]core.Mo
 	output := &boundedBuffer{max: 1 << 20}
 	cmd.Stdout, cmd.WaitDelay = output, time.Second
 	if err := cmd.Run(); err != nil {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return nil, errors.New("MongoDB 数据库清单读取超时，请稍后刷新")
+		}
 		var exit *exec.ExitError
 		if errors.As(err, &exit) {
 			switch exit.ExitCode() {
@@ -176,7 +181,7 @@ func dockerMongoDBRoutes(m *http.ServeMux) {
 			respond(w, http.StatusBadRequest, map[string]string{"error": "MongoDB 项目标识或查询参数无效"})
 			return
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), 23*time.Second)
+		ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
 		defer cancel()
 		report, err := readMongoDBDatabaseReport(ctx, id)
 		if err != nil {
