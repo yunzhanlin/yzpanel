@@ -460,7 +460,8 @@ func checkLoadBalanceStreamRootUpgrade(ctx context.Context, jobs []core.LoadBala
 			if !ok || job.State != "succeeded" && v.JobID != own && !accountObserved[v.JobID] || v.ActorID != job.Authority.ActorID || v.ManifestSHA != job.Authority.ManifestSHA256 {
 				return errLoadBalanceStreamAccount
 			}
-			if accountObserved[v.JobID] {
+			retainedAccountIntent := accountObserved[v.JobID]
+			if retainedAccountIntent {
 				files := all[loadBalanceStreamInstallationJobsRoot][v.JobID]
 				seed, err := loadbalancestream.DecodeInstallationSeed(files["seed.json"])
 				if err != nil || seed.Nonce != v.Nonce || seed.EmptyConfigurationSHA != v.ConfigurationSHA {
@@ -473,20 +474,32 @@ func checkLoadBalanceStreamRootUpgrade(ctx context.Context, jobs []core.LoadBala
 				retainedUnits[child] = true
 				delete(accountObserved, v.JobID)
 			}
-			if v.JobID != own {
-				_, _, err = loadBalanceStreamAccountReceiptHash(ctx)
-				if err != nil {
-					return err
+			raw, err := r.record(store.root, relative, "account.json", 2048)
+			if errors.Is(err, os.ErrNotExist) {
+				if v.JobID == own {
+					return nil
 				}
-			}
-			if raw, err := r.record(store.root, relative, "account.json", 2048); err == nil {
-				defer clear(raw)
-				receipt, err := decodeLoadBalanceStreamAccountReceipt(raw)
-				if err != nil || receipt.IntentSHA != core.Hash(string(intent)) {
+				if owner != nil || !retainedAccountIntent || len(receipts) != 0 {
 					return errLoadBalanceStreamAccount
 				}
-			} else if !errors.Is(err, os.ErrNotExist) || v.JobID != own {
+				// The signed handoff, original intent and exited units were
+				// verified above under the original journal lock. An absent
+				// account can only be observed during a program upgrade.
+				// Account creation still requires its own valid authority.
+				return r.observeLoadBalanceStreamAccountAbsence(store, relative, loadBalanceStreamAccountAbsent)
+			}
+			if err != nil {
+				return err
+			}
+			defer clear(raw)
+			receipt, err := decodeLoadBalanceStreamAccountReceipt(raw)
+			if err != nil || receipt.IntentSHA != core.Hash(string(intent)) {
 				return errLoadBalanceStreamAccount
+			}
+			if v.JobID != own {
+				if _, _, err = loadBalanceStreamAccountReceiptHash(ctx); err != nil {
+					return err
+				}
 			}
 			return nil
 		}()
@@ -512,6 +525,23 @@ func checkLoadBalanceStreamRootUpgrade(ctx context.Context, jobs []core.LoadBala
 		return owner.current(ctx)
 	}
 	return ctx.Err()
+}
+
+func (r *programQueueReader) observeLoadBalanceStreamAccountAbsence(store *loadBalanceStreamOSAccountStore, relative string, check func(context.Context) error) error {
+	if !store.closed() {
+		return errLoadBalanceStreamAccount
+	}
+	if _, err := store.root.Lstat("account.json"); !errors.Is(err, os.ErrNotExist) {
+		return errLoadBalanceStreamAccount
+	}
+	r.snapshots = append(r.snapshots, programQueueSnapshot{path: filepath.Join(r.root, relative, "account.json")})
+	if err := check(r.ctx); err != nil {
+		return err
+	}
+	if !store.closed() {
+		return errLoadBalanceStreamAccount
+	}
+	return r.unchanged()
 }
 
 // Absence under a shared Root-owned non-writable modules parent is distinct
