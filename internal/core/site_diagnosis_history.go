@@ -169,9 +169,10 @@ func (a *Server) withSiteDiagnosisHistory(ctx context.Context, action string, in
 	return report
 }
 
+// Reports store second-level timestamps. Break ties by save order for old and new rows.
 func (s *Store) listSiteDiagnosisHistory(ctx context.Context, siteID string, offset int) ([]siteDiagnosisHistoryRow, bool, error) {
 	rows, err := s.DB.QueryContext(ctx, `SELECT id,site_id,domain,probe_path,checked_at,length(CAST(body AS BLOB))
-FROM app_site_diagnosis_history WHERE (?='' OR site_id=?) ORDER BY checked_at DESC,id DESC LIMIT 26 OFFSET ?`, siteID, siteID, offset)
+FROM app_site_diagnosis_history WHERE (?='' OR site_id=?) ORDER BY checked_at DESC,rowid DESC LIMIT 26 OFFSET ?`, siteID, siteID, offset)
 	if err != nil {
 		return nil, false, err
 	}
@@ -200,7 +201,7 @@ type siteDiagnosisHistorySite struct {
 
 func (s *Store) siteDiagnosisHistorySites(ctx context.Context) ([]siteDiagnosisHistorySite, error) {
 	rows, err := s.DB.QueryContext(ctx, `SELECT site_id,domain FROM (
- SELECT site_id,domain,row_number() OVER(PARTITION BY site_id ORDER BY checked_at DESC,id DESC) AS latest
+ SELECT site_id,domain,row_number() OVER(PARTITION BY site_id ORDER BY checked_at DESC,rowid DESC) AS latest
  FROM app_site_diagnosis_history)
 WHERE latest=1 ORDER BY domain,site_id LIMIT ?`, siteDiagnosisHistoryRecords)
 	if err != nil {

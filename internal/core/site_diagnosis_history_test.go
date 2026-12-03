@@ -85,3 +85,44 @@ func TestSiteDiagnosisHistorySnapshotsBatchBindingAndDigest(t *testing.T) {
 		t.Fatal("damaged body was returned as verified")
 	}
 }
+
+func TestSiteDiagnosisHistoryOrdersSameSecondBySaveOrder(t *testing.T) {
+	panel, _ := platformTransactionFixture(t)
+	ctx := context.Background()
+	siteID := ID()
+	const firstID = "ffffffffffffffffffffffffffffffff"
+	const lastID = "00000000000000000000000000000001"
+	for _, report := range []struct {
+		id     string
+		domain string
+		path   string
+	}{
+		{firstID, "former.example.test", "/original/"},
+		{lastID, "current.example.test", "/latest/"},
+	} {
+		document, err := json.Marshal(map[string]any{
+			"site_id": siteID, "domain": report.domain, "path": report.path,
+			"checked_at": "2026-12-03T00:00:00Z",
+			"checks":     map[string]any{"http": map[string]any{"status": 200}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = panel.Store.DB.ExecContext(ctx, "INSERT INTO app_site_diagnosis_history "+
+			"(id,site_id,domain,probe_path,checked_at,body,digest) VALUES(?,?,?,?,?,?,?)",
+			report.id, siteID, report.domain, report.path, "2026-12-03T00:00:00Z", string(document), Hash(string(document)))
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, filter := range []string{"", siteID} {
+		list, more, err := panel.Store.listSiteDiagnosisHistory(ctx, filter, 0)
+		if err != nil || more || len(list) != 2 || list[0].ID != lastID || list[1].ID != firstID {
+			t.Fatalf("same-second reports did not follow save order: %+v, more=%t, err=%v", list, more, err)
+		}
+	}
+	sites, err := panel.Store.siteDiagnosisHistorySites(ctx)
+	if err != nil || len(sites) != 1 || sites[0].ID != siteID || sites[0].Domain != "current.example.test" {
+		t.Fatalf("history filter did not use the latest saved name: %+v, err=%v", sites, err)
+	}
+}
