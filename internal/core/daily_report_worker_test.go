@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-func dailyWorkerFixture(t *testing.T, rows []SoftwareAppStatus, overviewError bool) (*Server, *atomic.Int32) {
+func dailyWorkerFixture(t *testing.T, status SoftwareAppStatus, overviewError bool) (*Server, *atomic.Int32) {
 	t.Helper()
 	a, err := NewServer(testStore(t), Config{DataDir: t.TempDir(), WebDir: t.TempDir(), Origin: "http://127.0.0.1:19100", Socket: "/missing"})
 	if err != nil {
@@ -20,16 +20,33 @@ func dailyWorkerFixture(t *testing.T, rows []SoftwareAppStatus, overviewError bo
 	}
 	reads := &atomic.Int32{}
 	a.Executor = &ExecutorClient{Client: &http.Client{Transport: scheduleRoundTripFunc(func(r *http.Request) (*http.Response, error) {
-		if deadline, ok := r.Context().Deadline(); !ok || time.Until(deadline) > 11*time.Second {
+		deadline, ok := r.Context().Deadline()
+		if !ok {
 			t.Fatal("background read lacks its finite child context")
+		}
+		remaining := time.Until(deadline)
+		if r.URL.Path == "/v1/app-modules/daily-report" {
+			if remaining <= 0 || remaining > dailyWorkerCheckTimeout {
+				t.Fatal("installation status must use only the short check deadline", remaining)
+			}
+		} else if remaining <= 0 || remaining > dailyWorkerReportTimeout {
+			t.Fatal("report collection must remain bounded", remaining)
 		}
 		var value any
 		switch r.URL.Path {
-		case "/v1/software":
-			if r.Method != "GET" {
+		case "/v1/app-modules/daily-report":
+			if r.Method != http.MethodGet {
 				t.Fatal("worker installation mutation")
 			}
-			value = rows
+			value = map[string]any{"status": status}
+		case "/v1/software":
+			if r.Method != http.MethodGet {
+				t.Fatal("report security snapshot mutation")
+			}
+			if reads.Load() == 0 {
+				t.Fatal("installation preflight read the entire software catalogue")
+			}
+			value = []SoftwareAppStatus{status}
 		case "/v1/overview":
 			reads.Add(1)
 			if overviewError {
@@ -53,8 +70,29 @@ func dailyWorkerFixture(t *testing.T, rows []SoftwareAppStatus, overviewError bo
 	return a, reads
 }
 
-func dailyWorkerInstalled() []SoftwareAppStatus {
-	return []SoftwareAppStatus{{ID: "daily-report", Installed: true, Enabled: true, Healthy: true, Version: "1.4.0"}}
+func dailyWorkerInstalled() SoftwareAppStatus {
+	return SoftwareAppStatus{ID: "daily-report", Installed: true, Enabled: true, Healthy: true, Version: "1.4.0"}
+}
+
+func TestDailyWorkerGenerationStartsWithItsOwnDeadline(t *testing.T) {
+	a, _ := dailyWorkerFixture(t, dailyWorkerInstalled(), false)
+	transport := a.Executor.Client.Transport
+	var checked, generated time.Time
+	a.Executor.Client.Transport = scheduleRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		switch r.URL.Path {
+		case "/v1/app-modules/daily-report":
+			checked, _ = r.Context().Deadline()
+		case "/v1/overview":
+			generated, _ = r.Context().Deadline()
+		}
+		return transport.RoundTrip(r)
+	})
+	at := time.Now()
+	a.dailyWorkerTick(context.Background(), at)
+	if checked.IsZero() || generated.Sub(checked) < dailyWorkerReportTimeout-dailyWorkerCheckTimeout ||
+		a.dailyWorkerSnapshot(at).State != "saved" {
+		t.Fatal("worker generation did not receive its own deadline and save the report", checked, generated)
+	}
 }
 
 func TestDailyWorkerSavesOnceAndUsesOneCalendarObservation(t *testing.T) {
@@ -75,11 +113,17 @@ func TestDailyWorkerSavesOnceAndUsesOneCalendarObservation(t *testing.T) {
 	}
 }
 
-func TestDailyWorkerUnknownDisabledDuplicateAndUnhealthyNeverGenerate(t *testing.T) {
-	good := dailyWorkerInstalled()[0]
-	for name, rows := range map[string][]SoftwareAppStatus{"missing": {}, "duplicate": {good, good}, "unknown": {{ID: good.ID, Installed: true, Enabled: true, Healthy: true, StateUnknown: true}}, "disabled": {{ID: good.ID, Installed: true, Healthy: true}}, "unhealthy": {{ID: good.ID, Installed: true, Enabled: true}}, "uninstalled": {{ID: good.ID}}} {
+func TestDailyWorkerUnknownDisabledWrongIdentityAndUnhealthyNeverGenerate(t *testing.T) {
+	for name, status := range map[string]SoftwareAppStatus{
+		"missing":     {},
+		"wrong-id":    {ID: "file-monitor", Installed: true, Enabled: true, Healthy: true},
+		"unknown":     {ID: "daily-report", Installed: true, Enabled: true, Healthy: true, StateUnknown: true},
+		"disabled":    {ID: "daily-report", Installed: true, Healthy: true},
+		"unhealthy":   {ID: "daily-report", Installed: true, Enabled: true},
+		"uninstalled": {ID: "daily-report"},
+	} {
 		t.Run(name, func(t *testing.T) {
-			a, reads := dailyWorkerFixture(t, rows, false)
+			a, reads := dailyWorkerFixture(t, status, false)
 			at := time.Now()
 			a.dailyWorkerTick(context.Background(), at)
 			var reports int

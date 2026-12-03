@@ -4,9 +4,15 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"net/http"
 	"time"
 
 	"local/panel/internal/appcatalog"
+)
+
+const (
+	dailyWorkerCheckTimeout  = 10 * time.Second
+	dailyWorkerReportTimeout = 40 * time.Second
 )
 
 // This is observed process-local worker state, not SMTP delivery or a persisted
@@ -41,26 +47,21 @@ func (a *Server) dailyWorkerObserved(at time.Time, state, day, message string) {
 }
 
 func (a *Server) dailyWorkerTick(parent context.Context, at time.Time) {
-	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
+	ctx, cancel := context.WithTimeout(parent, dailyWorkerCheckTimeout)
 	defer cancel()
 	if ctx.Err() != nil {
 		return
 	}
-	var rows []SoftwareAppStatus
-	if err := a.Executor.Call(ctx, "GET", "/v1/software", nil, &rows); err != nil || len(rows) > 128 {
+	var module struct {
+		Status SoftwareAppStatus `json:"status"`
+	}
+	if err := a.Executor.Call(ctx, http.MethodGet, "/v1/app-modules/daily-report", nil, &module); err != nil {
 		a.dailyWorkerObserved(at, "status_unknown", "", "应用安装状态读取失败；未生成或覆盖日报")
 		return
 	}
-	var status SoftwareAppStatus
-	count := 0
-	for _, row := range rows {
-		if row.ID == "daily-report" {
-			status = row
-			count++
-		}
-	}
-	if count != 1 || status.StateUnknown {
-		a.dailyWorkerObserved(at, "status_unknown", "", "应用身份缺失、重复或待核对；未生成日报")
+	status := module.Status
+	if status.ID != "daily-report" || status.StateUnknown {
+		a.dailyWorkerObserved(at, "status_unknown", "", "应用身份缺失或待核对；未生成日报")
 		return
 	}
 	if !status.Installed || !status.Enabled {
@@ -102,13 +103,18 @@ func (a *Server) dailyWorkerTick(parent context.Context, at time.Time) {
 	if status.Version != appcatalog.DailyReportHeadingVersion {
 		schedule.Heading = ""
 	}
-	_, err = a.appDailyReportForDay(ctx, at, day, revision, schedule.Heading, true)
+	// Source reads and the atomic write have their own bounded budget after
+	// checking the schedule. A slow source cannot consume the next minute's tick.
+	cancel()
+	reportCtx, cancelReport := context.WithTimeout(parent, dailyWorkerReportTimeout)
+	defer cancelReport()
+	_, err = a.appDailyReportForDay(reportCtx, at, day, revision, schedule.Heading, true)
 	if errors.Is(err, errDailyReportScheduleChanged) {
 		a.dailyWorkerObserved(at, "schedule_changed", day, "")
 		return
 	}
 	if err == nil {
-		_, report, err = readDailyReportRecord(ctx, a.Store.DB, day)
+		_, report, err = readDailyReportRecord(reportCtx, a.Store.DB, day)
 	}
 	if err != nil {
 		a.dailyWorkerObserved(at, "generation_failed", day, "资源、业务记录或原子保存失败；没有据此认定日报已生成")

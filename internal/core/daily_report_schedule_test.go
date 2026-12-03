@@ -46,9 +46,9 @@ func TestDailyReportSchedulePreservesReportsAndRejectsStaleEdits(t *testing.T) {
 }
 
 func TestDailyWorkerRespectsConfiguredLocalTimeAndDeduplicates(t *testing.T) {
-	rows := dailyWorkerInstalled()
-	rows[0].Version = appcatalog.DailyReportScheduleVersion
-	a, observations := dailyWorkerFixture(t, rows, false)
+	status := dailyWorkerInstalled()
+	status.Version = appcatalog.DailyReportScheduleVersion
+	a, observations := dailyWorkerFixture(t, status, false)
 	ctx := context.Background()
 	revision := int64(0)
 	if _, err := a.Store.updateDailyReportSchedule(ctx, dailyReportScheduleUpdate{TimeZone: "America/New_York", LocalTime: "08:30", ExpectedRevision: &revision}, "qa"); err != nil {
@@ -75,9 +75,9 @@ func TestDailyWorkerRespectsConfiguredLocalTimeAndDeduplicates(t *testing.T) {
 }
 
 func TestDailyReportHeadingSnapshotsKeepOriginalReportsAndOutboundSummary(t *testing.T) {
-	rows := dailyWorkerInstalled()
-	rows[0].Version = appcatalog.DailyReportHeadingVersion
-	a, _ := dailyWorkerFixture(t, rows, false)
+	status := dailyWorkerInstalled()
+	status.Version = appcatalog.DailyReportHeadingVersion
+	a, _ := dailyWorkerFixture(t, status, false)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
