@@ -104,3 +104,38 @@ func TestMemcachedUnixKernelRequiresEnforcedLimitsAndStableNonRootProcess(t *tes
 		})
 	}
 }
+
+func TestMemcachedUnixRecognizesOnlyIsolatedUnsetSwapLimit(t *testing.T) {
+	account := memcachedUnixAccount{11211, 11211}
+	for _, name := range []string{"only swap unset", "unstable swap", "also unlimited memory", "also unsafe process"} {
+		t.Run(name, func(t *testing.T) {
+			id, files := memcachedUnixKernelFixture()
+			cg := "/sys/fs/cgroup/system.slice/docker-" + id + ".scope/"
+			swap := cg + "memory.swap.max"
+			files[swap] = "max\n"
+			switch name {
+			case "also unlimited memory":
+				files[cg+"memory.max"] = "max\n"
+			case "also unsafe process":
+				files["/proc/42/status"] = strings.Replace(files["/proc/42/status"], "NoNewPrivs:\t1", "NoNewPrivs:\t0", 1)
+			}
+			read := func(path string, _ int64) ([]byte, error) {
+				value, ok := files[path]
+				if !ok {
+					return nil, os.ErrNotExist
+				}
+				if name == "unstable swap" && path == swap {
+					files[path] = "0\n"
+				}
+				return []byte(value), nil
+			}
+			want := errMemcachedUnix
+			if name == "only swap unset" {
+				want = errMemcachedUnixSwapUnset
+			}
+			if got := memcachedUnixKernel(t.Context(), 42, id, account, read); got != want {
+				t.Fatalf("kernel check = %v, want %v", got, want)
+			}
+		})
+	}
+}

@@ -55,10 +55,14 @@ func memcachedUnixWorkspaceState(ctx context.Context, p *memcachedUnixProjectOri
 		return m, raw, 0, "stopped", nil
 	}
 	actual, pid, _, err := memcachedUnixRuntime(ctx, raw, m, p.head.Operation.SiteID, account, read)
-	if err != nil || actual != p.head.ContainerID || memcachedUnixKernel(ctx, pid, actual, account, memcachedUnixReadFile) != nil || validateMemcachedUnixDirectory(m.ID, p.head.Operation.SiteID, account) != nil || p.current(ctx) != nil {
+	if err != nil || actual != p.head.ContainerID || validateMemcachedUnixDirectory(m.ID, p.head.Operation.SiteID, account) != nil {
 		return empty, nil, 0, "", errMemcachedUnix
 	}
-	return m, raw, pid, "running", nil
+	kernelErr := memcachedUnixKernel(ctx, pid, actual, account, memcachedUnixReadFile)
+	if kernelErr != nil && kernelErr != errMemcachedUnixSwapUnset || p.current(ctx) != nil {
+		return empty, nil, 0, "", errMemcachedUnix
+	}
+	return m, raw, pid, "running", kernelErr
 }
 
 func runMemcachedUnixWorkspace(ctx context.Context, in core.MemcachedUnixWorkspaceRequest) (core.MemcachedUnixWorkspace, error) {

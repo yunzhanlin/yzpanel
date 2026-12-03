@@ -47,6 +47,8 @@ func memcachedUnixHostAvailable() error {
 	return nil
 }
 
+var errMemcachedUnixSwapUnset = errors.New("Memcached 内核尚未应用禁止交换的资源限制")
+
 func memcachedUnixKernel(ctx context.Context, pid int, id string, account memcachedUnixAccount, read func(string, int64) ([]byte, error)) error {
 	if ctx == nil || ctx.Err() != nil || account.UID == 0 || account.GID == 0 || pid < 2 || len(id) != 64 || !dockerObjectPattern.MatchString(id) || read == nil {
 		return errMemcachedUnix
@@ -66,11 +68,16 @@ func memcachedUnixKernel(ctx context.Context, pid int, id string, account memcac
 	if e != nil || !memcachedUnixProcessStatus(string(status), account) || ctx.Err() != nil {
 		return errMemcachedUnix
 	}
-	for name, want := range map[string]string{"memory.max": "201326592", "memory.swap.max": "0", "pids.max": "32"} {
+	for name, want := range map[string]string{"memory.max": "201326592", "pids.max": "32"} {
 		value, err := read(filepath.Join("/sys/fs/cgroup", group, name), 64)
 		if err != nil || string(value) != want+"\n" {
 			return errMemcachedUnix
 		}
+	}
+	swapLimit := filepath.Join("/sys/fs/cgroup", group, "memory.swap.max")
+	swap, e := read(swapLimit, 64)
+	if e != nil || (string(swap) != "0\n" && string(swap) != "max\n") {
+		return errMemcachedUnix
 	}
 	cpu, e := read(filepath.Join("/sys/fs/cgroup", group, "cpu.max"), 64)
 	fields := strings.Fields(string(cpu))
@@ -120,6 +127,13 @@ func memcachedUnixKernel(ctx context.Context, pid int, id string, account memcac
 	groupAfter, groupErr := read(filepath.Join(base, "cgroup"), 8192)
 	if ctx.Err() != nil || e != nil || parseErr != nil || !strings.HasPrefix(string(final), strconv.Itoa(pid)+" (") || after.StartTime != before.StartTime || after.State == "Z" || after.State == "X" || after.State == "x" || groupErr != nil || string(groupAfter) != string(cgroup) {
 		return errMemcachedUnix
+	}
+	currentSwap, e := read(swapLimit, 64)
+	if e != nil || string(currentSwap) != string(swap) || ctx.Err() != nil {
+		return errMemcachedUnix
+	}
+	if string(swap) == "max\n" {
+		return errMemcachedUnixSwapUnset
 	}
 	return nil
 }

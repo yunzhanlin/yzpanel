@@ -1531,6 +1531,7 @@ func main() {
 		svc.StartAppModuleWorkerContext(daemonContext)
 		svc.StartWAFLifecycleWorkers(daemonContext)
 		svc.StartPHPOnDemandWakeWorker(daemonContext)
+		executor.StartMemcachedUnixResourceRecovery(daemonContext)
 	}
 	startupDone := make(chan struct{})
 	if upgradeguard.Blocked() {
