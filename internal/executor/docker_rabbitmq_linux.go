@@ -87,21 +87,17 @@ func inspectRabbitMQ(ctx context.Context, project composeMetadata) (rabbitMQCont
 	return result, nil
 }
 
-func rabbitMQRead(ctx context.Context, id string, args ...string) ([]byte, error) {
-	// Starting the RabbitMQ CLI can take longer than its broker RPC on a
-	// busy host. The RPC still uses the fixed six-second timeout.
-	return rabbitMQReadWithDeadline(ctx, 20*time.Second, id, args...)
-}
-
 func rabbitMQMigrationRead(ctx context.Context, id string, args ...string) ([]byte, error) {
 	// The broker RPC still has a six-second deadline. Allow additional time
 	// for starting its CLI on a slower host during a migration health check.
-	return rabbitMQReadWithDeadline(ctx, 15*time.Second, id, args...)
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	return rabbitMQRead(ctx, id, args...)
 }
 
-func rabbitMQReadWithDeadline(ctx context.Context, processDeadline time.Duration, id string, args ...string) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(ctx, processDeadline)
-	defer cancel()
+// Queue reports share one deadline across the complete observation. An
+// individual CLI can use the remaining time when process startup is slow.
+func rabbitMQRead(ctx context.Context, id string, args ...string) ([]byte, error) {
 	// The selected name is a single positional argument. No shell, published
 	// port, network password, CLI node override or client-defined command.
 	cmd := exec.CommandContext(ctx, "/usr/bin/docker", append(
@@ -248,7 +244,7 @@ func (q *rabbitMQQueueReads) read(ctx context.Context, key rabbitMQQueueKey,
 		}
 		// The fixed query depends only on the validated project and vhost.
 		// Keep its own deadline so one departing caller cannot cancel other readers.
-		shared, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+		shared, cancel := context.WithTimeout(context.Background(), 52*time.Second)
 		current = &rabbitMQQueueRead{done: make(chan struct{}), cancel: cancel}
 		q.active[key] = current
 		go func() {

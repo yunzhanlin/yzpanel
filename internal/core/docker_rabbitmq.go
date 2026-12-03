@@ -145,7 +145,7 @@ func (a *Server) dockerRabbitMQRoutes(m *http.ServeMux) {
 			fail(w, http.StatusBadRequest, "RabbitMQ 项目或虚拟主机标识无效")
 			return
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), 50*time.Second)
+		ctx, cancel := context.WithTimeout(r.Context(), 57*time.Second)
 		defer cancel()
 		var result RabbitMQQueueReport
 		query := url.Values{"vhost": {vhost}}.Encode()
