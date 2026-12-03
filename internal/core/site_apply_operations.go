@@ -7,6 +7,9 @@ import (
 	"fmt"
 	"net/http"
 	"time"
+
+	"modernc.org/sqlite"
+	sqlite3 "modernc.org/sqlite/lib"
 )
 
 // SiteApplyOperation is a Root receipt, not a second browser-submitted job.
@@ -30,6 +33,21 @@ const siteApplyPayloadKey = "root_apply_request"
 // Freeze the complete executor input before submission. A Core restart must
 // not regenerate the site list, expected hash, or attempt ID mid-transaction.
 func (s *Store) freezeSiteApply(j Job, in ApplyRequest) (ApplyRequest, error) {
+	var frozen ApplyRequest
+	var err error
+	// A competing WAL commit invalidates the read snapshot. Reopen only the
+	// database transaction, while no request has been submitted to Root.
+	for range 3 {
+		frozen, err = s.freezeSiteApplyOnce(j, in)
+		var sqliteError *sqlite.Error
+		if !errors.As(err, &sqliteError) || sqliteError.Code() != sqlite3.SQLITE_BUSY_SNAPSHOT {
+			break
+		}
+	}
+	return frozen, err
+}
+
+func (s *Store) freezeSiteApplyOnce(j Job, in ApplyRequest) (ApplyRequest, error) {
 	tx, e := s.DB.Begin()
 	if e != nil {
 		return in, e
