@@ -56,7 +56,10 @@ test('original parent entry and unit cannot be a generic Root command or boot ho
  const begin=main.indexOf('if lbStreamInstallEntry {'),end=main.indexOf('lbStreamAccountEntry := false');assert(begin>0&&end>begin);
  const entry=main.slice(begin,end);assert(entry.includes('len(os.Args) != 2 || os.Args[1] != "--load-balance-stream-install-job="+*lbStreamInstallJob'));assert(entry.includes('executor.RunLoadBalanceStreamInstallJob(*lbStreamInstallJob)'));
  for(const line of['BindsTo=panel.service','After=panel.service','Type=exec','Slice=system.slice','ExecStart=/opt/panel/bin/panel-executor --load-balance-stream-install-job=%i','Restart=no','RemainAfterExit=no','KillMode=control-group','RuntimeMaxSec=180s','TimeoutStopSec=5s','NoNewPrivileges=yes','ProtectSystem=strict','PrivateNetwork=yes','RestrictAddressFamilies=AF_UNIX','ReadWritePaths=/etc/panel/security-apps /var/lib/panel-executor','MemoryMax=256M','MemorySwapMax=0','TasksMax=32'])assert(parent.split('\n').includes(line),line);
- assert.equal(parent.split('\n').find(x=>x.startsWith('CapabilityBoundingSet=')),unit.split('\n').find(x=>x.startsWith('CapabilityBoundingSet=')));
+ const parentCaps='CapabilityBoundingSet=CAP_CHOWN CAP_DAC_READ_SEARCH CAP_FOWNER CAP_SETUID CAP_SETGID';
+ const childCaps=parentCaps.replace('CAP_CHOWN ', 'CAP_CHOWN CAP_DAC_OVERRIDE ');
+ assert.equal(parent.split('\n').find(line=>line.startsWith('CapabilityBoundingSet=')),parentCaps);
+ assert.equal(unit.split('\n').find(line=>line.startsWith('CapabilityBoundingSet=')),childCaps);
  assert(!parent.includes('[Install]')&&!parent.includes('WantedBy=')&&!parent.includes('CAP_SYS_PTRACE')&&!parent.includes('CAP_SYS_ADMIN')&&!parent.includes(' /etc\n'));
  const controller=readLegacyContractFile(new URL('../internal/executor/load_balance_stream_install_controller_linux.go',import.meta.url),'utf8');
  for(const value of['checkLoadBalanceStreamInstallParentKernel(ctx, job)','appcatalog.VerifyLoadBalanceStreamReleaseEnvelope','createLoadBalanceStreamInstallationJournalAt','bindLoadBalanceStreamInstallationGate','w.accountChild(ctx)','prepareLoadBalanceStreamModulePublicationAt','publication.publish(active, authorize)','writeStreamInstallationReceipt','--wait','InvocationID'])assert(controller.includes(value),value);
