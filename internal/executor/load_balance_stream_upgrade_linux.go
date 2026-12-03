@@ -136,7 +136,7 @@ func streamUpgradeInventory(r *programQueueReader, path string, directories bool
 					default:
 						return nil, errLoadBalanceStreamInstallationJournal
 					}
-				} else {
+				} else if path != loadBalanceStreamRetainedAccountsRoot || name != "account-intent.json" {
 					return nil, errLoadBalanceStreamInstallationJournal
 				}
 				if name == "run.lock" {
@@ -247,13 +247,8 @@ func verifyLoadBalanceStreamRetainedAccountPermit(j *loadBalanceStreamInstallati
 	return ok && uint64(native.Dev) == p.JournalDevice && native.Ino == p.JournalInode && j.current()
 }
 
-func checkLoadBalanceStreamRootUpgrade(ctx context.Context, jobs []core.LoadBalanceStreamUpgradeJob, owner *loadBalanceStreamUpgradeOwner, retainedUnits map[string]bool) error {
-	r := &programQueueReader{ctx: ctx, root: "/"}
-	defer func() {
-		for _, lease := range r.readLeases {
-			lease.Close()
-		}
-	}()
+func checkLoadBalanceStreamRootUpgrade(r *programQueueReader, jobs []core.LoadBalanceStreamUpgradeJob, owner *loadBalanceStreamUpgradeOwner, retainedUnits map[string]bool, retainedIntent *loadBalanceStreamRetainedIntent) error {
+	ctx := r.ctx
 	byID := map[string]core.LoadBalanceStreamUpgradeJob{}
 	for _, job := range jobs {
 		if _, ok := byID[job.Authority.JobID]; ok {
@@ -284,6 +279,7 @@ func checkLoadBalanceStreamRootUpgrade(ctx context.Context, jobs []core.LoadBala
 		{loadBalanceStreamSubmissionsRoot, false, core.LoadBalanceStreamInstallSubmissionMaxBytes},
 		{loadBalanceStreamAccountPermitsRoot, false, loadbalancestream.MaxAccountChildPermitBytes},
 		{loadBalanceStreamInstallationsRoot, false, 8192}, {loadBalanceStreamInstallObservationsRoot, false, 2048},
+		{loadBalanceStreamRetainedAccountsRoot, true, 0},
 	} {
 		v, err := streamUpgradeInventory(r, ns.path, ns.directories, ns.limit)
 		if err != nil {
@@ -312,7 +308,7 @@ func checkLoadBalanceStreamRootUpgrade(ctx context.Context, jobs []core.LoadBala
 	}
 	accountObserved := make(map[string]bool)
 	for path, records := range all {
-		if path == loadBalanceStreamInstallationsRoot {
+		if path == loadBalanceStreamInstallationsRoot || path == loadBalanceStreamRetainedAccountsRoot {
 			continue
 		}
 		for id, files := range records {
@@ -424,6 +420,18 @@ func checkLoadBalanceStreamRootUpgrade(ctx context.Context, jobs []core.LoadBala
 			}
 		}
 	}
+	for id, files := range all[loadBalanceStreamRetainedAccountsRoot] {
+		if len(files) != 1 || !accountObserved[id] ||
+			!loadBalanceStreamRetainedIntentMatches(files["account-intent.json"], all[loadBalanceStreamInstallationJobsRoot][id]["seed.json"], byID[id].Authority) {
+			return errLoadBalanceStreamAccount
+		}
+		child, err := loadbalancestream.AccountCreationUnit(id)
+		if err != nil {
+			return errLoadBalanceStreamAccount
+		}
+		retainedUnits[child] = true
+		delete(accountObserved, id)
+	}
 	// The managed account's original creator remains part of the history even
 	// when later operations reuse its owned receipt. Empty/partial identity is
 	// allowed only inside the one original controller's still-live attempt.
@@ -463,8 +471,7 @@ func checkLoadBalanceStreamRootUpgrade(ctx context.Context, jobs []core.LoadBala
 			retainedAccountIntent := accountObserved[v.JobID]
 			if retainedAccountIntent {
 				files := all[loadBalanceStreamInstallationJobsRoot][v.JobID]
-				seed, err := loadbalancestream.DecodeInstallationSeed(files["seed.json"])
-				if err != nil || seed.Nonce != v.Nonce || seed.EmptyConfigurationSHA != v.ConfigurationSHA {
+				if !loadBalanceStreamRetainedIntentMatches(intent, files["seed.json"], job.Authority) {
 					return errLoadBalanceStreamAccount
 				}
 				child, err := loadbalancestream.AccountCreationUnit(v.JobID)
@@ -479,14 +486,20 @@ func checkLoadBalanceStreamRootUpgrade(ctx context.Context, jobs []core.LoadBala
 				if v.JobID == own {
 					return nil
 				}
-				if owner != nil || !retainedAccountIntent || len(receipts) != 0 {
+				if (owner != nil && retainedIntent == nil) || !retainedAccountIntent || len(receipts) != 0 {
 					return errLoadBalanceStreamAccount
 				}
-				// The signed handoff, original intent and exited units were
-				// verified above under the original journal lock. An absent
-				// account can only be observed during a program upgrade.
-				// Account creation still requires its own valid authority.
-				return r.observeLoadBalanceStreamAccountAbsence(store, relative, loadBalanceStreamAccountAbsent)
+				if err := r.observeLoadBalanceStreamAccountAbsence(store, relative, loadBalanceStreamAccountAbsent); err != nil {
+					return err
+				}
+				if retainedIntent != nil {
+					info, err := store.root.Lstat("account-intent.json")
+					if err != nil || r.unchanged() != nil {
+						return errLoadBalanceStreamAccount
+					}
+					*retainedIntent = loadBalanceStreamRetainedIntent{job: v.JobID, directory: store.before, intent: info}
+				}
+				return nil
 			}
 			if err != nil {
 				return err
@@ -635,8 +648,21 @@ func streamUpgradeLegacyModuleRead(module *modulePrivateDirectory) ([]byte, erro
 }
 
 func checkLoadBalanceStreamUpgrade(ctx context.Context, owner *loadBalanceStreamUpgradeOwner) error {
+	return checkLoadBalanceStreamUpgradeForHandoff(ctx, owner, nil)
+}
+
+// Only a live dispatcher, before publishing a new signed handoff, may request
+// retirement of a closed original intent. All other callers are observers.
+func checkLoadBalanceStreamUpgradeForHandoff(ctx context.Context, owner *loadBalanceStreamUpgradeOwner, authorize func(context.Context) error) error {
 	if ctx == nil || ctx.Err() != nil || os.Geteuid() != 0 {
 		return errLoadBalanceStreamInstallationGate
+	}
+	var retainedIntent *loadBalanceStreamRetainedIntent
+	if authorize != nil {
+		if owner == nil || owner.parent != nil || owner.child != nil || owner.submission != nil || authorize(ctx) != nil {
+			return errLoadBalanceStreamInstallationGate
+		}
+		retainedIntent = new(loadBalanceStreamRetainedIntent)
 	}
 	var original *core.LoadBalanceStreamInstallAuthority
 	if owner != nil {
@@ -655,7 +681,13 @@ func checkLoadBalanceStreamUpgrade(ctx context.Context, owner *loadBalanceStream
 		return err
 	}
 	retainedUnits := make(map[string]bool)
-	if err = checkLoadBalanceStreamRootUpgrade(ctx, jobs, owner, retainedUnits); err != nil {
+	r := &programQueueReader{ctx: ctx, root: "/"}
+	defer func() {
+		for _, lease := range r.readLeases {
+			lease.Close()
+		}
+	}()
+	if err = checkLoadBalanceStreamRootUpgrade(r, jobs, owner, retainedUnits, retainedIntent); err != nil {
 		return err
 	}
 	if err = checkLoadBalanceStreamNativeQueues(ctx, owner, retainedUnits); err != nil {
@@ -677,6 +709,12 @@ func checkLoadBalanceStreamUpgrade(ctx context.Context, owner *loadBalanceStream
 	}
 	if err = traffic.current(ctx); err != nil {
 		return err
+	}
+	if retainedIntent != nil && retainedIntent.job != "" {
+		if retainedIntent.job == owner.original.JobID || owner.current(ctx) != nil || r.unchanged() != nil {
+			return errLoadBalanceStreamAccount
+		}
+		return retireLoadBalanceStreamAccountIntent(ctx, filepath.Dir(loadBalanceStreamAccountStorePath), *retainedIntent, authorize, loadBalanceStreamAccountAbsent)
 	}
 	if owner != nil {
 		return owner.current(ctx)
