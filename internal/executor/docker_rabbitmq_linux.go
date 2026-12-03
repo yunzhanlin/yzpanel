@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"local/panel/internal/core"
@@ -215,8 +216,75 @@ func readRabbitMQQueueReport(ctx context.Context, id, vhost string) (core.Rabbit
 	return report, nil
 }
 
+type rabbitMQQueueKey struct {
+	project string
+	vhost   string
+}
+
+type rabbitMQQueueRead struct {
+	done    chan struct{}
+	cancel  context.CancelFunc
+	waiters int
+	report  core.RabbitMQQueueReport
+	err     error
+}
+
+type rabbitMQQueueReads struct {
+	mu     sync.Mutex
+	active map[rabbitMQQueueKey]*rabbitMQQueueRead
+}
+
+func (q *rabbitMQQueueReads) read(ctx context.Context, key rabbitMQQueueKey,
+	load func(context.Context, string, string) (core.RabbitMQQueueReport, error),
+) (core.RabbitMQQueueReport, error) {
+	if err := ctx.Err(); err != nil {
+		return core.RabbitMQQueueReport{}, err
+	}
+	q.mu.Lock()
+	current := q.active[key]
+	if current == nil {
+		if q.active == nil {
+			q.active = make(map[rabbitMQQueueKey]*rabbitMQQueueRead)
+		}
+		// The fixed query depends only on the validated project and vhost.
+		// Keep its own deadline so one departing caller cannot cancel other readers.
+		shared, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+		current = &rabbitMQQueueRead{done: make(chan struct{}), cancel: cancel}
+		q.active[key] = current
+		go func() {
+			defer cancel()
+			current.report, current.err = load(shared, key.project, key.vhost)
+			q.mu.Lock()
+			if q.active[key] == current {
+				delete(q.active, key)
+			}
+			close(current.done)
+			q.mu.Unlock()
+		}()
+	}
+	current.waiters++
+	q.mu.Unlock()
+
+	select {
+	case <-ctx.Done():
+		q.mu.Lock()
+		if q.active[key] == current {
+			current.waiters--
+			if current.waiters == 0 {
+				delete(q.active, key)
+				current.cancel()
+			}
+		}
+		q.mu.Unlock()
+		return core.RabbitMQQueueReport{}, ctx.Err()
+	case <-current.done:
+		return current.report, current.err
+	}
+}
+
 func dockerRabbitMQRoutes(m *http.ServeMux) {
 	rabbitMQMigrationPreflightRoute(m)
+	var queues rabbitMQQueueReads
 	m.HandleFunc("GET /v1/docker/projects/{id}/rabbitmq-queues", func(w http.ResponseWriter, r *http.Request) {
 		id := r.PathValue("id")
 		vhost, err := core.RabbitMQQueueVHost(r.URL.RawQuery)
@@ -224,10 +292,7 @@ func dockerRabbitMQRoutes(m *http.ServeMux) {
 			respond(w, 400, map[string]string{"error": "RabbitMQ 项目或虚拟主机标识无效"})
 			return
 		}
-		// Allow both fixed CLI queries and the container identity recheck.
-		ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
-		defer cancel()
-		report, err := readRabbitMQQueueReport(ctx, id, vhost)
+		report, err := queues.read(r.Context(), rabbitMQQueueKey{project: id, vhost: vhost}, readRabbitMQQueueReport)
 		if err != nil {
 			respond(w, 409, map[string]string{"error": err.Error()})
 			return
