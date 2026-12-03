@@ -144,6 +144,83 @@ func TestLoadBalanceStreamControlWorkerOnePOSTThenGETOnlyIncludingLostReply(t *t
 	}
 }
 
+func TestLoadBalanceStreamStartupOnlyObservesPreviouslyIssuedControls(t *testing.T) {
+	for _, previous := range []bool{true, false} {
+		name := "new dispatch after startup snapshot"
+		if previous {
+			name = "interrupted dispatch with a native conflict"
+		}
+		t.Run(name, func(t *testing.T) {
+			s, _, op := streamControlFixture(t)
+			ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+			defer cancel()
+			issue := func() {
+				streamControlReserve(t, s, op)
+				if fresh, err := s.issueLoadBalanceStreamControl(ctx, op); err != nil || !fresh {
+					t.Fatal("could not record original dispatch", fresh, err)
+				}
+			}
+			requests := make(chan string, 4)
+			transport := scheduleRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+				requests <- r.Method + " " + r.URL.Path
+				return &http.Response{StatusCode: http.StatusConflict,
+					Body: io.NopCloser(strings.NewReader(`{"error":"original native outcome unavailable"}`))}, nil
+			})
+			if previous {
+				issue()
+			}
+			a := &Server{Store: s, Executor: &ExecutorClient{Client: &http.Client{Transport: transport}}}
+			start := a.PrepareLoadBalanceStreamObservers(ctx)
+			select {
+			case request := <-requests:
+				t.Fatal("startup accessed the executor before its gate opened", request)
+			default:
+			}
+			if !previous {
+				issue()
+			}
+			start()
+			if !previous {
+				select {
+				case request := <-requests:
+					t.Fatal("startup attached to a newly issued request", request)
+				case <-time.After(50 * time.Millisecond):
+				}
+				return
+			}
+			select {
+			case request := <-requests:
+				if request != "GET /v1/load-balance-stream/controls/"+op.RequestID {
+					t.Fatal("startup wrote or observed a different request", request)
+				}
+			case <-ctx.Done():
+				t.Fatal("startup did not observe the interrupted control")
+			}
+			ticker := time.NewTicker(10 * time.Millisecond)
+			defer ticker.Stop()
+			for {
+				row, found, err := readStreamControl(ctx, s.DB, op.RequestID)
+				if err != nil || !found {
+					t.Fatal("startup lost the original record", err)
+				}
+				if row.State == "unknown" {
+					if got := streamControlCounts(t, s); got != ([3]int{1, 1, 0}) {
+						t.Fatal("startup changed the original request census", got)
+					}
+					return
+				}
+				select {
+				case request := <-requests:
+					t.Fatal("definite original conflict was retried", request)
+				case <-ctx.Done():
+					t.Fatal("explicit conflict did not leave the original outcome unknown")
+				case <-ticker.C:
+				}
+			}
+		})
+	}
+}
+
 func TestLoadBalanceStreamControlUsesScopedPreparationBudget(t *testing.T) {
 	client := NewExecutorClient("unused-test-socket")
 	var remaining time.Duration

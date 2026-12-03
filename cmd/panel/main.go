@@ -68,10 +68,12 @@ func main() {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	if !staging {
+		observeLoadBalance := app.PrepareLoadBalanceStreamObservers(ctx)
 		go func() {
 			if !upgradeguard.Wait(ctx) {
 				return
 			}
+			observeLoadBalance()
 			go core.RunWorker(ctx, store, app.Executor)
 			app.StartAppDailyWorker(ctx)
 			app.StartAnalyticsMaintenance(ctx)

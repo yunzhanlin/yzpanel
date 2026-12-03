@@ -113,36 +113,58 @@ func finishLoadBalanceStreamNativeResult(ctx context.Context, s *Store, op loadb
 	return err
 }
 
-// Snapshot interrupted ISSUED requests before new work starts. Only GET is
-// permitted; reserved/unknown/completed rows are never auto-issued or erased.
-func startLoadBalanceStreamControlObserver(ctx context.Context, s *Store, e *ExecutorClient) {
+// PrepareLoadBalanceStreamObservers snapshots interrupted requests before the
+// panel accepts HTTP traffic. The caller starts observation only after the
+// program upgrade gate opens. A newly issued request therefore cannot be
+// mistaken for an interrupted request while its original POST is in flight.
+func (a *Server) PrepareLoadBalanceStreamObservers(ctx context.Context) func() {
+	e := a.loadBalanceStreamControlExecutor()
+	if e == nil {
+		return func() {}
+	}
+	install := prepareLoadBalanceStreamInstallObserver(ctx, a.Store, e)
+	control := prepareLoadBalanceStreamControlObserver(ctx, a.Store, e)
+	return func() {
+		if install != nil {
+			go install()
+		}
+		if control != nil {
+			go control()
+		}
+	}
+}
+
+// Snapshot interrupted ISSUED requests. The resulting observer only uses GET;
+// reserved/unknown/completed rows are never auto-issued or erased.
+func prepareLoadBalanceStreamControlObserver(ctx context.Context, s *Store, e *ExecutorClient) func() {
 	if ctx == nil || ctx.Err() != nil || s == nil || s.DB == nil || e == nil || e.Client == nil {
-		return
+		return nil
 	}
 	rows, err := s.DB.QueryContext(ctx, "SELECT request_id FROM load_balance_stream_controls WHERE state='issued' ORDER BY created_at,request_id LIMIT ?", loadBalanceStreamControlLimit+1)
 	if err != nil {
-		return
+		return nil
 	}
 	var ids []string
 	for rows.Next() {
 		var id string
 		if rows.Scan(&id) != nil || !ValidID(id) || len(ids) >= loadBalanceStreamControlLimit {
 			rows.Close()
-			return
+			return nil
 		}
 		ids = append(ids, id)
 	}
 	err = rows.Err()
 	rows.Close()
-	if err != nil {
-		return
+	if err != nil || len(ids) == 0 {
+		return nil
 	}
-	for _, id := range ids {
-		row, found, err := readStreamControl(ctx, s.DB, id)
-		if err != nil || !found || row.State != "issued" {
-			return
+	return func() {
+		for _, id := range ids {
+			row, found, err := readStreamControl(ctx, s.DB, id)
+			if err != nil || !found || row.State != "issued" {
+				continue
+			}
+			runLoadBalanceStreamControl(ctx, s, e, row.Operation, false)
 		}
-		op := row.Operation
-		go runLoadBalanceStreamControl(ctx, s, e, op, false)
 	}
 }
