@@ -21,19 +21,29 @@ const (
 )
 const loadBalanceStreamInstallHostReserve = int64(512 << 20)
 
-// The original parent and account child have the SAME five minimal permitted
-// capabilities, so the child can observe its actual parent under Linux's
-// capability/ptrace rules without CAP_SYS_PTRACE. All IDs remain Root solely
-// for the bounded installer; the eventual traffic process has no capabilities.
-// With NNP and seccomp setup, systemd can remove CAP_SETUID from permitted and
-// effective sets unless it is explicitly ambient. Both fixed units request
-// exactly that one inheritable/ambient bit; the five-capability ceiling is
-// unchanged. Verify the actual sets, never just CapabilityBoundingSet.
+const streamInstallParentCapabilities uint64 = 0xcd
+const streamInstallAccountDACOverride uint64 = 1 << 1
+
+// Verify the actual kernel sets for the original parent and dedicated account
+// child. Both retain the SETUID bit in their ambient and inheritable sets so
+// systemd's NNP setup does not remove it from their permitted/effective sets.
+// The child retains the parent's permitted set for kernel ancestry inspection.
 func streamInstallRootCapabilities(raw []byte) bool {
+	return streamInstallExactRootCapabilities(raw, streamInstallParentCapabilities)
+}
+
+// Only the fixed account child needs DAC_OVERRIDE: shadow's native useradd
+// opens the existing shadow database read/write, including on systems with
+// owner mode 000. The parent and traffic service need no such write authority.
+func streamInstallAccountChildCapabilities(raw []byte) bool {
+	return streamInstallExactRootCapabilities(raw, streamInstallParentCapabilities|streamInstallAccountDACOverride)
+}
+
+func streamInstallExactRootCapabilities(raw []byte, permitted uint64) bool {
 	if !streamAccountParentRootStatus(raw) {
 		return false
 	}
-	want := map[string]uint64{"CapInh": 0x80, "CapPrm": 0xcd, "CapEff": 0xcd, "CapBnd": 0xcd, "CapAmb": 0x80}
+	want := map[string]uint64{"CapInh": 0x80, "CapPrm": permitted, "CapEff": permitted, "CapBnd": permitted, "CapAmb": 0x80}
 	seen := map[string]bool{}
 	for _, line := range strings.Split(string(raw), "\n") {
 		key, value, ok := strings.Cut(line, ":")

@@ -67,6 +67,23 @@ func TestLoadBalanceStreamInstallParentCapabilitySetIsClosed(t *testing.T) {
 	}
 }
 
+func TestLoadBalanceStreamAccountChildOnlyAddsDACOverride(t *testing.T) {
+	status := []byte("Uid:\t0\t0\t0\t0\nGid:\t0\t0\t0\t0\nNoNewPrivs:\t1\nCapInh:\t80\nCapPrm:\tcf\nCapEff:\tcf\nCapBnd:\tcf\nCapAmb:\t80\n")
+	if !streamInstallAccountChildCapabilities(status) || streamInstallRootCapabilities(status) {
+		t.Fatal("the extra write capability must only be accepted for the fixed account child")
+	}
+	for _, fault := range []string{
+		strings.Replace(string(status), "CapEff:\tcf", "CapEff:\tcd", 1),
+		strings.Replace(string(status), "CapPrm:\tcf", "CapPrm:\tcd", 1),
+		strings.Replace(string(status), "CapBnd:\tcf", "CapBnd:\t800cf", 1),
+		strings.Replace(string(status), "CapAmb:\t80", "CapAmb:\t82", 1),
+	} {
+		if streamInstallAccountChildCapabilities([]byte(fault)) {
+			t.Fatal("an incomplete or expanded account-child kernel capability set was accepted")
+		}
+	}
+}
+
 func TestLoadBalanceStreamInstallMemoryAccountsBothChildrenAndHostReserve(t *testing.T) {
 	for _, kb := range []int64{0, 1048575, 1048576, 1048577} {
 		raw := []byte("MemTotal: 4194304 kB\nMemAvailable: " + strconv.FormatInt(kb, 10) + " kB\n")

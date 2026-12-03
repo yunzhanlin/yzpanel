@@ -259,7 +259,9 @@ func TestLoadBalanceStreamCoreStartupSnapshotNeverCapturesFreshQueuedDispatch(t 
 	})}}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	startLoadBalanceStreamInstallObserver(ctx, s, e)
+	if observe := prepareLoadBalanceStreamInstallObserver(ctx, s, e); observe != nil {
+		t.Fatal("queued original included in startup observation")
+	}
 	if calls != 0 || streamInstallCoreState(t, s, j) != "queued" {
 		t.Fatal("startup observer raced a fresh unclaimed dispatch")
 	}

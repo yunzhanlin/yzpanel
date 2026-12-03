@@ -196,11 +196,11 @@ onBeforeUnmount(cancel);
       <el-alert v-if="!installed || installedVersion !== streamVersion" :title="`TCP/UDP 变更需要明确安装并验收独立签名版本 ${streamVersion}；当前为 ${installed ? installedVersion || '版本未知' : '未安装'}。此页面不会自动安装、升级或启用。`" type="info" :closable="false" />
       <el-alert v-if="error" :title="error" type="error" :closable="false" role="alert" />
       <el-alert v-if="notice" :title="notice" type="info" :closable="false" />
-      <el-alert v-if="workspace?.state === 'cold-boot-ready'" :title="coldRestoreOnly ? '服务器已重启。先选择一个未移除入口并原样恢复全部原有入口；恢复成功并刷新后，再单独编辑、新建或移除。已移除入口保持移除。' : '服务器已重启，原入口均已移除。可提交新的配置；不会重放旧请求。'" type="warning" :closable="false" />
+      <el-alert v-if="workspace?.state === 'cold-boot-ready'" :title="coldRestoreOnly ? '先选择一个未移除入口并原样恢复全部原有入口。恢复成功后刷新页面，即可继续管理入口。' : '可以新建入口，原历史记录保留。'" :type="coldRestoreOnly ? 'warning' : 'info'" :closable="false" />
       <el-alert v-if="storageError" :title="storageError" type="error" :closable="false" />
       <el-button v-if="storageError && history" :disabled="reading || writing" @click="recoverIndex">从本人历史恢复本地索引（只读）</el-button>
       <div v-if="workspace" class="stream-summary" aria-label="当前原生配置观察">
-        <dl><dt>配置观察</dt><dd>{{ stateNames[workspace.state] }}</dd><dt>当前代次</dt><dd>{{ workspace.generation }}</dd><dt>可用主机内存（查询时）</dt><dd>{{ amount(workspace.available_memory_bytes) }}</dd><dt>服务内存 High / Max</dt><dd>{{ amount(workspace.memory_high_bytes) }} / {{ amount(workspace.memory_max_bytes) }}</dd><dt>排空中的旧工作进程</dt><dd>{{ workspace.retiring_workers }} / 1</dd></dl>
+        <dl><dt>配置观察</dt><dd>{{ workspace.state === "cold-boot-ready" && !coldRestoreOnly ? "重启后可配置" : stateNames[workspace.state] }}</dd><dt>当前代次</dt><dd>{{ workspace.generation }}</dd><dt>可用主机内存（查询时）</dt><dd>{{ amount(workspace.available_memory_bytes) }}</dd><dt>服务内存 High / Max</dt><dd>{{ amount(workspace.memory_high_bytes) }} / {{ amount(workspace.memory_max_bytes) }}</dd><dt>排空中的旧工作进程</dt><dd>{{ workspace.retiring_workers }} / 1</dd></dl>
         <p>{{ workspace.detail }}</p><p v-if="workspace.configuration_sha256" class="stream-digest">配置 SHA-256：{{ workspace.configuration_sha256 }}</p>
       </div>
       <p v-else>尚无可核对的当前配置；不会沿用上一次成功查询作为当前状态。</p>

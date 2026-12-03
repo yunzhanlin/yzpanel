@@ -300,7 +300,7 @@ func (s *Service) submitLoadBalanceStreamInstall(ctx context.Context, in core.Lo
 		}
 		return unknown, streamInstallPhaseError("已有原生任务", err)
 	}
-	if err := checkLoadBalanceStreamUpgrade(ctx, owner); err != nil {
+	if err := checkLoadBalanceStreamUpgradeForHandoff(ctx, owner, authorize); err != nil {
 		return unknown, streamInstallPhaseError("TCP/UDP 完整安装历史", err)
 	}
 	unit, err := loadbalancestream.AccountParentUnit(in.JobID)

@@ -113,7 +113,7 @@ func (s *Store) migrateLoadBalanceStreamControls() error {
 	return tx.Commit()
 }
 
-func streamControlAuthority(ctx context.Context, db accessReader, actor string, revision int64, manifest string) (int64, string, error) {
+func streamControlAuthority(ctx context.Context, db *sql.Tx, actor string, revision int64, manifest string) (int64, string, error) {
 	if ctx == nil || ctx.Err() != nil || !ValidID(actor) {
 		return 0, "", errLoadBalanceStreamControl
 	}
@@ -126,8 +126,14 @@ func streamControlAuthority(ctx context.Context, db accessReader, actor string, 
 		return 0, "", errLoadBalanceStreamControl
 	}
 	var pending int
-	if db.QueryRowContext(ctx, "SELECT count(*) FROM app_registry_pending WHERE app_id='load-balance'").Scan(&pending) != nil || pending != 0 {
+	if db.QueryRowContext(ctx, "SELECT count(*) FROM app_registry_pending WHERE app_id='load-balance'").Scan(&pending) != nil {
 		return 0, "", errLoadBalanceStreamControl
+	}
+	if pending > 0 {
+		retained, err := checkCompetingLoadBalanceStreamInstalls(ctx, db, "")
+		if err != nil || pending != retained {
+			return 0, "", errLoadBalanceStreamControl
+		}
 	}
 	return access.Revision, digest, nil
 }

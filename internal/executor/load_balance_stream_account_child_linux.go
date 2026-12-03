@@ -33,7 +33,7 @@ func checkLoadBalanceStreamAccountChildKernel(ctx context.Context, parent *loadB
 	start, e1 := moduleProcessStart("/proc", os.Getpid())
 	status, e2 := streamAccountParentProc("/proc/self/status", 65536)
 	cgroup, e3 := streamAccountParentProc("/proc/self/cgroup", 4096)
-	if e1 != nil || e2 != nil || e3 != nil || start == 0 || !streamAccountParentRootStatus(status) || string(cgroup) != "0::/system.slice/"+child+"\n" || threatIDSTrustedParents("/usr/bin", false) != nil {
+	if e1 != nil || e2 != nil || e3 != nil || start == 0 || !streamInstallAccountChildCapabilities(status) || string(cgroup) != "0::/system.slice/"+child+"\n" || threatIDSTrustedParents("/usr/bin", false) != nil {
 		return errLoadBalanceStreamAccount
 	}
 	before, err := os.Lstat("/usr/bin/systemctl")
@@ -55,7 +55,7 @@ func checkLoadBalanceStreamAccountChildKernel(ctx context.Context, parent *loadB
 	endStart, endErr := moduleProcessStart("/proc", os.Getpid())
 	endStatus, statusErr := streamAccountParentProc("/proc/self/status", 65536)
 	endCgroup, groupErr := streamAccountParentProc("/proc/self/cgroup", 4096)
-	if err != nil || endErr != nil || statusErr != nil || groupErr != nil || start != endStart || !streamAccountParentRootStatus(endStatus) ||
+	if err != nil || endErr != nil || statusErr != nil || groupErr != nil || start != endStart || !streamInstallAccountChildCapabilities(endStatus) ||
 		string(endCgroup) != string(cgroup) || !geoStoreStableInfo(before, after) || parent.current(ctx) != nil || ctx.Err() != nil {
 		return errLoadBalanceStreamAccount
 	}

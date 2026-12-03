@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"local/panel/internal/core"
+	"local/panel/internal/loadbalancestream"
 )
 
 func TestLoadBalanceStreamStatusPrivateRecordsCannotAdoptHostInstallation(t *testing.T) {
@@ -90,5 +91,31 @@ func TestLoadBalanceStreamStatusPreservesGenericLegacyAndAbsence(t *testing.T) {
 	status := s.appModuleStatus(context.Background(), "load-balance")
 	if status.StateUnknown || status.Installed || status.Healthy || status.Version != "" {
 		t.Fatal("known legacy absence changed", status)
+	}
+}
+
+func TestLoadBalanceStreamAppHealthRequiresRestoringOnlyRetainedEntries(t *testing.T) {
+	removed := loadbalancestream.Entry{Removed: true}
+	retained := loadbalancestream.Entry{}
+	for _, tc := range []struct {
+		name    string
+		state   string
+		entries []loadbalancestream.Entry
+		healthy bool
+	}{
+		{"cold boot with only removed entries", "cold-boot-ready", []loadbalancestream.Entry{removed, removed}, true},
+		{"cold boot with one retained entry", "cold-boot-ready", []loadbalancestream.Entry{removed, retained}, false},
+		{"unverified state with only removed entries", "degraded", []loadbalancestream.Entry{removed}, false},
+		{"busy workspace", "busy-or-unknown", nil, false},
+		{"verified empty installation", "empty", nil, true},
+		{"verified running configuration", "running", []loadbalancestream.Entry{retained}, true},
+		{"verified stopped configuration", "stopped", []loadbalancestream.Entry{removed}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := core.LoadBalanceStreamWorkspace{State: tc.state, Entries: tc.entries}
+			if got := streamWorkspaceAppHealthy(w); got != tc.healthy {
+				t.Errorf("health for %s = %v, want %v", tc.state, got, tc.healthy)
+			}
+		})
 	}
 }

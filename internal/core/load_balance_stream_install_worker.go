@@ -127,13 +127,13 @@ func runLoadBalanceStreamInstallJobWithMetadata(ctx context.Context, s *Store, e
 // claim QUEUED work. An ongoing fresh dispatch must never be mistaken for a
 // restarted job whose handoff is still absent. This snapshot never requeues,
 // reissues grants or POSTs an original request.
-func startLoadBalanceStreamInstallObserver(ctx context.Context, s *Store, e *ExecutorClient) {
+func prepareLoadBalanceStreamInstallObserver(ctx context.Context, s *Store, e *ExecutorClient) func() {
 	if ctx == nil || ctx.Err() != nil || s == nil || s.DB == nil || e == nil {
-		return
+		return nil
 	}
 	rows, err := s.DB.QueryContext(ctx, `SELECT id,target_id,kind,substr(CAST(payload AS BLOB),1,1025),length(CAST(payload AS BLOB)) FROM runtime_jobs WHERE state='running'AND target_id='load-balance'AND kind IN('software_install','software_update')AND CASE WHEN length(CAST(payload AS BLOB)) BETWEEN 1 AND 1024 THEN CASE WHEN json_valid(payload)THEN json_extract(payload,'$.version') ELSE '' END ELSE '' END=? ORDER BY created_at,id LIMIT 129`, loadbalancestream.AppVersion)
 	if err != nil {
-		return
+		return nil
 	}
 	var original []Job
 	for rows.Next() {
@@ -141,16 +141,16 @@ func startLoadBalanceStreamInstallObserver(ctx context.Context, s *Store, e *Exe
 		var size int
 		if rows.Scan(&j.ID, &j.TargetID, &j.Kind, &j.Payload, &size) != nil || size != len(j.Payload) || size < 1 || size > 1024 || !ValidID(j.ID) || len(original) >= 128 {
 			rows.Close()
-			return
+			return nil
 		}
 		original = append(original, j)
 	}
 	err = rows.Err()
 	rows.Close()
 	if err != nil || len(original) == 0 {
-		return
+		return nil
 	}
-	go func() {
+	return func() {
 		pending := original
 		for len(pending) != 0 && ctx.Err() == nil {
 			next := make([]Job, 0, len(pending))
@@ -175,7 +175,7 @@ func startLoadBalanceStreamInstallObserver(ctx context.Context, s *Store, e *Exe
 			case <-timer.C:
 			}
 		}
-	}()
+	}
 }
 
 func observeLoadBalanceStreamOriginalInstall(ctx context.Context, s *Store, e *ExecutorClient, j Job) (bool, error) {

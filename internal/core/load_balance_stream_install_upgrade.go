@@ -10,8 +10,9 @@ import (
 )
 
 const (
-	LoadBalanceStreamRetainedQueueRefusal = "legacy-native-queue-refusal"
-	LoadBalanceStreamRetainedParentExit   = "legacy-parent-exit-before-journal"
+	LoadBalanceStreamRetainedQueueRefusal   = "legacy-native-queue-refusal"
+	LoadBalanceStreamRetainedHandoffRefusal = "native-history-refused-before-handoff"
+	LoadBalanceStreamRetainedParentExit     = "legacy-parent-exit-before-journal"
 )
 
 // SELECT-only history, not a skip list or effect capability. Root must also
@@ -96,7 +97,7 @@ func (s *Store) LoadBalanceStreamInstallUpgradeJobs(ctx context.Context, origina
 	if readErr != nil || len(jobs) != count || nativeJobs != count {
 		return nil, bad
 	}
-	allowed, succeeded, retained := 0, 0, 0
+	allowed, succeeded, retained, retainedPending := 0, 0, 0, 0
 	for i := range jobs {
 		v := jobs[i].Authority
 		var kind, payload, key, created, updated, state, detail, steps string
@@ -116,12 +117,13 @@ func (s *Store) LoadBalanceStreamInstallUpgradeJobs(ctx context.Context, origina
 			}
 			allowed++
 		} else if state == "needs_attention" {
-			reason := retainedLoadBalanceStreamPreflight(ctx, tx, v.JobID, kind, updated, detail, steps)
+			reason, pinned := retainedLoadBalanceStreamPreflight(ctx, tx, v, kind, updated, detail, steps)
 			if reason == "" {
 				return nil, bad
 			}
 			jobs[i].RetainedRefusal = reason
 			retained++
+			retainedPending += pinned
 		} else if state != "succeeded" && state != "failed" && state != "cancelled" {
 			return nil, bad
 		}
@@ -139,7 +141,7 @@ func (s *Store) LoadBalanceStreamInstallUpgradeJobs(ctx context.Context, origina
 		tx.QueryRowContext(ctx, `SELECT(SELECT count(*)FROM app_registry_install_requests WHERE app_id='load-balance'AND version=?)+(SELECT count(*)FROM app_registry_update_requests WHERE app_id='load-balance'AND version=?)+(SELECT count(*)FROM audit_logs WHERE action='app.load-balance.stream.install-request')`, loadbalancestream.AppVersion, loadbalancestream.AppVersion).Scan(&count) != nil || count != 2*len(jobs) ||
 		tx.QueryRowContext(ctx, `SELECT count(*)FROM app_registry_receipts WHERE app_id='load-balance'AND version=?`, loadbalancestream.AppVersion).Scan(&count) != nil || count != succeeded ||
 		tx.QueryRowContext(ctx, `SELECT count(*)FROM runtime_jobs WHERE target_id='load-balance'AND state NOT IN('succeeded','failed','cancelled')`).Scan(&count) != nil || count != allowed+retained ||
-		tx.QueryRowContext(ctx, `SELECT count(*)FROM app_registry_pending WHERE app_id='load-balance'`).Scan(&count) != nil || count != allowed || ctx.Err() != nil || tx.Commit() != nil {
+		tx.QueryRowContext(ctx, `SELECT count(*)FROM app_registry_pending WHERE app_id='load-balance'`).Scan(&count) != nil || count != allowed+retainedPending || ctx.Err() != nil || tx.Commit() != nil {
 		return nil, bad
 	}
 	return jobs, nil
@@ -161,21 +163,29 @@ func validLoadBalanceStreamHistory(v LoadBalanceStreamInstallAuthority, payload,
 	return firstOK && lastOK && !last.Before(first) && payload == expected
 }
 
-func retainedLoadBalanceStreamPreflight(ctx context.Context, q accessReader, job, kind, updated, detail, steps string) string {
+// Count a preserved pending pin only for an exact refusal before any new
+// native handoff. The Root inventory must independently prove the original
+// never handed off, has no journal/account evidence, and ran neither unit.
+func retainedLoadBalanceStreamPreflight(ctx context.Context, q accessReader, original LoadBalanceStreamInstallAuthority, kind, updated, detail, steps string) (string, int) {
 	reason := legacyLoadBalanceStreamInstallRefusal(detail)
 	if reason == "" || steps != "null" {
-		return ""
+		return "", 0
 	}
-	var audits, pending int
+	var audits, pending, matching int
 	if q.QueryRowContext(ctx, `SELECT
 		(SELECT count(*) FROM audit_logs
 		 WHERE actor='executor' AND action=? AND target='load-balance'
 		 AND result='needs_attention' AND created_at=?),
-		(SELECT count(*) FROM app_registry_pending WHERE job_id=?)`, kind, updated, job).Scan(&audits, &pending) != nil ||
-		audits != 1 || pending != 0 {
-		return ""
+		count(*),coalesce(sum(CASE WHEN app_id='load-balance' AND scope='load-balance'
+		 AND target='load-balance' AND provider='panel-module' AND version=? AND sha256=? THEN 1 ELSE 0 END),0)
+		FROM app_registry_pending WHERE job_id=?`, kind, updated, original.AppVersion, original.ManifestSHA256, original.JobID).
+		Scan(&audits, &pending, &matching) != nil || audits != 1 {
+		return "", 0
 	}
-	return reason
+	if pending != 0 && (reason != LoadBalanceStreamRetainedHandoffRefusal || pending != 1 || matching != 1) {
+		return "", 0
+	}
+	return reason, pending
 }
 
 // Legacy builds reported these exact failures as uncertain. Root separately
@@ -191,6 +201,8 @@ func legacyLoadBalanceStreamInstallRefusal(detail string) string {
 		return LoadBalanceStreamInstallNginx
 	case failure + "TCP/UDP 安装阶段[已有原生任务]: native program operation is active, failed or transitional; upgrade refused":
 		return LoadBalanceStreamRetainedQueueRefusal
+	case failure + "TCP/UDP 安装阶段[TCP/UDP 完整安装历史]: TCP/UDP 原始私有事务文件、持有描述符或运行租约无法核对；保留原始结果，不重放或修复":
+		return LoadBalanceStreamRetainedHandoffRefusal
 	case failure + "TCP/UDP 安装阶段[原生父进程启动与退出]: TCP/UDP 原始私有事务文件、持有描述符或运行租约无法核对；保留原始结果，不重放或修复":
 		return LoadBalanceStreamRetainedParentExit
 	default:

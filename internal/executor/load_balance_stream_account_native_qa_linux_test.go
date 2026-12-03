@@ -246,3 +246,64 @@ func TestLoadBalanceStreamAccountNativeReaderCannotInitializeFixedStore(t *testi
 		}
 	}
 }
+
+func TestLoadBalanceStreamUpgradeRetainedAccountAbsenceKeepsOriginalRecords(t *testing.T) {
+	for _, scenario := range []string{"missing", "existing-receipt", "unavailable-nss", "receipt-appears", "intent-changes"} {
+		t.Run(scenario, func(t *testing.T) {
+			parent := streamAccountNativeFixture(t)
+			const relative = "identity"
+			path := filepath.Join(parent, relative)
+			if err := os.Mkdir(path, 0700); err != nil {
+				t.Fatal(err)
+			}
+			intent, _ := streamAccountFixture()
+			original := loadBalanceStreamAccountBytes(intent)
+			intentPath := filepath.Join(path, "account-intent.json")
+			receiptPath := filepath.Join(path, "account.json")
+			write := func(path string, data []byte) {
+				t.Helper()
+				if err := os.WriteFile(path, data, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			write(intentPath, original)
+			if scenario == "existing-receipt" {
+				write(receiptPath, []byte("existing"))
+			}
+			store, err := openLoadBalanceStreamAccountStoreAt(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer store.root.Close()
+			reader := &programQueueReader{ctx: context.Background(), root: parent}
+			if _, err := reader.record(store.root, relative, "account-intent.json", 2048); err != nil {
+				t.Fatal(err)
+			}
+			checked := false
+			err = reader.observeLoadBalanceStreamAccountAbsence(store, relative, func(context.Context) error {
+				checked = true
+				switch scenario {
+				case "unavailable-nss":
+					return errLoadBalanceStreamAccount
+				case "receipt-appears":
+					write(receiptPath, []byte("new"))
+				case "intent-changes":
+					write(intentPath, []byte("new"))
+				}
+				return nil
+			})
+			if (err == nil) != (scenario == "missing") || checked != (scenario != "existing-receipt") {
+				t.Fatalf("uncertain absence result: checked=%v err=%v", checked, err)
+			}
+			if scenario == "missing" {
+				unchanged, err := os.ReadFile(intentPath)
+				if err != nil || !bytes.Equal(unchanged, original) {
+					t.Fatal("read changed original account intent")
+				}
+				if _, err := os.Lstat(receiptPath); !os.IsNotExist(err) {
+					t.Fatal("read created an ownership receipt")
+				}
+			}
+		})
+	}
+}
