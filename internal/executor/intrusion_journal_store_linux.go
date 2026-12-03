@@ -49,7 +49,7 @@ func intrusionJournalTerminalDecode(raw []byte, id string) (intrusionJournalTerm
 	if err != nil || !bytes.Equal(canonical, raw) {
 		return record, errors.New("入侵防护终态不是原完整规范记录")
 	}
-	targetVersion := intrusionTransactionVersion
+	targetVersion := intrusionPlanVersion(record.Plan)
 	// The original 1.1.0 writer emitted Format 2 plans. Only this sealed
 	// terminal record can use that target when re-deriving its exact bytes.
 	if record.Plan.Format == 2 && record.Plan.TargetVersion == "1.1.0" {

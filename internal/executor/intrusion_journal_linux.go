@@ -150,11 +150,14 @@ func intrusionJournalDerive(plan intrusionJournalPlan) (intrusionJournalPlan, er
 }
 
 func intrusionJournalDeriveForGroup(plan intrusionJournalPlan, createdGID uint32) (intrusionJournalPlan, error) {
-	return intrusionJournalDeriveForVersion(plan, createdGID, intrusionTransactionVersion)
+	return intrusionJournalDeriveForVersion(plan, createdGID, intrusionPlanVersion(plan))
 }
 
 func intrusionJournalDeriveForVersion(plan intrusionJournalPlan, createdGID uint32, targetVersion string) (intrusionJournalPlan, error) {
 	plan.Files = slices.Clone(plan.Files)
+	if plan.Format == 1 && plan.TargetVersion == appcatalog.IntrusionUbuntu26Version {
+		return plan, errors.New("防入侵 1.1.3 不使用旧版事务记录格式")
+	}
 	jailName, nameErr := intrusionJournalJailName(plan)
 	if nameErr != nil || !core.ValidID(plan.ID) || !hardeningCanonicalTime(plan.StartedAt) || !hardeningBootID.MatchString(plan.BootID) || (plan.TargetVersion != targetVersion && !(plan.Format == 1 && intrusionManagedVersion(plan.TargetVersion))) || len(plan.Files) != 3 {
 		return plan, errors.New("入侵防护事务格式、原任务或固定目标无效")
@@ -374,8 +377,15 @@ func intrusionInstallGroupAllowed(gid uint32) bool {
 	return err == nil && gid == uint32(panelGID)
 }
 
+func intrusionPlanVersion(plan intrusionJournalPlan) string {
+	if plan.Format == 2 && core.IntrusionTransactionalVersion(plan.TargetVersion) {
+		return plan.TargetVersion
+	}
+	return intrusionTransactionVersion
+}
+
 func intrusionJournalValidate(plan intrusionJournalPlan) error {
-	return intrusionJournalValidateVersion(plan, intrusionTransactionVersion)
+	return intrusionJournalValidateVersion(plan, intrusionPlanVersion(plan))
 }
 
 func intrusionJournalValidateVersion(plan intrusionJournalPlan, targetVersion string) error {

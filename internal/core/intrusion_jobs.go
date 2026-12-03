@@ -37,8 +37,11 @@ func intrusionJournalJob(target, kind string) bool {
 	return false
 }
 
-func validIntrusionJobReceipt(r IntrusionJobReceipt, j Job, action string, settings map[string]any) bool {
-	if r.JobID != j.ID || r.Action != action || r.Version != IntrusionAppVersion || !validLowerSHA256(r.PlanSHA256) {
+func validIntrusionJobReceipt(r IntrusionJobReceipt, j Job, action, requestedVersion string, settings map[string]any) bool {
+	if r.JobID != j.ID || r.Action != action || !IntrusionTransactionalVersion(r.Version) || !validLowerSHA256(r.PlanSHA256) {
+		return false
+	}
+	if (action == "install" || action == "update") && r.Version != requestedVersion {
 		return false
 	}
 	if r.State != "pending" && r.State != "committed" && r.State != "rolled_back" {
@@ -140,7 +143,7 @@ func runIntrusionJournalJob(ctx context.Context, s *Store, e *ExecutorClient, j 
 				return
 			}
 		}
-		if !validIntrusionJobReceipt(receipt, j, action, payload.Settings) {
+		if !validIntrusionJobReceipt(receipt, j, action, payload.Version, payload.Settings) {
 			finish("防入侵回执与原任务请求不符，未重新派发", steps, true)
 			return
 		}

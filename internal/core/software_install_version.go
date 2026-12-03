@@ -51,7 +51,7 @@ func softwareInstallExecutionVersion(q softwareInstallRowQueryer, j Job, request
 		// The legacy unbound direct interface remains legacy. It cannot borrow
 		// the independently signed native identities by naming a new version.
 		if j.TargetID == "mobile-pwa" && MobileSignedApplicationVersion(requested) || j.TargetID == "apache-waf" && ApacheWAFNativeVersion(requested) ||
-			j.TargetID == "intrusion-prevention" && requested == IntrusionAppVersion {
+			j.TargetID == "intrusion-prevention" && IntrusionTransactionalVersion(requested) {
 			return "", bad
 		}
 		if requested != "" && ValidateSoftwareInstallVersion(j.TargetID, requested) != nil {
@@ -138,13 +138,17 @@ func (s *Store) intrusionUpdateExecutionBinding(j Job) error {
 	if j.TargetID != "intrusion-prevention" || j.Kind != "software_update" || !ValidID(j.ID) {
 		return bad
 	}
+	in, parseErr := parseSoftwareActionEnvelope(j.Payload, j.TargetID, "update")
+	if parseErr != nil || !IntrusionTransactionalVersion(in.Version) {
+		return bad
+	}
 	var key, actor, digest string
 	if s.DB.QueryRow(`SELECT j.idempotency_key,r.actor_id,r.sha256
 		FROM runtime_jobs j JOIN app_registry_update_requests r ON r.job_id=j.id
 		WHERE j.id=? AND j.target_id=? AND j.kind=? AND j.payload=?`, j.ID, j.TargetID, j.Kind, j.Payload).Scan(&key, &actor, &digest) != nil {
 		return bad
 	}
-	replay, exists, err := s.registryUpdateReplay("anti-intrusion", actor, key, registryUpdateInput{IntrusionAppVersion, digest})
+	replay, exists, err := s.registryUpdateReplay("anti-intrusion", actor, key, registryUpdateInput{in.Version, digest})
 	if err != nil || !exists || replay.JobID != j.ID || replay.Provider != "panel-module" {
 		return bad
 	}

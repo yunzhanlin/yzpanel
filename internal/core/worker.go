@@ -501,7 +501,7 @@ func runRuntimeJob(ctx context.Context, s *Store, e *ExecutorClient, j Job) {
 				return
 			}
 		}
-		if action == "update" && j.TargetID == "intrusion-prevention" && payload.Version == IntrusionAppVersion {
+		if action == "update" && j.TargetID == "intrusion-prevention" && IntrusionTransactionalVersion(payload.Version) {
 			if err := s.intrusionUpdateExecutionBinding(j); err != nil {
 				_ = s.FinishRuntime(j, err.Error(), nil)
 				return

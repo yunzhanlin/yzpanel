@@ -30,12 +30,14 @@ test('unknown/truncated/oversized/contradictory server observations fail closed'
  for(const v of [null,[],{}, {...workspace(),state_known:false},{...workspace(),current:null},{...workspace(),checked_at:'2026-02-30T00:00:00Z'},{...workspace(),retained_temporaries:129},{...workspace(),history:Array(129).fill(transaction())},{...workspace(),extra:'private authority'}])assert.throws(()=>decodeIntrusionWorkspace(v));
  for(const change of [{version:'1.1.0-fake'},{healthy:true},{ssh_listening_ports:[22]},{active_bans:1.5},{settings:{max_retry:5}},{runtime_settings:{script:'root'}},{warnings:Array(65).fill('x')},{kernel_scope_verified:true},{actions:[{...current().actions[0],actionstart:'root script'}]},{detail:'汉'.repeat(6000)}])assert.throws(()=>decodeIntrusionWorkspace({...workspace(),current:{...current(),...change}}));
 });
-test('112 retains the 111 editor and accepts only exact implemented versions',()=>{
- assert.equal(intrusionCurrentVersion,'1.1.2');
+test('113 retains the supported editors and accepts only exact implemented versions',()=>{
+ assert.equal(intrusionCurrentVersion,'1.1.3');
  const deferred=workspace();deferred.current.version='1.1.1';assert.deepEqual(decodeIntrusionWorkspace(deferred),deferred);assert.equal(intrusionVersionRequiresUpdate(deferred.current),false);
  const healthy=structuredClone(deferred);Object.assign(healthy.current,{version:'1.1.2',healthy:true,kernel_scope_verified:true,kernel_scope_deferred:false,active_bans:2,warnings:[]});Object.assign(healthy.current.actions[0],{kernel_scope_verified:true,kernel_scope_deferred:false,kernel_ipv4:true,kernel_ipv6:true});assert.deepEqual(decodeIntrusionWorkspace(healthy),healthy);
+ const ubuntu26=structuredClone(healthy);ubuntu26.current.version='1.1.3';
+ assert.deepEqual(decodeIntrusionWorkspace(ubuntu26),ubuntu26);assert.equal(intrusionVersionRequiresUpdate(ubuntu26.current),false);
  for(const version of ['1.0','1.0.0','1.1.0']){const old=workspace();old.current.version=version;assert.deepEqual(decodeIntrusionWorkspace(old),old);assert.equal(intrusionVersionRequiresUpdate(old.current),true);}
- for(const version of ['1.1.1-fake','1.1.3','v1.1.1','01.1.1'])assert.throws(()=>decodeIntrusionWorkspace({...deferred,current:{...deferred.current,version}}));
+ for(const version of ['1.1.1-fake','1.1.4','v1.1.1','01.1.1'])assert.throws(()=>decodeIntrusionWorkspace({...deferred,current:{...deferred.current,version}}));
  assert.equal(intrusionVersionRequiresUpdate(undefined),false);assert.equal(intrusionVersionRequiresUpdate(null),false);assert.equal(intrusionVersionRequiresUpdate({installed:false,version:''}),false);
  const component=readFileSync(new URL('../web/src/IntrusionWorkspace.vue',import.meta.url),'utf8');assert.match(component,/const legacy=computed\(\(\)=>intrusionVersionRequiresUpdate\(current.value\)\)/);assert(component.includes("+ intrusionCurrentVersion + ' 更新"));
 });

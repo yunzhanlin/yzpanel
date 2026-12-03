@@ -99,6 +99,9 @@ func (p softwareActionPayload) verifySignedSecurity(target, action string) error
 	if target == "nginx-waf" {
 		supportedVersion = NginxWAFReleaseSupported(p.Version)
 	}
+	if target == "intrusion-prevention" {
+		supportedVersion = IntrusionTransactionalVersion(p.Version)
+	}
 	if !p.Package.valid(target) || action != "install" && action != "update" || !supportedVersion {
 		return errors.New("签名安全软件包与当前固定处理器或原任务不一致")
 	}

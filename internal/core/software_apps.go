@@ -116,7 +116,7 @@ type WAFEventsPage struct {
 var softwareAppCatalog = []SoftwareAppCatalogItem{
 	{ID: "nginx-waf", Family: "waf", Name: "Nginx 请求防火墙", Category: "security", Version: WAFVersion, Description: "站点策略、IP/URL/UA 名单、CC 和攻击日志；原生请求体防护按站点启用", Source: "云栈独立开源规则", Capabilities: []string{"分类防护规则", "IPv4/IPv6 名单", "站点独立策略", "单 URL CC", "攻击报表", "原生请求体防护", "日志轮转与保留", "Nginx 校验与回滚"}, Defaults: map[string]any{"profile": "balanced", "rate_per_second": 20}},
 	{ID: "system-hardening", Family: "hardening", Name: "系统基线加固", Category: "security", Version: HardeningAppVersion, Description: "实际内核、配置与原值逐项核对；可逆基线切换、持久事务及显式恢复", Source: "面板内置固定 Linux sysctl 基线", Capabilities: []string{"15项参数核对", "真实原值与偏差", "可逆BPF禁用", "持久事务回执", "中断显式恢复", "卸载恢复原值"}, Defaults: map[string]any{"profile": "baseline"}},
-	{ID: "intrusion-prevention", Family: "intrusion", Name: "SSH 防入侵", Category: "security", Version: IntrusionAppVersion, Description: "自动绑定实际 SSH 端口，核对 Debian Fail2ban 的封禁动作，支持端口偏差检测与旧配置迁移", Source: "Debian 签名仓库 Fail2ban", Capabilities: []string{"实际 SSH 端口核对", "尝试窗口与封禁时长", "配置偏差检测", "封禁 IP 查询与解封"}, Defaults: map[string]any{"max_retry": 5, "find_time_minutes": 10, "ban_time_minutes": 60}},
+	{ID: "intrusion-prevention", Family: "intrusion", Name: "SSH 防入侵", Category: "security", Version: appcatalog.IntrusionUbuntu26Version, Description: "自动绑定实际 SSH 端口，核对 Debian Fail2ban 的封禁动作，支持端口偏差检测与旧配置迁移", Source: "Debian 签名仓库 Fail2ban", Capabilities: []string{"实际 SSH 端口核对", "尝试窗口与封禁时长", "配置偏差检测", "封禁 IP 查询与解封"}, Defaults: map[string]any{"max_retry": 5, "find_time_minutes": 10, "ban_time_minutes": 60}},
 }
 
 func SoftwareAppCatalog() []SoftwareAppCatalogItem {
@@ -153,7 +153,13 @@ const NetworkIDSMaintainedEngineAppVersion = "1.3.2"
 // Module implementations ship in the signed panel executor, not arbitrary
 // GitHub scripts. A newer catalog cannot claim code this executor lacks.
 func IntrusionSignedVersion(version string) bool {
-	return version == "1.1.1" || version == IntrusionAppVersion
+	return version == "1.1.1" || IntrusionTransactionalVersion(version)
+}
+
+// Both signed releases use the same fixed jail transaction protocol. Keeping
+// the original package version lets a later release observe the same job.
+func IntrusionTransactionalVersion(version string) bool {
+	return version == IntrusionAppVersion || version == appcatalog.IntrusionUbuntu26Version
 }
 
 func SoftwareImplementationVersion(id string) string {
@@ -268,7 +274,7 @@ func ValidateSoftwareUpdate(id, version string) error {
 		}
 	}
 	if id == "intrusion-prevention" && !IntrusionSignedVersion(version) {
-		return errors.New("防入侵事务更新仅允许签名版本 1.1.1 和 1.1.2")
+		return errors.New("防入侵事务更新仅允许受支持的完整签名版本")
 	}
 	if id == "system-hardening" {
 		base, _, _ := strings.Cut(version, "-")
@@ -490,7 +496,7 @@ func (s *Store) queueSoftwareActionIntegrated(id, action string, settings map[st
 		return "", errors.New("维护应用安装需签名应用的明确版本，不能由旧直接安装接口启用新授权")
 	}
 	if id == "intrusion-prevention" && (action == "install" || action == "update") &&
-		(!IntrusionSignedVersion(version) || version == IntrusionAppVersion && bind == nil && signed == nil) {
+		(!IntrusionSignedVersion(version) || IntrusionTransactionalVersion(version) && bind == nil && signed == nil) {
 		return "", errors.New("防入侵安装或更新需要匹配的签名应用版本")
 	}
 	if action == "migrate" {

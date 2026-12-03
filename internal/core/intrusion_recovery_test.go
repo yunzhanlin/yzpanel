@@ -80,7 +80,7 @@ func TestIntrusionRecoveryQueueBindsFullOriginalOnceAndAuditsOnce(t *testing.T) 
 
 func TestIntrusionVersionRequiresExactSignedInstallAndActualUpdate(t *testing.T) {
 	s := testStore(t)
-	for _, version := range []string{"", "1.0", "1.0.0", "1.1", "v1.1.0", "1.1.0-alias", "1.1.0", "1.1.1-alias", "1.1.2-alias", "1.1.3", "1.2.0", "01.1.0"} {
+	for _, version := range []string{"", "1.0", "1.0.0", "1.1", "v1.1.0", "1.1.0-alias", "1.1.0", "1.1.1-alias", "1.1.2-alias", "1.1.4", "1.2.0", "01.1.0"} {
 		if ValidateSoftwareUpdate("intrusion-prevention", version) == nil {
 			t.Fatal("unimplemented or ambiguous update accepted", version)
 		}
@@ -94,9 +94,11 @@ func TestIntrusionVersionRequiresExactSignedInstallAndActualUpdate(t *testing.T)
 	if _, err := s.queueSoftwareAction("intrusion-prevention", "install", nil, "1.1.1", "intrusion-retained-version", "admin"); err != nil {
 		t.Fatal(err)
 	}
-	for _, action := range []string{"install", "update"} {
-		if _, err := s.queueSoftwareAction("intrusion-prevention", action, nil, IntrusionAppVersion, "intrusion-new-unbound-"+action, "admin"); err == nil {
-			t.Fatal("new release accepted an unsigned request", action)
+	for _, version := range []string{IntrusionAppVersion, appcatalog.IntrusionUbuntu26Version} {
+		for _, action := range []string{"install", "update"} {
+			if _, err := s.queueSoftwareAction("intrusion-prevention", action, nil, version, "intrusion-new-unbound-"+version+"-"+action, "admin"); err == nil {
+				t.Fatal("signed release accepted an unsigned request", version, action)
+			}
 		}
 	}
 }
@@ -211,12 +213,25 @@ func TestIntrusionRecoveryRejectsUnknownOrUnconfirmedAuthorityBeforeSQL(t *testi
 }
 
 func TestIntrusionFixedVersionCannotBeInventedBySignedCatalog(t *testing.T) {
-	if SoftwareImplementationVersion("intrusion-prevention") != IntrusionAppVersion || ValidateSoftwareUpdate("intrusion-prevention", IntrusionAppVersion) != nil {
+	if SoftwareImplementationVersion("intrusion-prevention") != appcatalog.IntrusionUbuntu26Version || ValidateSoftwareUpdate("intrusion-prevention", IntrusionAppVersion) != nil ||
+		ValidateSoftwareUpdate("intrusion-prevention", appcatalog.IntrusionUbuntu26Version) != nil {
 		t.Fatal("implementation version missing")
 	}
-	for _, version := range []string{"1.1", "1.0", "1.1.0-alias", "1.1.1-alias", "1.1.3", "2.0.0"} {
+	for _, version := range []string{"1.1", "1.0", "1.1.0-alias", "1.1.1-alias", "1.1.4", "2.0.0"} {
 		if ValidateSoftwareUpdate("intrusion-prevention", version) == nil {
 			t.Fatal("nonexact version admitted", version)
 		}
+	}
+}
+
+func TestIntrusionReceiptCannotCompleteAnotherSignedVersion(t *testing.T) {
+	job := Job{ID: ID()}
+	receipt := IntrusionJobReceipt{JobID: job.ID, Action: "update", Version: appcatalog.IntrusionUbuntu26Version,
+		State: "committed", PlanSHA256: Hash("exact request")}
+	if !validIntrusionJobReceipt(receipt, job, "update", appcatalog.IntrusionUbuntu26Version, nil) {
+		t.Fatal("exact signed update receipt refused")
+	}
+	if validIntrusionJobReceipt(receipt, job, "update", IntrusionAppVersion, nil) {
+		t.Fatal("new receipt incorrectly completed an old signed update")
 	}
 }

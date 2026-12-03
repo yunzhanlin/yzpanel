@@ -12,9 +12,12 @@ import (
 const IntrusionUbuntu22Feature = "intrusion-upstream0112-v1"
 const IntrusionDebian12Feature = "intrusion-debian12-v1"
 const IntrusionDebian12Version = "1.1.2"
+const IntrusionUbuntu26Feature = "intrusion-ubuntu26-v1"
+const IntrusionUbuntu26Version = "1.1.3"
 
 var intrusionDebian12OS = []string{"debian-12", "debian-13", "ubuntu-22.04", "ubuntu-24.04"}
 var intrusionDebian12Architectures = []string{"amd64", "arm64"}
+var intrusionUbuntu26OS = []string{"debian-12", "debian-13", "ubuntu-22.04", "ubuntu-24.04", "ubuntu-26.04"}
 
 func IntrusionDebian12Supports(platform, architecture string) bool {
 	return slices.Contains(intrusionDebian12OS, platform) && slices.Contains(intrusionDebian12Architectures, architecture)
@@ -24,7 +27,8 @@ func validateIntrusionUbuntu22Requirement(m Manifest, available func(string) boo
 	base, _, _ := strings.Cut(m.Version, "-")
 	comparison, valid := CompareVersions(base, "1.1.1")
 	relevant := slices.Contains(m.RequiredPanelFeatures, IntrusionUbuntu22Feature) ||
-		slices.Contains(m.RequiredPanelFeatures, IntrusionDebian12Feature) || m.ID == "anti-intrusion" && valid && comparison >= 0
+		slices.Contains(m.RequiredPanelFeatures, IntrusionDebian12Feature) ||
+		slices.Contains(m.RequiredPanelFeatures, IntrusionUbuntu26Feature) || m.ID == "anti-intrusion" && valid && comparison >= 0
 	if !relevant {
 		return false, nil
 	}
@@ -39,6 +43,12 @@ func validateIntrusionUbuntu22Requirement(m Manifest, available func(string) boo
 		if !slices.Equal(m.Compatibility.OS, intrusionDebian12OS) ||
 			!slices.Equal(m.Compatibility.Architectures, intrusionDebian12Architectures) {
 			return true, errors.New("防入侵 1.1.2 的签名系统和架构清单不匹配")
+		}
+	case IntrusionUbuntu26Version:
+		required = append(required, IntrusionDebian12Feature, IntrusionUbuntu26Feature)
+		if !slices.Equal(m.Compatibility.OS, intrusionUbuntu26OS) ||
+			!slices.Equal(m.Compatibility.Architectures, intrusionDebian12Architectures) {
+			return true, errors.New("防入侵 1.1.3 的签名系统和架构清单不匹配")
 		}
 	default:
 		return true, errors.New("防入侵签名包版本未支持")
