@@ -37,8 +37,8 @@ func validateWAFUpgradeReceipt(r WAFUpgradeReceipt, job, attempt, target string)
 		}
 		switch r.SourceVersion {
 		case "2.0.1", "2.1.0", "2.1.1", "2.2.0", "2.3.0", "2.4.0", "2.5.0", "2.5.1", "2.5.2":
-		case WAFCountryDataVersion:
-			if target != appcatalog.CountryDataDebian12Version {
+		case WAFCountryDataVersion, appcatalog.CountryDataDebian12Version:
+			if !appcatalog.CountryDataReleaseAdvance(r.SourceVersion, target) {
 				return errors.New("WAF 更新回执不能覆盖相同的原规则版本")
 			}
 		default:

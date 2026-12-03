@@ -5,14 +5,14 @@ import { wafCapabilities } from '../web/src/wafCapabilities.ts';
 
 const off = { ccObservation:false, bodyRotation:false, bodyRetention:false };
 test('current installed WAF retains all existing capabilities after the health-binding patch', () => {
-  for (const version of ['2.5.0','2.5.1','2.5.2','2.6.0','2.6.1']) {
+  for (const version of ['2.5.0','2.5.1','2.5.2','2.6.0','2.6.1', '2.6.2']) {
     assert.deepEqual(wafCapabilities(version,true), {ccObservation:true,bodyRotation:true,bodyRetention:true});
   }
   assert.deepEqual(wafCapabilities('2.3.0',true), {ccObservation:true,bodyRotation:false,bodyRetention:false});
   assert.deepEqual(wafCapabilities('2.4.0',true), {ccObservation:true,bodyRotation:true,bodyRetention:false});
 });
 test('future versions, aliases, uninstalled apps and Apache cannot invent Nginx capabilities', () => {
-  for (const version of ['2.2.0','2.5.2-dev','2.5.2.0','2.5.3','2.6.0-dev','2.6.2','3.0.0','',undefined]) {
+  for (const version of ['2.2.0','2.5.2-dev','2.5.2.0','2.5.3','2.6.0-dev','2.6.3','3.0.0','',undefined]) {
     assert.deepEqual(wafCapabilities(version,true),off);
   }
   assert.deepEqual(wafCapabilities('2.5.2',false),off);

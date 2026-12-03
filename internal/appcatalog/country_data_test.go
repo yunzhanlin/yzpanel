@@ -180,6 +180,40 @@ func TestCountryDebian12PackageRequiresItsExactVersionAndCompatibility(t *testin
 	}
 }
 
+func TestCountryUbuntuLTSPackageBindsAllFiveDeclaredSystemsAndExactCapability(t *testing.T) {
+	_, envelope, _, _ := countryChannelFixture(t)
+	var app Manifest
+	if err := json.Unmarshal(envelope.AppManifest, &app); err != nil {
+		t.Fatal(err)
+	}
+	app.Version = CountryDataUbuntuLTSVersion
+	app.RequiredPanelFeatures = []string{CountryDataUbuntuLTSFeature}
+	app.Compatibility = Compatibility{
+		OS:            []string{"debian-12", "debian-13", "ubuntu-22.04", "ubuntu-24.04", "ubuntu-26.04"},
+		Architectures: []string{"amd64", "arm64"},
+	}
+	if err := validateCountryDataChannel(app); err != nil {
+		t.Fatal(err)
+	}
+	if err := validatePanelRequirements(app, func(feature string) bool { return feature == CountryDataUbuntuLTSFeature }); err != nil {
+		t.Fatal(err)
+	}
+	if validatePanelRequirements(app, func(feature string) bool { return feature == CountryDataDebian12Feature }) == nil {
+		t.Fatal("earlier programme capability accepted the new package")
+	}
+	invalid := app
+	invalid.Compatibility.OS = invalid.Compatibility.OS[:4]
+	if validateCountryDataChannel(invalid) == nil {
+		t.Fatal("new version accepted an incomplete system declaration")
+	}
+	invalid = app
+	invalid.Version = CountryDataDebian12Version
+	invalid.RequiredPanelFeatures = []string{CountryDataDebian12Feature}
+	if validateCountryDataChannel(invalid) == nil {
+		t.Fatal("old version accepted the new system declaration")
+	}
+}
+
 func TestCountryEnvelopeBindsAllThreeSignaturesAndNeverAliasesCallerMaterials(t *testing.T) {
 	c, in, sha, _ := countryChannelFixture(t)
 	a := countryFixtureAuthority(t, c, in, sha)

@@ -4,12 +4,12 @@ import {readFileSync} from 'node:fs';
 import {wafConfigurationVersionMatches as matches} from '../web/src/wafConfigurationVersion.ts';
 
 test('installed app must equal a known programme implementation, not just be older',()=>{
-  const known=['2.0.1','2.1.0','2.1.1','2.2.0','2.3.0','2.4.0','2.5.0','2.5.1','2.5.2','2.6.0','2.6.1'];
+  const known=['2.0.1','2.1.0','2.1.1','2.2.0','2.3.0','2.4.0','2.5.0','2.5.1','2.5.2','2.6.0','2.6.1', '2.6.2'];
   for(const version of known){
     assert.equal(matches('nginx-waf',true,version,version),true);
     for(const implementation of known)assert.equal(matches('nginx-waf',true,version,implementation),version===implementation);
   }
-  for(const version of ['',undefined,null,{},252,'2.5.3','2.6.2','2.6.0-preview','latest','v2.5.2','2.5.2 ']){
+  for(const version of ['',undefined,null,{},252,'2.5.3','2.6.3','2.6.0-preview','latest','v2.5.2','2.5.2 ']){
     assert.equal(matches('nginx-waf',true,version,'2.5.2'),false);
     assert.equal(matches('nginx-waf',true,version,version),false);
     assert.equal(matches('nginx-waf',false,undefined,version),false);

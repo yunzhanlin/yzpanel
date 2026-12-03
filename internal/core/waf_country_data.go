@@ -15,7 +15,8 @@ import (
 const WAFCountryDataVersion = appcatalog.CountryDataVersion
 
 func WAFCountryVersion(version string) bool {
-	return version == WAFCountryDataVersion || version == appcatalog.CountryDataDebian12Version
+	return version == WAFCountryDataVersion || version == appcatalog.CountryDataDebian12Version ||
+		version == appcatalog.CountryDataUbuntuLTSVersion
 }
 
 type WAFCountryDataSelection struct {

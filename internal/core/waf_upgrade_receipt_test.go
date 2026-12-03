@@ -61,6 +61,27 @@ func TestWAFUpgradeReceiptRetainsOriginalTargetAcrossDebian12Update(t *testing.T
 	}
 }
 
+func TestWAFUpgradeReceiptBindsUbuntuLTSUpdateWithoutChangingOldReceipts(t *testing.T) {
+	job, attempt := ID(), ID()
+	target := appcatalog.CountryDataUbuntuLTSVersion
+	for _, previous := range []string{WAFCountryDataVersion, appcatalog.CountryDataDebian12Version} {
+		receipt := WAFUpgradeReceipt{
+			JobID: job, AttemptID: attempt, SourceVersion: previous, TargetVersion: target,
+			State: "committed", Operation: "metadata", NginxReleaseID: "nginx-system", BeforeRevision: 6, Revision: 7,
+		}
+		if err := validateWAFUpgradeReceipt(receipt, job, attempt, target); err != nil {
+			t.Fatal(err)
+		}
+		if validateWAFUpgradeReceipt(receipt, job, attempt, previous) == nil {
+			t.Fatal("receipt accepted for a different target")
+		}
+		receipt.SourceVersion, receipt.TargetVersion = target, previous
+		if validateWAFUpgradeReceipt(receipt, job, attempt, previous) == nil {
+			t.Fatal("downgrade accepted")
+		}
+	}
+}
+
 func TestWAFUpgradeReceiptPassiveModesCannotClaimNativeOrChangedNoop(t *testing.T) {
 	job, attempt := ID(), ID()
 	r := WAFUpgradeReceipt{JobID: job, AttemptID: attempt, SourceVersion: "2.0.1", TargetVersion: "2.6.0", State: "committed", Operation: "metadata", NginxReleaseID: "nginx-system", BeforeRevision: 6, Revision: 7}

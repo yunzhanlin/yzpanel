@@ -129,7 +129,7 @@ func validateWAFCountryGuardFile(beforeVersion, afterVersion string, change wafC
 	if err != nil || encodeErr != nil || !bytes.Equal(canonical, change.NextData) || !change.NextExists || change.NextMode != 0600 || change.NextOwner == nil || change.NextOwner.UID != uint32(os.Geteuid()) || change.NextOwner.GID == ^uint32(0) {
 		return errors.New("地域实例目标不是固定私有规范记录")
 	}
-	if beforeVersion == afterVersion || beforeVersion == core.WAFCountryDataVersion && afterVersion == appcatalog.CountryDataDebian12Version {
+	if beforeVersion == afterVersion || wafSharedVersionAdvance(beforeVersion, afterVersion) {
 		if !change.OldExists || change.OldMode != 0600 || change.OldOwner == nil || *change.OldOwner != *change.NextOwner || !bytes.Equal(change.OldData, change.NextData) {
 			return errors.New("当前地域实例不可补建、替换或改写")
 		}

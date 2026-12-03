@@ -21,7 +21,7 @@ func wafBoundHealthVersion(version string) bool {
 func wafSharedRulesVersion(version string) bool { return core.WAFCountryVersion(version) }
 
 func wafSharedVersionAdvance(before, after string) bool {
-	return before == core.WAFCountryDataVersion && after == appcatalog.CountryDataDebian12Version
+	return appcatalog.CountryDataReleaseAdvance(before, after)
 }
 
 func wafConfigurationImplementationVersion(installed string) string {

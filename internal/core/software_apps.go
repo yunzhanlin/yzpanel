@@ -163,7 +163,7 @@ func SoftwareImplementationVersion(id string) string {
 
 func NginxWAFReleaseSupported(version string) bool {
 	return version == WAFVersion ||
-		version == appcatalog.CountryDataDebian12Version && appcatalog.CountryDataSupportedForVersion(version)
+		WAFCountryVersion(version) && appcatalog.CountryDataSupportedForVersion(version)
 }
 
 func ValidateSoftwareUpdate(id, version string) error {
