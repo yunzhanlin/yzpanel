@@ -2,11 +2,15 @@
 import {computed,onMounted,onUnmounted,ref} from "vue";
 import {ElMessageBox} from "element-plus";
 import {formatPanelDateTime} from "./panelTime";
+import {validIntrusionRequirements,type IntrusionRequirements} from "./intrusionRequirements";
 import {decodeIntrusionWorkspace,decodeIntrusionRequests,intrusionID,intrusionCurrentVersion,intrusionVersionRequiresUpdate,type IntrusionWorkspace,type IntrusionRequests,type IntrusionRequest,type IntrusionRebootFile,type IntrusionRebootKernel} from "./intrusionWorkspace";
 type API=<T>(path:string,method?:string,body?:unknown,key?:string)=>Promise<T>;
 const props=defineProps<{api:API;onInstall:(id:string,settings:Record<string,unknown>)=>Promise<string>;onJob:(id:string)=>Promise<void>}>();
 const view=ref<IntrusionWorkspace>(),requests=ref<IntrusionRequests>(),error=ref(""),loading=ref(false),busy=ref(false),tab=ref("overview");
 const form=ref({max_retry:5,find_time_minutes:10,ban_time_minutes:60});
+const requirements=ref<IntrusionRequirements>();
+const requirementsError=ref("");
+const installationReady=computed(()=>requirements.value?.state==="passed");
 interface OriginalTicket {action:string;key?:string;job?:string;actor:string;store:boolean}
 const ticket=ref<OriginalTicket>();
 let disposed=false,generation=0;
@@ -32,6 +36,7 @@ const limits=computed(()=>Object.entries(form.value).map(([key,value])=>({key,la
 async function refresh(){
   if(disposed||loading.value||busy.value)return;
   const epoch=++generation;loading.value=true;error.value="";view.value=undefined;
+  requirements.value=undefined;requirementsError.value="";
   try{
     const [snapshot,directory]=await Promise.allSettled([props.api<unknown>("/software/intrusion-prevention/workspace"),props.api<unknown>("/software/intrusion-prevention/requests")]);
     if(disposed||epoch!==generation)return;
@@ -45,6 +50,15 @@ async function refresh(){
       requests.value=own;
     }catch(e){error.value="当前账户原请求目录尚未核对，变更保持关闭："+((e as Error).message||"目录不可用");}
     if(next.current?.installed)form.value={max_retry:next.current.settings.max_retry!,find_time_minutes:next.current.settings.find_time_minutes!,ban_time_minutes:next.current.settings.ban_time_minutes!};
+    if(next.state_known&&!next.current?.installed&&!next.pending){
+      try{
+        const preflight=await props.api<IntrusionRequirements>("/software/intrusion-prevention/requirements");
+        if(!validIntrusionRequirements(preflight))throw Error("安装条件响应不完整");
+        if(!disposed&&epoch===generation)requirements.value=preflight;
+      }catch(e){
+        if(!disposed&&epoch===generation)requirementsError.value=(e as Error).message||"安装条件读取失败";
+      }
+    }
   }catch(e){if(!disposed&&epoch===generation){error.value=(e as Error).message;requests.value=undefined;}}
   finally{if(!disposed&&epoch===generation)loading.value=false;}
 }
@@ -59,6 +73,7 @@ async function submit(action:"install"|"configure"|"uninstall"|"recover"){
   const captured=view.value,own=requests.value;if(!captured||!own||disposed||loading.value||busy.value||ticket.value)return;
   const pending=captured.pending;
   if(action==="recover"?(!pending||!pending.recovery_permitted):!!pending)return;
+  if(action==="install"&&!installationReady.value)return;
   if(action==="configure"&&legacy.value)return;
   const settings=action==="recover"?{transaction_id:pending!.id,plan_sha256:pending!.sha256,confirm:pending!.id}:action==="uninstall"?{}:{...form.value};
   try{
@@ -93,6 +108,8 @@ onMounted(refresh);onUnmounted(()=>{disposed=true;++generation;});
         <div><small>当前封禁</small><strong>{{ current?.active_bans_known?current.active_bans:'未知' }}</strong><span>完整地址与解封仍在安全中心</span></div>
       </div>
       <el-alert :type="current?.healthy?'success':'warning'" :title="view.detail" :closable="false"/>
+      <el-alert v-if="requirements" :type="installationReady?'info':'warning'" :title="requirements.detail" :closable="false"/>
+      <el-alert v-if="requirementsError" type="warning" :title="requirementsError" :closable="false"/>
       <el-alert type="info" :title="view.ban_duration_semantics" :closable="false"/>
       <section v-if="view.pending" class="intrusion-pending"><h4>原事务需要核对</h4><dl><dt>原任务</dt><dd>{{ view.pending.id }}</dd><dt>完整摘要</dt><dd>{{ view.pending.sha256 }}</dd><dt>操作 / 状态</dt><dd>{{ actionName(view.pending.action) }} / {{ view.pending.state }}</dd><dt>动作端口</dt><dd>{{ ports(view.pending.before_ports) }} → {{ ports(view.pending.target_ports) }}</dd><dt>原任务观察的 SSH 端口</dt><dd>{{ ports(view.pending.ssh_observed_ports) }}</dd></dl><p>{{ view.pending.detail }}</p>
         <section v-if="view.pending.reboot" class="intrusion-reboot" aria-label="重启后只读核对">
@@ -121,7 +138,7 @@ onMounted(refresh);onUnmounted(()=>{disposed=true;++generation;});
           <el-alert v-if="legacy" type="warning" :title="'当前为旧版。请先在应用商店完成签名 ' + intrusionCurrentVersion + ' 更新；保存配置不会代替更新或改写版本标签。'" :closable="false"/>
           <el-form label-position="top" :disabled="blocked||legacy"><div class="intrusion-form"><el-form-item label="失败次数"><el-input-number v-model="form.max_retry" :min="2" :max="20" :precision="0"/></el-form-item><el-form-item label="统计窗口（分钟）"><el-input-number v-model="form.find_time_minutes" :min="1" :max="1440" :precision="0"/></el-form-item><el-form-item label="封禁时长（分钟）"><el-input-number v-model="form.ban_time_minutes" :min="10" :max="10080" :precision="0"/></el-form-item></div></el-form>
           <p>仅接管已运行且受支持的 SSHD Jail；不自动改造自定义动作、切换日志后端或安装依赖。检测到外部改动、未知状态会停止并保留原证据。</p>
-          <div class="intrusion-buttons"><el-button type="primary" :disabled="blocked||legacy" @click="submit(current?.installed?'configure':'install')">{{ current?.installed?'保存并核对实际策略':'从签名应用仓库安装' }}</el-button><el-button v-if="current?.installed" type="danger" plain :disabled="blocked" @click="submit('uninstall')">恢复底层策略并移除受管文件</el-button></div>
+          <div class="intrusion-buttons"><el-button type="primary" :disabled="blocked||legacy||(!current?.installed&&!installationReady)" @click="submit(current?.installed?'configure':'install')">{{ current?.installed?'保存并核对实际策略':'从签名应用仓库安装' }}</el-button><el-button v-if="current?.installed" type="danger" plain :disabled="blocked" @click="submit('uninstall')">恢复底层策略并移除受管文件</el-button></div>
         </el-tab-pane>
         <el-tab-pane label="事务回执" name="history"><p>原回执不自动清理，也不证明当前状态持续健康。保留的原子临时记录：{{ view.retained_temporaries }}。</p><div class="intrusion-table-scroll receipts" role="region" aria-label="不可变原事务回执" tabindex="0"><table><thead><tr><th scope="col">完成时间</th><th scope="col">操作</th><th scope="col">终态</th><th scope="col">原事务 ID</th><th scope="col">完整摘要</th></tr></thead><tbody><tr v-for="row in view.history" :key="row.id"><td>{{ formatPanelDateTime(row.finished_at) }}</td><td>{{ actionName(row.action) }}</td><td>{{ row.state }}</td><td class="identity">{{ row.id }}</td><td class="identity">{{ row.sha256 }}</td></tr><tr v-if="!view.history.length"><td colspan="5" class="empty">尚无完整终态回执</td></tr></tbody></table></div></el-tab-pane>
         <el-tab-pane label="当前账户原请求" name="requests"><p>关闭窗口后通过账户 ID 查回原任务，只读查看不会重发。签名安装和更新请求在应用商店核对；这里仅列配置、移除和显式恢复。</p><div class="intrusion-table-scroll originals" role="region" aria-label="当前账户原请求目录" tabindex="0"><table><thead><tr><th scope="col">提交时间</th><th scope="col">操作</th><th scope="col">任务状态</th><th scope="col">原任务</th><th scope="col">查看</th></tr></thead><tbody><tr v-for="row in requests?.entries||[]" :key="row.id"><td>{{ formatPanelDateTime(row.created_at) }}</td><td>{{ actionName(row.action) }}</td><td>{{ row.state }}</td><td class="identity">{{ row.id }}</td><td><el-button link :disabled="busy" @click="showJob(row)">原任务详情</el-button></td></tr><tr v-if="!requests?.entries.length"><td colspan="5" class="empty">当前页没有已绑定原请求；不据此推断未知请求未提交</td></tr></tbody></table></div><el-button v-if="requests?.next_cursor" :loading="loading" :disabled="busy" @click="more">继续只读加载</el-button></el-tab-pane>

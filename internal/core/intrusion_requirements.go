@@ -40,7 +40,7 @@ func validIntrusionRequirements(out IntrusionRequirements) bool {
 	case "passed":
 		return out.Code == "supported-runtime"
 	case "blocked":
-		return out.Code == "legacy-iptables" || out.Code == "unsupported-action"
+		return out.Code == "legacy-iptables" || out.Code == "unsupported-action" || out.Code == "unsupported-fail2ban-version"
 	case "unknown":
 		return out.Code == "unverified" || out.Code == "transaction-unverified"
 	}

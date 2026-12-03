@@ -73,6 +73,26 @@ func TestIntrusionBatchDecoderIsClosedBoundedAndBindsActualProcess(t *testing.T)
 	}
 }
 
+func TestIntrusionBatchExplicitLegacyVersionIsNeverAnObservation(t *testing.T) {
+	for _, test := range []struct {
+		name, pid, payload string
+		legacy             bool
+	}{
+		{"legacy", "123", `{"format":1,"pid":"123","version":"0.11.2","observations":[]}`, true},
+		{"changed-pid", "124", `{"format":1,"pid":"123","version":"0.11.2","observations":[]}`, false},
+		{"unknown-version", "123", `{"format":1,"pid":"123","version":"0.11.2-custom","observations":[]}`, false},
+		{"missing-observations", "123", `{"format":1,"pid":"123","version":"0.11.2"}`, false},
+		{"unexpected-observation", "123", `{"format":1,"pid":"123","version":"0.11.2","observations":[{}]}`, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			values, err := intrusionDecodeReadOnlyBatch([]byte(test.payload), test.pid)
+			if values != nil || err == nil || errors.Is(err, errIntrusionLegacyFail2ban) != test.legacy {
+				t.Fatal(values, err)
+			}
+		})
+	}
+}
+
 func TestIntrusionBatchSessionSamplesAfterKernelAndDoesNotImplicitlyRetry(t *testing.T) {
 	for _, kind := range []string{"stable", "static-drift", "transport-failure"} {
 		t.Run(kind, func(t *testing.T) {

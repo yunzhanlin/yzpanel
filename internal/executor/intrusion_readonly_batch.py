@@ -184,6 +184,9 @@ def main():
             return decode_reply(bytes(reply[:-len(END)]))
 
         version = rpc(["version"])
+        if version == "0.11.2" and len(sys.argv) == 2:
+            print(json.dumps({"format": 1, "pid": str(wanted), "version": version, "observations": []}, separators=(",", ":")))
+            return
         if version not in ("1.0.2", "1.1.0"):
             raise ValueError("unverified service protocol version")
         if timing_only:

@@ -45,6 +45,21 @@ func TestIntrusionRequirementsReadOnlyRuntimeAndPublicScope(t *testing.T) {
 	}
 }
 
+func TestIntrusionRequirementsExplainsUnsupportedDaemonVersion(t *testing.T) {
+	s, _, _ := intrusionRuntimeFixture(t)
+	run := s.Config.Run
+	s.Config.Run = func(ctx context.Context, name string, args ...string) (string, error) {
+		if name == "/usr/bin/fail2ban-client" && reflect.DeepEqual(args, []string{"get", "sshd", "process-start"}) {
+			return "", errIntrusionLegacyFail2ban
+		}
+		return run(ctx, name, args...)
+	}
+	got := s.intrusionRequirements(context.Background())
+	if got.State != "blocked" || got.Code != "unsupported-fail2ban-version" || got.Migration != nil || !strings.Contains(got.Detail, "0.11.2") {
+		t.Fatal(got)
+	}
+}
+
 func TestIntrusionRequirementsUnknownCannotBeClaimedAsCompatible(t *testing.T) {
 	for _, scenario := range []string{"read-failed", "cancelled", "anchor-appeared", "pending"} {
 		t.Run(scenario, func(t *testing.T) {

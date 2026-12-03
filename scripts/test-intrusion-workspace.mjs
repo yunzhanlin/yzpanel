@@ -75,3 +75,14 @@ test('requirements preserve the older response and show the real 1.1.2 observati
  assert.equal(validIntrusionRequirements({...value,implementation_version:'1.1.2-preview'}),false);
  assert.equal(validIntrusionRequirements({...value,code:'unverified'}),false);
 });
+
+test('unsupported Fail2ban is displayed as blocked and install requires a passed preflight',()=>{
+ const prereq={format:1,implementation_version:'1.1.2',checked_at:at,state:'blocked',code:'unsupported-fail2ban-version',detail:'当前运行 Fail2ban 0.11.2'};
+ assert.equal(validIntrusionRequirements(prereq),true);
+ assert.equal(validIntrusionRequirements({...prereq,state:'passed'}),false);
+ assert.equal(validIntrusionRequirements({...prereq,migration:{configuration_checked:false,kernel_checked:false,detail:'Invalid migration'}}),false);
+ const component=readFileSync(new URL('../web/src/IntrusionWorkspace.vue',import.meta.url),'utf8');
+ assert.match(component,/props\.api<IntrusionRequirements>\("\/software\/intrusion-prevention\/requirements"\)/);
+ assert.match(component,/if\(action==="install"&&!installationReady\.value\)return/);
+ assert.match(component,/title="requirements\.detail"/);
+});

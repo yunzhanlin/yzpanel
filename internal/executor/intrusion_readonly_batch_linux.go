@@ -47,10 +47,18 @@ func intrusionBatchAllowedArgs(args []string) bool {
 	return len(args) == 5 && args[0] == "get" && args[1] == "sshd" && args[2] == "action" && slices.Contains([]string{"nftables", "nftables-multiport"}, args[3]) && slices.Contains([]string{"name", "port", "protocol", "chain", "table", "table_family", "addr_set", "addr_set?family=inet6", "actionstart"}, args[4])
 }
 
+var errIntrusionLegacyFail2ban = errors.New("当前运行 Fail2ban 0.11.2，尚不支持安全接管。请使用已验证的 Fail2ban 1.0.2 或 1.1.0 运行环境")
+
 func intrusionDecodeReadOnlyBatch(raw []byte, pid string) (map[string]intrusionReadOnlyBatchObservation, error) {
 	var result intrusionReadOnlyBatch
-	if len(raw) < 1 || len(raw) > 32<<10 || decodeIntrusionV2JSON(raw, &result) != nil || result.Format != 1 || result.PID != pid || result.Version != "1.0.2" && result.Version != "1.1.0" || len(result.Observations) < 8 || len(result.Observations) > 32 {
-		return nil, errors.New("入侵防护批量只读响应的身份、格式或容量无法核对")
+	if len(raw) < 1 || len(raw) > 32<<10 || decodeIntrusionV2JSON(raw, &result) != nil || result.Format != 1 || result.PID != pid {
+		return nil, errors.New("入侵防护批量只读响应的身份或格式无法核对")
+	}
+	if result.Version == "0.11.2" && result.Observations != nil && len(result.Observations) == 0 {
+		return nil, errIntrusionLegacyFail2ban
+	}
+	if result.Version != "1.0.2" && result.Version != "1.1.0" || len(result.Observations) < 8 || len(result.Observations) > 32 {
+		return nil, errors.New("入侵防护批量只读响应的版本或容量无法核对")
 	}
 	values := map[string]intrusionReadOnlyBatchObservation{}
 	for _, item := range result.Observations {
