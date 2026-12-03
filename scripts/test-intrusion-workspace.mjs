@@ -1,3 +1,4 @@
+import {validIntrusionRequirements} from '../web/src/intrusionRequirements.ts';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
@@ -63,4 +64,12 @@ test('dedicated parent dialog hides both legacy actions and guards the generic s
 test('a pending intrusion app remains reachable from the signed store without an install action',()=>{
  const app=readFileSync(new URL('../web/src/App.vue',import.meta.url),'utf8');
  assert.match(app,/v-if="app.target === 'intrusion-prevention' && registryStatus\(app.id\)\?\.state_known === false"\s+class="runtime-install-button"\s+@click="openRegistryApp\(app\)"\s+>查看防入侵状态<\/el-button>\s+<el-button\s+v-else/);
+});
+
+test('requirements preserve the older response and show the real 1.1.2 observation', () => {
+ const value={format:1,implementation_version:'1.1.2',checked_at:'2026-12-03T08:00:00Z',state:'passed',code:'supported-runtime',detail:'已核对当前 SSH 和 Fail2ban 状态'};
+ assert.equal(validIntrusionRequirements(value),true);
+ assert.equal(validIntrusionRequirements({...value,implementation_version:'1.1.0'}),true);
+ assert.equal(validIntrusionRequirements({...value,implementation_version:'1.1.2-preview'}),false);
+ assert.equal(validIntrusionRequirements({...value,code:'unverified'}),false);
 });
