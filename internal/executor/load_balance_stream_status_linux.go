@@ -73,17 +73,23 @@ func (s *Service) loadBalanceStreamAppStatus(ctx context.Context) (core.Software
 	out.Version, out.InstallationID = loadbalancestream.AppVersion, installed.receipt.InstallationID
 	out.Settings, _ = manifest["settings"].(map[string]any)
 	out.Detail = workspace.Detail
-	// An empty, fully proven installation is ready without creating listeners.
-	// Busy/degraded/unknown traffic state does not erase the proven installation
-	// or invite reinstall; it remains explicitly unhealthy. Backend reachability
-	// and public ingress are never inferred from configuration receipts.
-	switch workspace.State {
-	case "empty", "running", "stopped":
-		out.Healthy = true
-	}
+	out.Healthy = streamWorkspaceAppHealthy(workspace)
 	if _, err := os.Lstat(s.loadBalancePendingPath()); !errors.Is(err, os.ErrNotExist) {
 		out.Healthy = false
 		out.Detail = "存在待恢复 HTTP/HTTPS 入口事务；原生安装已核对，但未宣称全部入口配置生效"
 	}
 	return out, true
+}
+
+// Evaluate a validated workspace. A verified cold start with only removed
+// entries is ready for configuration and has no listener to restore.
+func streamWorkspaceAppHealthy(workspace core.LoadBalanceStreamWorkspace) bool {
+	switch workspace.State {
+	case "empty", "running", "stopped":
+		return true
+	case "cold-boot-ready":
+		return !streamColdBootRequiresRestore(workspace.Entries)
+	default:
+		return false
+	}
 }

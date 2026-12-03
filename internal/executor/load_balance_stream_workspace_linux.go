@@ -7,12 +7,19 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"slices"
 
 	"local/panel/internal/core"
 	"local/panel/internal/loadbalancestream"
 )
 
 type loadBalanceStreamWorkspace = core.LoadBalanceStreamWorkspace
+
+func streamColdBootRequiresRestore(entries []loadbalancestream.Entry) bool {
+	return slices.ContainsFunc(entries, func(entry loadbalancestream.Entry) bool {
+		return !entry.Removed
+	})
+}
 
 // No installation, journal initialization, account creation, grant, business
 // request, replay or recovery occurs in this reader. Configuration validity
@@ -135,7 +142,12 @@ func observeLoadBalanceStreamWorkspace(ctx context.Context) (loadBalanceStreamWo
 	egress, err := holdLoadBalanceStreamRecordedEgress(ctx, seed, receipt.State, installed.identity.UID, receipt.Egress)
 	if err != nil {
 		if streamColdBootWorkspaceCurrent(ctx, installed, generation, receipt.Egress.BootID) == nil {
-			out.State, out.Detail = "cold-boot-ready", "服务器已重启；原生服务未运行，专用身份没有存活进程，隔离表尚未恢复。存在未移除入口时须先原样恢复，再单独修改配置；不会重放旧请求"
+			out.State = "cold-boot-ready"
+			if streamColdBootRequiresRestore(out.Entries) {
+				out.Detail = "服务器已重启，原生服务当前处于停止状态。请先原样恢复全部未移除入口，再单独修改配置。"
+			} else {
+				out.Detail = "服务器已重启，原有入口均已移除。可以新建入口，原历史记录保留。"
+			}
 			return out, nil
 		}
 		out.State, out.Detail = "degraded", "当前防火墙完整规则、原始句柄或启动身份与回执不一致；未验证为运行正常"
