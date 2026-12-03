@@ -26,6 +26,34 @@ import (
 
 const lbHealthBodyLimit = 16 << 10
 
+// Interactive health checks wait for a short competing configuration
+// transaction before reading or committing their existing samples. A retry
+// acquires the lock only. It never issues another probe or reapplies a change.
+func (s *Service) lockLoadBalanceConfiguration(ctx context.Context) (*os.File, error) {
+	bound, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	ticker := time.NewTicker(50 * time.Millisecond)
+	defer ticker.Stop()
+	for bound.Err() == nil {
+		lock, err := s.lockWAFConfiguration()
+		if !errors.Is(err, errWAFConfigurationBusy) {
+			if err == nil && bound.Err() != nil {
+				lock.Close()
+				break
+			}
+			return lock, err
+		}
+		select {
+		case <-bound.Done():
+		case <-ticker.C:
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return nil, errWAFConfigurationBusy
+}
+
 type loadBalanceHTTPNode struct {
 	Address     string `json:"address"`
 	State       string `json:"state"`
@@ -411,7 +439,7 @@ func (s *Service) checkLoadBalanceHTTP(ctx context.Context, in core.AppModuleInp
 	if e := s.runLoadBalanceHTTPBatch(ctx, time.Now().UTC(), &in); e != nil {
 		return nil, e
 	}
-	lock, e := s.lockWAFConfiguration()
+	lock, e := s.lockLoadBalanceConfiguration(ctx)
 	if e != nil {
 		return nil, e
 	}
@@ -431,7 +459,13 @@ func (s *Service) runLoadBalanceHTTPBatch(ctx context.Context, now time.Time, se
 		}
 		return nil
 	}
-	lock, e := s.lockWAFConfiguration()
+	acquireConfiguration := s.lockWAFConfiguration
+	if selected != nil {
+		acquireConfiguration = func() (*os.File, error) {
+			return s.lockLoadBalanceConfiguration(ctx)
+		}
+	}
+	lock, e := acquireConfiguration()
 	if e != nil {
 		return e
 	}
@@ -506,7 +540,7 @@ func (s *Service) runLoadBalanceHTTPBatch(ctx context.Context, now time.Time, se
 	}
 	// Read snapshots again after acquiring the lease so an intervening complete
 	// batch cannot be counted twice or have its counters overwritten.
-	lock, e = s.lockWAFConfiguration()
+	lock, e = acquireConfiguration()
 	if e != nil {
 		return e
 	}
@@ -563,7 +597,7 @@ func (s *Service) runLoadBalanceHTTPBatch(ctx context.Context, now time.Time, se
 	if e = bounded.Err(); e != nil {
 		return e
 	}
-	lock, e = s.lockWAFConfiguration()
+	lock, e = acquireConfiguration()
 	if e != nil {
 		return e
 	}

@@ -426,3 +426,48 @@ func TestLoadBalanceHTTPBackgroundWorkerRunsWithoutBrowserAndCancels(t *testing.
 	}
 	t.Fatal("background worker did not publish real HTTP results")
 }
+
+func TestLoadBalanceInteractiveLockWaitsWithoutChangingWriterOwnership(t *testing.T) {
+	s := wafPolicyFixture(t)
+	writer, err := s.lockWAFConfiguration()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Close()
+
+	short, cancel := context.WithTimeout(t.Context(), 75*time.Millisecond)
+	defer cancel()
+	if lock, err := s.lockLoadBalanceConfiguration(short); !errors.Is(err, context.DeadlineExceeded) || lock != nil {
+		t.Fatalf("cancelled observation = %v, %v", lock, err)
+	}
+
+	type attempt struct {
+		lock *os.File
+		err  error
+	}
+	waiter := make(chan attempt, 1)
+	go func() {
+		lock, err := s.lockLoadBalanceConfiguration(t.Context())
+		waiter <- attempt{lock, err}
+	}()
+	select {
+	case result := <-waiter:
+		if result.lock != nil {
+			result.lock.Close()
+		}
+		t.Fatalf("observation completed while writer retained its lock: %v", result.err)
+	case <-time.After(80 * time.Millisecond):
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case result := <-waiter:
+		if result.err != nil || result.lock == nil {
+			t.Fatalf("observation after writer release = %v, %v", result.lock, result.err)
+		}
+		result.lock.Close()
+	case <-time.After(time.Second):
+		t.Fatal("observation never acquired the released configuration lock")
+	}
+}

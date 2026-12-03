@@ -664,7 +664,13 @@ func (s *Service) moduleLoadBalance(ctx context.Context, action string, in core.
 	if action != "run" && action != "recover" && (!core.ValidDomain(in.Domain) || strings.ToLower(in.Domain) != in.Domain) {
 		return nil, errors.New("负载均衡域名须为规范小写域名")
 	}
-	lock, e := s.lockWAFConfiguration()
+	acquireConfiguration := s.lockWAFConfiguration
+	if action == "run" {
+		acquireConfiguration = func() (*os.File, error) {
+			return s.lockLoadBalanceConfiguration(ctx)
+		}
+	}
+	lock, e := acquireConfiguration()
 	if e != nil {
 		return nil, e
 	}
