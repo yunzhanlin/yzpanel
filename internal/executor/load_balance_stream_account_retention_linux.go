@@ -69,6 +69,15 @@ func retireLoadBalanceStreamAccountIntent(ctx context.Context, parent string, or
 		if authorize(ctx) != nil || root.Mkdir(archive, 0700) != nil {
 			return errLoadBalanceStreamAccount
 		}
+		directory, err := root.OpenFile(archive, os.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW, 0)
+		if err != nil {
+			return err
+		}
+		defer directory.Close()
+		if authorize(ctx) != nil || !streamRetentionDirectoryCurrent(directory, filepath.Join(parent, archive)) ||
+			directory.Chown(0, 0) != nil || directory.Sync() != nil || ruleFeedStoreSync(root) != nil {
+			return errLoadBalanceStreamAccount
+		}
 	} else if err != nil {
 		return err
 	}

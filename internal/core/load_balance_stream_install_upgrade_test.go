@@ -233,21 +233,32 @@ func TestLoadBalanceStreamLegacyPreflightRefusesIncompleteEvidence(t *testing.T)
 }
 
 func TestLoadBalanceStreamLegacyPreflightAllowsOnlyDistinctNewSignedRequest(t *testing.T) {
-	for _, reject := range []bool{false, true} {
-		t.Run(map[bool]string{false: "complete", true: "incomplete"}[reject], func(t *testing.T) {
+	const dependency = "TCP/UDP 原安装没有可核对的完整原生完成回执；保留原任务，只允许观察，不重新派发；执行服务：TCP/UDP 安装阶段[系统前置条件]: TCP/UDP 安装阶段[Nginx 运行时]: TCP/UDP 独立服务的完整两代配置、专用身份、内核隔离或可用资源无法核对；未启动或重载服务"
+	const preHandoff = "TCP/UDP 原安装没有可核对的完整原生完成回执；保留原任务，只允许观察，不重新派发；执行服务：TCP/UDP 安装阶段[TCP/UDP 完整安装历史]: TCP/UDP 原始私有事务文件、持有描述符或运行租约无法核对；保留原始结果，不重放或修复"
+	for _, item := range []struct {
+		test, detail, reason, damage string
+		pending                      int
+	}{
+		{"complete", dependency, LoadBalanceStreamInstallNginx, "", 0},
+		{"missing original audit", dependency, LoadBalanceStreamInstallNginx, "DELETE FROM audit_logs WHERE actor='executor'", 0},
+		{"exact retained pending", preHandoff, LoadBalanceStreamRetainedHandoffRefusal, "", 1},
+		{"mismatched retained pending", preHandoff, LoadBalanceStreamRetainedHandoffRefusal, "UPDATE app_registry_pending SET sha256=printf('%064d',7)", 1},
+	} {
+		t.Run(item.test, func(t *testing.T) {
 			s, user, oldID, _ := streamInstallFixture(t, "install", true)
 			ctx := t.Context()
 			const payload = `{"settings":{},"version":"1.9.0"}`
-			const detail = "TCP/UDP 原安装没有可核对的完整原生完成回执；保留原任务，只允许观察，不重新派发；执行服务：TCP/UDP 安装阶段[系统前置条件]: TCP/UDP 安装阶段[Nginx 运行时]: TCP/UDP 独立服务的完整两代配置、专用身份、内核隔离或可用资源无法核对；未启动或重载服务"
 			old := Job{ID: oldID, TargetID: "load-balance", Kind: "software_install", Payload: payload}
-			if err := s.finishRuntime(old, detail, nil, true); err != nil {
+			if err := s.finishRuntime(old, item.detail, nil, true); err != nil {
 				t.Fatal(err)
 			}
-			if err := (&Server{Store: s}).reconcileRegistryReceipts(ctx); err != nil {
-				t.Fatal(err)
+			if item.pending == 0 {
+				if err := (&Server{Store: s}).reconcileRegistryReceipts(ctx); err != nil {
+					t.Fatal(err)
+				}
 			}
-			if reject {
-				if _, err := s.DB.Exec("DELETE FROM audit_logs WHERE actor='executor'"); err != nil {
+			if item.damage != "" {
+				if _, err := s.DB.Exec(item.damage); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -262,10 +273,10 @@ func TestLoadBalanceStreamLegacyPreflightAllowsOnlyDistinctNewSignedRequest(t *t
 				VALUES(?,'load-balance','software_install','queued',?,?,?,?)`, id, payload, key, now, now); err != nil {
 				t.Fatal(err)
 			}
-			item := appcatalog.CatalogItem{ID: "load-balance", Target: "load-balance", Version: "1.9.0", SHA256: strings.Repeat("1", 64), Provider: "panel-module"}
-			bind := s.bindRegistryInstall(item, item.Target, key, user.ID, registryInstallInput{Settings: map[string]any{}, ExpectedVersion: item.Version, ExpectedSHA256: item.SHA256})
-			err = s.bindLoadBalanceStreamRegistryRequest(user.ID, key, item.Target, item.Version, bind)(tx, id, false)
-			if reject {
+			catalogue := appcatalog.CatalogItem{ID: "load-balance", Target: "load-balance", Version: "1.9.0", SHA256: strings.Repeat("1", 64), Provider: "panel-module"}
+			bind := s.bindRegistryInstall(catalogue, catalogue.Target, key, user.ID, registryInstallInput{Settings: map[string]any{}, ExpectedVersion: catalogue.Version, ExpectedSHA256: catalogue.SHA256})
+			err = s.bindLoadBalanceStreamRegistryRequest(user.ID, key, catalogue.Target, catalogue.Version, bind)(tx, id, false)
+			if item.damage != "" {
 				if err == nil {
 					t.Fatal("a distinct request accepted missing original history")
 				}
@@ -292,12 +303,16 @@ func TestLoadBalanceStreamLegacyPreflightAllowsOnlyDistinctNewSignedRequest(t *t
 				t.Fatal("new and historical authorities did not coexist", jobs, err)
 			}
 			for _, j := range jobs {
-				if j.Authority.JobID == oldID && (j.State != "needs_attention" || j.RetainedRefusal != LoadBalanceStreamInstallNginx) {
+				if j.Authority.JobID == oldID && (j.State != "needs_attention" || j.RetainedRefusal != item.reason) {
 					t.Fatal("historical refusal was relabeled or granted authority")
 				}
 			}
+			var pending int
+			if err = s.DB.QueryRow("SELECT count(*) FROM app_registry_pending WHERE job_id=?", oldID).Scan(&pending); err != nil || pending != item.pending {
+				t.Fatal("closed request pending evidence changed", err)
+			}
 			kept, err := s.Job(oldID)
-			if err != nil || kept.Error != detail || kept.State != "needs_attention" || !kept.RetryBlocked {
+			if err != nil || kept.Error != item.detail || kept.State != "needs_attention" || !kept.RetryBlocked {
 				t.Fatal("original request changed after distinct admission", kept, err)
 			}
 		})
@@ -347,5 +362,44 @@ func TestLoadBalanceStreamInstallUpgradePreRequestLedgerIsReadOnlyAndNeverHidesH
 				t.Fatal("legacy observation became live original authority")
 			}
 		})
+	}
+}
+
+func TestLoadBalanceStreamControlRetainsOnlyExactPreHandoffPending(t *testing.T) {
+	s, admin, old, _ := streamInstallFixture(t, "update", true)
+	ctx := t.Context()
+	grant, err := s.LoadBalanceStreamInstallAuthority(ctx, old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const detail = "TCP/UDP 原安装没有可核对的完整原生完成回执；保留原任务，只允许观察，不重新派发；执行服务：TCP/UDP 安装阶段[TCP/UDP 完整安装历史]: TCP/UDP 原始私有事务文件、持有描述符或运行租约无法核对；保留原始结果，不重放或修复"
+	job := Job{ID: old, TargetID: "load-balance", Kind: "software_update", Payload: "{\"settings\":null,\"version\":\"1.9.0\"}"}
+	if err := s.finishRuntime(job, detail, nil, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB.Exec("INSERT INTO app_registry_receipts VALUES('load-balance','load-balance',?,?,'load-balance',?)", grant.AppVersion, grant.ManifestSHA256, Now()); err != nil {
+		t.Fatal(err)
+	}
+	check := func() error {
+		tx, err := s.DB.Begin()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		_, _, err = streamControlAuthority(ctx, tx, admin.ID, grant.AccessRevision, grant.ManifestSHA256)
+		return err
+	}
+	if err := check(); err != nil {
+		t.Fatal("installed release could not control traffic with exact retained pending evidence", err)
+	}
+	var pins int
+	if s.DB.QueryRow("SELECT count(*) FROM app_registry_pending WHERE job_id=?", old).Scan(&pins) != nil || pins != 1 {
+		t.Fatal("control admission modified the retained evidence")
+	}
+	if _, err := s.DB.Exec("UPDATE app_registry_pending SET target='foreign' WHERE job_id=?", old); err != nil {
+		t.Fatal(err)
+	}
+	if check() == nil {
+		t.Fatal("foreign pending target admitted control")
 	}
 }

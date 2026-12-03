@@ -189,7 +189,7 @@ func verifyRetainedLoadBalanceStreamPreflight(ctx context.Context, job core.Load
 		return errLoadBalanceStreamInstallationJournal
 	}
 	switch job.RetainedRefusal {
-	case core.LoadBalanceStreamInstallMemory, core.LoadBalanceStreamInstallNginx, core.LoadBalanceStreamRetainedQueueRefusal, core.LoadBalanceStreamRetainedParentExit:
+	case core.LoadBalanceStreamInstallMemory, core.LoadBalanceStreamInstallNginx, core.LoadBalanceStreamRetainedQueueRefusal, core.LoadBalanceStreamRetainedParentExit, core.LoadBalanceStreamRetainedHandoffRefusal:
 	default:
 		return errLoadBalanceStreamInstallationJournal
 	}

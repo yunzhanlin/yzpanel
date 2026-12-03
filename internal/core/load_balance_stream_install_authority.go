@@ -87,8 +87,11 @@ func readLoadBalanceStreamInstallAuthority(ctx context.Context, tx *sql.Tx, job,
 	}
 	var installs, updates int
 	if tx.QueryRowContext(ctx, `SELECT (SELECT count(*)FROM app_registry_install_requests WHERE job_id=? OR runtime_job_id=? OR idempotency_key=?),(SELECT count(*)FROM app_registry_update_requests WHERE job_id=? OR idempotency_key=?)`, job, job, key, job, key).Scan(&installs, &updates) != nil ||
-		action == "install" && (installs != 1 || updates != 0) || action == "update" && (updates != 1 || installs != 0) ||
-		checkCompetingLoadBalanceStreamInstalls(ctx, tx, job) != nil {
+		action == "install" && (installs != 1 || updates != 0) || action == "update" && (updates != 1 || installs != 0) {
+		return empty, bad
+	}
+	retainedPending, err := checkCompetingLoadBalanceStreamInstalls(ctx, tx, job)
+	if err != nil {
 		return empty, bad
 	}
 	var actor, manifest, stamp, requestHash string
@@ -119,7 +122,7 @@ func readLoadBalanceStreamInstallAuthority(ctx context.Context, tx *sql.Tx, job,
 		return empty, bad
 	}
 	var pending, matching int
-	if tx.QueryRowContext(ctx, `SELECT count(*),coalesce(sum(CASE WHEN job_id=? AND app_id='load-balance' AND scope='load-balance' AND target='load-balance' AND provider='panel-module' AND version=? AND sha256=? THEN 1 ELSE 0 END),0)FROM app_registry_pending WHERE app_id='load-balance' OR job_id=?`, job, loadbalancestream.AppVersion, manifest, job).Scan(&pending, &matching) != nil || pending != 1 || matching != 1 {
+	if tx.QueryRowContext(ctx, `SELECT count(*),coalesce(sum(CASE WHEN job_id=? AND app_id='load-balance' AND scope='load-balance' AND target='load-balance' AND provider='panel-module' AND version=? AND sha256=? THEN 1 ELSE 0 END),0)FROM app_registry_pending WHERE app_id='load-balance' OR job_id=?`, job, loadbalancestream.AppVersion, manifest, job).Scan(&pending, &matching) != nil || pending != 1+retainedPending || matching != 1 {
 		return empty, bad
 	}
 	access, err := readUserAccessContext(ctx, tx, actor)
@@ -137,7 +140,7 @@ func readLoadBalanceStreamInstallAuthority(ctx context.Context, tx *sql.Tx, job,
 // Core may admit a distinct request after a recorded pre-handoff refusal.
 // Root still checks every original native record and both fixed units before
 // the new request may change host state. No retained job becomes dispatchable.
-func checkCompetingLoadBalanceStreamInstalls(ctx context.Context, tx *sql.Tx, job string) error {
+func checkCompetingLoadBalanceStreamInstalls(ctx context.Context, tx *sql.Tx, job string) (int, error) {
 	type history struct {
 		authority                                           LoadBalanceStreamInstallAuthority
 		kind, payload, key, created, updated, detail, steps string
@@ -149,7 +152,7 @@ func checkCompetingLoadBalanceStreamInstalls(ctx context.Context, tx *sql.Tx, jo
 		WHERE j.target_id='load-balance' AND j.id<>? AND j.state NOT IN ('succeeded','failed','cancelled')
 		ORDER BY j.id LIMIT 129`, job)
 	if err != nil {
-		return errLoadBalanceStreamInstallAuthority
+		return 0, errLoadBalanceStreamInstallAuthority
 	}
 	defer rows.Close()
 	var originals []history
@@ -162,25 +165,30 @@ func checkCompetingLoadBalanceStreamInstalls(ctx context.Context, tx *sql.Tx, jo
 				&h.detail, &h.steps, &originalKind, &v.ActorID, &v.AccessRevision, &v.ActorObservationSHA256,
 				&v.ManifestSHA256, &v.PayloadSHA256, &v.OriginalRequestSHA256, &v.KeySHA256, &v.JobCreatedAt) != nil ||
 			state != "needs_attention" || h.kind != originalKind || len(h.key) > 128 {
-			return errLoadBalanceStreamInstallAuthority
+			return 0, errLoadBalanceStreamInstallAuthority
 		}
 		v.Format = 1
 		v.AppVersion = loadbalancestream.AppVersion
 		v.Action = strings.TrimPrefix(h.kind, "software_")
 		if !validLoadBalanceStreamHistory(*v, h.payload, h.key, h.created, h.updated) {
-			return errLoadBalanceStreamInstallAuthority
+			return 0, errLoadBalanceStreamInstallAuthority
 		}
 		originals = append(originals, h)
 	}
 	if rows.Err() != nil {
-		return errLoadBalanceStreamInstallAuthority
+		return 0, errLoadBalanceStreamInstallAuthority
 	}
 	rows.Close()
+	var retained int
 	for _, h := range originals {
-		if streamInstallOriginalRegistryHistory(ctx, tx, h.authority, h.payload, h.key) != nil ||
-			retainedLoadBalanceStreamPreflight(ctx, tx, h.authority.JobID, h.kind, h.updated, h.detail, h.steps) == "" {
-			return errLoadBalanceStreamInstallAuthority
+		if streamInstallOriginalRegistryHistory(ctx, tx, h.authority, h.payload, h.key) != nil {
+			return 0, errLoadBalanceStreamInstallAuthority
 		}
+		reason, pending := retainedLoadBalanceStreamPreflight(ctx, tx, h.authority, h.kind, h.updated, h.detail, h.steps)
+		if reason == "" {
+			return 0, errLoadBalanceStreamInstallAuthority
+		}
+		retained += pending
 	}
-	return ctx.Err()
+	return retained, ctx.Err()
 }

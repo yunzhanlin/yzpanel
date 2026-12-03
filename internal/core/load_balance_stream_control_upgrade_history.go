@@ -19,7 +19,7 @@ type LoadBalanceStreamControlUpgradeRecord struct {
 	Completion     LoadBalanceStreamControlCompletion
 }
 
-func streamControlRowLiveAuthority(ctx context.Context, db accessReader, row loadBalanceStreamControlRow) (LoadBalanceStreamAuthority, error) {
+func streamControlRowLiveAuthority(ctx context.Context, db *sql.Tx, row loadBalanceStreamControlRow) (LoadBalanceStreamAuthority, error) {
 	var empty LoadBalanceStreamAuthority
 	op := row.Operation
 	if row.State != "issued" || row.Result != nil || loadbalancestream.OperationSHA256(op) == "" {

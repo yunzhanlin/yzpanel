@@ -59,7 +59,9 @@ func TestLoadBalanceStreamRetainedIntentArchivePreservesPrivateInode(t *testing.
 			name := filepath.Join(source, "account-intent.json")
 			raw := loadBalanceStreamAccountBytes(intent)
 			must(os.Mkdir(source, 0700))
+			must(os.Chown(source, 0, 0))
 			must(os.WriteFile(name, raw, 0600))
+			must(os.Chown(name, 0, 0))
 			beforeDir, err := os.Lstat(source)
 			must(err)
 			beforeIntent, err := os.Lstat(name)
@@ -70,6 +72,8 @@ func TestLoadBalanceStreamRetainedIntentArchivePreservesPrivateInode(t *testing.
 				must(os.WriteFile(receipt, []byte("original completed receipt"), 0600))
 			case "collision":
 				must(os.MkdirAll(jobArchive, 0700))
+				must(os.Chown(archive, 0, 0))
+				must(os.Chown(jobArchive, 0, 0))
 				must(os.WriteFile(filepath.Join(jobArchive, "sentinel"), []byte("existing"), 0600))
 			case "foreign-archive":
 				must(os.Symlink(source, archive))
@@ -109,6 +113,11 @@ func TestLoadBalanceStreamRetainedIntentArchivePreservesPrivateInode(t *testing.
 			}
 			if _, err := os.Lstat(source); !os.IsNotExist(err) {
 				t.Fatal("active store retained after confirmed archive", err)
+			}
+			parentInfo, err := os.Lstat(archive)
+			must(err)
+			if !memcachedUnixAdminDirectoryInfo(parentInfo) {
+				t.Fatal("archive root did not use root ownership")
 			}
 			st, err := os.Lstat(jobArchive)
 			must(err)
