@@ -268,7 +268,7 @@ const securityBinding=appSource.slice(appSource.indexOf('function bindSecurityWo
 const bindingJS=ts.transpileModule(securityBinding,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText;
 function securityScope(options={}) {
  const calls=[],opened=[];const d=options.deferred;
- const bindings={accessEpoch:7,csrf:{value:'original-session'},user:{value:'original-admin'},accountChanging:{value:false},accessPlan:{value:{role:'admin',menu_ids:['security','runtimes','audit']}},appModuleScopeDisposed:false,securityWorkspaceScope:{value:undefined},validAccessPlan:()=>bindings.accessPlan.value?.role==='admin',scopeWorkspaceAPI,scopeWorkspaceOperation,
+ const bindings={accessEpoch:7,csrf:{value:'original-session'},user:{value:'original-admin'},accountChanging:{value:false},accessPlan:{value:{role:'admin',menu_ids:['security','runtimes','audit']}},appModuleScopeDisposed:false,securityWorkspaceScope:{value:undefined},wafPageVisited:{value:true},wafInitialTarget:{value:"old-target"},validAccessPlan:()=>bindings.accessPlan.value?.role==='admin',scopeWorkspaceAPI,scopeWorkspaceOperation,
   api:async(...args)=>{calls.push(args);return d ? d.promise : {fixture:'original response'};},
   queueSoftwareInstall:async(...args)=>{calls.push(['install',...args]);return d ? d.promise : 'a'.repeat(32);},
   refresh:async()=>{calls.push(['refresh']);if(options.refresh)await options.refresh(bindings);},
@@ -277,7 +277,9 @@ function securityScope(options={}) {
  bind();return {bindings,bind,scope:bindings.securityWorkspaceScope.value,calls,opened};
 }
 test('actual security binder preserves unchanged request and install identity without prefetch',async()=>{
- const h=securityScope();assert.deepEqual(h.calls,[]);const body={policy:{fixture:'original'}};
+ const h=securityScope();assert.deepEqual(h.calls,[]);
+ assert.equal(h.bindings.wafPageVisited.value,false);assert.equal(h.bindings.wafInitialTarget.value,'');
+ const body={policy:{fixture:'original'}};
  await h.scope.api('/software/nginx-waf/configure','POST',body,'original-key');
  assert.deepEqual(h.calls,[['/software/nginx-waf/configure','POST',body,'original-key']]);assert.equal(h.calls[0][2],body);
  const id=await h.scope.install('nginx-waf',body);assert.equal(id,'a'.repeat(32));assert.equal(h.calls[1][2],body);
