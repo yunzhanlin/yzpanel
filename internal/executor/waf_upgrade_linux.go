@@ -20,6 +20,9 @@ import (
 // All other references must still resolve to a regular managed site config.
 // Normal policy edits continue to use the stricter prepareWAFSettings path.
 func wafHistoricalVersionValid(version string, cfg core.WAFConfig) bool {
+	if cfg.Operations != nil && version != core.WAFOperationsVersion {
+		return false
+	}
 	if cfg.BodyLogRetention != nil && !wafRetentionVersion(version) {
 		return false
 	}

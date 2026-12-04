@@ -28,6 +28,7 @@ type trafficLine struct {
 }
 
 func (s *Service) siteTrafficRoutes(m *http.ServeMux) {
+	wafTrafficExecutorRoute(m)
 	m.HandleFunc("POST /v1/sites/traffic", func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
 			SiteIDs []string `json:"site_ids"`

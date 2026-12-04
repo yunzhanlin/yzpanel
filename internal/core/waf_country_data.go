@@ -13,10 +13,11 @@ import (
 
 // Data requests retain their exact original application version.
 const WAFCountryDataVersion = appcatalog.CountryDataVersion
+const WAFOperationsVersion = appcatalog.CountryDataOperationsVersion
 
 func WAFCountryVersion(version string) bool {
 	return version == WAFCountryDataVersion || version == appcatalog.CountryDataDebian12Version ||
-		version == appcatalog.CountryDataUbuntuLTSVersion
+		version == appcatalog.CountryDataUbuntuLTSVersion || version == WAFOperationsVersion
 }
 
 type WAFCountryDataSelection struct {

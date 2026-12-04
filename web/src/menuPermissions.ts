@@ -10,6 +10,7 @@ export function validAccessPlan(value: unknown): value is AccessPlan {
 export function canOpenView(access: AccessPlan | null, key: string): boolean {
   if (!access) return false;
   if (key === "account") return true;
+  if (key === "nginx-waf") return canOpenAppModule(access, key);
   const aliases: Record<string, string> = { jobs: "audit", backups: "system-tools", certificates: "sites" };
   return access.menu_ids.includes(aliases[key] || key);
 }

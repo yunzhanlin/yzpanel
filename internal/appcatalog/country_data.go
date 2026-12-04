@@ -23,12 +23,14 @@ import (
 // This exact ABI includes the independent original data task, isolated
 // transfer, fixed account preparation and ordinary WAF transaction binding.
 const (
-	CountryDataVersion          = "2.6.0"
-	CountryDataFeature          = "waf-country-signed-data-v1"
-	CountryDataDebian12Version  = "2.6.1"
-	CountryDataDebian12Feature  = "waf-country-debian12-v1"
-	CountryDataUbuntuLTSVersion = "2.6.2"
-	CountryDataUbuntuLTSFeature = "waf-country-ubuntu-lts-v1"
+	CountryDataVersion           = "2.6.0"
+	CountryDataFeature           = "waf-country-signed-data-v1"
+	CountryDataDebian12Version   = "2.6.1"
+	CountryDataDebian12Feature   = "waf-country-debian12-v1"
+	CountryDataUbuntuLTSVersion  = "2.6.2"
+	CountryDataUbuntuLTSFeature  = "waf-country-ubuntu-lts-v1"
+	CountryDataOperationsVersion = "2.7.0"
+	CountryDataOperationsFeature = "waf-operations-geo-v1"
 )
 
 var countryDataDebian12OS = []string{"debian-12", "debian-13", "ubuntu-24.04"}
@@ -54,6 +56,8 @@ func CountryDataReleaseAdvance(before, after string) bool {
 		return before == CountryDataVersion
 	case CountryDataUbuntuLTSVersion:
 		return before == CountryDataVersion || before == CountryDataDebian12Version
+	case CountryDataOperationsVersion:
+		return before == CountryDataVersion || before == CountryDataDebian12Version || before == CountryDataUbuntuLTSVersion
 	default:
 		return false
 	}
@@ -67,6 +71,8 @@ func countryDataFeature(version string) string {
 		return CountryDataDebian12Feature
 	case CountryDataUbuntuLTSVersion:
 		return CountryDataUbuntuLTSFeature
+	case CountryDataOperationsVersion:
+		return CountryDataOperationsFeature
 	default:
 		return ""
 	}
@@ -75,7 +81,8 @@ func countryDataFeature(version string) string {
 func validateCountryDataRequirement(m Manifest) error {
 	hasFeature := slices.Contains(m.RequiredPanelFeatures, CountryDataFeature) ||
 		slices.Contains(m.RequiredPanelFeatures, CountryDataDebian12Feature) ||
-		slices.Contains(m.RequiredPanelFeatures, CountryDataUbuntuLTSFeature)
+		slices.Contains(m.RequiredPanelFeatures, CountryDataUbuntuLTSFeature) ||
+		slices.Contains(m.RequiredPanelFeatures, CountryDataOperationsFeature)
 	if m.ID != "nginx-waf" {
 		if hasFeature {
 			return errors.New("country data ABI belongs only to Nginx WAF")
@@ -100,10 +107,10 @@ func validateCountryDataRequirement(m Manifest) error {
 			!slices.Equal(m.Compatibility.Architectures, []string{"amd64", "arm64"})) {
 		return errors.New("Nginx WAF 2.6.1 compatibility does not match the signed platform contract")
 	}
-	if m.Version == CountryDataUbuntuLTSVersion &&
+	if (m.Version == CountryDataUbuntuLTSVersion || m.Version == CountryDataOperationsVersion) &&
 		(!slices.Equal(m.Compatibility.OS, countryDataUbuntuLTSOS) ||
 			!slices.Equal(m.Compatibility.Architectures, []string{"amd64", "arm64"})) {
-		return errors.New("Nginx WAF 2.6.2 compatibility does not match the signed platform contract")
+		return errors.New("Nginx WAF compatibility does not match the signed platform contract")
 	}
 	return nil
 }

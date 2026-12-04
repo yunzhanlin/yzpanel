@@ -112,7 +112,7 @@ func TestCountryChannelClosedABIAndExactCompiledPlatformAvailability(t *testing.
 			case "alias":
 				v.Version = "2.6.0-build"
 			case "future":
-				v.Version = "2.7.0"
+				v.Version = "2.7.1"
 			case "other-app":
 				v.ID = "apache-waf"
 			case "provider":

@@ -9,6 +9,8 @@ import (
 	"sort"
 	"strconv"
 	"time"
+
+	"local/panel/internal/wafgeo"
 )
 
 type WAFDimension struct {
@@ -34,6 +36,9 @@ type WAFReport struct {
 	IPs                    []WAFDimension   `json:"ips"`
 	Sites                  []WAFDimension   `json:"sites"`
 	Hours                  []WAFDimension   `json:"hours"`
+	Locations              []WAFDimension   `json:"locations,omitempty"`
+	LocationRelease        string           `json:"location_release,omitempty"`
+	LocationUnknown        int              `json:"location_unknown,omitempty"`
 	From                   string           `json:"from"`
 	To                     string           `json:"to"`
 	Page                   int              `json:"page"`
@@ -66,9 +71,12 @@ func WAFEventReason(e WAFEvent) string {
 }
 func WAFReportQuery(q url.Values, now time.Time) (url.Values, error) {
 	for k, xs := range q {
-		if !containsString([]string{"from", "to", "site_id", "site_domain", "ip", "rule", "action", "page", "limit"}, k) || len(xs) != 1 || len(xs[0]) > 256 {
+		if !containsString([]string{"from", "to", "site_id", "site_domain", "ip", "rule", "action", "page", "limit", "geography"}, k) || len(xs) != 1 || len(xs[0]) > 256 {
 			return nil, errors.New("日志筛选字段或长度无效")
 		}
+	}
+	if q.Has("geography") && (q.Get("geography") != "1" || q.Get("action") != "block") {
+		return nil, errors.New("地域分布只统计已拦截事件")
 	}
 	if id := q.Get("site_id"); id != "" && !ValidID(id) {
 		return nil, errors.New("网站标识无效")
@@ -133,6 +141,11 @@ func BuildWAFReport(snapshot WAFEventsPage, q url.Values, now time.Time) (WAFRep
 	for _, k := range []string{"rules", "ips", "sites", "hours"} {
 		maps[k] = map[string]int{}
 	}
+	locationCounts := map[string]int{}
+	locations := query.Get("geography") == "1"
+	if locations {
+		out.LocationRelease = wafgeo.Release
+	}
 	filtered := []WAFEvent{}
 	for _, event := range snapshot.Events {
 		t, e := time.Parse(time.RFC3339, event.Time)
@@ -158,6 +171,17 @@ func BuildWAFReport(snapshot WAFEventsPage, q url.Values, now time.Time) (WAFRep
 		if action := query.Get("action"); action != "" && event.Action != action {
 			continue
 		}
+		if locations {
+			country, e := wafgeo.Country(event.IP)
+			if e != nil {
+				return WAFReport{}, e
+			}
+			if country == "" {
+				out.LocationUnknown++
+			} else {
+				locationCounts[country]++
+			}
+		}
 		filtered = append(filtered, event)
 		if event.Action == "observe" {
 			out.Observed++
@@ -169,6 +193,15 @@ func BuildWAFReport(snapshot WAFEventsPage, q url.Values, now time.Time) (WAFRep
 		maps["sites"][event.Site]++
 		maps["hours"][t.UTC().Format("2006-01-02 15:00")]++
 	}
+	for name, count := range locationCounts {
+		out.Locations = append(out.Locations, WAFDimension{Name: name, Count: count})
+	}
+	sort.Slice(out.Locations, func(i, j int) bool {
+		if out.Locations[i].Count == out.Locations[j].Count {
+			return out.Locations[i].Name < out.Locations[j].Name
+		}
+		return out.Locations[i].Count > out.Locations[j].Count
+	})
 	out.Total = len(filtered)
 	out.Sources = len(maps["ips"])
 	for key, m := range maps {
@@ -219,6 +252,8 @@ func (a *Server) wafWorkspaceRoutes(m *http.ServeMux) {
 		}
 		return true
 	}
+	a.wafTrafficRoute(m, admin)
+	a.wafLocationRoutes(m, admin)
 	m.HandleFunc("GET /api/software/nginx-waf/config", a.authorize(func(w http.ResponseWriter, r *http.Request, u identity) {
 		if !admin(u, w) {
 			return

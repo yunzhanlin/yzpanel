@@ -22,6 +22,10 @@ import WafConfigBackups from "./WafConfigBackups.vue";
 import WafConfigurationInspection from "./WafConfigurationInspection.vue";
 import WafApplyRecovery from "./WafApplyRecovery.vue";
 import WafAttackReport from "./WafAttackReport.vue";
+import WafRealtimeTraffic from "./WafRealtimeTraffic.vue";
+import WafGeoMap from "./WafGeoMap.vue";
+import WafOperationsPanel from "./WafOperationsPanel.vue";
+import type { WafOperations } from "./wafOperations";
 import WafCountryData from "./WafCountryData.vue";
 import WafCountryPolicy from "./WafCountryPolicy.vue";
 import {countryDraftFromOriginal,type CountryPolicy} from "./wafCountryPolicy";
@@ -45,7 +49,7 @@ interface Preview { http_config: string; server_config: string; settings: Config
 interface TrustedProxy { enabled: boolean; header: "X-Forwarded-For" | "X-Real-IP"; recursive: boolean; trusted_cidrs: string[]; acknowledge_header_control: boolean }
 interface BodyLogRotation { enabled:boolean; rotate_mib:number; max_age_minutes:number }
 interface BodyLogRetention {enabled:boolean;days:number;keep_latest:number;confirm_delete_completed_snapshots:boolean}
-interface Config { apache_cc?: {engine_job_id:string}; profile: string; rate_per_second: number; country?:CountryPolicy; body?: {engine_job_id: string; sites: BodySite[]}; trusted_proxy?: TrustedProxy; body_log_rotation?:BodyLogRotation; body_log_retention?:BodyLogRetention; policy: { schema_version: number; revision: number; mode: string; cc_enabled: boolean; burst: number; groups: Record<string, boolean>; lists: Record<string, Entry[]>; rules: Rule[]; sites: SitePolicy[]; cc_rules: CCRule[] } }
+interface Config { operations?: WafOperations; apache_cc?: {engine_job_id:string}; profile: string; rate_per_second: number; country?:CountryPolicy; body?: {engine_job_id: string; sites: BodySite[]}; trusted_proxy?: TrustedProxy; body_log_rotation?:BodyLogRotation; body_log_retention?:BodyLogRetention; policy: { schema_version: number; revision: number; mode: string; cc_enabled: boolean; burst: number; groups: Record<string, boolean>; lists: Record<string, Entry[]>; rules: Rule[]; sites: SitePolicy[]; cc_rules: CCRule[] } }
 interface Status { installed: boolean; healthy: boolean; enabled: boolean; state_unknown?: boolean; version?: string; detail: string }
 type Site = WafSiteChoice;
 interface Dimension { name: string; count: number }
@@ -61,6 +65,7 @@ interface History { id: string; kind: string; state: string; error: string; crea
 const props = defineProps<{ api: API; engine?: "nginx-waf" | "apache-waf"; initialNginxTarget?:string; onInstall: (id: string, settings: Record<string, unknown>) => Promise<string>; onJob?: (id: string) => Promise<void> 
 actor?: string;
 onSiteSettings?: (id: string) => void;
+active?: boolean;
 }>();
 const engine = props.engine || "nginx-waf";
 const apache = engine === "apache-waf";
@@ -115,10 +120,13 @@ const nginxNavigation = computed(() => [
   ...(countryAvailable.value ? [{ label: "地区防护", pages: [
     { id: "country-policy", label: "地区策略" },
     { id: "country", label: "网段数据" },
+    { id: "subnational", label: "省市限制" },
   ] }] : []),
   { label: "事件与报表", pages: [
     { id: "logs", label: "防护事件" },
+    { id: "temporary-bans", label: "临时封禁" },
     { id: "attack-report", label: "拦截报表" },
+    { id: "attack-map", label: "攻击地图" },
   ] },
   { label: "全局设置", pages: [
     { id: "global", label: "防护设置" },
@@ -130,11 +138,19 @@ const nginxNavigation = computed(() => [
     { id: "request-recovery", label: "原任务恢复" },
   ] },
 ]);
+const operationsAvailable = computed(() => status.value?.installed === true && status.value.version === "2.7.0" && configurationVersionMatches.value);
+const banPrefill = ref<{ ip: string; site: string }>();
+const loadRegionCatalogue = () => props.api<{release: string; regions: {id: string; province: string; city?: string}[]}>("/software/nginx-waf/regions");
+function prepareTemporaryBan(ip: string, site: string) {
+  if (!operationsAvailable.value || !sites.value.some(item => item.id === site)) return;
+  banPrefill.value = { ip, site };
+  tab.value = "temporary-bans";
+}
 const nginxSection = computed(() => nginxNavigation.value.find(section =>
   section.pages.some(page => page.id === tab.value),
 ));
 const nginxConfigurationPages = new Set([
-  "global", "cc", "trusted-proxy", "body", "lists", "rules", "config", "country-policy",
+  "global", "cc", "trusted-proxy", "body", "lists", "rules", "config", "country-policy", "temporary-bans", "subnational",
 ]);
 watch([countryAvailable, busy], ([available, loading]) => {
   if (!apache && !loading && status.value && !available && (tab.value === "country" || tab.value === "country-policy")) {
@@ -193,7 +209,7 @@ const refreshBodyRotation = createRotationRefresh<BodyRotationStatus>({
 });
 function scheduleBodyRotationStatus() {
   if(bodyRotationTimer)clearTimeout(bodyRotationTimer);
-  if(disposed || tab.value!=="body" || !bodyRotationSupported.value)return;
+  if(disposed || props.active === false || tab.value!=="body" || !bodyRotationSupported.value)return;
   bodyRotationTimer=setTimeout(async()=>{await refreshBodyRotation();scheduleBodyRotationStatus();},30000);
 }
 async function retainAutomaticRotation() {
@@ -253,7 +269,15 @@ async function updateSharedRules() {
     }
   } finally { if (!disposed) busy.value = false; }
 }
-watch([tab,bodyRotationSupported],()=>scheduleBodyRotationStatus());
+watch([tab,bodyRotationSupported,() => props.active],()=>scheduleBodyRotationStatus());
+watch(() => props.initialNginxTarget, target => {
+  if (apache || !target) return;
+  tab.value = "body";
+  if (!activeBuild.value && !pendingBuild.value) {
+    engineTarget.value = target;
+    engineTargetInitialized = true;
+  }
+});
 const verifiedEngines = computed(() => engines.value.filter(x => compatible(x).selectable));
 const bodyDefault = (): BodyPolicy => ({ mode: "observe", paranoia_level: 1, inbound_threshold: 5, body_limit_kib: 1024, non_file_limit_kib: 256, json_depth: 64, argument_limit: 256 });
 const buildState = (s: string) => ({ queued:"排队", running:"构建中", ready:"程序已验证", succeeded:"构建任务完成", failed:"构建失败", needs_attention:"需要核对" }[s] || s);
@@ -357,7 +381,7 @@ function showSiteEvents(id: string) {
   void refreshReport(true);
 }
 const siteName = (id?: string) => !id ? "全部受管站点" : sites.value.find(s => s.id === id)?.domain || `失效站点 ${id}`;
-const reasonName = (id: string) => groups.find(g => g.id === id)?.name || ({ country: "国家 / 地区策略", cc: "CC 请求限速", "cc-capacity":"CC 计数空间不足", "cc-unavailable":"CC 状态暂不可用", "ip-deny": "IP 黑名单", "url-deny": "URL 黑名单", "ua-deny": "UA 黑名单", "legacy-args": "旧版参数规则", "legacy-uri": "旧版地址规则" }[id]) || cfg.value?.policy.rules.find(r => `custom-${r.id}` === id)?.name || id;
+const reasonName = (id: string) => groups.find(g => g.id === id)?.name || ({ country: "国家 / 地区策略", subnational: "国内省市限制", "temporary-ban": "临时封禁", cc: "CC 请求限速", "cc-capacity":"CC 计数空间不足", "cc-unavailable":"CC 状态暂不可用", "ip-deny": "IP 黑名单", "url-deny": "URL 黑名单", "ua-deny": "UA 黑名单", "legacy-args": "旧版参数规则", "legacy-uri": "旧版地址规则" }[id]) || cfg.value?.policy.rules.find(r => `custom-${r.id}` === id)?.name || id;
 async function loadConfig() {
 	status.value = undefined;
   saved.value = "";
@@ -612,10 +636,11 @@ function restoreDraft() {
   // Reset only this metadata workspace. Preserve independently selected body
   // sites, engine and log lifecycle policies instead of hiding their retained
   // server-side values behind absent fields in a defaults-only draft.
+  if (applied.value.operations) cfg.value.operations = clone(applied.value.operations);
   if (applied.value.body) cfg.value.body = clone(applied.value.body);
   if (applied.value.body_log_rotation) cfg.value.body_log_rotation = clone(applied.value.body_log_rotation);
   if (applied.value.body_log_retention) cfg.value.body_log_retention = clone(applied.value.body_log_retention);
-  saved.value = "元数据默认配置已载入草稿：独立元数据策略、名单与自定义规则会清空，本应用的可信代理会停用；全局运行模式保留，原生请求体引擎、网站策略和日志策略保留。尚未应用，可放弃草稿恢复已保存配置。";
+  saved.value = "元数据默认配置已载入草稿：独立元数据策略、名单与自定义规则会清空，本应用的可信代理会停用；全局运行模式保留，原生请求体引擎、网站策略和日志策略保留。临时封禁与省市限制继续生效。尚未应用，可放弃草稿恢复已保存配置。";
   preview.value = "";
 }
 function addSite() {
@@ -737,6 +762,7 @@ onUnmounted(() => { disposed=true; reportController?.abort(); if(engineTimer) cl
       <el-tabs v-model="tab" class="waf-tabs" :class="{ 'waf-tabs-with-navigation': !apache }">
         <el-tab-pane label="原任务恢复" name="request-recovery"><WafApplyRecovery :api="api" :engine="engine" :active="tab==='request-recovery'" :blocked="!!pendingApply || busy" @restore="recoverOriginalApply"/></el-tab-pane>
         <el-tab-pane label="防护概览" name="overview">
+          <WafRealtimeTraffic v-if="!apache && status?.installed" :api="api" :actor="actor" :active="active !== false && tab === 'overview'"/>
           <p v-if="reportScopeChanged" role="status">筛选已修改；概览仍显示上次核对的范围。</p>
           <p v-if="reportScopeText" class="waf-muted">{{reportScopeText}}</p>
           <div class="waf-metrics"><article v-for="m in [{name:'防护事件',value:report?.total},{name:'已阻断',value:report?.blocked},{name:'仅观察',value:report?.observed},{name:'来源 IP',value:report?.sources}]" :key="m.name"><span>{{m.name}}</span><strong>{{m.value ?? '—'}}</strong><small>筛选时间内真实日志</small></article></div>
@@ -925,13 +951,22 @@ onUnmounted(() => { disposed=true; reportController?.abort(); if(engineTimer) cl
           <el-alert v-if="report?.cc_log_capacity_near_limit" title="CC 日志接近或达到 32 MiB 写入上限，可能已停止记录；防护继续生效。原内容保留，未自动清除。" type="warning" :closable="false"/>
           <el-alert v-if="report?.cc_log_tail_incomplete" title="CC 日志尾部存在不完整记录，追加已停止。原内容保留且未自动修复，防护继续生效。" type="warning" :closable="false"/>
           <p v-if="report?.metadata_best_effort" class="waf-muted">CC 日志采用有界、尽力写入。统计按可用事件计数，写入失败时可能存在缺口，不等同完整流量或独立请求总数。</p>
-          <el-table :data="report?.events || []" v-loading="reportBusy" max-height="350" :empty-text="reportEmptyLabel"><el-table-column label="时间" width="160"><template #default="{row}">{{formatPanelDateTime(row.time)}}</template></el-table-column><el-table-column prop="site" label="站点" min-width="130" show-overflow-tooltip/><el-table-column prop="ip" label="生效客户端 IP" min-width="130"/><el-table-column v-if="!apache" label="地区 / 数据版本" min-width="170"><template #default="{row}"><el-tooltip v-if="row.country" :content="row.country_data||'未记录原数据摘要'"><span>{{row.country==='--'?'未匹配所选地区':row.country}}</span></el-tooltip><span v-else>未记录</span></template></el-table-column><el-table-column label="原始网络对端" min-width="130"><template #default="{row}">{{row.peer || '未记录'}}</template></el-table-column><el-table-column label="规则" min-width="120"><template #default="{row}">{{reasonName(row.reason)}}</template></el-table-column><el-table-column label="路径" min-width="150" show-overflow-tooltip><template #default="{row}">{{row.path||'—'}}<small v-if="row.path_truncated">（路径已截断）</small></template></el-table-column><el-table-column prop="method" label="方法" width="75"/><el-table-column prop="status" label="状态" width="65"/><el-table-column v-if="!apache || apacheCCSupported" label="CC 结果" min-width="175"><template #default="{row}">{{rateOutcome(row.rate)}}</template></el-table-column><el-table-column label="动作" width="80"><template #default="{row}"><el-tag :type="row.action==='observe'?'info':'danger'">{{row.action==='observe'?'观察':'阻断'}}</el-tag></template></el-table-column><el-table-column v-if="!apache" label="操作" width="115"><template #default="{row}">
+          <el-table :data="report?.events || []" v-loading="reportBusy" max-height="350" :empty-text="reportEmptyLabel"><el-table-column label="时间" width="160"><template #default="{row}">{{formatPanelDateTime(row.time)}}</template></el-table-column><el-table-column prop="site" label="站点" min-width="130" show-overflow-tooltip/><el-table-column prop="ip" label="生效客户端 IP" min-width="130"/><el-table-column v-if="!apache" label="地区 / 数据版本" min-width="170"><template #default="{row}"><el-tooltip v-if="row.country" :content="row.country_data||'未记录原数据摘要'"><span>{{row.country==='--'?'未匹配所选地区':row.country}}</span></el-tooltip><span v-else>未记录</span></template></el-table-column><el-table-column label="原始网络对端" min-width="130"><template #default="{row}">{{row.peer || '未记录'}}</template></el-table-column><el-table-column label="规则" min-width="120"><template #default="{row}">{{reasonName(row.reason)}}</template></el-table-column><el-table-column label="路径" min-width="150" show-overflow-tooltip><template #default="{row}">{{row.path||'—'}}<small v-if="row.path_truncated">（路径已截断）</small></template></el-table-column><el-table-column prop="method" label="方法" width="75"/><el-table-column prop="status" label="状态" width="65"/><el-table-column v-if="!apache || apacheCCSupported" label="CC 结果" min-width="175"><template #default="{row}">{{rateOutcome(row.rate)}}</template></el-table-column><el-table-column label="动作" width="80"><template #default="{row}"><el-tag :type="row.action==='observe'?'info':'danger'">{{row.action==='observe'?'观察':'阻断'}}</el-tag></template></el-table-column><el-table-column v-if="!apache" label="操作" width="155"><template #default="{row}">
+            <el-button v-if="operationsAvailable" link type="primary" :disabled="!row.site_id && !confirmedReport?.draft.site_id" @click="prepareTemporaryBan(row.ip, row.site_id || confirmedReport?.draft.site_id || '')">临时封禁</el-button>
             <el-button link type="primary" :disabled="!reportCanExport || !configurationVersionMatches || (!row.site_id && !confirmedReport?.draft.site_id)"
               @click="prepareIPDeny(row.ip, row.site_id || confirmedReport?.draft.site_id || '')">填入黑名单</el-button>
           </template></el-table-column></el-table><el-pagination v-if="report" :current-page="page" :page-size="limit" :total="report.total" :disabled="reportBusy || reportScopeChanged" layout="total, prev, pager, next" @update:current-page="(value:number)=>refreshReport(false,value)"/><p class="waf-muted">默认最近 24 小时，最多查询 90 天。仅记录时间、站点、生效来源 IP、规范化路径和命中原因；Nginx 启用可信代理后、Apache 2.1.0 起额外记录原始网络对端，不保存查询参数、Cookie、UA 或请求体；IPv4 / IPv6 属于敏感运维数据，日志仅管理员可读。</p>
         </el-tab-pane>
         <el-tab-pane v-if="!apache" lazy label="拦截报表" name="attack-report">
-          <WafAttackReport :api="api" :active="tab === 'attack-report'" :installed="!!status?.installed" :actor="actor" :sites="sites" :reason-name="reasonName" :can-prepare-deny="configurationVersionMatches" @prepare-deny="prepareIPDeny"/>
+          <WafAttackReport :api="api" :active="active !== false && tab === 'attack-report'" :installed="!!status?.installed" :actor="actor" :sites="sites" :reason-name="reasonName" :can-prepare-deny="configurationVersionMatches" @prepare-deny="prepareIPDeny"/>
+        </el-tab-pane>
+        <el-tab-pane v-if="!apache" lazy label="临时封禁" name="temporary-bans">
+          <WafOperationsPanel v-model="cfg.operations" mode="bans" :applied="applied?.operations" :sites="sites"
+            :active="active !== false && tab === 'temporary-bans'" :available="operationsAvailable"
+            :disabled="busy || !configurationVersionMatches" :prefill="banPrefill" :load-regions="loadRegionCatalogue" />
+        </el-tab-pane>
+        <el-tab-pane v-if="!apache" lazy label="攻击地图" name="attack-map">
+          <WafGeoMap :api="api" :actor="actor" :active="active !== false && tab === 'attack-map' && !!status?.installed"/>
         </el-tab-pane>
         <el-tab-pane label="配置与版本" name="config">
           <WafConfigurationInspection v-if="!apache && installState === 'installed' && tab === 'config'" :api="api" :version="status?.version || ''"/>
@@ -943,6 +978,11 @@ onUnmounted(() => { disposed=true; reportController?.abort(); if(engineTimer) cl
         <el-tab-pane v-if="apache" label="请求体站点策略" name="apache-body-policy"><ApacheBodyPolicy :api="api" :active="tab==='apache-body-policy'" :installed="status?.installed" :version="status?.version" :implementation="implementation" :settings="cfg" :sites="sites" :parent-busy="busy" @request-build="tab='apache-body-build'"/></el-tab-pane>
         <el-tab-pane v-if="!apache && countryAvailable" label="国家 / 地区策略" name="country-policy"><WafCountryPolicy v-model="cfg.country" :sites="sites" :disabled="busy||!configurationVersionMatches" @prepare-data="tab='country'"/></el-tab-pane>
         <el-tab-pane v-if="!apache && countryAvailable && actor" label="国家 / 地区数据" name="country"><WafCountryData :api="api" :actor="actor" :active="tab==='country'" @use-dataset="useCountryDataset"/></el-tab-pane>
+        <el-tab-pane v-if="!apache && countryAvailable" lazy label="省市限制" name="subnational">
+          <WafOperationsPanel v-model="cfg.operations" mode="regions" :applied="applied?.operations" :sites="sites"
+            :active="active !== false && tab === 'subnational'" :available="operationsAvailable"
+            :disabled="busy || !configurationVersionMatches" :load-regions="loadRegionCatalogue" />
+        </el-tab-pane>
         <el-tab-pane v-if="apache" label="请求体引擎构建" name="apache-body-build"><ApacheBodyBuild :api="api" :active="tab==='apache-body-build'" :parent-busy="busy"/></el-tab-pane>
         <el-tab-pane v-if="apache" label="请求体数值记录" name="apache-body-events"><ApacheBodyEvents :api="api" :active="tab==='apache-body-events'" :sites="sites"/></el-tab-pane>
         <el-tab-pane v-if="apache" label="日志维护" name="apache-numeric-logs"><ApacheNumericLogs :api="api" :active="tab==='apache-numeric-logs'" :installed="!!status?.installed" :version="status?.version" :parent-busy="busy"/></el-tab-pane>

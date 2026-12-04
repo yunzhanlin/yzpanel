@@ -1,7 +1,7 @@
-export type CountryWafVersion = "2.6.0" | "2.6.1" | "2.6.2";
+export type CountryWafVersion = "2.6.0" | "2.6.1" | "2.6.2" | "2.7.0";
 
 export function isCountryWafVersion(version: unknown): version is CountryWafVersion {
-  return version === "2.6.0" || version === "2.6.1" || version === "2.6.2";
+  return version === "2.6.0" || version === "2.6.1" || version === "2.6.2" || version === "2.7.0";
 }
 
 export interface CountrySelection {

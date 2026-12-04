@@ -45,6 +45,9 @@ func renderWAFPolicy(cfg core.WAFConfig) (string, string) {
 // arbitrary text replacement could also alter an administrator's rule values.
 func renderWAFPolicyVersion(cfg core.WAFConfig, version string) (string, string) {
 	var http, server strings.Builder
+	if cfg.Operations != nil && version != core.WAFOperationsVersion {
+		return "invalid_waf_operations_version;\n", "invalid_waf_operations_version;\n"
+	}
 	if cfg.Country != nil && !core.WAFCountryVersion(version) {
 		return "invalid_country_policy_version;\n", "invalid_country_policy_version;\n"
 	}
@@ -175,6 +178,11 @@ func renderWAFPolicyVersion(cfg core.WAFConfig, version string) (string, string)
 	if countryActive {
 		blockReason, observeReason = "$pw_country_block_reason", "$pw_country_observe_reason"
 	}
+	var regionalErr error
+	blockReason, observeReason, regionalErr = renderWAFRegional(&http, cfg.Operations, blockReason, observeReason)
+	if regionalErr != nil {
+		return "invalid_regional_policy_reference;\n", "invalid_regional_policy_reference;\n"
+	}
 	for i, r := range cfg.Policy.Rules {
 		if !r.Enabled {
 			continue
@@ -210,7 +218,14 @@ func renderWAFPolicyVersion(cfg core.WAFConfig, version string) (string, string)
 		wafMap(&http, "$pw_bad_"+g, "pw_reason_"+g, blockReason, []wafMapEntry{{"1", wafQuote(g)}})
 		blockReason = "$pw_reason_" + g
 	}
+	timed := renderWAFTimedBans(&http, cfg.Operations)
 	for _, kind := range []string{"url", "ua", "ip"} {
+		if kind == "ip" && timed {
+			wafMap(&http, "$pw_ip_allow:$pw_ip_deny:$pw_timed_ban", "pw_reason_ip", blockReason,
+				[]wafMapEntry{{"~^1:", wafQuote("")}, {"~^0:1:", wafQuote("ip-deny")}, {"0:0:1", wafQuote("temporary-ban")}})
+			blockReason = "$pw_reason_ip"
+			continue
+		}
 		wafMap(&http, "$pw_"+kind+"_allow:$pw_"+kind+"_deny", "pw_reason_"+kind, blockReason, []wafMapEntry{{"~^1:", wafQuote("")}, {"0:1", wafQuote(kind + "-deny")}})
 		blockReason = "$pw_reason_" + kind
 	}

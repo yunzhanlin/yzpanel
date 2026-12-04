@@ -30,7 +30,7 @@ export function decodeWafOriginalRequest(app:WafApplyEngine,value:unknown,select
   // immutable identity, nor is either state a package/activation receipt.
   for(const field of ["id","target_id","kind","created_at","request_sha256","signed_install_binding"] as const)if(original[field]!==chosen[field])throw new Error("原请求详情与所选身份不一致；未采用另一个请求。");
   const settings=value.settings;
-  const known=["profile","rate_per_second","policy","body","trusted_proxy","body_log_rotation","body_log_retention"];
+  const known=["profile","rate_per_second","policy","body","trusted_proxy","body_log_rotation","body_log_retention",...(app==="nginx-waf"?["operations"]:[])];
   if(!object(settings)||Object.keys(settings).some(k=>!known.includes(k))||!["balanced","strict"].includes(String(settings.profile))||typeof settings.rate_per_second!=="number"||!Number.isInteger(settings.rate_per_second)||settings.rate_per_second<5||settings.rate_per_second>200||!object(settings.policy)||!keys(settings.policy,["schema_version","revision","mode","cc_enabled","burst","groups","lists","rules","sites","cc_rules"])||settings.policy.schema_version!==2||typeof settings.policy.revision!=="number"||!Number.isSafeInteger(settings.policy.revision)||settings.policy.revision<0||settings.policy.revision>=Number.MAX_SAFE_INTEGER||!object(settings.policy.groups)||!object(settings.policy.lists)||!Array.isArray(settings.policy.rules)||!Array.isArray(settings.policy.sites)||!Array.isArray(settings.policy.cc_rules)||!wafCommittedConfiguration(settings,{...settings,policy:{...settings.policy,revision:settings.policy.revision+1}}))throw new Error("原任务配置超出规范 JSON/128 KiB 边界；未采用不完整配置。语义验证及原始摘要由账号绑定的服务端核对，此读取不触发预览、安装或配置。");
   return value as unknown as WafOriginalRequest;
 }

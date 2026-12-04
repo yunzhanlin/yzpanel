@@ -70,3 +70,18 @@ licenses/monitor-reference-SOURCES.json in the web release.
 The supplied reference did not identify a separate upstream author or license;
 no third-party icon-library license or vector/high-resolution origin is claimed
 for these two 60x60 raster fragments.
+
+Nginx WAF geographic data and outlines
+IP Geolocation by DB-IP. DB-IP City Lite, 2026-12, CC BY 4.0.
+Source: https://db-ip.com/db/lite.php
+License: https://creativecommons.org/licenses/by/4.0/
+The embedded file derives address ranges and country codes from the City Lite
+CSV, retaining province and city labels for China and dropping other columns.
+The reproducible conversion is scripts/prepare-waf-regions.py.
+Original compressed City Lite CSV SHA-256:
+2abbd3e236894e0ac2e4c618da9a9eb107409a9a672dc6cdb23537bb08882584
+
+Map outlines derive from Natural Earth 1:110m Admin 0 Countries v5.1.2,
+public domain. Coordinates are simplified and grouped for the browser.
+Source: https://www.naturalearthdata.com/downloads/110m-cultural-vectors/110m-admin-0-countries/
+Terms: https://www.naturalearthdata.com/about/terms-of-use/

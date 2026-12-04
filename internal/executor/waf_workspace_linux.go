@@ -48,6 +48,9 @@ func (s *Service) wafReplayMatches(raw map[string]any) bool {
 	if _, present := raw["body_log_retention"]; !present {
 		wanted.BodyLogRetention = current.BodyLogRetention
 	}
+	if _, present := raw["operations"]; !present {
+		wanted.Operations = current.Operations
+	}
 	wanted.Policy.Revision = current.Policy.Revision
 	a, _ := json.Marshal(wanted)
 	b, _ := json.Marshal(current)
@@ -103,6 +106,9 @@ func (s *Service) prepareWAFSettings(raw map[string]any, install bool) (core.WAF
 	if !install && oldErr != nil {
 		return cfg, errors.New("Nginx WAF 原安装记录缺失，未配置或隐式安装")
 	}
+	if cfg.Operations != nil && (oldErr != nil || old.Version != core.WAFOperationsVersion) {
+		return cfg, errors.New("临时封禁与省市限制需要先通过软件商店升级 Nginx WAF")
+	}
 	if !install && oldErr == nil {
 		if wafSharedRulesVersion(core.WAFVersion) && !wafSharedRulesVersion(old.Version) {
 			return cfg, errors.New("请先通过应用商店或防火墙管理页更新 Nginx 防火墙；普通配置保存不能代替版本更新")
@@ -113,6 +119,12 @@ func (s *Service) prepareWAFSettings(raw map[string]any, install bool) (core.WAF
 		}
 		if _, present := raw["body"]; !present {
 			cfg.Body = previous.Body
+		}
+		if _, present := raw["operations"]; !present {
+			cfg.Operations = previous.Operations
+		}
+		if e := core.ValidateWAFTimedBanTransition(previous.Operations, cfg.Operations, time.Now()); e != nil {
+			return cfg, e
 		}
 		if _, present := raw["trusted_proxy"]; !present {
 			cfg.TrustedProxy = previous.TrustedProxy
@@ -141,6 +153,12 @@ func (s *Service) prepareWAFSettings(raw map[string]any, install bool) (core.WAF
 			cfg.Rate = rate
 		} else if cfg.Policy.Revision != previous.Policy.Revision {
 			return cfg, errors.New("WAF 配置已变化，请刷新后重新预览和保存")
+		}
+	}
+	if cfg.Operations != nil && len(cfg.Operations.Regions) != 0 {
+		var discard strings.Builder
+		if _, _, e := renderWAFRegional(&discard, cfg.Operations, wafQuote(""), wafQuote("")); e != nil {
+			return cfg, e
 		}
 	}
 	if e := core.ValidateWAFBodyLogRotationSource(cfg); e != nil {

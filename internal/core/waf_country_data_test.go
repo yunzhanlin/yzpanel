@@ -29,7 +29,7 @@ func TestWAFCountryDataProtocolCannotActivatePolicyOrSupplySourceAuthority(t *te
 			case "action":
 				v.Action = "activate"
 			case "future-version":
-				v.AppVersion = "2.7.0"
+				v.AppVersion = "2.7.1"
 			case "alias":
 				v.AppVersion = "2.6.0-build"
 			case "app-sha":

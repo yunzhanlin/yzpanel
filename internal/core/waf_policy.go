@@ -68,6 +68,7 @@ type WAFConfig struct {
 	BodyLogRotation  *WAFBodyLogRotationConfig  `json:"body_log_rotation,omitempty"`
 	BodyLogRetention *WAFBodyLogRetentionConfig `json:"body_log_retention,omitempty"`
 	Country          *WAFCountryConfig          `json:"country,omitempty"`
+	Operations       *WAFOperations             `json:"operations,omitempty"`
 	ApacheCC         *ApacheWAFCCConfig         `json:"apache_cc,omitempty"`
 }
 
@@ -104,6 +105,9 @@ func DecodeWAFConfig(raw map[string]any) (WAFConfig, error) {
 	d.DisallowUnknownFields()
 	if e = d.Decode(&v); e != nil {
 		return v, fmt.Errorf("WAF 配置包含未知字段或类型错误：%w", e)
+	}
+	if err := validateWAFOperations(v.Operations); err != nil {
+		return v, err
 	}
 	if v.ApacheCC != nil {
 		return v, errors.New("Nginx 不接受 Apache 原生 CC 引擎引用")
@@ -266,6 +270,18 @@ func WAFScopedSites(v WAFConfig) []string {
 	if v.Body != nil {
 		for _, site := range v.Body.Sites {
 			ids[site.SiteID] = true
+		}
+	}
+	if v.Operations != nil {
+		for _, rule := range v.Operations.Regions {
+			if rule.Enabled && rule.SiteID != "" {
+				ids[rule.SiteID] = true
+			}
+		}
+		for _, ban := range v.Operations.Bans {
+			if !ban.Revoked {
+				ids[ban.SiteID] = true
+			}
 		}
 	}
 	for _, p := range v.Policy.Sites {

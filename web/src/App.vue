@@ -146,6 +146,7 @@ const RedisManager = defineAsyncComponent(() => import("./RedisManager.vue")) as
 const MariaDBManager = defineAsyncComponent(() => import("./MariaDBManager.vue")) as typeof import("./MariaDBManager.vue")["default"];
 const NodeManager = defineAsyncComponent(() => import("./NodeManager.vue")) as typeof import("./NodeManager.vue")["default"];
 const SecurityAppManager = defineAsyncComponent(() => import("./SecurityAppManager.vue")) as typeof import("./SecurityAppManager.vue")["default"];
+const WafWorkspace = defineAsyncComponent(() => import("./WafWorkspace.vue")) as typeof import("./WafWorkspace.vue")["default"];
 interface Site {
   settings: { mode?: string; document_root?: string; domains: string[]; public_ingress?: boolean; tls?: { certificate_id?: string } };
   id: string;
@@ -610,6 +611,15 @@ function openRegistryRecovery(app: RegistryApp) {
 }
 const softwareManager = ref<InstanceType<typeof SecurityAppManager> | null>(null);
 const securityWorkspaceEpoch = ref(0);
+const wafPageVisited = ref(false), wafInitialTarget = ref("");
+function openNginxWaf(target = "") {
+  if (!securityWorkspaceScope.value || !canOpenView(accessPlan.value, "nginx-waf")) {
+    ElMessage.error("当前账户没有防火墙管理权限。");
+    return;
+  }
+  wafInitialTarget.value = target;
+  go("nginx-waf");
+}
 
 const securityWorkspaceScope = shallowRef<{
     actor: string;
@@ -619,6 +629,8 @@ const securityWorkspaceScope = shallowRef<{
 }>();
 
 function bindSecurityWorkspace() {
+    wafPageVisited.value = false;
+    wafInitialTarget.value = "";
     const epoch = accessEpoch, session = csrf.value, account = user.value;
     const current = () => !appModuleScopeDisposed && epoch === accessEpoch && session === csrf.value &&
         !!session && !!account && user.value === account && !accountChanging.value && validAccessPlan(accessPlan.value) && accessPlan.value.role === "admin";
@@ -766,16 +778,14 @@ function openSoftwareApp(app: SecurityAppCatalogItem) {
   if (manager === "security" && (!securityWorkspaceScope.value || accountChanging.value || !user.value || !canOpenAppModule(accessPlan.value, app.id))) {
     ElMessage.error("当前账户不能打开该安全软件，请核对授权后重试"); return;
   }
-  if (manager === "security") softwareManager.value?.show(app, softwareStatus(app.id));
+  if (app.id === "nginx-waf") openNginxWaf();
+  else if (manager === "security") softwareManager.value?.show(app, softwareStatus(app.id));
   else if (manager === "module") void openAppModule(app.id);
   else ElMessage.error("当前面板没有该应用的管理界面，请升级面板后重试");
 }
-function prepareNginxWaf(target:string){
-  const app=softwareApps.value.catalog.find(item=>item.id==='nginx-waf');
-  if(!app){ElMessage.warning("软件清单尚未加载，请刷新软件商店后再打开防火墙。");return;}
-  softwareManager.value?.show(app,softwareStatus(app.id),target);
-}
+function prepareNginxWaf(target: string) { openNginxWaf(target); }
 function installSoftwareApp(app: SecurityAppCatalogItem) {
+  if (app.id === "nginx-waf") { openNginxWaf(); return; }
   if (softwareState(app.id) === "unknown") {
     ElMessage.warning("安装状态尚未核对；已保留原记录，仅打开状态页，不提交安装");
     openSoftwareApp(app); return;
@@ -1426,6 +1436,7 @@ const allNav = [
   { key: "databases", label: "数据库", icon: Connection },
   { key: "files", label: "文件", icon: Folder },
   { key: "security", label: "安全", icon: Lock },
+  { key: "nginx-waf", label: "网站防火墙", icon: FullScreen },
   { key: "runtimes", label: "软件商店", icon: Grid },
   { key: "schedules", label: "计划任务", icon: Calendar },
   { key: "monitor", label: "监控", icon: DataLine },
@@ -1462,6 +1473,7 @@ const runtimeCardTags: Record<string, string[]> = {
   intrusion: ["Fail2ban", "SSH", "自动封禁"],
 };
 const pageTitles: Record<string, string> = {
+  "nginx-waf": "网站防火墙",
   overview: "服务器总览",
   sites: "网站管理",
   runtimes: "软件商店",
@@ -1816,6 +1828,8 @@ const series = (field: "cpu" | "memory") => resourceSeries(samples.value.map(s=>
 const go = (key: string) => {
   if (!canOpenView(accessPlan.value, key)) return;
   const previousView = view.value;
+  if (key === "nginx-waf") wafPageVisited.value = true;
+  else if (previousView === "nginx-waf") wafInitialTarget.value = "";
   view.value = key;
   query.value = "";
   closeNavigation();
@@ -2661,6 +2675,7 @@ onUnmounted(() => {
                 'databases',
                 'monitor',
                 'security',
+                'nginx-waf',
               'panel-access',
               ].includes(view),
               'settings-heading': view === 'panel-access',
@@ -3779,6 +3794,13 @@ onUnmounted(() => {
           @edit-ssh-ban-policy="openSSHBanPolicy"
           @navigate="go"
         />
+        <section v-if="wafPageVisited && securityWorkspaceScope && canOpenView(accessPlan, 'nginx-waf')"
+          v-show="view === 'nginx-waf'" class="panel-card" aria-label="网站防火墙工作台">
+          <WafWorkspace :key="securityWorkspaceEpoch" :api="securityWorkspaceScope.api" :actor="securityWorkspaceScope.actor"
+            :initial-nginx-target="wafInitialTarget" :active="view === 'nginx-waf'"
+            :on-install="securityWorkspaceScope.install" :on-job="securityWorkspaceScope.job"
+            :on-site-settings="canManageSites ? (id: string) => openSiteSettings(id, 'waf') : undefined" />
+        </section>
         <SecurityAppManager v-if="securityWorkspaceScope" :key="securityWorkspaceEpoch" ref="softwareManager" :api="securityWorkspaceScope.api" :actor="securityWorkspaceScope.actor" :on-job="securityWorkspaceScope.job" :on-install="securityWorkspaceScope.install" @waf-site-settings="openSiteSettings($event, 'waf')" />
         <TerminalManager
           v-if="view === 'terminal'"

@@ -595,9 +595,9 @@ func (s *Store) Recover() error {
 	if _, err := s.DB.Exec(`UPDATE runtime_jobs SET state='needs_attention',error='签名安全软件原执行结果待核对' WHERE state='running'
 		AND kind IN ('software_install','software_update') AND target_id IN ('nginx-waf','system-hardening','intrusion-prevention')
 		AND CASE WHEN json_valid(payload) THEN json_type(payload,'$.signed_security')='object'
-			AND NOT (kind='software_update' AND target_id='nginx-waf' AND json_extract(payload,'$.version') IN (?,?,?))
+			AND NOT (kind='software_update' AND target_id='nginx-waf' AND json_extract(payload,'$.version') IN (?,?,?,?))
 			AND NOT (target_id='intrusion-prevention' AND COALESCE(json_extract(payload,'$.intrusion_dispatch'),'') IN ('prepared','sent')) ELSE 0 END`,
-		wafSharedUpgradeVersion, appcatalog.CountryDataDebian12Version, appcatalog.CountryDataUbuntuLTSVersion); err != nil {
+		wafSharedUpgradeVersion, appcatalog.CountryDataDebian12Version, appcatalog.CountryDataUbuntuLTSVersion, appcatalog.CountryDataOperationsVersion); err != nil {
 		return err
 	}
 	if _, err := s.DB.Exec(`UPDATE mariadb_backup_jobs SET state='queued',updated_at=? WHERE state='running'`, Now()); err != nil {
