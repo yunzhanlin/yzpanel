@@ -842,7 +842,7 @@ defineExpose({ open });
 <template>
   <el-dialog
     v-model="visible"
-    class="memcached-unix-dialog"
+    class="memcached-unix-dialog app-management-surface"
     title="Memcached · 缓存管理"
     top="5vh"
     width="min(1120px, 96vw)"

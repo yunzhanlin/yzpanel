@@ -253,7 +253,7 @@ defineExpose({ show, install });
 </script>
 
 <template>
-  <el-dialog v-model="open" :title="selected?.id === 'nginx-waf' ? 'Nginx 防火墙' : selected?.id === 'system-hardening' ? '系统基线加固工作台' : `${selected?.name || '安全软件'} · 设置`" :width="selected?.id === 'nginx-waf' || selected?.id === 'system-hardening' || selected?.id === 'intrusion-prevention' ? 'min(1160px, 96vw)' : '560px'" class="security-app-dialog" :class="{ 'hardening-app-dialog': selected?.id === 'system-hardening' }" destroy-on-close @opened="editorOpened" @close="editorClosed">
+  <el-dialog v-model="open" :title="selected?.id === 'nginx-waf' ? 'Nginx 防火墙' : selected?.id === 'system-hardening' ? '系统基线加固工作台' : `${selected?.name || '安全软件'} · 设置`" :width="selected?.id === 'nginx-waf' || selected?.id === 'system-hardening' || selected?.id === 'intrusion-prevention' ? 'min(1160px, 96vw)' : '560px'" class="security-app-dialog app-management-surface" :class="{ 'hardening-app-dialog': selected?.id === 'system-hardening' }" destroy-on-close @opened="editorOpened" @close="editorClosed">
     <WafWorkspace v-if="selected?.id === 'nginx-waf'" :api="api" :actor="actor" :initial-nginx-target="initialNginxTarget" :on-install="onInstall" :on-job="onJob" :on-site-settings="openWafSiteSettings"/>
     <template v-else-if="selected?.id === 'system-hardening'">
       <HardeningWorkspace :api="api" :on-install="onInstall" :on-job="onJob" @refreshed="hardeningRecoveryInfo?.refresh()" />

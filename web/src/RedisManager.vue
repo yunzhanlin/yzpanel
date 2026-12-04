@@ -630,7 +630,7 @@ defineExpose({ open, refresh });
     v-model="drawer"
     title="Redis 实例管理"
     size="min(900px, 100vw)"
-    class="redis-drawer"
+    class="redis-drawer app-management-surface"
     @open="refresh"
   >
     <div class="redis-summary">

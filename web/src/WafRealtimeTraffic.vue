@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from "vue";
 import { formatPanelDateTime } from "./panelTime";
+import { PanelResponseError } from "./readJSONResponse";
 
 type API = <T>(path: string, method?: string, body?: unknown, key?: string, signal?: AbortSignal) => Promise<T>;
 interface Sample { end: string; seconds: number[]; sites: number; read: number; partial: boolean }
@@ -42,6 +43,7 @@ async function refresh() {
   if (!props.active || !props.actor) return;
   const current = new AbortController();
   request = current;
+  let supported = true;
   try {
     const result = await props.api<Sample>("/software/nginx-waf/traffic", "GET", undefined, undefined, current.signal);
     if (request !== current) return;
@@ -49,11 +51,14 @@ async function refresh() {
     sample.value = result;
     error.value = "";
   } catch (cause) {
-    if (request === current) error.value = (cause as Error).message;
+    if (request === current) {
+      supported = !(cause instanceof PanelResponseError && cause.status === 404);
+      error.value = supported ? (cause as Error).message : "实时请求采样需要新版面板。";
+    }
   } finally {
-    if (request === current && props.active) {
+    if (request === current) {
       request = undefined;
-      timer = setTimeout(refresh, 5000);
+      if (supported && props.active) timer = setTimeout(refresh, 5000);
     }
   }
 }

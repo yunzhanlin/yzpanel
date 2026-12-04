@@ -1439,7 +1439,7 @@ defineExpose({ show });
     v-model="visible"
     :title="definition?.name || '应用管理'"
     width="1000px"
-    class="app-module-dialog"
+    class="app-module-dialog app-management-surface"
     destroy-on-close
   >
     <div v-loading="busy">
@@ -1455,7 +1455,7 @@ defineExpose({ show });
         <p v-if="pm2ConfigurationAbsent">当前未发现已接受记录。取消会持久关闭原操作标识，阻止延迟请求执行；不会改动项目配置或启停服务。</p>
       </div>
       <template v-if="definition && workspaceReady">
-        <p>
+        <div class="app-management-status">
           <el-tag :type="healthy ? 'success' : 'warning'">{{
             installedUnknown ? "安装状态待核对" : installed
               ? healthy
@@ -1463,8 +1463,7 @@ defineExpose({ show });
                 : "已安装 · 需要核对"
               : "未安装"
           }}</el-tag>
-          <span>实际操作、状态和报告来自服务器，不使用演示数据。</span>
-        </p>
+        </div>
         <el-alert v-if="installedUnknown" title="安装记录的身份、权限或内容无法核对，不能据此认定未安装；暂停安装、配置和卸载，保留原记录，请先核对。" type="warning" :closable="false" />
         <el-alert
           v-else-if="definition.id === 'load-balance' && versionApp?.version === streamVersion && installedVersion !== streamVersion"

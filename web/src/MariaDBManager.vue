@@ -566,7 +566,7 @@ defineExpose({ open, refresh });
     v-model="drawer"
     title="MariaDB 实例管理"
     size="900px"
-    class="mariadb-drawer"
+    class="mariadb-drawer app-management-surface"
     @open="refresh"
   >
     <el-alert v-if="loadError" :title="loaded ? `刷新失败，已保留上次数据：${loadError}` : loadError" type="error" :closable="false" show-icon />

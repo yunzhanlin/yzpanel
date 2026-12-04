@@ -33,7 +33,7 @@ defineExpose({open});
 </script>
 <template>
  <el-dialog v-model="visible" title="Apache · 运行版本" width="min(760px,96vw)" :close-on-click-modal="!busy">
-  <div class="apache-runtime-manager">
+  <div class="apache-runtime-manager app-management-surface">
    <p>安装新版本后，在这里切换共享 Apache 服务。切换会短暂重启 Apache；现有网站文件、PHP 绑定、改写规则、原程序与防护日志保留。</p>
    <el-alert v-if="error" type="error" :title="error" :closable="false"/>
    <p v-if="!known" role="status">{{busy?'正在核对实际可执行程序与配置':'实际运行版本尚未核实'}}</p>

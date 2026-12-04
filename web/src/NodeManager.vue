@@ -155,7 +155,7 @@ defineExpose({ open, refresh });
     v-model="drawer"
     title="Node.js 项目管理"
     size="920px"
-    class="node-drawer"
+    class="node-drawer app-management-surface"
     @open="refresh"
   >
     <div class="node-summary">

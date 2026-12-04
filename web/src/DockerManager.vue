@@ -1410,7 +1410,7 @@ async function removeVolume(item: DockerVolume) {
     :title="hostReview ? 'Docker 宿主核对' : managedTemplate ? 'phpMyAdmin 管理' : 'Docker 管理'"
     width="min(1180px, 96vw)"
     :close-on-click-modal="false"
-    class="docker-dialog"
+    class="docker-dialog app-management-surface"
   >
     <template v-if="hostReview">
       <div class="docker-summary">

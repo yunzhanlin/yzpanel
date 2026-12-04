@@ -66,7 +66,7 @@ defineExpose({ inspect });
     v-model="visible"
     :title="'PHP 独立扩展 · ' + release.replace('php-', '')"
     width="min(760px, 95vw)"
-    class="php-extension-dialog"
+    class="php-extension-dialog app-management-surface"
     :close-on-click-modal="false"
   >
     <p class="extension-intro">

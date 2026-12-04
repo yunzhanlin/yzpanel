@@ -1,0 +1,82 @@
+/* App management surfaces also render in dialogs teleported outside the shell. */
+.app-management-surface {
+  --el-table-border-color: var(--el-border-color-light);
+  --el-table-header-bg-color: var(--el-fill-color-light);
+  --el-table-header-text-color: var(--el-text-color-primary);
+}
+
+.app-management-surface .el-table th.el-table__cell {
+  padding-block: 8px;
+  font-weight: 600;
+}
+
+.app-management-surface .el-table td.el-table__cell {
+  padding-block: 7px;
+}
+
+.app-management-surface .el-table .cell {
+  line-height: 1.5;
+}
+
+.app-management-surface .el-table :is(.el-button, .el-tag) {
+  vertical-align: middle;
+}
+
+.app-management-surface .el-table .el-button.is-link {
+  min-height: 28px;
+  white-space: normal;
+  text-align: start;
+}
+
+.app-management-surface .el-table .el-button + .el-button {
+  margin-inline-start: 7px;
+}
+
+.app-management-surface :is(.el-button, .el-input__wrapper, .el-select__wrapper) {
+  --el-border-radius-base: 6px;
+}
+
+.app-management-surface .el-tabs__header {
+  margin-bottom: 12px;
+}
+
+.app-management-surface .el-tabs__item {
+  font-weight: 600;
+}
+
+.app-management-surface .el-alert {
+  margin-block: 8px;
+}
+
+.app-management-surface.el-dialog {
+  max-width: calc(100vw - 24px);
+}
+
+.app-management-surface.el-drawer {
+  max-width: 100vw;
+}
+
+.app-management-surface :is(.el-drawer__header, .el-dialog__header) {
+  margin-bottom: 0;
+  border-bottom: 1px solid var(--el-border-color-light);
+}
+
+.app-management-surface :is(.el-drawer__body, .el-dialog__body) {
+  min-width: 0;
+}
+
+.app-management-status {
+  display: flex;
+  align-items: center;
+  padding: 8px 0;
+}
+
+@media (max-width: 600px) {
+  .app-management-surface.el-dialog {
+    --el-dialog-padding-primary: 12px;
+  }
+
+  .app-management-surface .el-table .el-button.is-link {
+    min-height: 38px;
+  }
+}

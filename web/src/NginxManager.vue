@@ -54,7 +54,7 @@ defineExpose({ inspect });
 </script>
 
 <template>
-  <el-dialog v-model="open" title="Nginx · 设置" width="820px" class="nginx-settings-dialog" :close-on-click-modal="false" @closed="close">
+  <el-dialog v-model="open" title="Nginx · 设置" width="820px" class="nginx-settings-dialog app-management-surface" :close-on-click-modal="false" @closed="close">
     <div class="nginx-settings-toolbar"><span>管理全机网站入口</span><el-button :loading="loading" @click="refresh">刷新状态</el-button></div>
     <el-alert v-if="error" :title="error" type="error" :closable="false" />
     <el-tabs v-model="tab">

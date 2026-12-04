@@ -95,7 +95,7 @@ onMounted(() => load());
 </script>
 
 <template>
-  <div class="php-workers" v-loading="loading">
+  <div class="php-workers app-management-surface" v-loading="loading">
     <el-alert v-if="busy && operation" :title="`${actionLabels[operation.action] || operation.action}操作${operation.state === 'queued' ? '排队中' : '执行中'}，可以关闭窗口，稍后打开查看结果。`" type="info" :closable="false" />
     <el-alert v-if="error" :title="error" type="error" :closable="false" />
     <div class="worker-toolbar">
