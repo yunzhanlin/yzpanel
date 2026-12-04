@@ -2550,7 +2550,7 @@ onUnmounted(() => {
           :title="sidebarStyle === 'compact' ? n.label : undefined"
           @click="go(n.key)"
         >
-          <PanelIcon :name="n.key" /><span>{{ n.label }}</span
+          <PanelIcon :name="n.key" /><span class="nav-label">{{ n.label }}</span
           ><span v-if="n.key === 'jobs' && pending" class="nav-count">{{
             pending
           }}</span
@@ -2664,6 +2664,7 @@ onUnmounted(() => {
           <el-button type="primary" @click="reloadFrontend">加载新版界面</el-button>
         </el-alert>
         <div
+          v-if="view !== 'nginx-waf'"
           :class="[
             'page-heading',
             {
@@ -2675,7 +2676,6 @@ onUnmounted(() => {
                 'databases',
                 'monitor',
                 'security',
-                'nginx-waf',
               'panel-access',
               ].includes(view),
               'settings-heading': view === 'panel-access',
@@ -2688,9 +2688,6 @@ onUnmounted(() => {
           ]"
         >
           <div>
-            <div class="small-kicker">
-              {{ view === "overview" ? "SERVER OVERVIEW" : "SERVER WORKSPACE" }}
-            </div>
             <h1>{{ title === "总览" ? "服务器总览" : title }}</h1>
 
             <div
@@ -2707,7 +2704,6 @@ onUnmounted(() => {
             <el-button :icon="Box" @click="go('backups')">备份</el-button>
             <el-button :icon="User" @click="databaseManager?.openPermissions()">权限管理</el-button>
           </div>
-          <el-button v-else-if="view === 'security'" type="primary" :icon="FullScreen" @click="securityManager?.scanNow()">立即扫描</el-button>
           <el-button
             v-else-if="view === 'overview' && canManageSites"
             type="primary"
@@ -2738,7 +2734,7 @@ onUnmounted(() => {
             </el-dropdown-menu></template>
           </el-dropdown
           ><el-button
-            v-else-if="!['system-tools', 'panel-access', 'files', 'monitor'].includes(view)"
+            v-else-if="!['system-tools', 'panel-access', 'files', 'monitor', 'security'].includes(view)"
             :icon="Refresh"
             @click="manualRefresh"
             >刷新</el-button
@@ -3911,10 +3907,6 @@ onUnmounted(() => {
           <p v-if="appModuleReloadRequired" role="note">浏览器可能保留失败的模块记录，需要刷新面板后重新打开应用。刷新会清除当前页面未保存的内容，不会自动重试已提交的任务。</p>
           <template #footer><el-button @click="cancelAppModuleLoad">{{appModuleLoading ? '取消界面加载' : '关闭加载提示'}}</el-button><el-button v-if="appModuleLoadError && appModuleReloadRequired" type="primary" @click="reloadAppModuleWorkspace">刷新面板</el-button><el-button v-else-if="appModuleLoadError" type="primary" @click="openAppModule(appModuleLoadTarget)">重试打开界面</el-button></template>
         </el-dialog>
-        <footer class="page-footer">
-          <span>自有面板 · 本地开发版</span
-          ><span>数据来自实际 Linux 服务 <span class="live-dot"></span></span>
-        </footer>
       </div>
     </main>
     <el-dialog

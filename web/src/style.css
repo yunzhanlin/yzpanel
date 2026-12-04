@@ -742,22 +742,6 @@ button {
   font-size: 10px;
   margin-top: 5px;
 }
-.page-footer {
-  display: flex;
-  justify-content: space-between;
-  margin-top: 26px;
-  font-size: 9px;
-  color: #a5b2a3;
-}
-.page-footer > span:last-child {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.page-footer .live-dot {
-  width: 4px;
-  height: 4px;
-}
 .table-toolbar {
   display: flex;
   align-items: center;
@@ -1662,10 +1646,6 @@ button {
   .search-input {
     max-width: 180px;
   }
-  .page-footer {
-    font-size: 8px;
-    gap: 15px;
-  }
   .installed-runtime {
     padding: 15px 18px;
     flex-wrap: wrap;
@@ -2037,7 +2017,7 @@ a:focus-visible {
 .app-shell.sidebar-compact .sidebar { width: 72px; }
 .app-shell.sidebar-compact .sidebar .wordmark { padding: 0 17px; }
 .app-shell.sidebar-compact .sidebar .brand-copy,
-.app-shell.sidebar-compact .sidebar nav button > span:first-of-type,
+.app-shell.sidebar-compact .sidebar nav button > .nav-label,
 .app-shell.sidebar-compact .sidebar nav button > .nav-count { display: none; }
 .app-shell.sidebar-compact .sidebar nav button { justify-content: center; padding: 0; gap: 0; }
 .app-shell.sidebar-compact .main { margin-left: 72px; }
@@ -2403,8 +2383,6 @@ a:focus-visible {
 @media (min-width: 1101px) {
   .schedule-heading .site-heading-actions { gap: 14px; }
   .schedule-heading .site-heading-actions .el-button { min-width: 126px; min-height: 42px; }
-  .page-heading.security-heading > .el-button { min-width: 136px; min-height: 44px; font-size: 16px; }
-  .page-heading.security-heading > .el-button .el-icon { font-size: 20px; }
 }
 .page-heading.settings-heading {
   min-height: 42px;
@@ -3090,7 +3068,7 @@ html.dark .el-table td.el-table__cell { border-color: #354357; }
   .site-summary-symbol { width: 28px; height: 28px; }
   .app-shell.sidebar-compact .sidebar { width: 206px; }
   .app-shell.sidebar-compact .sidebar .brand-copy,
-  .app-shell.sidebar-compact .sidebar nav button > span:first-of-type,
+  .app-shell.sidebar-compact .sidebar nav button > .nav-label,
   .app-shell.sidebar-compact .sidebar nav button > .nav-count { display: initial; }
   .app-shell.sidebar-compact .sidebar nav button { justify-content: flex-start; padding: 0 24px 0 26px; gap: 23px; }
   .app-shell.sidebar-compact .main { margin-left: 0; }

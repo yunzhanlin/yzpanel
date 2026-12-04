@@ -24,7 +24,7 @@ const props = defineProps<{ name: string }>();
 const sources: Record<string, string> = {
   brand, overview, sites, databases, files, security, runtimes, schedules,
   monitor, terminal, "panel-access": settings, audit, "system-tools": tools,
-  theme, navigation, "firewall-status": firewall, risk, certificate, attack,
+  theme, navigation, "nginx-waf": attack, "firewall-status": firewall, risk, certificate, attack,
 };
 const source = computed(() => sources[props.name]);
 </script>

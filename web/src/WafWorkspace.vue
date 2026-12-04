@@ -730,7 +730,7 @@ onUnmounted(() => { disposed=true; reportController?.abort(); if(engineTimer) cl
 
 <template>
   <section class="waf-workspace" :class="{ 'waf-nginx-workspace app-management-surface': !apache }" v-loading="busy">
-    <div class="waf-heading"><div v-if="apache"><h3>{{ engineName }} 请求防火墙</h3><p>请求防护 · 站点策略 · 独立名单 · 审计与报表</p></div><strong v-else class="waf-engine-label">Nginx 请求防火墙</strong><div class="waf-actions"><el-tag :type="installState === 'unknown' ? 'warning' : status?.healthy ? 'success' : 'warning'">{{ installState === 'unknown' ? (busy ? '正在读取真实状态' : '安装状态待核对') : installState === 'absent' ? '未安装' : status?.healthy ? `已加载 · ${modeLabel(applied?.policy.mode || '')}` : '需要核对' }}</el-tag><el-tag type="info">v{{ status?.version || implementation || '—' }}</el-tag><el-button v-if="sharedUpdateAvailable || upgradeIntent" type="primary" :disabled="busy || dirty || upgradeTrackingBlocked || (!upgradeIntent && !status?.healthy)" @click="updateSharedRules">{{ upgradeIntent ? "继续核对更新" : "更新并保留配置" }}</el-button><el-button v-if="upgradeIntent?.jobID && onJob" :disabled="busy" @click="onJob?.(upgradeIntent.jobID)">查看原更新任务</el-button><el-button :disabled="busy || dirty" @click="refresh">刷新状态</el-button></div></div>
+    <div class="waf-heading"><div v-if="apache"><h3>{{ engineName }} 请求防火墙</h3><p>请求防护 · 站点策略 · 独立名单 · 审计与报表</p></div><h1 v-else class="waf-engine-label">Nginx 请求防火墙</h1><div class="waf-actions"><el-tag :type="installState === 'unknown' ? 'warning' : status?.healthy ? 'success' : 'warning'">{{ installState === 'unknown' ? (busy ? '正在读取真实状态' : '安装状态待核对') : installState === 'absent' ? '未安装' : status?.healthy ? `已加载 · ${modeLabel(applied?.policy.mode || '')}` : '需要核对' }}</el-tag><el-tag type="info">v{{ status?.version || implementation || '—' }}</el-tag><el-button v-if="sharedUpdateAvailable || upgradeIntent" type="primary" :disabled="busy || dirty || upgradeTrackingBlocked || (!upgradeIntent && !status?.healthy)" @click="updateSharedRules">{{ upgradeIntent ? "继续核对更新" : "更新并保留配置" }}</el-button><el-button v-if="upgradeIntent?.jobID && onJob" :disabled="busy" @click="onJob?.(upgradeIntent.jobID)">查看原更新任务</el-button><el-button :disabled="busy || dirty" @click="refresh">刷新状态</el-button></div></div>
     <el-alert v-if="error" :title="error" type="error" :closable="false" />
     <el-alert v-if="saved" :title="saved" type="success" :closable="!apache" @close="saved = ''" />
     <el-alert v-if="recoveredApplyNote" :title="recoveredApplyNote" type="info" :closable="false"/>
@@ -1045,7 +1045,7 @@ onUnmounted(() => { disposed=true; reportController?.abort(); if(engineTimer) cl
   padding: 0 0 12px;
   border-color: var(--el-border-color-light);
 }
-.waf-engine-label { color: var(--el-text-color-primary); font-size: 15px; }
+.waf-engine-label { margin: 0; color: var(--el-text-color-primary); font-size: 18px; }
 .waf-primary-navigation, .waf-secondary-navigation {
   display: flex;
   flex-wrap: wrap;

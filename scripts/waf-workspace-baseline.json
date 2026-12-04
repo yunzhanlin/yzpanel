@@ -1,6 +1,6 @@
 {
   "file": "web/src/App.vue",
-  "current_sha256": "11d68f27c7865a932a699718b499787f6cf314d2b9a3d8efba30e57fdc19a763",
+  "current_sha256": "6627ae9bb0c439aefe7a6e332c5611f17916239d105c2f59be3cb9368e70aead",
   "previous_sha256": "f39f6aa14b68dd760cee5cd98590f098ccfe238de6ef3793f92ec01746fe98e1",
   "changes": [
     {
@@ -32,12 +32,32 @@
       "previous": "  if (!canOpenView(accessPlan.value, key)) return;\n  const previousView = view.value;\n  view.value = key;\n  query.value = \"\";\n"
     },
     {
-      "current": "                'monitor',\n                'security',\n                'nginx-waf',\n              'panel-access',\n              ].includes(view),\n",
-      "previous": "                'monitor',\n                'security',\n              'panel-access',\n              ].includes(view),\n"
-    },
-    {
       "current": "          @navigate=\"go\"\n        />\n        <section v-if=\"wafPageVisited && securityWorkspaceScope && canOpenView(accessPlan, 'nginx-waf')\"\n          v-show=\"view === 'nginx-waf'\" class=\"panel-card\" aria-label=\"网站防火墙工作台\">\n          <WafWorkspace :key=\"securityWorkspaceEpoch\" :api=\"securityWorkspaceScope.api\" :actor=\"securityWorkspaceScope.actor\"\n            :initial-nginx-target=\"wafInitialTarget\" :active=\"view === 'nginx-waf'\"\n            :on-install=\"securityWorkspaceScope.install\" :on-job=\"securityWorkspaceScope.job\"\n            :on-site-settings=\"canManageSites ? (id: string) => openSiteSettings(id, 'waf') : undefined\" />\n        </section>\n        <SecurityAppManager v-if=\"securityWorkspaceScope\" :key=\"securityWorkspaceEpoch\" ref=\"softwareManager\" :api=\"securityWorkspaceScope.api\" :actor=\"securityWorkspaceScope.actor\" :on-job=\"securityWorkspaceScope.job\" :on-install=\"securityWorkspaceScope.install\" @waf-site-settings=\"openSiteSettings($event, 'waf')\" />\n        <TerminalManager\n          v-if=\"view === 'terminal'\"\n",
       "previous": "          @navigate=\"go\"\n        />\n        <SecurityAppManager v-if=\"securityWorkspaceScope\" :key=\"securityWorkspaceEpoch\" ref=\"softwareManager\" :api=\"securityWorkspaceScope.api\" :actor=\"securityWorkspaceScope.actor\" :on-job=\"securityWorkspaceScope.job\" :on-install=\"securityWorkspaceScope.install\" />\n        <TerminalManager\n          v-if=\"view === 'terminal'\"\n"
+    },
+    {
+      "current": "        >\n          <PanelIcon :name=\"n.key\" /><span class=\"nav-label\">{{ n.label }}</span\n          ><span v-if=\"n.key === 'jobs' && pending\" class=\"nav-count\">{{\n",
+      "previous": "        >\n          <PanelIcon :name=\"n.key\" /><span>{{ n.label }}</span\n          ><span v-if=\"n.key === 'jobs' && pending\" class=\"nav-count\">{{\n"
+    },
+    {
+      "current": "        <div\n          v-if=\"view !== 'nginx-waf'\"\n          :class=\"[\n",
+      "previous": "        <div\n          :class=\"[\n"
+    },
+    {
+      "current": "          <div>\n            <h1>{{ title === \"总览\" ? \"服务器总览\" : title }}</h1>\n",
+      "previous": "          <div>\n            <div class=\"small-kicker\">\n              {{ view === \"overview\" ? \"SERVER OVERVIEW\" : \"SERVER WORKSPACE\" }}\n            </div>\n            <h1>{{ title === \"总览\" ? \"服务器总览\" : title }}</h1>\n"
+    },
+    {
+      "current": "          </div>\n          <el-button\n",
+      "previous": "          </div>\n          <el-button v-else-if=\"view === 'security'\" type=\"primary\" :icon=\"FullScreen\" @click=\"securityManager?.scanNow()\">立即扫描</el-button>\n          <el-button\n"
+    },
+    {
+      "current": "          ><el-button\n            v-else-if=\"!['system-tools', 'panel-access', 'files', 'monitor', 'security'].includes(view)\"\n            :icon=\"Refresh\"\n",
+      "previous": "          ><el-button\n            v-else-if=\"!['system-tools', 'panel-access', 'files', 'monitor'].includes(view)\"\n            :icon=\"Refresh\"\n"
+    },
+    {
+      "current": "        </el-dialog>\n      </div>\n",
+      "previous": "        </el-dialog>\n        <footer class=\"page-footer\">\n          <span>自有面板 · 本地开发版</span\n          ><span>数据来自实际 Linux 服务 <span class=\"live-dot\"></span></span>\n        </footer>\n      </div>\n"
     }
   ]
 }
