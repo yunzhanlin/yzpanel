@@ -179,7 +179,7 @@ watch([() => props.active, () => props.available], ([active, available], _, onCl
       <el-button v-if="regionError" :loading="regionBusy" @click="loadCatalogue">重新读取地区目录</el-button>
       <el-form v-loading="regionBusy" label-position="top" class="operations-form" @submit.prevent="saveRule">
         <el-form-item label="策略范围">
-          <el-select v-model="site" filterable :disabled="disabled">
+          <el-select v-model="site" filterable :empty-values="[null, undefined]" :disabled="disabled">
             <el-option label="所有受管防护站点" value="" />
             <el-option v-for="item in sites" :key="item.id" :label="item.domain" :value="item.id" />
           </el-select>
