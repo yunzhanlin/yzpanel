@@ -1,6 +1,6 @@
 {
   "file": "web/src/App.vue",
-  "current_sha256": "13dd50c9bbee9aaf9419a0383d40f327cd8e9bf40a029c4ab03b597c43b8a909",
+  "current_sha256": "bb7aed28aabb2e0203d47e3e385f6041a9b746244bacad6591af7da5f54c64a6",
   "previous_sha256": "f39f6aa14b68dd760cee5cd98590f098ccfe238de6ef3793f92ec01746fe98e1",
   "changes": [
     {
@@ -16,7 +16,7 @@
       "previous": "  storeSort = ref(\"recommended\");\nconst showReferenceRuntimeCards = computed(() =>\n"
     },
     {
-      "current": "    const localName = softwareApps.value.catalog.find(item => item.id === app.target)?.name || \"\";\n    if (term && !normalizeStoreSearch(`${registryName(app)} ${app.name} ${localName} ${app.id} ${app.summary} ${app.capabilities.join(\" \")}`).includes(term)) return false;\n    const status = registryStatus(app.id);\n",
+      "current": "    const localName = softwareApps.value.catalog.find(item => item.id === app.target)?.name || \"\";\n    if (term && !normalizeStoreSearch(`${app.name} ${localName} ${app.id} ${app.summary} ${app.capabilities.join(\" \")}`).includes(term)\n      && !normalizeStoreSearch(registryName(app)).includes(term)) return false;\n    const status = registryStatus(app.id);\n",
       "previous": "    const localName = softwareApps.value.catalog.find(item => item.id === app.target)?.name || \"\";\n    if (term && !normalizeStoreSearch(`${app.name} ${localName} ${app.id} ${app.summary} ${app.capabilities.join(\" \")}`).includes(term)) return false;\n    const status = registryStatus(app.id);\n"
     },
     {

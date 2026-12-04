@@ -1032,7 +1032,8 @@ const filteredRegistryApps = computed(() => {
     if (["deployment", "professional"].includes(storeCategory.value) && app.category !== storeCategory.value) return false;
     if (!["recommended", "all", "deployment", "professional"].includes(storeCategory.value) && !registryCategoryMap[storeCategory.value]?.includes(app.id)) return false;
     const localName = softwareApps.value.catalog.find(item => item.id === app.target)?.name || "";
-    if (term && !normalizeStoreSearch(`${registryName(app)} ${app.name} ${localName} ${app.id} ${app.summary} ${app.capabilities.join(" ")}`).includes(term)) return false;
+    if (term && !normalizeStoreSearch(`${app.name} ${localName} ${app.id} ${app.summary} ${app.capabilities.join(" ")}`).includes(term)
+      && !normalizeStoreSearch(registryName(app)).includes(term)) return false;
     const status = registryStatus(app.id);
     if (storeStatus.value === "installed" && !status?.installed) return false;
     if (storeStatus.value === "updates" && !status?.update_available) return false;
