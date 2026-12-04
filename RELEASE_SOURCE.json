@@ -1,27 +1,27 @@
 {
   "format": 1,
-  "version": "0.1.0-dev.867-m808",
-  "source_commit": "5b88e26888120f0b7650537084cdd95364345666",
+  "version": "0.1.0-dev.868-m808",
+  "source_commit": "a63c04378531d5484a64d86d329dfb6cfce5323e",
   "source_archive": {
-    "name": "panel-0.1.0-dev.867-m808-source.tar.gz",
-    "sha256": "a42b354ed3626cb597cadc8742b6d94e64d94f3a703503a70c997bfe86e6ea00",
-    "bytes": 19842822,
-    "inputs_sha256": "2d2542470455de9350dcfded9137d455396d123f76632879c7add069634b04fc"
+    "name": "panel-0.1.0-dev.868-m808-source.tar.gz",
+    "sha256": "0e9a810c33e40fa1b6f4fd17311a609063a551a9ae6c5dca559e0e058470a8f7",
+    "bytes": 20313915,
+    "inputs_sha256": "d7b723b64f5ee72babdcbe0b8cd0299fea1557bf6eb39b012afa5d20c4016d1a"
   },
   "programmes": [
     {
       "architecture": "amd64",
-      "name": "panel-0.1.0-dev.867-m808-linux-amd64.tar.gz",
-      "sha256": "44ca67ccd8a9f43462471d3afc96b939a95cc719ef06a04e86b29650423f6125",
-      "bytes": 43710375
+      "name": "panel-0.1.0-dev.868-m808-linux-amd64.tar.gz",
+      "sha256": "bcc936236e83893cf0b64efc5bac02c99dcce1cf80421bd59484ee81167f6616",
+      "bytes": 43702866
     },
     {
       "architecture": "arm64",
-      "name": "panel-0.1.0-dev.867-m808-linux-arm64.tar.gz",
-      "sha256": "514e1c1626f11ce497e4ee00d163953ed811a5a0365e64446cde86aa32c05514",
-      "bytes": 41519203
+      "name": "panel-0.1.0-dev.868-m808-linux-arm64.tar.gz",
+      "sha256": "21442749193bced48af38978498ebbde5f9b5f2a18c4917966d1af2011fe26db",
+      "bytes": 41514772
     }
   ],
-  "release_url": "https://github.com/yunzhanlin/yzpanel/releases/tag/v0.1.0-dev.867-m808",
+  "release_url": "https://github.com/yunzhanlin/yzpanel/releases/tag/v0.1.0-dev.868-m808",
   "application_catalogue_channel": "stable"
 }
