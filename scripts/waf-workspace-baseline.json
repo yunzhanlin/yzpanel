@@ -1,8 +1,52 @@
 {
   "file": "web/src/App.vue",
-  "current_sha256": "6627ae9bb0c439aefe7a6e332c5611f17916239d105c2f59be3cb9368e70aead",
+  "current_sha256": "13dd50c9bbee9aaf9419a0383d40f327cd8e9bf40a029c4ab03b597c43b8a909",
   "previous_sha256": "f39f6aa14b68dd760cee5cd98590f098ccfe238de6ef3793f92ec01746fe98e1",
   "changes": [
+    {
+      "current": "[\"recommended\", \"web\", \"database\", \"cache\", \"monitoring\", \"security\", \"tools\", \"all\"].includes(category.id)",
+      "previous": "[\"recommended\", \"web\", \"database\", \"cache\", \"monitoring\", \"tools\", \"all\"].includes(category.id)"
+    },
+    {
+      "current": ".store-main .runtime-grid:not(.registry-list-mode) .runtime-card.registry-runtime-card {",
+      "previous": ".store-main .runtime-grid .runtime-card.registry-runtime-card {"
+    },
+    {
+      "current": "  storeSort = ref(\"recommended\");\nconst storeLayout = ref<\"list\" | \"cards\">(\n  localStorage.getItem(\"panel-store-layout\") === \"cards\" ? \"cards\" : \"list\",\n);\nwatch(storeLayout, value => localStorage.setItem(\"panel-store-layout\", value));\nconst showReferenceRuntimeCards = computed(() =>\n",
+      "previous": "  storeSort = ref(\"recommended\");\nconst showReferenceRuntimeCards = computed(() =>\n"
+    },
+    {
+      "current": "    const localName = softwareApps.value.catalog.find(item => item.id === app.target)?.name || \"\";\n    if (term && !normalizeStoreSearch(`${registryName(app)} ${app.name} ${localName} ${app.id} ${app.summary} ${app.capabilities.join(\" \")}`).includes(term)) return false;\n    const status = registryStatus(app.id);\n",
+      "previous": "    const localName = softwareApps.value.catalog.find(item => item.id === app.target)?.name || \"\";\n    if (term && !normalizeStoreSearch(`${app.name} ${localName} ${app.id} ${app.summary} ${app.capabilities.join(\" \")}`).includes(term)) return false;\n    const status = registryStatus(app.id);\n"
+    },
+    {
+      "current": "  return storeSort.value === \"recommended\" ? sortStoreSearchResults(items, term, app => [\n    registryName(app), app.name, app.id, softwareApps.value.catalog.find(item => item.id === app.target)?.name || \"\",\n  ]) : items;\n",
+      "previous": "  return storeSort.value === \"recommended\" ? sortStoreSearchResults(items, term, app => [\n    app.name, app.id, softwareApps.value.catalog.find(item => item.id === app.target)?.name || \"\",\n  ]) : items;\n"
+    },
+    {
+      "current": "              </el-alert>\n              <div v-if=\"appRegistry.catalog.apps.length\" class=\"store-view-controls\">\n                <span role=\"status\">{{ filteredRegistryApps.length }} 项仓库应用</span>\n                <el-radio-group v-model=\"storeLayout\" aria-label=\"软件显示方式\" size=\"small\">\n                  <el-radio-button value=\"list\">列表</el-radio-button>\n                  <el-radio-button value=\"cards\">卡片</el-radio-button>\n                </el-radio-group>\n              </div>\n              <div class=\"runtime-grid\" :class=\"{ 'reference-runtime-grid': showReferenceRuntimeCards, 'registry-list-mode': storeLayout === 'list' }\">\n                <article v-for=\"app in filteredRegistryApps\" :key=\"'registry-' + app.id\" class=\"panel-card runtime-card registry-runtime-card\">\n",
+      "previous": "              </el-alert>\n              <div class=\"runtime-grid\" :class=\"{ 'reference-runtime-grid': showReferenceRuntimeCards }\">\n                <article v-for=\"app in filteredRegistryApps\" :key=\"'registry-' + app.id\" class=\"panel-card runtime-card registry-runtime-card\">\n"
+    },
+    {
+      "current": "                <article v-for=\"app in filteredRegistryApps\" :key=\"'registry-' + app.id\" class=\"panel-card runtime-card registry-runtime-card\">\n                  <div class=\"registry-app-identity\">\n                  <div class=\"runtime-card-head\">\n",
+      "previous": "                <article v-for=\"app in filteredRegistryApps\" :key=\"'registry-' + app.id\" class=\"panel-card runtime-card registry-runtime-card\">\n                  <div class=\"runtime-card-head\">\n"
+    },
+    {
+      "current": "                  </div>\n                  </div>\n                  <div class=\"registry-app-description\">\n                    <p>{{ app.summary }}</p>\n                    <div class=\"runtime-card-tags\"><span v-for=\"tag in app.capabilities.slice(0, 3)\" :key=\"tag\">{{ tag }}</span></div>\n                  </div>\n                  <div class=\"registry-card-actions\">\n",
+      "previous": "                  </div>\n                  <p>{{ app.summary }}</p>\n                  <div class=\"runtime-card-tags\"><span v-for=\"tag in app.capabilities.slice(0, 3)\" :key=\"tag\">{{ tag }}</span></div>\n                  <div class=\"registry-card-actions\">\n"
+    },
+    {
+      "current": "                  </div>\n                  <details class=\"registry-app-details\" :open=\"storeLayout === 'cards'\">\n                    <summary :aria-label=\"`${registryName(app)}的安装与兼容信息`\">安装与兼容信息</summary>\n                    <div class=\"runtime-note\">\n                    {{ app.provider === 'runtime' ? '受审核运行时' : app.provider === 'compose' ? '受限 Compose 应用' : '面板内置功能 · 仓库清单声明' }} · {{ app.risk === 'eol' ? '已停止维护，仅限隔离兼容迁移' : app.risk === 'privileged' ? '涉及系统权限' : 'SHA-256 固定包' }}<br />\n",
+      "previous": "                  </div>\n                  <div class=\"runtime-note\">\n                    {{ app.provider === 'runtime' ? '受审核运行时' : app.provider === 'compose' ? '受限 Compose 应用' : '面板内置功能 · 仓库清单声明' }} · {{ app.risk === 'eol' ? '已停止维护，仅限隔离兼容迁移' : app.risk === 'privileged' ? '涉及系统权限' : 'SHA-256 固定包' }}<br />\n"
+    },
+    {
+      "current": "                    <template v-if=\"registryStatus(app.id)?.compatibility_detail\"><br />{{ registryStatus(app.id)?.compatibility_detail }}</template>\n                    </div>\n                  </details>\n                </article>\n",
+      "previous": "                    <template v-if=\"registryStatus(app.id)?.compatibility_detail\"><br />{{ registryStatus(app.id)?.compatibility_detail }}</template>\n                  </div>\n                </article>\n"
+    },
+    {
+      "current": "                </article>\n                <el-empty v-if=\"!filteredRegistryApps.length && !filteredCatalog.length && !filteredBuiltInApps.length && !filteredSoftwareApps.length && !showPanelRuntime\" class=\"store-filter-empty\" description=\"当前筛选条件下没有软件\" :image-size=\"56\">\n                  <el-button v-if=\"storeSearch || storeCategory !== 'all' || storeStatus !== 'all'\" @click=\"showAllStoreApps\">重置筛选</el-button>\n                </el-empty>\n              </div>\n",
+      "previous": "                </article>\n                <el-empty v-if=\"!filteredRegistryApps.length && !filteredCatalog.length && !filteredBuiltInApps.length && !filteredSoftwareApps.length && !showPanelRuntime\" class=\"store-filter-empty\" description=\"当前筛选条件下没有软件\" :image-size=\"56\" />\n              </div>\n"
+    },
     {
       "current": "const NodeManager = defineAsyncComponent(() => import(\"./NodeManager.vue\")) as typeof import(\"./NodeManager.vue\")[\"default\"];\nconst SecurityAppManager = defineAsyncComponent(() => import(\"./SecurityAppManager.vue\")) as typeof import(\"./SecurityAppManager.vue\")[\"default\"];\nconst WafWorkspace = defineAsyncComponent(() => import(\"./WafWorkspace.vue\")) as typeof import(\"./WafWorkspace.vue\")[\"default\"];\ninterface Site {\n  settings: { mode?: string; document_root?: string; domains: string[]; public_ingress?: boolean; tls?: { certificate_id?: string } };\n",
       "previous": "const NodeManager = defineAsyncComponent(() => import(\"./NodeManager.vue\")) as typeof import(\"./NodeManager.vue\")[\"default\"];\nconst SecurityAppManager = defineAsyncComponent(() => import(\"./SecurityAppManager.vue\")) as typeof import(\"./SecurityAppManager.vue\")[\"default\"];\ninterface Site {\n  settings: { mode?: string; document_root?: string; domains: string[]; public_ingress?: boolean; tls?: { certificate_id?: string } };\n"

@@ -80,3 +80,106 @@
     min-height: 38px;
   }
 }
+
+.store-view-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 10px;
+  color: var(--el-text-color-secondary);
+  font-size: 13px;
+}
+
+.registry-app-identity,
+.registry-app-description {
+  min-width: 0;
+}
+
+.registry-app-details {
+  min-width: 0;
+  color: var(--el-text-color-regular);
+  font-size: 12px;
+}
+
+.registry-app-details summary {
+  cursor: pointer;
+  width: fit-content;
+}
+
+.store-main .runtime-grid.registry-list-mode .registry-runtime-card {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: minmax(180px, 1fr) minmax(180px, 1.5fr) minmax(112px, auto);
+  align-items: start;
+  min-height: 0;
+  gap: 5px 12px;
+  padding: 12px 14px;
+  border-radius: 7px;
+}
+
+.registry-list-mode .registry-app-identity {
+  grid-row: span 2;
+}
+
+.store-main .registry-list-mode .registry-app-identity .runtime-card-head {
+  gap: 9px;
+  flex-wrap: wrap;
+}
+
+.store-main .registry-list-mode .registry-app-identity .runtime-product {
+  flex: 1 1 84px;
+}
+
+.store-main .registry-list-mode .registry-app-identity h2 {
+  white-space: normal;
+  font-size: 15px;
+  overflow-wrap: anywhere;
+}
+
+.store-main .registry-list-mode .registry-app-description p {
+  display: block;
+  min-height: 0;
+  margin: 0 0 6px;
+  overflow-wrap: anywhere;
+}
+
+.registry-list-mode .registry-card-actions {
+  grid-column: 3;
+  grid-row: span 2;
+  align-self: center;
+}
+
+.registry-list-mode .registry-app-details {
+  grid-column: 2;
+}
+
+@media (max-width: 980px) {
+  .store-main .runtime-grid.registry-list-mode .registry-runtime-card {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .registry-list-mode .registry-app-identity,
+  .registry-list-mode .registry-app-description,
+  .registry-list-mode .registry-app-details {
+    grid-column: 1;
+    grid-row: auto;
+  }
+
+  .registry-list-mode .registry-card-actions {
+    grid-column: 2;
+    grid-row: 1 / span 3;
+  }
+}
+
+@media (max-width: 560px) {
+  .store-main .runtime-grid.registry-list-mode .registry-runtime-card {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .registry-list-mode .registry-card-actions {
+    grid-column: 1;
+    grid-row: auto;
+    justify-content: flex-start;
+  }
+}

@@ -278,6 +278,14 @@ const verifiedEngines = computed(() => engines.value.filter(x => compatible(x).s
 const bodyDefault = (): BodyPolicy => ({ mode: "observe", paranoia_level: 1, inbound_threshold: 5, body_limit_kib: 1024, non_file_limit_kib: 256, json_depth: 64, argument_limit: 256 });
 const buildState = (s: string) => ({ queued:"排队", running:"构建中", ready:"程序已验证", succeeded:"构建任务完成", failed:"构建失败", needs_attention:"需要核对" }[s] || s);
 const filter = ref({ site_id: "", ip: "", rule: "", action: "" }), range = ref<[Date, Date]>(), page = ref(1), limit = 50;
+const eventDetail = ref<Event>();
+watch([tab, () => props.actor, () => props.active], () => { eventDetail.value = undefined; });
+function resetEventFilters() {
+  if (reportBusy.value) return;
+  filter.value = { site_id: "", ip: "", rule: "", action: "" };
+  range.value = undefined;
+  void refreshReport(true);
+}
 const confirmedReport=ref<{draft:WAFDraft;range:WAFRange}>();
 const reportError=ref("");
 const reportDraft=()=>wafDraft(filter.value,range.value);
@@ -950,7 +958,7 @@ onUnmounted(() => { disposed=true; reportController?.abort(); if(engineTimer) cl
         </el-tab-pane>
         <el-tab-pane label="防护日志" name="logs"><p v-if="!apache&&isCountryWafVersion(status?.version)">地域日志来源：<a href="https://db-ip.com/" target="_blank" rel="noopener noreferrer">IP Geolocation by DB-IP Lite</a> · <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener noreferrer">CC BY 4.0</a>。地区为近似网络归属；悬停查看该条记录使用的原签名数据摘要。</p>
           <div class="waf-filter"><el-select v-model="filter.site_id" filterable aria-label="日志站点"><el-option value="" label="全部站点"/><el-option v-for="s in sites" :key="s.id" :value="s.id" :label="s.domain"/></el-select><el-input v-model="filter.ip" placeholder="精确来源 IP" aria-label="来源 IP"/><el-select v-model="filter.action" aria-label="日志动作"><el-option label="全部动作" value=""/><el-option label="已阻断" value="block"/><el-option label="仅观察" value="observe"/></el-select><el-select v-model="filter.rule" filterable aria-label="命中规则"><el-option label="全部规则" value=""/><el-option v-for="r in [...groups.map(g=>({id:g.id,name:g.name})),...cfg.policy.rules.map(r=>({id:`custom-${r.id}`,name:r.name})),...(!apache ? [{id:'cc',name:'CC 限速'},{id:'country',name:'国家 / 地区策略'}] : apacheCCSupported ? [{id:'cc',name:'CC 限速'},{id:'cc-capacity',name:'CC 计数空间不足'},{id:'cc-unavailable',name:'CC 状态暂不可用'}] : []),{id:'ip-deny',name:'IP 黑名单'},{id:'url-deny',name:'URL 黑名单'},{id:'ua-deny',name:'UA 黑名单'}]" :key="r.id" :label="r.name" :value="r.id"/></el-select></div>
-          <div class="waf-filter"><el-date-picker v-model="range" type="datetimerange" :shortcuts="wafReportShortcuts" start-placeholder="开始时间" end-placeholder="结束时间"/><el-button :loading="reportBusy" @click="refreshReport(true)">查询</el-button><el-button :disabled="!reportCanExport" @click="exportLogs">导出筛选结果</el-button></div>
+          <div class="waf-filter"><el-date-picker v-model="range" type="datetimerange" :shortcuts="wafReportShortcuts" start-placeholder="开始时间" end-placeholder="结束时间"/><el-button :loading="reportBusy" @click="refreshReport(true)">查询</el-button><el-button :disabled="reportBusy || !status?.installed" @click="resetEventFilters">重置筛选</el-button><el-button :disabled="!reportCanExport" @click="exportLogs">导出筛选结果</el-button></div>
           <p v-if="reportError" role="alert">{{reportError}}<template v-if="report"> 下方保留上次核对结果。</template></p>
           <p v-if="reportScopeChanged" role="status">筛选已修改；下方仍为上次核对的结果。请查询后再翻页或导出。</p>
           <p v-if="reportScopeText && report" class="waf-muted" aria-label="已核对的事件范围">{{reportScopeText}} · {{formatPanelDateTime(report.from)}} 至 {{formatPanelDateTime(report.to)}}</p>
@@ -958,12 +966,28 @@ onUnmounted(() => { disposed=true; reportController?.abort(); if(engineTimer) cl
           <el-alert v-if="report?.cc_log_capacity_near_limit" title="CC 日志接近或达到 32 MiB 写入上限，可能已停止记录；防护继续生效。原内容保留，未自动清除。" type="warning" :closable="false"/>
           <el-alert v-if="report?.cc_log_tail_incomplete" title="CC 日志尾部存在不完整记录，追加已停止。原内容保留且未自动修复，防护继续生效。" type="warning" :closable="false"/>
           <p v-if="report?.metadata_best_effort" class="waf-muted">CC 日志采用有界、尽力写入。统计按可用事件计数，写入失败时可能存在缺口，不等同完整流量或独立请求总数。</p>
-          <el-table :data="report?.events || []" v-loading="reportBusy" max-height="350" :empty-text="reportEmptyLabel"><el-table-column label="时间" width="160"><template #default="{row}">{{formatPanelDateTime(row.time)}}</template></el-table-column><el-table-column prop="site" label="站点" min-width="130" show-overflow-tooltip/><el-table-column prop="ip" label="生效客户端 IP" min-width="130"/><el-table-column v-if="!apache" label="地区 / 数据版本" min-width="170"><template #default="{row}"><el-tooltip v-if="row.country" :content="row.country_data||'未记录原数据摘要'"><span>{{row.country==='--'?'未匹配所选地区':row.country}}</span></el-tooltip><span v-else>未记录</span></template></el-table-column><el-table-column label="原始网络对端" min-width="130"><template #default="{row}">{{row.peer || '未记录'}}</template></el-table-column><el-table-column label="规则" min-width="120"><template #default="{row}">{{reasonName(row.reason)}}</template></el-table-column><el-table-column label="路径" min-width="150" show-overflow-tooltip><template #default="{row}">{{row.path||'—'}}<small v-if="row.path_truncated">（路径已截断）</small></template></el-table-column><el-table-column prop="method" label="方法" width="75"/><el-table-column prop="status" label="状态" width="65"/><el-table-column v-if="!apache || apacheCCSupported" label="CC 结果" min-width="175"><template #default="{row}">{{rateOutcome(row.rate)}}</template></el-table-column><el-table-column label="动作" width="80"><template #default="{row}"><el-tag :type="row.action==='observe'?'info':'danger'">{{row.action==='observe'?'观察':'阻断'}}</el-tag></template></el-table-column><el-table-column v-if="!apache" label="操作" width="155"><template #default="{row}">
+          <el-table :data="report?.events || []" v-loading="reportBusy" max-height="350" :empty-text="reportEmptyLabel"><el-table-column label="时间" width="160"><template #default="{row}">{{formatPanelDateTime(row.time)}}</template></el-table-column><el-table-column prop="site" label="站点" min-width="130" show-overflow-tooltip/><el-table-column prop="ip" label="生效客户端 IP" min-width="130"/><el-table-column v-if="!apache" label="地区 / 数据版本" min-width="170"><template #default="{row}"><el-tooltip v-if="row.country" :content="row.country_data||'未记录原数据摘要'"><span>{{row.country==='--'?'未匹配所选地区':row.country}}</span></el-tooltip><span v-else>未记录</span></template></el-table-column><el-table-column label="原始网络对端" min-width="130"><template #default="{row}">{{row.peer || '未记录'}}</template></el-table-column><el-table-column label="规则" min-width="120"><template #default="{row}">{{reasonName(row.reason)}}</template></el-table-column><el-table-column label="路径" min-width="150" show-overflow-tooltip><template #default="{row}">{{row.path||'—'}}<small v-if="row.path_truncated">（路径已截断）</small></template></el-table-column><el-table-column prop="method" label="方法" width="75"/><el-table-column prop="status" label="状态" width="65"/><el-table-column v-if="!apache || apacheCCSupported" label="CC 结果" min-width="175"><template #default="{row}">{{rateOutcome(row.rate)}}</template></el-table-column><el-table-column label="动作" width="80"><template #default="{row}"><el-tag :type="row.action==='observe'?'info':'danger'">{{row.action==='observe'?'观察':'阻断'}}</el-tag></template></el-table-column><el-table-column v-if="!apache" label="操作" width="196"><template #default="{row}">
+            <el-button link type="primary" @click="eventDetail = row">详情</el-button>
             <el-button v-if="operationsAvailable" link type="primary" :disabled="!row.site_id && !confirmedReport?.draft.site_id" @click="prepareTemporaryBan(row.ip, row.site_id || confirmedReport?.draft.site_id || '')">临时封禁</el-button>
             <el-button link type="primary" :disabled="!reportCanExport || !configurationVersionMatches || (!row.site_id && !confirmedReport?.draft.site_id)"
               @click="prepareIPDeny(row.ip, row.site_id || confirmedReport?.draft.site_id || '')">填入黑名单</el-button>
           </template></el-table-column></el-table><el-pagination v-if="report" :current-page="page" :page-size="limit" :total="report.total" :disabled="reportBusy || reportScopeChanged" layout="total, prev, pager, next" @update:current-page="(value:number)=>refreshReport(false,value)"/><p class="waf-muted">默认最近 24 小时，最多查询 90 天。仅记录时间、站点、生效来源 IP、规范化路径和命中原因；Nginx 启用可信代理后、Apache 2.1.0 起额外记录原始网络对端，不保存查询参数、Cookie、UA 或请求体；IPv4 / IPv6 属于敏感运维数据，日志仅管理员可读。</p>
         </el-tab-pane>
+        <el-dialog v-if="eventDetail" :model-value="true" title="防护事件详情"
+          width="min(580px, 94vw)" append-to-body class="app-management-surface" @close="eventDetail = undefined">
+          <dl class="waf-event-detail">
+            <dt>时间</dt><dd>{{ formatPanelDateTime(eventDetail.time) }}</dd>
+            <dt>站点</dt><dd>{{ eventDetail.site }}</dd>
+            <dt>客户端 IP</dt><dd>{{ eventDetail.ip }}</dd>
+            <template v-if="eventDetail.peer"><dt>原始对端</dt><dd>{{ eventDetail.peer }}</dd></template>
+            <dt>请求</dt><dd><code>{{ eventDetail.method }} {{ eventDetail.path || '—' }}</code>
+              <small v-if="eventDetail.path_truncated">（路径已截断）</small></dd>
+            <dt>处置</dt><dd>{{ eventDetail.action === 'block' ? '已阻断' : '仅观察' }} · HTTP {{ eventDetail.status }}</dd>
+            <dt>命中规则</dt><dd>{{ reasonName(eventDetail.reason) }}</dd>
+            <template v-if="eventDetail.country"><dt>近似地区</dt><dd>{{ eventDetail.country }}</dd></template>
+          </dl>
+          <template #footer><el-button @click="eventDetail = undefined">关闭</el-button></template>
+        </el-dialog>
         <el-tab-pane v-if="!apache" lazy label="拦截报表" name="attack-report">
           <WafAttackReport :api="api" :active="active !== false && tab === 'attack-report'" :installed="!!status?.installed" :actor="actor" :sites="sites" :reason-name="reasonName" :can-prepare-deny="configurationVersionMatches" @prepare-deny="prepareIPDeny"/>
         </el-tab-pane>
@@ -1046,6 +1070,14 @@ onUnmounted(() => { disposed=true; reportController?.abort(); if(engineTimer) cl
   border-color: var(--el-border-color-light);
 }
 .waf-engine-label { margin: 0; color: var(--el-text-color-primary); font-size: 18px; }
+.waf-event-detail {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 10px 16px;
+  margin: 0;
+}
+.waf-event-detail dt { color: var(--el-text-color-secondary); }
+.waf-event-detail dd { margin: 0; overflow-wrap: anywhere; }
 .waf-primary-navigation, .waf-secondary-navigation {
   display: flex;
   flex-wrap: wrap;

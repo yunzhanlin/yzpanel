@@ -517,12 +517,16 @@ const storeCategories = [
   { id: "all", label: "全部软件" },
 ] as const;
 const storeTabCategories = storeCategories.filter((category) =>
-  ["recommended", "web", "database", "cache", "monitoring", "tools", "all"].includes(category.id),
+  ["recommended", "web", "database", "cache", "monitoring", "security", "tools", "all"].includes(category.id),
 );
 const storeCategory = ref<string>("recommended"),
   storeSearch = ref(""),
   storeStatus = ref("all"),
   storeSort = ref("recommended");
+const storeLayout = ref<"list" | "cards">(
+  localStorage.getItem("panel-store-layout") === "cards" ? "cards" : "list",
+);
+watch(storeLayout, value => localStorage.setItem("panel-store-layout", value));
 const showReferenceRuntimeCards = computed(() =>
   appRegistry.value.catalog.apps.length === 0 && storeCategory.value === "recommended" && !storeSearch.value.trim() && !["updates", "unavailable"].includes(storeStatus.value),
 );
@@ -1028,7 +1032,7 @@ const filteredRegistryApps = computed(() => {
     if (["deployment", "professional"].includes(storeCategory.value) && app.category !== storeCategory.value) return false;
     if (!["recommended", "all", "deployment", "professional"].includes(storeCategory.value) && !registryCategoryMap[storeCategory.value]?.includes(app.id)) return false;
     const localName = softwareApps.value.catalog.find(item => item.id === app.target)?.name || "";
-    if (term && !normalizeStoreSearch(`${app.name} ${localName} ${app.id} ${app.summary} ${app.capabilities.join(" ")}`).includes(term)) return false;
+    if (term && !normalizeStoreSearch(`${registryName(app)} ${app.name} ${localName} ${app.id} ${app.summary} ${app.capabilities.join(" ")}`).includes(term)) return false;
     const status = registryStatus(app.id);
     if (storeStatus.value === "installed" && !status?.installed) return false;
     if (storeStatus.value === "updates" && !status?.update_available) return false;
@@ -1040,7 +1044,7 @@ const filteredRegistryApps = computed(() => {
   if (storeSort.value === "name") items.sort((a, b) => registryName(a).localeCompare(registryName(b), "zh-CN"));
   if (storeSort.value === "installed") items.sort((a, b) => Number(Boolean(registryStatus(b.id)?.installed)) - Number(Boolean(registryStatus(a.id)?.installed)));
   return storeSort.value === "recommended" ? sortStoreSearchResults(items, term, app => [
-    app.name, app.id, softwareApps.value.catalog.find(item => item.id === app.target)?.name || "",
+    registryName(app), app.name, app.id, softwareApps.value.catalog.find(item => item.id === app.target)?.name || "",
   ]) : items;
 });
 function openRegistryApp(app: RegistryApp) {
@@ -3078,8 +3082,16 @@ onUnmounted(() => {
               <el-alert v-if="phpExposure.installed.length || phpExposure.sites" type="error" :closable="false" show-icon title="PHP 官方安全更新可用" data-testid="php-security-exposure">
                 当前已安装 {{ phpExposure.installed.length }} 个受影响的历史 PHP 版本，当前可见网站中 {{ phpExposure.sites }} 个仍绑定受影响版本。请安装对应官方补丁、逐站切换并验证；新版本安装成功不代表旧网站已修复。旧版本、网站配置和回退文件不会自动删除。
               </el-alert>
-              <div class="runtime-grid" :class="{ 'reference-runtime-grid': showReferenceRuntimeCards }">
+              <div v-if="appRegistry.catalog.apps.length" class="store-view-controls">
+                <span role="status">{{ filteredRegistryApps.length }} 项仓库应用</span>
+                <el-radio-group v-model="storeLayout" aria-label="软件显示方式" size="small">
+                  <el-radio-button value="list">列表</el-radio-button>
+                  <el-radio-button value="cards">卡片</el-radio-button>
+                </el-radio-group>
+              </div>
+              <div class="runtime-grid" :class="{ 'reference-runtime-grid': showReferenceRuntimeCards, 'registry-list-mode': storeLayout === 'list' }">
                 <article v-for="app in filteredRegistryApps" :key="'registry-' + app.id" class="panel-card runtime-card registry-runtime-card">
+                  <div class="registry-app-identity">
                   <div class="runtime-card-head">
                     <SoftwareLogo :family="app.id.startsWith('php-') ? 'php' : app.id" />
                     <div class="runtime-product"><h2 :title="'仓库名称：' + app.name">{{ registryName(app) }}</h2><span>{{ app.provider === 'runtime' ? '安装包修订 ' : 'v' }}{{ app.version }} · {{ app.category === 'deployment' ? '部署软件' : '专业功能' }}</span></div>
@@ -3093,8 +3105,11 @@ onUnmounted(() => {
                   <div v-if="app.id === 'nginx' && app.provider === 'runtime' && canReadPath(accessPlan, '/runtimes')" class="registry-version-line" data-testid="registry-nginx-ingress">
                     {{ registryNginxIngressLabel(runtimes) }}
                   </div>
-                  <p>{{ app.summary }}</p>
-                  <div class="runtime-card-tags"><span v-for="tag in app.capabilities.slice(0, 3)" :key="tag">{{ tag }}</span></div>
+                  </div>
+                  <div class="registry-app-description">
+                    <p>{{ app.summary }}</p>
+                    <div class="runtime-card-tags"><span v-for="tag in app.capabilities.slice(0, 3)" :key="tag">{{ tag }}</span></div>
+                  </div>
                   <div class="registry-card-actions">
                   <el-button
                     v-if="app.target === 'intrusion-prevention' && registryStatus(app.id)?.state_known === false"
@@ -3112,13 +3127,16 @@ onUnmounted(() => {
                   <el-button v-if="hasSecurityRecovery(app.target)" size="small" @click="openRegistryRecovery(app)">恢复记录</el-button>
                   <el-button v-if="registryStatus(app.id)?.update_available" class="registry-update-button" type="warning" :disabled="(signedRegistrySecurityApp(app) && !registrySecurityReady) || pendingRegistrySecurity(app.target) || securityRecoveryBlocked(app.target) || registryInstalling.includes(app.id) || appRegistry.source.stale || (registryStatus(app.id)?.update_kind === 'compose-parallel' && !!registryComposeNotice(app.provider, registryStatus(app.id))) || ['package-incompatible','package-unverified','module-prerequisite'].includes(registryStatus(app.id)?.update_kind || '')" @click="registryStatus(app.id)?.update_supported ? updateRegistryApp(app) : (registryManualUpdateReview(registryStatus(app.id)) ? openRegistryUpdateReview(app) : ElMessage.warning(registryStatus(app.id)?.update_detail || '请先升级面板'))">{{ registryUpdateActionLabel(registryStatus(app.id)) }}</el-button>
                   </div>
-                  <div class="runtime-note">
+                  <details class="registry-app-details" :open="storeLayout === 'cards'">
+                    <summary :aria-label="`${registryName(app)}的安装与兼容信息`">安装与兼容信息</summary>
+                    <div class="runtime-note">
                     {{ app.provider === 'runtime' ? '受审核运行时' : app.provider === 'compose' ? '受限 Compose 应用' : '面板内置功能 · 仓库清单声明' }} · {{ app.risk === 'eol' ? '已停止维护，仅限隔离兼容迁移' : app.risk === 'privileged' ? '涉及系统权限' : 'SHA-256 固定包' }}<br />
                     {{ registryStatus(app.id)?.detail || '等待状态检查' }}
                     <template v-if="registryComposeNotice(app.provider, registryStatus(app.id))"><br />{{ registryComposeNotice(app.provider, registryStatus(app.id))?.detail }}</template>
                     <template v-if="registryStatus(app.id)?.update_detail"><br />{{ registryStatus(app.id)?.update_detail }}</template>
                     <template v-if="registryStatus(app.id)?.compatibility_detail"><br />{{ registryStatus(app.id)?.compatibility_detail }}</template>
-                  </div>
+                    </div>
+                  </details>
                 </article>
                 <article
                   v-for="rt in filteredCatalog"
@@ -3283,7 +3301,9 @@ onUnmounted(() => {
                   <el-button class="runtime-install-button" type="primary" @click="openBuiltInStoreApp(app)">{{ app.templateId ? '创建 Docker 实例' : '打开管理' }}</el-button>
                   <div class="runtime-note">{{ app.templateId ? '固定镜像版本 · 回环端口 · 受管 Compose 生命周期' : '不重复安装同类 Web 工具；直接使用面板已验证的原生功能' }}</div>
                 </article>
-                <el-empty v-if="!filteredRegistryApps.length && !filteredCatalog.length && !filteredBuiltInApps.length && !filteredSoftwareApps.length && !showPanelRuntime" class="store-filter-empty" description="当前筛选条件下没有软件" :image-size="56" />
+                <el-empty v-if="!filteredRegistryApps.length && !filteredCatalog.length && !filteredBuiltInApps.length && !filteredSoftwareApps.length && !showPanelRuntime" class="store-filter-empty" description="当前筛选条件下没有软件" :image-size="56">
+                  <el-button v-if="storeSearch || storeCategory !== 'all' || storeStatus !== 'all'" @click="showAllStoreApps">重置筛选</el-button>
+                </el-empty>
               </div>
             </div>
             <aside class="store-side">
@@ -4081,7 +4101,7 @@ onUnmounted(() => {
 </template>
 
 <style>
-.store-main .runtime-grid .runtime-card.registry-runtime-card {
+.store-main .runtime-grid:not(.registry-list-mode) .runtime-card.registry-runtime-card {
   height: auto;
   min-height: 260px;
   padding: 12px 16px;

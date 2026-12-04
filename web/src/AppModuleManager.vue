@@ -1442,7 +1442,8 @@ defineExpose({ show });
     class="app-module-dialog app-management-surface"
     destroy-on-close
   >
-    <div v-loading="busy">
+    <div v-loading="busy && workspaceReady">
+      <p v-if="busy && !workspaceReady" class="app-management-status" role="status">正在读取应用配置和安装状态…</p>
       <div v-if="error" ref="userErrorAnchor" tabindex="-1" class="module-error-anchor"><el-alert :title="error" type="error" :closable="false" /></div>
       <el-alert v-if="definition?.id==='disk-analysis' && diskScanNotice" :title="diskScanNotice" type="warning" :closable="false" />
       <el-alert v-if="definition?.id==='platform-ops' && platformReadNotice" :title="platformReadNotice" type="warning" :closable="false" />
