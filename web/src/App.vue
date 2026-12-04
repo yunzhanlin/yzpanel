@@ -3779,7 +3779,7 @@ onUnmounted(() => {
           @edit-ssh-ban-policy="openSSHBanPolicy"
           @navigate="go"
         />
-        <SecurityAppManager v-if="securityWorkspaceScope" :key="securityWorkspaceEpoch" ref="softwareManager" :api="securityWorkspaceScope.api" :actor="securityWorkspaceScope.actor" :on-job="securityWorkspaceScope.job" :on-install="securityWorkspaceScope.install" />
+        <SecurityAppManager v-if="securityWorkspaceScope" :key="securityWorkspaceEpoch" ref="softwareManager" :api="securityWorkspaceScope.api" :actor="securityWorkspaceScope.actor" :on-job="securityWorkspaceScope.job" :on-install="securityWorkspaceScope.install" @waf-site-settings="openSiteSettings($event, 'waf')" />
         <TerminalManager
           v-if="view === 'terminal'"
           ref="terminalManager"

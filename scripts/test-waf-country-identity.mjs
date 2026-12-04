@@ -146,7 +146,9 @@ test('actual explicit restore sends only exact original actor, key and selection
 test('data view stays separate from policy activation and installed-source reporting',()=>{
  const value=lookup('succeeded').request;assert.equal(readCountryDetail(value,actor,job).result.cache.activated_nginx_policy,false);assert.throws(()=>readCountryDetail(value,actor,'8'.repeat(32)));
  const component=read('web/src/WafCountryData.vue');for(const phrase of ['下载成功不表示防护已启用','未匹配所选地区','原发布任务','不是当前数据文件完整性或网站防护生效的证明'])assert(component.includes(phrase));assert(!component.includes("'/software/nginx-waf/configure'"));assert(!component.includes('localStorage'));assert(!component.includes('sessionStorage'));
- const app=read('web/src/App.vue'),parent=read('web/src/WafWorkspace.vue');assert(app.includes(':actor="securityWorkspaceScope.actor"'));assert(parent.includes("isCountryWafVersion(status.version)&&actor"));
+ const app=read('web/src/App.vue'),parent=read('web/src/WafWorkspace.vue');assert(app.includes(':actor="securityWorkspaceScope.actor"'));assert.match(parent,/const countryAvailable = computed\(\(\)\s*=>\s*!!status\.value\?\.installed && isCountryWafVersion\(status\.value\.version\) && !!props\.actor/);
+ assert.match(parent,/v-if="!apache && countryAvailable"[^\n]+<WafCountryPolicy/);
+ assert.match(parent,/v-if="!apache && countryAvailable && actor"[^\n]+<WafCountryData/);
 });
 
 test('compatibility package keeps the selected version in a durable country request', () => {

@@ -46,7 +46,12 @@ interface WAFEvent { time: string; site: string; ip: string; status: number; met
 const props = defineProps<{ api: API; onJob: (id: string) => Promise<void>; onInstall: (id: string, settings: Record<string, unknown>) => Promise<string> 
 actor?: string;
 }>();
+const emit = defineEmits<{ wafSiteSettings: [id: string] }>();
 const open = ref(false), busy = ref(false);
+function openWafSiteSettings(id: string) {
+  open.value = false;
+  emit("wafSiteSettings", id);
+}
 const selected = ref<SecurityAppCatalogItem | null>(null);
 const hasDedicatedWorkspace = computed(() => selected.value?.id === "nginx-waf" || selected.value?.id === "system-hardening" || selected.value?.id === "intrusion-prevention");
 
@@ -248,8 +253,8 @@ defineExpose({ show, install });
 </script>
 
 <template>
-  <el-dialog v-model="open" :title="selected?.id === 'nginx-waf' ? 'Nginx 防火墙管理工作台' : selected?.id === 'system-hardening' ? '系统基线加固工作台' : `${selected?.name || '安全软件'} · 设置`" :width="selected?.id === 'nginx-waf' || selected?.id === 'system-hardening' || selected?.id === 'intrusion-prevention' ? 'min(1160px, 96vw)' : '560px'" class="security-app-dialog" :class="{ 'hardening-app-dialog': selected?.id === 'system-hardening' }" destroy-on-close @opened="editorOpened" @close="editorClosed">
-    <WafWorkspace v-if="selected?.id === 'nginx-waf'" :api="api" :actor="actor" :initial-nginx-target="initialNginxTarget" :on-install="onInstall" :on-job="onJob"/>
+  <el-dialog v-model="open" :title="selected?.id === 'nginx-waf' ? 'Nginx 防火墙' : selected?.id === 'system-hardening' ? '系统基线加固工作台' : `${selected?.name || '安全软件'} · 设置`" :width="selected?.id === 'nginx-waf' || selected?.id === 'system-hardening' || selected?.id === 'intrusion-prevention' ? 'min(1160px, 96vw)' : '560px'" class="security-app-dialog" :class="{ 'hardening-app-dialog': selected?.id === 'system-hardening' }" destroy-on-close @opened="editorOpened" @close="editorClosed">
+    <WafWorkspace v-if="selected?.id === 'nginx-waf'" :api="api" :actor="actor" :initial-nginx-target="initialNginxTarget" :on-install="onInstall" :on-job="onJob" :on-site-settings="openWafSiteSettings"/>
     <template v-else-if="selected?.id === 'system-hardening'">
       <HardeningWorkspace :api="api" :on-install="onInstall" :on-job="onJob" @refreshed="hardeningRecoveryInfo?.refresh()" />
       <SecurityRecoveryInfo ref="hardeningRecoveryInfo" :api="api" app-id="system-hardening" @state="recoveryState" />

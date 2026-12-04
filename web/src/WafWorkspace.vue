@@ -3,7 +3,7 @@ import WafRecoveredHistory from "./WafRecoveredHistory.vue";
 
 import { installedNginxTargets, verifiedEngine, engineCompatibility, boundNginxProgram, parseWafBuildIntent, submitWafBuild, lookupWafBuild, type EngineStatus, type NginxTarget, type RuntimeInventory, type WafBuildIntent } from "./wafEngineTargets";
 
-import { computed, onMounted, onUnmounted, ref, watch } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { formatPanelDateTime } from "./panelTime";
 import { createRotationRefresh } from "./wafRotationRefresh";
@@ -21,6 +21,7 @@ import ApacheCCArchives from "./ApacheCCArchives.vue";
 import WafConfigBackups from "./WafConfigBackups.vue";
 import WafConfigurationInspection from "./WafConfigurationInspection.vue";
 import WafApplyRecovery from "./WafApplyRecovery.vue";
+import WafAttackReport from "./WafAttackReport.vue";
 import WafCountryData from "./WafCountryData.vue";
 import WafCountryPolicy from "./WafCountryPolicy.vue";
 import {countryDraftFromOriginal,type CountryPolicy} from "./wafCountryPolicy";
@@ -58,6 +59,7 @@ interface BodyRotationStatus { available:boolean; enabled:boolean; stale:boolean
 interface History { id: string; kind: string; state: string; error: string; created_at: string }
 const props = defineProps<{ api: API; engine?: "nginx-waf" | "apache-waf"; initialNginxTarget?:string; onInstall: (id: string, settings: Record<string, unknown>) => Promise<string>; onJob?: (id: string) => Promise<void> 
 actor?: string;
+onSiteSettings?: (id: string) => void;
 }>();
 const engine = props.engine || "nginx-waf";
 const apache = engine === "apache-waf";
@@ -94,6 +96,50 @@ const pendingApply = ref<{
 }>();
 
 const recoveredApplyNote = ref("");
+const countryAvailable = computed(() =>
+  !!status.value?.installed && isCountryWafVersion(status.value.version) && !!props.actor,
+);
+const nginxNavigation = computed(() => [
+  { label: "防护概览", pages: [{ id: "overview", label: "防护概览" }] },
+  { label: "网站防护", pages: [
+    { id: "sites", label: "站点列表" },
+    { id: "trusted-proxy", label: "可信代理" },
+  ] },
+  { label: "规则与限流", pages: [
+    { id: "lists", label: "黑白名单" },
+    { id: "cc", label: "CC 限流" },
+    { id: "rules", label: "自定义规则" },
+    { id: "body", label: "请求体防护" },
+  ] },
+  ...(countryAvailable.value ? [{ label: "地区防护", pages: [
+    { id: "country-policy", label: "地区策略" },
+    { id: "country", label: "网段数据" },
+  ] }] : []),
+  { label: "事件与报表", pages: [
+    { id: "logs", label: "防护事件" },
+    { id: "attack-report", label: "拦截报表" },
+  ] },
+  { label: "全局设置", pages: [
+    { id: "global", label: "防护设置" },
+    { id: "config", label: "配置与版本" },
+  ] },
+  { label: "维护记录", pages: [
+    { id: "config-backups", label: "配置备份" },
+    { id: "history", label: "操作记录" },
+    { id: "request-recovery", label: "原任务恢复" },
+  ] },
+]);
+const nginxSection = computed(() => nginxNavigation.value.find(section =>
+  section.pages.some(page => page.id === tab.value),
+));
+const nginxConfigurationPages = new Set([
+  "global", "cc", "trusted-proxy", "body", "lists", "rules", "config", "country-policy",
+]);
+watch([countryAvailable, busy], ([available, loading]) => {
+  if (!apache && !loading && status.value && !available && (tab.value === "country" || tab.value === "country-policy")) {
+    tab.value = "overview";
+  }
+});
 
 const report = ref<Report>(), history = ref<History[]>([]), jsonInput = ref("");
 const engines = ref<EngineStatus[]>([]), engineJob = ref<EngineStatus>(), engineBusy = ref(false), bodySite = ref("");
@@ -262,6 +308,45 @@ function editTrustedProxyCIDRs(value: string) {
 }
 const listCount = computed(() => Object.values(cfg.value?.policy.lists || {}).reduce((sum, xs) => sum + xs.length, 0));
 const scopedSites = computed(() => sites.value.filter(s => !siteSearch.value || `${s.name} ${s.domain}`.toLowerCase().includes(siteSearch.value.toLowerCase())));
+const siteInventoryPage = ref(1);
+const siteInventoryLimit = 15;
+const siteEditor = ref<HTMLElement>();
+const focusedSite = ref("");
+watch(siteSearch, () => { siteInventoryPage.value = 1; });
+watch(scopedSites, (current) => {
+  siteInventoryPage.value = Math.min(siteInventoryPage.value, Math.max(1, Math.ceil(current.length / siteInventoryLimit)));
+});
+const siteInventory = computed(() => scopedSites.value.slice(
+  (siteInventoryPage.value - 1) * siteInventoryLimit,
+  siteInventoryPage.value * siteInventoryLimit,
+));
+const savedSitePolicies = computed(() => new Map(applied.value?.policy.sites.map(policy => [policy.site_id, policy])));
+const draftSitePolicies = computed(() => new Map(cfg.value?.policy.sites.map(policy => [policy.site_id, policy])));
+const sitePoliciesInEditor = computed(() => {
+  const policies = cfg.value?.policy.sites || [];
+  return apache || !focusedSite.value ? policies : policies.filter(policy => policy.site_id === focusedSite.value);
+});
+function savedSiteMode(id: string) {
+  const mode = savedSitePolicies.value.get(id)?.mode;
+  return !mode || mode === "inherit" ? `继承 · ${modeLabel(applied.value?.policy.mode || "")}` : modeLabel(mode);
+}
+function editNginxSite(id: string) {
+  if (!cfg.value || busy.value || !configurationVersionMatches.value || !sites.value.some(site => site.id === id)) return;
+  selectedSite.value = id;
+  if (!draftSitePolicies.value.has(id)) addSite();
+  focusedSite.value = id;
+  void nextTick(() => {
+    siteEditor.value?.scrollIntoView({ block: "nearest" });
+    siteEditor.value?.focus({ preventScroll: true });
+  });
+}
+function showSiteEvents(id: string) {
+  if (!status.value?.installed || reportBusy.value || !sites.value.some(site => site.id === id)) return;
+  filter.value = { site_id: id, ip: "", rule: "", action: "" };
+  range.value = undefined;
+  tab.value = "logs";
+  void refreshReport(true);
+}
 const siteName = (id?: string) => !id ? "全部受管站点" : sites.value.find(s => s.id === id)?.domain || `失效站点 ${id}`;
 const reasonName = (id: string) => groups.find(g => g.id === id)?.name || ({ country: "国家 / 地区策略", cc: "CC 请求限速", "cc-capacity":"CC 计数空间不足", "cc-unavailable":"CC 状态暂不可用", "ip-deny": "IP 黑名单", "url-deny": "URL 黑名单", "ua-deny": "UA 黑名单", "legacy-args": "旧版参数规则", "legacy-uri": "旧版地址规则" }[id]) || cfg.value?.policy.rules.find(r => `custom-${r.id}` === id)?.name || id;
 async function loadConfig() {
@@ -573,20 +658,33 @@ onUnmounted(() => { disposed=true; reportController?.abort(); if(engineTimer) cl
 </script>
 
 <template>
-  <section class="waf-workspace" v-loading="busy">
-    <div class="waf-heading"><div><h3>{{ engineName }} 请求防火墙</h3><p>请求防护 · 站点策略 · {{ apache ? "独立名单" : "CC 限速" }} · 审计与报表</p></div><div class="waf-actions"><el-tag :type="installState === 'unknown' ? 'warning' : status?.healthy ? 'success' : 'warning'">{{ installState === 'unknown' ? (busy ? '正在读取真实状态' : '安装状态待核对') : installState === 'absent' ? '未安装' : status?.healthy ? `已加载 · ${modeLabel(applied?.policy.mode || '')}` : '需要核对' }}</el-tag><el-tag type="info">v{{ status?.version || implementation || '—' }}</el-tag><el-button v-if="sharedUpdateAvailable || upgradeIntent" type="primary" :disabled="busy || dirty || upgradeTrackingBlocked || (!upgradeIntent && !status?.healthy)" @click="updateSharedRules">{{ upgradeIntent ? "继续核对更新" : "更新并保留配置" }}</el-button><el-button v-if="upgradeIntent?.jobID && onJob" :disabled="busy" @click="onJob?.(upgradeIntent.jobID)">查看原更新任务</el-button><el-button :disabled="busy || dirty" @click="refresh">刷新状态</el-button></div></div>
+  <section class="waf-workspace" :class="{ 'waf-nginx-workspace': !apache }" v-loading="busy">
+    <div class="waf-heading"><div v-if="apache"><h3>{{ engineName }} 请求防火墙</h3><p>请求防护 · 站点策略 · 独立名单 · 审计与报表</p></div><div class="waf-actions"><el-tag :type="installState === 'unknown' ? 'warning' : status?.healthy ? 'success' : 'warning'">{{ installState === 'unknown' ? (busy ? '正在读取真实状态' : '安装状态待核对') : installState === 'absent' ? '未安装' : status?.healthy ? `已加载 · ${modeLabel(applied?.policy.mode || '')}` : '需要核对' }}</el-tag><el-tag type="info">v{{ status?.version || implementation || '—' }}</el-tag><el-button v-if="sharedUpdateAvailable || upgradeIntent" type="primary" :disabled="busy || dirty || upgradeTrackingBlocked || (!upgradeIntent && !status?.healthy)" @click="updateSharedRules">{{ upgradeIntent ? "继续核对更新" : "更新并保留配置" }}</el-button><el-button v-if="upgradeIntent?.jobID && onJob" :disabled="busy" @click="onJob?.(upgradeIntent.jobID)">查看原更新任务</el-button><el-button :disabled="busy || dirty" @click="refresh">刷新状态</el-button></div></div>
     <el-alert v-if="error" :title="error" type="error" :closable="false" />
-    <el-alert v-if="saved" :title="saved" type="success" :closable="false" />
+    <el-alert v-if="saved" :title="saved" type="success" :closable="!apache" @close="saved = ''" />
     <el-alert v-if="recoveredApplyNote" :title="recoveredApplyNote" type="info" :closable="false"/>
     <el-alert v-if="installState === 'unknown' && !busy" title="安装状态尚未核对，不能据此认定未安装。当前页面不提交预览、安装或配置；请核对原记录后刷新。" type="warning" :closable="false"/>
     <el-button v-if="installState === 'unknown' && pendingApply?.job" :disabled="busy" @click="recheckUnknownOriginal">只读核对原任务</el-button>
     <el-alert v-if="installState === 'installed' && status && !status.healthy" :title="status.detail" type="warning" :closable="false" />
     <el-alert v-if="installState === 'installed' && !configurationVersionMatches" title="已安装应用版本与面板实现不一致。旧版状态正常时可返回商店签名更新；存在偏差时先只读核对原版本配置差异。此处不预览、保存或自动覆盖原策略，原任务恢复与日志读取仍可使用。" type="warning" :closable="false"/>
-    <WafConfigurationInspection v-if="!apache && installState === 'installed'" :api="api" :version="status?.version || ''"/>
     <template v-if="cfg && installState !== 'unknown'">
       <el-alert v-if="pendingApply" :title="`原任务结果尚未确认${pendingApply.job ? ' · '+pendingApply.job : '，提交回复尚未核实'}。核对时保留原请求身份与配置；更改草稿不会替换原请求。服务端已入队的绑定请求可在“原任务恢复”只读找回；尚未到达服务端的请求仅保留在本工作区，请记录原身份。没有记录不代表未提交，不自动重发。`" type="warning" :closable="false"/>
-      <div class="waf-toolbar"><span>{{ dirty ? '存在未保存草稿' : status?.healthy ? '当前显示生效配置' : '当前显示已保存配置，实际生效尚未核实' }} · 修订 {{ applied?.policy.revision }} · {{ cfg.policy.sites.length }} 个独立站点策略 · {{ listCount }} 条名单</span><div><el-button :disabled="busy || !dirty" @click="discard">放弃草稿</el-button><el-button :disabled="busy || !configurationVersionMatches" @click="showPreview">预览配置</el-button><el-button type="primary" :disabled="busy || (!pendingApply?.job && !configurationVersionMatches)" @click="apply">{{ pendingApply ? '核对原任务' : status?.installed ? '保存并应用' : '安装并验证' }}</el-button></div></div>
-      <el-tabs v-model="tab" class="waf-tabs">
+      <template v-if="!apache">
+        <nav class="waf-primary-navigation" aria-label="防火墙工作区">
+          <button v-for="section in nginxNavigation" :key="section.label" type="button"
+            :aria-pressed="nginxSection === section" @click="nginxSection !== section && (tab = section.pages[0].id)">
+            {{ section.label }}
+          </button>
+        </nav>
+        <nav v-if="nginxSection && nginxSection.pages.length > 1" class="waf-secondary-navigation" :aria-label="nginxSection.label">
+          <button v-for="page in nginxSection.pages" :key="page.id" type="button"
+            :aria-pressed="tab === page.id" @click="tab = page.id">
+            {{ page.label }}
+          </button>
+        </nav>
+      </template>
+      <div v-if="apache || dirty || pendingApply || !status?.installed || nginxConfigurationPages.has(tab)" class="waf-toolbar"><span>{{ dirty ? '存在未保存草稿' : status?.healthy ? '当前显示生效配置' : '当前显示已保存配置，实际生效尚未核实' }} · 修订 {{ applied?.policy.revision }} · {{ cfg.policy.sites.length }} 个独立站点策略 · {{ listCount }} 条名单</span><div><el-button :disabled="busy || !dirty" @click="discard">放弃草稿</el-button><el-button :disabled="busy || !configurationVersionMatches" @click="showPreview">预览配置</el-button><el-button type="primary" :disabled="busy || (!pendingApply?.job && !configurationVersionMatches)" @click="apply">{{ pendingApply ? '核对原任务' : status?.installed ? '保存并应用' : '安装并验证' }}</el-button></div></div>
+      <el-tabs v-model="tab" class="waf-tabs" :class="{ 'waf-tabs-with-navigation': !apache }">
         <el-tab-pane label="原任务恢复" name="request-recovery"><WafApplyRecovery :api="api" :engine="engine" :active="tab==='request-recovery'" :blocked="!!pendingApply || busy" @restore="recoverOriginalApply"/></el-tab-pane>
         <el-tab-pane label="防护概览" name="overview">
           <p v-if="reportScopeChanged" role="status">筛选已修改；概览仍显示上次核对的范围。</p>
@@ -605,9 +703,46 @@ onUnmounted(() => { disposed=true; reportController?.abort(); if(engineTimer) cl
           <h4>规则优先级与安全边界</h4><p>IP 白名单 → IP 黑名单 → UA 白名单 → UA 黑名单 → URL 白名单 → URL 黑名单 → 分类规则与自定义规则。{{ apache && !apacheCCSupported ? "白名单跳过后续元数据检查" : "白名单同时跳过 CC 限速" }}，务必谨慎添加。</p><p>URL 匹配服务器规范化路径，查询参数按原始参数特征检测；不承诺覆盖任意编码或未知攻击。{{ apache ? "Apache 原生请求校验、静态文件访问限制仍然有效，观察模式不能绕过它们；可信代理默认关闭，启用后 IP 名单使用核实后的访客地址，并保留原始网络对端。" : "健康探针自动豁免，不会阻断面板核验。" }}</p>
         </el-tab-pane>
         <el-tab-pane label="站点策略" name="sites">
-          <div class="waf-filter"><el-input v-model="siteSearch" placeholder="搜索站点名称 / 域名" aria-label="搜索防护站点"/><el-select v-model="selectedSite" filterable placeholder="选择独立配置站点"><el-option v-for="s in scopedSites" :key="s.id" :value="s.id" :label="s.domain"/></el-select><el-button @click="addSite">添加站点策略</el-button></div>
-          <p>未列出的受管 {{ engineName }} 站点继承全局策略。{{ apache ? "本页只管理 Apache 防护，不修改 Nginx 入口策略。" : "网站设置里的 WAF 关闭状态仍然有效，本页不会自动打开它。" }}</p>
-          <el-table :data="cfg.policy.sites" empty-text="所有站点继承全局策略" max-height="450"><el-table-column type="expand"><template #default="{row}"><div class="waf-site-groups"><el-form-item v-for="g in groups" :key="g.id" :label="g.name"><el-select :model-value="row.groups?.[g.id] === undefined ? 'inherit' : row.groups[g.id] ? 'on' : 'off'" @change="(value: string)=>siteGroup(row,g.id,value)"><el-option label="继承" value="inherit"/><el-option label="开启" value="on"/><el-option label="关闭" value="off"/></el-select></el-form-item></div></template></el-table-column><el-table-column label="站点" min-width="210"><template #default="{row}"><strong>{{siteName(row.site_id)}}</strong><small class="waf-site-warning" v-if="!apache && sites.find(s=>s.id===row.site_id)?.settings?.waf_enabled === false">网站设置已关闭 WAF，本策略不会生效</small></template></el-table-column><el-table-column label="模式" width="125"><template #default="{row}"><el-select v-model="row.mode"><el-option v-for="m in ['inherit','block','observe','off']" :key="m" :label="modeLabel(m)" :value="m"/></el-select></template></el-table-column><el-table-column v-if="!apache || apacheCCSupported" label="CC 防护" width="125"><template #default="{row}"><el-select :model-value="row.cc_enabled === undefined ? 'inherit' : row.cc_enabled ? 'on' : 'off'" @change="(v: string)=>{if(v==='inherit')delete row.cc_enabled;else row.cc_enabled=v==='on'}"><el-option label="继承" value="inherit"/><el-option label="开启" value="on"/><el-option label="关闭" value="off"/></el-select></template></el-table-column><el-table-column v-if="!apache || apacheCCSupported" label="速率 / 秒" width="150"><template #default="{row}"><el-input-number v-model="row.rate_per_second" :min="0" :max="200" controls-position="right"/></template></el-table-column><el-table-column v-if="!apache || apacheCCSupported" label="突发容量" width="150"><template #default="{row}"><el-input-number v-model="row.burst" :min="0" :max="1000" controls-position="right"/></template></el-table-column><el-table-column width="75"><template #default="{row}"><el-button text type="danger" @click="cfg.policy.sites=cfg.policy.sites.filter(p=>p!==row)">移除</el-button></template></el-table-column></el-table><p class="waf-muted">展开每行可覆盖规则分类；{{ apache && !apacheCCSupported ? "Apache CC 需要升级到 2.5.0。" : "速率 / 突发值为 0 表示继承，独立速率须为 5–200。" }}移除策略只恢复继承，不删除网站。</p>
+          <template v-if="!apache">
+            <div class="waf-site-heading">
+              <div><h4>网站防护</h4><p class="waf-muted">独立策略可覆盖全局设置。站点入口关闭时不执行该站点的 WAF 策略。</p></div>
+              <el-input v-model="siteSearch" clearable placeholder="搜索域名或站点名称" aria-label="搜索防护站点"/>
+            </div>
+            <el-table :data="siteInventory" row-key="id" size="small" max-height="370" :empty-text="siteSearch ? '没有匹配的站点' : '暂无受管 Nginx 站点'">
+              <el-table-column label="网站" min-width="190" show-overflow-tooltip>
+                <template #default="{ row }">
+                  <strong>{{ row.domain }}</strong>
+                  <small v-if="row.name && row.name !== row.domain" class="waf-site-name">{{ row.name }}</small>
+                </template>
+              </el-table-column>
+              <el-table-column label="站点入口" min-width="92">
+                <template #default="{ row }"><el-tag :type="row.settings.waf_enabled ? 'success' : 'info'">{{ row.settings.waf_enabled ? '开启' : '关闭' }}</el-tag></template>
+              </el-table-column>
+              <el-table-column label="已保存模式" min-width="115">
+                <template #default="{ row }">{{ savedSiteMode(row.id) }}</template>
+              </el-table-column>
+              <el-table-column label="策略来源" min-width="102">
+                <template #default="{ row }">{{ savedSitePolicies.has(row.id) ? '独立策略' : '全局设置' }}</template>
+              </el-table-column>
+              <el-table-column label="操作" min-width="240">
+                <template #default="{ row }">
+                  <el-button link type="primary" :disabled="busy || !configurationVersionMatches" @click="editNginxSite(row.id)">{{ draftSitePolicies.has(row.id) ? '编辑策略' : '添加独立策略' }}</el-button>
+                  <el-button link type="primary" :disabled="!status?.installed || reportBusy" @click="showSiteEvents(row.id)">防护事件</el-button>
+                  <el-button v-if="onSiteSettings" link type="primary" :disabled="dirty || !!pendingApply || busy" @click="onSiteSettings(row.id)">站点开关</el-button>
+                </template>
+              </el-table-column>
+            </el-table>
+            <el-pagination v-if="scopedSites.length > siteInventoryLimit" class="waf-site-pagination"
+              v-model:current-page="siteInventoryPage" :page-size="siteInventoryLimit" :total="scopedSites.length"
+              layout="total, prev, pager, next" :pager-count="5" />
+            <div v-if="cfg.policy.sites.length || focusedSite" ref="siteEditor" tabindex="-1" class="waf-site-heading waf-site-editor">
+              <div><h4>{{ focusedSite ? siteName(focusedSite) : '独立站点策略' }}</h4><p class="waf-muted">修改先进入草稿，保存并应用后生效。</p></div>
+              <el-button v-if="focusedSite" text @click="focusedSite = ''">查看全部独立策略</el-button>
+            </div>
+          </template>
+          <div v-else class="waf-filter"><el-input v-model="siteSearch" placeholder="搜索站点名称 / 域名" aria-label="搜索防护站点"/><el-select v-model="selectedSite" filterable placeholder="选择独立配置站点"><el-option v-for="s in scopedSites" :key="s.id" :value="s.id" :label="s.domain"/></el-select><el-button @click="addSite">添加站点策略</el-button></div>
+          <p v-if="apache">未列出的受管 Apache 站点继承全局策略。</p>
+          <el-table v-if="apache || cfg.policy.sites.length || focusedSite" :data="sitePoliciesInEditor" empty-text="当前无独立策略" max-height="450"><el-table-column type="expand"><template #default="{row}"><div class="waf-site-groups"><el-form-item v-for="g in groups" :key="g.id" :label="g.name"><el-select :model-value="row.groups?.[g.id] === undefined ? 'inherit' : row.groups[g.id] ? 'on' : 'off'" @change="(value: string)=>siteGroup(row,g.id,value)"><el-option label="继承" value="inherit"/><el-option label="开启" value="on"/><el-option label="关闭" value="off"/></el-select></el-form-item></div></template></el-table-column><el-table-column label="站点" min-width="210"><template #default="{row}"><strong>{{siteName(row.site_id)}}</strong><small class="waf-site-warning" v-if="!apache && sites.find(s=>s.id===row.site_id)?.settings?.waf_enabled === false">网站设置已关闭 WAF，本策略不会生效</small></template></el-table-column><el-table-column label="模式" width="125"><template #default="{row}"><el-select v-model="row.mode"><el-option v-for="m in ['inherit','block','observe','off']" :key="m" :label="modeLabel(m)" :value="m"/></el-select></template></el-table-column><el-table-column v-if="!apache || apacheCCSupported" label="CC 防护" width="125"><template #default="{row}"><el-select :model-value="row.cc_enabled === undefined ? 'inherit' : row.cc_enabled ? 'on' : 'off'" @change="(v: string)=>{if(v==='inherit')delete row.cc_enabled;else row.cc_enabled=v==='on'}"><el-option label="继承" value="inherit"/><el-option label="开启" value="on"/><el-option label="关闭" value="off"/></el-select></template></el-table-column><el-table-column v-if="!apache || apacheCCSupported" label="速率 / 秒" width="150"><template #default="{row}"><el-input-number v-model="row.rate_per_second" :min="0" :max="200" controls-position="right"/></template></el-table-column><el-table-column v-if="!apache || apacheCCSupported" label="突发容量" width="150"><template #default="{row}"><el-input-number v-model="row.burst" :min="0" :max="1000" controls-position="right"/></template></el-table-column><el-table-column width="75"><template #default="{row}"><el-button text type="danger" @click="cfg.policy.sites=cfg.policy.sites.filter(p=>p!==row)">移除</el-button></template></el-table-column></el-table><p v-if="apache || cfg.policy.sites.length || focusedSite" class="waf-muted">展开每行可覆盖规则分类；{{ apache && !apacheCCSupported ? "Apache CC 需要升级到 2.5.0。" : "速率 / 突发值为 0 表示继承，独立速率须为 5–200。" }}移除策略只恢复继承，不删除网站。</p>
         </el-tab-pane>
         <el-tab-pane v-if="!apache || apacheCCSupported" label="CC 防护" name="cc">
           <ApacheCCEngine v-if="apache" :api="api" :active="tab==='cc'" :installed="status?.installed" :version="status?.version" :implementation="implementation" :settings="cfg" :parent-busy="busy" @request-build="tab='apache-body-build'"/>
@@ -728,15 +863,19 @@ onUnmounted(() => { disposed=true; reportController?.abort(); if(engineTimer) cl
           <p v-if="report?.metadata_best_effort" class="waf-muted">CC 日志采用有界、尽力写入。统计按可用事件计数，写入失败时可能存在缺口，不等同完整流量或独立请求总数。</p>
           <el-table :data="report?.events || []" v-loading="reportBusy" max-height="350" :empty-text="reportEmptyLabel"><el-table-column label="时间" width="160"><template #default="{row}">{{formatPanelDateTime(row.time)}}</template></el-table-column><el-table-column prop="site" label="站点" min-width="130" show-overflow-tooltip/><el-table-column prop="ip" label="生效客户端 IP" min-width="130"/><el-table-column v-if="!apache" label="地区 / 数据版本" min-width="170"><template #default="{row}"><el-tooltip v-if="row.country" :content="row.country_data||'未记录原数据摘要'"><span>{{row.country==='--'?'未匹配所选地区':row.country}}</span></el-tooltip><span v-else>未记录</span></template></el-table-column><el-table-column label="原始网络对端" min-width="130"><template #default="{row}">{{row.peer || '未记录'}}</template></el-table-column><el-table-column label="规则" min-width="120"><template #default="{row}">{{reasonName(row.reason)}}</template></el-table-column><el-table-column label="路径" min-width="150" show-overflow-tooltip><template #default="{row}">{{row.path||'—'}}<small v-if="row.path_truncated">（路径已截断）</small></template></el-table-column><el-table-column prop="method" label="方法" width="75"/><el-table-column prop="status" label="状态" width="65"/><el-table-column v-if="!apache || apacheCCSupported" label="CC 结果" min-width="175"><template #default="{row}">{{rateOutcome(row.rate)}}</template></el-table-column><el-table-column label="动作" width="80"><template #default="{row}"><el-tag :type="row.action==='observe'?'info':'danger'">{{row.action==='observe'?'观察':'阻断'}}</el-tag></template></el-table-column></el-table><el-pagination v-if="report" :current-page="page" :page-size="limit" :total="report.total" :disabled="reportBusy || reportScopeChanged" layout="total, prev, pager, next" @update:current-page="(value:number)=>refreshReport(false,value)"/><p class="waf-muted">默认最近 24 小时，最多查询 90 天。仅记录时间、站点、生效来源 IP、规范化路径和命中原因；Nginx 启用可信代理后、Apache 2.1.0 起额外记录原始网络对端，不保存查询参数、Cookie、UA 或请求体；IPv4 / IPv6 属于敏感运维数据，日志仅管理员可读。</p>
         </el-tab-pane>
+        <el-tab-pane v-if="!apache" lazy label="拦截报表" name="attack-report">
+          <WafAttackReport :api="api" :active="tab === 'attack-report'" :installed="!!status?.installed" :actor="actor" :sites="sites" :reason-name="reasonName"/>
+        </el-tab-pane>
         <el-tab-pane label="配置与版本" name="config">
+          <WafConfigurationInspection v-if="!apache && installState === 'installed' && tab === 'config'" :api="api" :version="status?.version || ''"/>
           <el-descriptions :column="3" border><el-descriptions-item label="已安装版本">{{status?.version || '未安装'}}</el-descriptions-item><el-descriptions-item label="处理器版本">{{implementation}}</el-descriptions-item><el-descriptions-item label="配置修订">{{applied?.policy.revision}}</el-descriptions-item></el-descriptions><p>应用商店检查 GitHub 签名目录后提示更新；新版处理器由签名面板提供。WAF 升级会实际迁移并校验规则，不只改版本号。</p>
           <h4>安全配置导入 / 导出</h4><el-button type="warning" plain @click="restoreDraft">恢复默认草稿（不立即生效）</el-button><el-button @click="download('yunzhan-waf-applied.json',applied)">导出生效配置</el-button><el-button @click="download('yunzhan-waf-draft.json',cfg)">导出草稿</el-button><p>仅接受本应用的 JSON 配置，128 KiB 上限；拒绝未知字段、任意服务器配置及不支持的网站。导入不会立即改变服务器。</p><el-input v-model="jsonInput" type="textarea" :rows="4" aria-label="导入 JSON 配置" placeholder="粘贴配置 JSON"/><el-button class="waf-add" @click="importConfig">校验并载入草稿</el-button>
           <h4>生成的 {{ engineName }} 配置（只读预览）</h4><el-button @click="showPreview">生成预览</el-button><pre v-if="preview" class="waf-code">{{preview}}</pre><p>保存前自动留下受限权限的完整配置备份，通过 {{ engineName }} 原生校验后才重载，并核对生效指纹；失败恢复旧文件。保存使用修订号检查，防止旧页面覆盖新配置。备份最多 100 份，达到上限拒绝修改，需管理员先归档。</p>
         </el-tab-pane>
         <el-tab-pane v-if="!apache" label="配置备份" name="config-backups"><WafConfigBackups :api="api" :active="tab==='config-backups'"/></el-tab-pane>
         <el-tab-pane v-if="apache" label="请求体站点策略" name="apache-body-policy"><ApacheBodyPolicy :api="api" :active="tab==='apache-body-policy'" :installed="status?.installed" :version="status?.version" :implementation="implementation" :settings="cfg" :sites="sites" :parent-busy="busy" @request-build="tab='apache-body-build'"/></el-tab-pane>
-        <el-tab-pane v-if="!apache&&status?.installed&&isCountryWafVersion(status.version)&&actor" label="国家 / 地区策略" name="country-policy"><WafCountryPolicy v-model="cfg.country" :sites="sites" :disabled="busy||!configurationVersionMatches" @prepare-data="tab='country'"/></el-tab-pane>
-        <el-tab-pane v-if="!apache&&status?.installed&&isCountryWafVersion(status.version)&&actor" label="国家 / 地区数据" name="country"><WafCountryData :api="api" :actor="actor" :active="tab==='country'" @use-dataset="useCountryDataset"/></el-tab-pane>
+        <el-tab-pane v-if="!apache && countryAvailable" label="国家 / 地区策略" name="country-policy"><WafCountryPolicy v-model="cfg.country" :sites="sites" :disabled="busy||!configurationVersionMatches" @prepare-data="tab='country'"/></el-tab-pane>
+        <el-tab-pane v-if="!apache && countryAvailable && actor" label="国家 / 地区数据" name="country"><WafCountryData :api="api" :actor="actor" :active="tab==='country'" @use-dataset="useCountryDataset"/></el-tab-pane>
         <el-tab-pane v-if="apache" label="请求体引擎构建" name="apache-body-build"><ApacheBodyBuild :api="api" :active="tab==='apache-body-build'" :parent-busy="busy"/></el-tab-pane>
         <el-tab-pane v-if="apache" label="请求体数值记录" name="apache-body-events"><ApacheBodyEvents :api="api" :active="tab==='apache-body-events'" :sites="sites"/></el-tab-pane>
         <el-tab-pane v-if="apache" label="日志维护" name="apache-numeric-logs"><ApacheNumericLogs :api="api" :active="tab==='apache-numeric-logs'" :installed="!!status?.installed" :version="status?.version" :parent-busy="busy"/></el-tab-pane>
@@ -749,6 +888,76 @@ onUnmounted(() => { disposed=true; reportController?.abort(); if(engineTimer) cl
 </template>
 
 <style scoped>
+.waf-nginx-workspace .waf-heading {
+  justify-content: flex-end;
+  padding-bottom: 10px;
+}
+.waf-primary-navigation, .waf-secondary-navigation {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  margin-block: 12px;
+}
+.waf-primary-navigation {
+  padding: 5px;
+  border: 1px solid var(--el-border-color-light);
+  border-radius: 8px;
+  background: var(--el-fill-color-light);
+}
+.waf-primary-navigation button, .waf-secondary-navigation button {
+  appearance: none;
+  min-height: 36px;
+  padding: 4px 12px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--el-text-color-regular);
+  cursor: pointer;
+  font: inherit;
+  font-weight: 600;
+}
+.waf-primary-navigation button[aria-pressed="true"] {
+  border-color: var(--el-border-color-light);
+  background: var(--el-bg-color);
+  color: var(--el-color-primary);
+}
+.waf-secondary-navigation {
+  border-bottom: 1px solid var(--el-border-color-light);
+  padding-bottom: 7px;
+}
+.waf-secondary-navigation button[aria-pressed="true"] {
+  background: var(--el-color-primary-light-9);
+  color: var(--el-color-primary);
+}
+.waf-primary-navigation button:focus-visible, .waf-secondary-navigation button:focus-visible {
+  outline: 2px solid var(--el-color-primary);
+  outline-offset: -2px;
+}
+.waf-tabs-with-navigation :deep(> .el-tabs__header) {
+  display: none;
+}
+.waf-site-heading {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 10px 18px;
+  margin: 12px 0 14px;
+}
+.waf-site-heading h4 { margin: 0 0 4px; font-size: 15px; }
+.waf-site-heading p { margin: 0; }
+.waf-site-heading > .el-input { width: min(100%, 260px); }
+.waf-site-name { display: block; color: var(--el-text-color-secondary); }
+.waf-site-pagination { margin: 10px 0; }
+.waf-site-editor {
+  margin-top: 18px;
+  border-top: 1px solid var(--el-border-color-light);
+  padding-top: 12px;
+}
+@media (max-width: 600px) {
+  .waf-primary-navigation button, .waf-secondary-navigation button { padding-inline: 8px; }
+}
 .waf-engine-build-controls{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:12px 0}.waf-engine-build-controls>.el-select{max-width:340px;min-width:220px}.waf-engine-build-controls .el-button{margin:0;max-width:100%}.waf-pending-build{border:1px solid var(--border,#e4e9f0);padding:10px 14px;border-radius:6px}.waf-pending-build p{margin:0;overflow-wrap:anywhere}.waf-engine-steps{max-height:170px;overflow:auto;padding-left:24px;overflow-wrap:anywhere}.waf-engine-steps li{line-height:1.7}@media(max-width:600px){.waf-engine-build-controls>.el-select{max-width:100%;min-width:0;width:100%}.waf-engine-build-controls>.el-button{flex:1 1 auto;white-space:normal;height:auto;min-height:32px;padding:8px}.waf-pending-build{padding:10px}}
 
 .waf-proxy-ack{height:auto;max-width:100%;align-items:flex-start}.waf-proxy-ack :deep(.el-checkbox__label){white-space:normal;line-height:1.6}.waf-proxy-ack :deep(.el-checkbox__input){margin-top:4px}
