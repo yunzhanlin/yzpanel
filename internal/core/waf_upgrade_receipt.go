@@ -25,6 +25,7 @@ type WAFUpgradeReceipt struct {
 // Keep this closed internal protocol separate from WAFVersion/catalog
 // activation. Understanding a receipt does not advertise/install that version.
 const wafSharedUpgradeVersion = WAFCountryDataVersion
+const wafUnknownOriginalFormat = "WAF 更新回执的原规则格式不可核实"
 
 func validateWAFUpgradeReceipt(r WAFUpgradeReceipt, job, attempt, target string) error {
 	if !ValidID(job) || !ValidID(attempt) || job == attempt || r.JobID != job || r.AttemptID != attempt || !WAFCountryVersion(target) || r.TargetVersion != target || r.BeforeRevision < 0 || r.EngineJobID != "" && !ValidID(r.EngineJobID) {
@@ -37,12 +38,12 @@ func validateWAFUpgradeReceipt(r WAFUpgradeReceipt, job, attempt, target string)
 		}
 		switch r.SourceVersion {
 		case "2.0.1", "2.1.0", "2.1.1", "2.2.0", "2.3.0", "2.4.0", "2.5.0", "2.5.1", "2.5.2":
-		case WAFCountryDataVersion, appcatalog.CountryDataDebian12Version:
+		case WAFCountryDataVersion, appcatalog.CountryDataDebian12Version, appcatalog.CountryDataUbuntuLTSVersion:
 			if !appcatalog.CountryDataReleaseAdvance(r.SourceVersion, target) {
 				return errors.New("WAF 更新回执不能覆盖相同的原规则版本")
 			}
 		default:
-			return errors.New("WAF 更新回执的原规则格式不可核实")
+			return errors.New(wafUnknownOriginalFormat)
 		}
 		if r.SourceVersion == "2.0.1" && r.Operation != "metadata" {
 			return errors.New("原 WAF 版本不支持请求体引擎")

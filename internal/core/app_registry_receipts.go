@@ -65,6 +65,11 @@ func (a *Server) reconcileRegistryReceipts(ctx context.Context) error {
 // Country data can follow a successful WAF install before a store refresh.
 // With a scope, commit only succeeded jobs for that exact application.
 func (a *Server) reconcileRegistryReceiptsFor(ctx context.Context, appID, scope string) error {
+	if (appID == "" || appID == "nginx-waf") && (scope == "" || scope == "nginx-waf") {
+		if err := a.recoverWAFOperationsReceipts(ctx); err != nil {
+			return err
+		}
+	}
 	// Keep failed native updates' original signed pending identity for an
 	// explicit retry. Exclude them from the bounded batch so old failures
 	// cannot prevent newer successful jobs from receiving their receipts.

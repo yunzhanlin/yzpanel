@@ -58,6 +58,10 @@ func sameSharedWAFQueueIntent(old string) bool {
 // Completion changes the software job/audit only, never nginx-ingress or a
 // duplicate policy store. A stale worker cannot finish a newer retry attempt.
 func (s *Store) finishWAFUpgrade(j Job, attempt, detail string, steps []Step, uncertain bool) error {
+	return s.finishWAFUpgradeFromState(j, attempt, detail, steps, uncertain, "running", "")
+}
+
+func (s *Store) finishWAFUpgradeFromState(j Job, attempt, detail string, steps []Step, uncertain bool, expectedState, expectedError string) error {
 	if j.Kind != "software_update" || j.TargetID != "nginx-waf" || !ValidID(j.ID) || !ValidID(attempt) || j.ID == attempt {
 		return errors.New("WAF 软件任务身份无效")
 	}
@@ -66,12 +70,12 @@ func (s *Store) finishWAFUpgrade(j Job, attempt, detail string, steps []Step, un
 		return err
 	}
 	defer tx.Rollback()
-	var state, payload, history string
-	if err := tx.QueryRow(`SELECT state,payload,steps FROM runtime_jobs WHERE id=? AND kind='software_update' AND target_id='nginx-waf'`, j.ID).Scan(&state, &payload, &history); err != nil {
+	var state, payload, history, originalError string
+	if err := tx.QueryRow(`SELECT state,payload,steps,error FROM runtime_jobs WHERE id=? AND kind='software_update' AND target_id='nginx-waf'`, j.ID).Scan(&state, &payload, &history, &originalError); err != nil {
 		return err
 	}
 	a, err := readNativeInstallAttempt(payload)
-	if err != nil || a.ID != attempt || state != "running" || !sameSharedWAFQueueIntent(payload) {
+	if err != nil || a.ID != attempt || state != expectedState || originalError != expectedError || payload != j.Payload || !sameSharedWAFQueueIntent(payload) {
 		return errors.New("WAF 任务已终态或进入另一尝试，未覆盖")
 	}
 	var old []Step
@@ -93,7 +97,7 @@ func (s *Store) finishWAFUpgrade(j Job, attempt, detail string, steps []Step, un
 	if uncertain {
 		state = "needs_attention"
 	}
-	r, err := tx.Exec(`UPDATE runtime_jobs SET state=?,error=?,steps=?,updated_at=? WHERE id=? AND state='running' AND payload=?`, state, detail, string(raw), Now(), j.ID, payload)
+	r, err := tx.Exec(`UPDATE runtime_jobs SET state=?,error=?,steps=?,updated_at=? WHERE id=? AND state=? AND error=? AND payload=?`, state, detail, string(raw), Now(), j.ID, expectedState, expectedError, payload)
 	if err != nil {
 		return err
 	}
