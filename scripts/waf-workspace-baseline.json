@@ -1,0 +1,43 @@
+{
+  "file": "web/src/App.vue",
+  "current_sha256": "11d68f27c7865a932a699718b499787f6cf314d2b9a3d8efba30e57fdc19a763",
+  "previous_sha256": "f39f6aa14b68dd760cee5cd98590f098ccfe238de6ef3793f92ec01746fe98e1",
+  "changes": [
+    {
+      "current": "const NodeManager = defineAsyncComponent(() => import(\"./NodeManager.vue\")) as typeof import(\"./NodeManager.vue\")[\"default\"];\nconst SecurityAppManager = defineAsyncComponent(() => import(\"./SecurityAppManager.vue\")) as typeof import(\"./SecurityAppManager.vue\")[\"default\"];\nconst WafWorkspace = defineAsyncComponent(() => import(\"./WafWorkspace.vue\")) as typeof import(\"./WafWorkspace.vue\")[\"default\"];\ninterface Site {\n  settings: { mode?: string; document_root?: string; domains: string[]; public_ingress?: boolean; tls?: { certificate_id?: string } };\n",
+      "previous": "const NodeManager = defineAsyncComponent(() => import(\"./NodeManager.vue\")) as typeof import(\"./NodeManager.vue\")[\"default\"];\nconst SecurityAppManager = defineAsyncComponent(() => import(\"./SecurityAppManager.vue\")) as typeof import(\"./SecurityAppManager.vue\")[\"default\"];\ninterface Site {\n  settings: { mode?: string; document_root?: string; domains: string[]; public_ingress?: boolean; tls?: { certificate_id?: string } };\n"
+    },
+    {
+      "current": "const softwareManager = ref<InstanceType<typeof SecurityAppManager> | null>(null);\nconst securityWorkspaceEpoch = ref(0);\nconst wafPageVisited = ref(false), wafInitialTarget = ref(\"\");\nfunction openNginxWaf(target = \"\") {\n  if (!securityWorkspaceScope.value || !canOpenView(accessPlan.value, \"nginx-waf\")) {\n    ElMessage.error(\"当前账户没有防火墙管理权限。\");\n    return;\n  }\n  wafInitialTarget.value = target;\n  go(\"nginx-waf\");\n}\n\nconst securityWorkspaceScope = shallowRef<{\n",
+      "previous": "const softwareManager = ref<InstanceType<typeof SecurityAppManager> | null>(null);\nconst securityWorkspaceEpoch = ref(0);\n\nconst securityWorkspaceScope = shallowRef<{\n"
+    },
+    {
+      "current": "\nfunction bindSecurityWorkspace() {\n    wafPageVisited.value = false;\n    wafInitialTarget.value = \"\";\n    const epoch = accessEpoch, session = csrf.value, account = user.value;\n    const current = () => !appModuleScopeDisposed && epoch === accessEpoch && session === csrf.value &&\n",
+      "previous": "\nfunction bindSecurityWorkspace() {\n    const epoch = accessEpoch, session = csrf.value, account = user.value;\n    const current = () => !appModuleScopeDisposed && epoch === accessEpoch && session === csrf.value &&\n"
+    },
+    {
+      "current": "    ElMessage.error(\"当前账户不能打开该安全软件，请核对授权后重试\"); return;\n  }\n  if (app.id === \"nginx-waf\") openNginxWaf();\n  else if (manager === \"security\") softwareManager.value?.show(app, softwareStatus(app.id));\n  else if (manager === \"module\") void openAppModule(app.id);\n  else ElMessage.error(\"当前面板没有该应用的管理界面，请升级面板后重试\");\n}\nfunction prepareNginxWaf(target: string) { openNginxWaf(target); }\nfunction installSoftwareApp(app: SecurityAppCatalogItem) {\n  if (app.id === \"nginx-waf\") { openNginxWaf(); return; }\n  if (softwareState(app.id) === \"unknown\") {\n    ElMessage.warning(\"安装状态尚未核对；已保留原记录，仅打开状态页，不提交安装\");\n",
+      "previous": "    ElMessage.error(\"当前账户不能打开该安全软件，请核对授权后重试\"); return;\n  }\n  if (manager === \"security\") softwareManager.value?.show(app, softwareStatus(app.id));\n  else if (manager === \"module\") void openAppModule(app.id);\n  else ElMessage.error(\"当前面板没有该应用的管理界面，请升级面板后重试\");\n}\nfunction prepareNginxWaf(target:string){\n  const app=softwareApps.value.catalog.find(item=>item.id==='nginx-waf');\n  if(!app){ElMessage.warning(\"软件清单尚未加载，请刷新软件商店后再打开防火墙。\");return;}\n  softwareManager.value?.show(app,softwareStatus(app.id),target);\n}\nfunction installSoftwareApp(app: SecurityAppCatalogItem) {\n  if (softwareState(app.id) === \"unknown\") {\n    ElMessage.warning(\"安装状态尚未核对；已保留原记录，仅打开状态页，不提交安装\");\n"
+    },
+    {
+      "current": "  { key: \"files\", label: \"文件\", icon: Folder },\n  { key: \"security\", label: \"安全\", icon: Lock },\n  { key: \"nginx-waf\", label: \"网站防火墙\", icon: FullScreen },\n  { key: \"runtimes\", label: \"软件商店\", icon: Grid },\n  { key: \"schedules\", label: \"计划任务\", icon: Calendar },\n",
+      "previous": "  { key: \"files\", label: \"文件\", icon: Folder },\n  { key: \"security\", label: \"安全\", icon: Lock },\n  { key: \"runtimes\", label: \"软件商店\", icon: Grid },\n  { key: \"schedules\", label: \"计划任务\", icon: Calendar },\n"
+    },
+    {
+      "current": "};\nconst pageTitles: Record<string, string> = {\n  \"nginx-waf\": \"网站防火墙\",\n  overview: \"服务器总览\",\n  sites: \"网站管理\",\n",
+      "previous": "};\nconst pageTitles: Record<string, string> = {\n  overview: \"服务器总览\",\n  sites: \"网站管理\",\n"
+    },
+    {
+      "current": "  if (!canOpenView(accessPlan.value, key)) return;\n  const previousView = view.value;\n  if (key === \"nginx-waf\") wafPageVisited.value = true;\n  else if (previousView === \"nginx-waf\") wafInitialTarget.value = \"\";\n  view.value = key;\n  query.value = \"\";\n",
+      "previous": "  if (!canOpenView(accessPlan.value, key)) return;\n  const previousView = view.value;\n  view.value = key;\n  query.value = \"\";\n"
+    },
+    {
+      "current": "                'monitor',\n                'security',\n                'nginx-waf',\n              'panel-access',\n              ].includes(view),\n",
+      "previous": "                'monitor',\n                'security',\n              'panel-access',\n              ].includes(view),\n"
+    },
+    {
+      "current": "          @navigate=\"go\"\n        />\n        <section v-if=\"wafPageVisited && securityWorkspaceScope && canOpenView(accessPlan, 'nginx-waf')\"\n          v-show=\"view === 'nginx-waf'\" class=\"panel-card\" aria-label=\"网站防火墙工作台\">\n          <WafWorkspace :key=\"securityWorkspaceEpoch\" :api=\"securityWorkspaceScope.api\" :actor=\"securityWorkspaceScope.actor\"\n            :initial-nginx-target=\"wafInitialTarget\" :active=\"view === 'nginx-waf'\"\n            :on-install=\"securityWorkspaceScope.install\" :on-job=\"securityWorkspaceScope.job\"\n            :on-site-settings=\"canManageSites ? (id: string) => openSiteSettings(id, 'waf') : undefined\" />\n        </section>\n        <SecurityAppManager v-if=\"securityWorkspaceScope\" :key=\"securityWorkspaceEpoch\" ref=\"softwareManager\" :api=\"securityWorkspaceScope.api\" :actor=\"securityWorkspaceScope.actor\" :on-job=\"securityWorkspaceScope.job\" :on-install=\"securityWorkspaceScope.install\" @waf-site-settings=\"openSiteSettings($event, 'waf')\" />\n        <TerminalManager\n          v-if=\"view === 'terminal'\"\n",
+      "previous": "          @navigate=\"go\"\n        />\n        <SecurityAppManager v-if=\"securityWorkspaceScope\" :key=\"securityWorkspaceEpoch\" ref=\"softwareManager\" :api=\"securityWorkspaceScope.api\" :actor=\"securityWorkspaceScope.actor\" :on-job=\"securityWorkspaceScope.job\" :on-install=\"securityWorkspaceScope.install\" />\n        <TerminalManager\n          v-if=\"view === 'terminal'\"\n"
+    }
+  ]
+}

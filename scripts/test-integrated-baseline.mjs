@@ -1,19 +1,29 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {readFileSync} from 'node:fs';import {createHash} from 'node:crypto';
-import {beforeStoreComposeReadiness,composeReadinessBaseline,beforeStoreComposeNotice,composeNoticeBaseline,beforeStoreNginxIngress,nginxIngressBaseline,beforeStoreModulePrerequisite,modulePrerequisiteBaseline,beforeStoreDockerHostReview,dockerHostReviewBaseline,beforeStoreComposeStopped,composeStoppedBaseline,reverseIntegration} from './integration-baseline.mjs';
+import {beforeWafWorkspace,wafWorkspaceBaseline,beforeStoreComposeReadiness,composeReadinessBaseline,beforeStoreComposeNotice,composeNoticeBaseline,beforeStoreNginxIngress,nginxIngressBaseline,beforeStoreModulePrerequisite,modulePrerequisiteBaseline,beforeStoreDockerHostReview,dockerHostReviewBaseline,beforeStoreComposeStopped,composeStoppedBaseline,reverseIntegration} from './integration-baseline.mjs';
 import {beforeLocalStoreApp} from './local-store-baseline.mjs';
 import {beforePHPNovemberRelease,phpNovemberBaseline} from './php-november-baseline.mjs';
 const record=JSON.parse(readFileSync(new URL('./integration-baseline-hunks.json',import.meta.url),'utf8'));
 const sha=s=>createHash('sha256').update(s).digest('hex');
 for(const [file,plan] of Object.entries(record.files))test('exact integrated source reverse preserves prior full pin and rejects altered hunks: '+file,()=>{
  const observed=readFileSync(new URL('../'+file,import.meta.url),'utf8');
- const stoppedPrevious=beforeStoreComposeStopped(file,observed);
+ const workspacePrevious=beforeWafWorkspace(file,observed);
+ if(file===wafWorkspaceBaseline.file){
+  assert.equal(sha(observed),wafWorkspaceBaseline.current_sha256);
+  assert.equal(sha(workspacePrevious),wafWorkspaceBaseline.previous_sha256);
+  assert.equal(beforeWafWorkspace(file,observed+'\n// UNREVIEWED_EXTRA'),workspacePrevious+'\n// UNREVIEWED_EXTRA');
+  assert.throws(()=>beforeWafWorkspace(file,observed+observed));
+  for(const fragment of wafWorkspaceBaseline.changes){
+   assert.throws(()=>beforeWafWorkspace(file,observed.replace(fragment.current,'')));
+  }
+ }
+ const stoppedPrevious=beforeStoreComposeStopped(file,workspacePrevious);
  if(file===composeStoppedBaseline.file){
-  assert.equal(sha(observed),composeStoppedBaseline.current_sha256);
+  assert.equal(sha(workspacePrevious),composeStoppedBaseline.current_sha256);
   assert.equal(sha(stoppedPrevious),composeStoppedBaseline.previous_sha256);
-  assert.equal(beforeStoreComposeStopped(file,observed+'\n// UNREVIEWED_EXTRA'),stoppedPrevious+'\n// UNREVIEWED_EXTRA');
-  assert.throws(()=>beforeStoreComposeStopped(file,observed+observed));
+  assert.equal(beforeStoreComposeStopped(file,workspacePrevious+'\n// UNREVIEWED_EXTRA'),stoppedPrevious+'\n// UNREVIEWED_EXTRA');
+  assert.throws(()=>beforeStoreComposeStopped(file,workspacePrevious+workspacePrevious));
   for(const fragment of composeStoppedBaseline.changes){
-   assert.throws(()=>beforeStoreComposeStopped(file,observed.replace(fragment.current,'')));
+   assert.throws(()=>beforeStoreComposeStopped(file,workspacePrevious.replace(fragment.current,'')));
   }
  }
  const dockerPrevious=beforeStoreDockerHostReview(file,stoppedPrevious);
@@ -30,8 +40,8 @@ for(const [file,plan] of Object.entries(record.files))test('exact integrated sou
  if(file===modulePrerequisiteBaseline.file){
   assert.equal(sha(dockerPrevious),modulePrerequisiteBaseline.current_sha256);
   assert.equal(sha(prerequisitePrevious),modulePrerequisiteBaseline.previous_sha256);
-  assert.equal(beforeStoreModulePrerequisite(file,observed+'\n// UNREVIEWED_EXTRA'),prerequisitePrevious+'\n// UNREVIEWED_EXTRA');
-  assert.throws(()=>beforeStoreModulePrerequisite(file,observed+observed));
+  assert.equal(beforeStoreModulePrerequisite(file,workspacePrevious+'\n// UNREVIEWED_EXTRA'),prerequisitePrevious+'\n// UNREVIEWED_EXTRA');
+  assert.throws(()=>beforeStoreModulePrerequisite(file,workspacePrevious+workspacePrevious));
  }
  const ingressPrevious=beforeStoreNginxIngress(file,prerequisitePrevious);
  if(file===nginxIngressBaseline.file){

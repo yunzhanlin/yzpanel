@@ -35,6 +35,10 @@ export function beforeStoreDockerHostReview(file,text) {
  return beforeExactStoreChange(file,text,dockerHostReviewBaseline);
 }
 export const composeStoppedBaseline=JSON.parse(readFileSync(new URL('./store-compose-stopped-baseline.json',import.meta.url),'utf8'));
+export const wafWorkspaceBaseline=JSON.parse(readFileSync(new URL('./waf-workspace-baseline.json',import.meta.url),'utf8'));
+export function beforeWafWorkspace(file,text) {
+ return beforeExactStoreChange(file,text,wafWorkspaceBaseline);
+}
 export function beforeStoreComposeStopped(file,text) {
  return beforeExactStoreChange(file,text,composeStoppedBaseline);
 }
@@ -42,6 +46,7 @@ export function beforeStoreModulePrerequisite(file,text) {
  return beforeExactStoreChange(file,beforeStoreDockerHostReview(file,beforeStoreComposeStopped(file,text)),modulePrerequisiteBaseline);
 }
 export function reverseIntegration(file,text) {
+ text=beforeWafWorkspace(file,text);
  text=beforeStoreModulePrerequisite(file,text);
  text=beforeStoreNginxIngress(file,text);
  text=beforeStoreComposeNotice(file,text);
