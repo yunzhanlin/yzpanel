@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from "vue";
 import { formatPanelDateTime } from "./panelTime";
-import { wafDraft, wafReportScope, wafReportSearch, type WAFDraft, type WAFRange } from "./wafReportScope";
+import { wafDraft, wafReportScope, wafReportSearch, wafReportShortcuts, type WAFDraft, type WAFRange } from "./wafReportScope";
 import type { WafSiteChoice } from "./wafSites";
 
 type API = <T>(path: string, method?: string, body?: unknown, key?: string, signal?: AbortSignal) => Promise<T>;
@@ -29,7 +29,9 @@ const props = defineProps<{
   actor?: string;
   sites: WafSiteChoice[];
   reasonName: (reason: string) => string;
+  canPrepareDeny: boolean;
 }>();
+const emit = defineEmits<{ prepareDeny: [ip: string, site: string] }>();
 const site = ref("");
 const range = ref<[Date, Date]>();
 const dimension = ref<Dimension>("ip");
@@ -129,7 +131,7 @@ onUnmounted(cancelRead);
         <el-option value="" label="所有站点" />
         <el-option v-for="item in sites" :key="item.id" :value="item.id" :label="item.domain" />
       </el-select>
-      <el-date-picker v-model="range" type="datetimerange" start-placeholder="开始时间" end-placeholder="结束时间" />
+      <el-date-picker v-model="range" type="datetimerange" :shortcuts="wafReportShortcuts" start-placeholder="开始时间" end-placeholder="结束时间" />
       <el-button :loading="busy" :disabled="!installed" @click="query">查询报表</el-button>
     </div>
     <p v-if="report" class="attack-report-scope">
@@ -146,9 +148,11 @@ onUnmounted(cancelRead);
     <el-table :data="ranking" v-loading="busy" :empty-text="report ? '本范围内暂无可统计的拦截' : '尚未取得报表'" max-height="350">
       <el-table-column prop="name" :label="dimension === 'ip' ? '生效客户端 IP' : '请求路径'" min-width="200" show-overflow-tooltip />
       <el-table-column prop="count" label="拦截次数" width="110" />
-      <el-table-column label="操作" width="105">
+      <el-table-column label="操作" :width="dimension === 'ip' && report?.draft.site_id ? 188 : 105">
         <template #default="{row}">
           <el-button link type="primary" :disabled="outdated || busy" @click="showDetails(row.name)">查看明细</el-button>
+          <el-button v-if="dimension === 'ip' && report?.draft.site_id" link type="primary"
+            :disabled="outdated || busy || !canPrepareDeny" @click="emit('prepareDeny', row.name, report.draft.site_id)">填入黑名单</el-button>
         </template>
       </el-table-column>
     </el-table>

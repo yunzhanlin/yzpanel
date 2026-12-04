@@ -30,9 +30,10 @@ import {wafRecoveredApplyTicket,type WafOriginalRequest} from "./wafApplyRecover
 import { randomId } from "./randomId";
 import { wafApplyTaskOutcome, wafQueuedApplyID, wafCommittedConfiguration, type WafApplyKind } from "./wafApplyTask";
 import { readWafSites, type WafSiteChoice } from "./wafSites";
+import { wafIPRange } from "./wafIPRange";
 import { softwareInstallState } from "./softwareState";
 import { wafConfigurationVersionMatches } from "./wafConfigurationVersion";
-import { wafDraft, wafReportSearch, wafReportScope, type WAFDraft, type WAFRange } from "./wafReportScope";
+import { wafDraft, wafReportSearch, wafReportScope, wafReportShortcuts, type WAFDraft, type WAFRange } from "./wafReportScope";
 type API = <T>(path: string, method?: string, body?: unknown, key?: string, signal?: AbortSignal) => Promise<T>;
 interface Entry { id: string; value: string; site_id?: string }
 interface Rule { id: string; name: string; site_id?: string; field: string; operator: string; value: string; action: string; enabled: boolean }
@@ -279,6 +280,14 @@ watch(()=>props.actor,()=>{
   report.value=undefined;confirmedReport.value=undefined;reportError.value="";page.value=1;
 },{flush:"sync"});
 const listKind = ref("ip_deny"), listScope = ref(""), listValue = ref(""), siteSearch = ref(""), selectedSite = ref("");
+const ipEntryMode = ref("text");
+const ipStart = ref(""), ipEnd = ref(""), listSearch = ref("");
+const visibleList = computed(() => {
+  const entries = cfg.value?.policy.lists[listKind.value] || [];
+  const query = listSearch.value.trim().toLowerCase();
+  return query ? entries.filter(entry => `${entry.value} ${siteName(entry.site_id)}`.toLowerCase().includes(query)) : entries;
+});
+watch(listKind, () => { listSearch.value = ""; });
 const newRule = ref<Omit<Rule, "id">>({ name: "", site_id: "", field: "uri", operator: "contains", value: "", action: "block", enabled: true });
 const newCC = ref<Omit<CCRule, "id">>({ site_id: "", path: "", prefix: false, rate_per_second: 5, burst: 10, enabled: true });
 const dirty = computed(() => !!cfg.value && JSON.stringify(cfg.value) !== JSON.stringify(applied.value));
@@ -615,13 +624,54 @@ function addSite() {
   cfg.value.policy.sites.push({ site_id: selectedSite.value, mode: "inherit", rate_per_second: 0, burst: 0, groups: {} });
 }
 function siteGroup(p: SitePolicy, id: string, value: string) { p.groups ||= {}; if (value === "inherit") delete p.groups[id]; else p.groups[id] = value === "on"; }
+function prepareIPDeny(ip: string, siteID: string) {
+  if (!cfg.value || !configurationVersionMatches.value || busy.value || !/^[0-9a-f:.]{1,64}$/i.test(ip)) return;
+  if (!sites.value.some(site => site.id === siteID)) {
+    ElMessage.warning("网站身份待核对，请先刷新站点列表。");
+    return;
+  }
+  if (listValue.value.trim()) {
+    ElMessage.warning("请先处理名单表单中的未添加内容。");
+    tab.value = "lists";
+    return;
+  }
+  listKind.value = "ip_deny";
+  ipEntryMode.value = "text";
+  listScope.value = siteID;
+  listValue.value = ip;
+  tab.value = "lists";
+}
+function appendList(values: string[]) {
+  if (!cfg.value) return false;
+  const entries = cfg.value.policy.lists[listKind.value] || [];
+  const pending = [...new Set(values)].filter(value =>
+    !entries.some(entry => entry.value === value && (entry.site_id || "") === listScope.value),
+  );
+  if (listCount.value + pending.length > 500) {
+    error.value = "全部名单最多 500 条。请缩小范围或移除已有条目。";
+    return false;
+  }
+  cfg.value.policy.lists[listKind.value] = [
+    ...entries,
+    ...pending.map(value => ({ id: newID(), value, site_id: listScope.value })),
+  ];
+  error.value = "";
+  return true;
+}
 function addList() {
-  if (!cfg.value || !listValue.value.trim()) return;
-  const entries = listValue.value.split(/\r?\n/).map(x => x.trim()).filter(Boolean);
-  if (listCount.value + entries.length > 500) { error.value = "全部名单最多 500 条"; return; }
-  cfg.value.policy.lists[listKind.value] ||= [];
-  for (const value of entries) if (!cfg.value.policy.lists[listKind.value].some(x => x.value === value && (x.site_id || "") === listScope.value)) cfg.value.policy.lists[listKind.value].push({ id: newID(), value, site_id: listScope.value });
-  listValue.value = "";
+  const entries = listValue.value.split(/\r?\n/).map(value => value.trim()).filter(Boolean);
+  if (entries.length && appendList(entries)) listValue.value = "";
+}
+function addIPRange() {
+  if (!listKind.value.startsWith("ip_")) return;
+  try {
+    if (appendList(wafIPRange(ipStart.value, ipEnd.value))) {
+      ipStart.value = "";
+      ipEnd.value = "";
+    }
+  } catch (cause) {
+    error.value = (cause as Error).message;
+  }
 }
 function addRule() { if (!cfg.value || !newRule.value.name.trim() || !newRule.value.value) { error.value = "请填写规则名称和匹配内容"; return; } if (cfg.value.policy.rules.length >= 64) { error.value = "自定义规则最多 64 条"; return; } cfg.value.policy.rules.push({ ...clone(newRule.value), id: newID() }); newRule.value.name = ""; newRule.value.value = ""; }
 function addCC() { if (!cfg.value || !newCC.value.path.startsWith("/")) { error.value = "请填写以 / 开头的路径"; return; } if (cfg.value.policy.cc_rules.length >= 20) { error.value = "URL CC 规则最多 20 条"; return; } cfg.value.policy.cc_rules.push({ ...clone(newCC.value), id: newID() }); newCC.value.path = ""; }
@@ -842,9 +892,23 @@ onUnmounted(() => { disposed=true; reportController?.abort(); if(engineTimer) cl
           <el-table :data="bodyReport?.events || []" v-loading="bodyReportBusy" max-height="350" empty-text="没有符合筛选条件的规则元数据"><el-table-column label="时间" width="170"><template #default="{row}">{{formatPanelDateTime(row.time)}}</template></el-table-column><el-table-column label="网站标识" min-width="210"><template #default="{row}">{{row.site_id==='unmanaged'?'非受管标识':siteName(row.site_id)}}</template></el-table-column><el-table-column prop="rule_id" label="规则号" width="110"/><el-table-column prop="phase" label="阶段" width="70"/><el-table-column prop="severity" label="级别值" width="80"/><el-table-column label="规则中断标记" width="130"><template #default="{row}">{{row.disruptive_mark?'1':'0'}}</template></el-table-column></el-table><el-pagination v-model:current-page="bodyPage" :page-size="50" :total="bodyReport?.rule_matches || 0" layout="total, prev, pager, next" @current-change="refreshBodyReport()"/>
         </el-tab-pane>
         <el-tab-pane label="名单管理" name="lists">
-          <div class="waf-filter"><el-select v-model="listKind" aria-label="名单类型"><el-option v-for="k in listKinds" :key="k.id" :value="k.id" :label="k.name"/></el-select><el-select v-model="listScope" filterable aria-label="名单范围"><el-option label="全部受管站点" value=""/><el-option v-for="s in sites" :key="s.id" :value="s.id" :label="s.domain"/></el-select></div>
-          <p>{{listKind.startsWith('ip_')?'支持 IPv4、IPv6 和 CIDR；保存时规范化网段，不接受域名。':listKind.startsWith('url_')?'URL 为 / 开头的路径前缀，不包含 ? 查询参数或 #。':'UA 为不区分大小写的字面包含匹配，不支持任意正则。'}} 可按行批量添加，所有名单合计最多 500 条。</p><el-input v-model="listValue" type="textarea" :rows="3" :maxlength="16000" aria-label="名单内容" placeholder="每行一个条目"/><el-button class="waf-add" @click="addList">添加至草稿</el-button>
-          <el-table :data="cfg.policy.lists[listKind] || []" max-height="310" empty-text="此名单为空"><el-table-column prop="value" label="内容" show-overflow-tooltip/><el-table-column label="适用范围"><template #default="{row}">{{siteName(row.site_id)}}</template></el-table-column><el-table-column width="80"><template #default="{row}"><el-button text type="danger" @click="cfg.policy.lists[listKind]=cfg.policy.lists[listKind].filter(x=>x!==row)">删除</el-button></template></el-table-column></el-table>
+          <el-radio-group v-if="!apache" v-model="listKind" size="small" aria-label="名单类别">
+            <el-radio-button v-for="kind in listKinds" :key="kind.id" :value="kind.id">{{ kind.name }}</el-radio-button>
+          </el-radio-group>
+          <div class="waf-filter"><el-select v-if="apache" v-model="listKind" aria-label="名单类型"><el-option v-for="k in listKinds" :key="k.id" :value="k.id" :label="k.name"/></el-select><el-select v-model="listScope" filterable aria-label="名单范围"><el-option label="全部受管站点" value=""/><el-option v-for="s in sites" :key="s.id" :value="s.id" :label="s.domain"/></el-select></div>
+          <p>{{listKind.startsWith('ip_')?'支持 IPv4、IPv6 和 CIDR；保存时规范化网段，不接受域名。':listKind.startsWith('url_')?'URL 为 / 开头的路径前缀，不包含 ? 查询参数或 #。':'UA 为不区分大小写的字面包含匹配，不支持任意正则。'}} 可按行批量添加，所有名单合计最多 500 条。</p>
+          <el-radio-group v-if="!apache && listKind.startsWith('ip_')" v-model="ipEntryMode" size="small" aria-label="地址添加方式">
+            <el-radio-button value="text">单地址 / CIDR</el-radio-button>
+            <el-radio-button value="range">起止 IP</el-radio-button>
+          </el-radio-group>
+          <div v-if="!apache && listKind.startsWith('ip_') && ipEntryMode === 'range'" class="waf-editor">
+            <el-input v-model="ipStart" maxlength="45" placeholder="起始 IP" aria-label="起始 IP"/>
+            <el-input v-model="ipEnd" maxlength="45" placeholder="结束 IP" aria-label="结束 IP"/>
+            <el-button :disabled="!ipStart || !ipEnd" @click="addIPRange">添加范围至草稿</el-button>
+          </div>
+          <template v-else><el-input v-model="listValue" type="textarea" :rows="3" :maxlength="16000" aria-label="名单内容" placeholder="每行一个条目"/><el-button class="waf-add" @click="addList">添加至草稿</el-button></template>
+          <div v-if="!apache" class="waf-filter"><el-input v-model="listSearch" clearable aria-label="搜索名单" placeholder="搜索地址、路径、UA 或站点"/></div>
+          <el-table :data="visibleList" max-height="310" :empty-text="listSearch ? '没有匹配的名单' : '此名单为空'"><el-table-column prop="value" label="内容" show-overflow-tooltip/><el-table-column label="适用范围"><template #default="{row}">{{siteName(row.site_id)}}</template></el-table-column><el-table-column width="80"><template #default="{row}"><el-button text type="danger" @click="cfg.policy.lists[listKind]=cfg.policy.lists[listKind].filter(x=>x!==row)">删除</el-button></template></el-table-column></el-table>
         </el-tab-pane>
         <el-tab-pane label="自定义规则" name="rules">
           <p>使用固定字段、字面匹配构建规则，不执行任意正则、脚本或 Nginx 指令。名称只用于管理；规则命中写入稳定标识。最多 64 条。</p>
@@ -853,7 +917,7 @@ onUnmounted(() => { disposed=true; reportController?.abort(); if(engineTimer) cl
         </el-tab-pane>
         <el-tab-pane label="防护日志" name="logs"><p v-if="!apache&&isCountryWafVersion(status?.version)">地域日志来源：<a href="https://db-ip.com/" target="_blank" rel="noopener noreferrer">IP Geolocation by DB-IP Lite</a> · <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener noreferrer">CC BY 4.0</a>。地区为近似网络归属；悬停查看该条记录使用的原签名数据摘要。</p>
           <div class="waf-filter"><el-select v-model="filter.site_id" filterable aria-label="日志站点"><el-option value="" label="全部站点"/><el-option v-for="s in sites" :key="s.id" :value="s.id" :label="s.domain"/></el-select><el-input v-model="filter.ip" placeholder="精确来源 IP" aria-label="来源 IP"/><el-select v-model="filter.action" aria-label="日志动作"><el-option label="全部动作" value=""/><el-option label="已阻断" value="block"/><el-option label="仅观察" value="observe"/></el-select><el-select v-model="filter.rule" filterable aria-label="命中规则"><el-option label="全部规则" value=""/><el-option v-for="r in [...groups.map(g=>({id:g.id,name:g.name})),...cfg.policy.rules.map(r=>({id:`custom-${r.id}`,name:r.name})),...(!apache ? [{id:'cc',name:'CC 限速'},{id:'country',name:'国家 / 地区策略'}] : apacheCCSupported ? [{id:'cc',name:'CC 限速'},{id:'cc-capacity',name:'CC 计数空间不足'},{id:'cc-unavailable',name:'CC 状态暂不可用'}] : []),{id:'ip-deny',name:'IP 黑名单'},{id:'url-deny',name:'URL 黑名单'},{id:'ua-deny',name:'UA 黑名单'}]" :key="r.id" :label="r.name" :value="r.id"/></el-select></div>
-          <div class="waf-filter"><el-date-picker v-model="range" type="datetimerange" start-placeholder="开始时间" end-placeholder="结束时间"/><el-button :loading="reportBusy" @click="refreshReport(true)">查询</el-button><el-button :disabled="!reportCanExport" @click="exportLogs">导出筛选结果</el-button></div>
+          <div class="waf-filter"><el-date-picker v-model="range" type="datetimerange" :shortcuts="wafReportShortcuts" start-placeholder="开始时间" end-placeholder="结束时间"/><el-button :loading="reportBusy" @click="refreshReport(true)">查询</el-button><el-button :disabled="!reportCanExport" @click="exportLogs">导出筛选结果</el-button></div>
           <p v-if="reportError" role="alert">{{reportError}}<template v-if="report"> 下方保留上次核对结果。</template></p>
           <p v-if="reportScopeChanged" role="status">筛选已修改；下方仍为上次核对的结果。请查询后再翻页或导出。</p>
           <p v-if="reportScopeText && report" class="waf-muted" aria-label="已核对的事件范围">{{reportScopeText}} · {{formatPanelDateTime(report.from)}} 至 {{formatPanelDateTime(report.to)}}</p>
@@ -861,10 +925,13 @@ onUnmounted(() => { disposed=true; reportController?.abort(); if(engineTimer) cl
           <el-alert v-if="report?.cc_log_capacity_near_limit" title="CC 日志接近或达到 32 MiB 写入上限，可能已停止记录；防护继续生效。原内容保留，未自动清除。" type="warning" :closable="false"/>
           <el-alert v-if="report?.cc_log_tail_incomplete" title="CC 日志尾部存在不完整记录，追加已停止。原内容保留且未自动修复，防护继续生效。" type="warning" :closable="false"/>
           <p v-if="report?.metadata_best_effort" class="waf-muted">CC 日志采用有界、尽力写入。统计按可用事件计数，写入失败时可能存在缺口，不等同完整流量或独立请求总数。</p>
-          <el-table :data="report?.events || []" v-loading="reportBusy" max-height="350" :empty-text="reportEmptyLabel"><el-table-column label="时间" width="160"><template #default="{row}">{{formatPanelDateTime(row.time)}}</template></el-table-column><el-table-column prop="site" label="站点" min-width="130" show-overflow-tooltip/><el-table-column prop="ip" label="生效客户端 IP" min-width="130"/><el-table-column v-if="!apache" label="地区 / 数据版本" min-width="170"><template #default="{row}"><el-tooltip v-if="row.country" :content="row.country_data||'未记录原数据摘要'"><span>{{row.country==='--'?'未匹配所选地区':row.country}}</span></el-tooltip><span v-else>未记录</span></template></el-table-column><el-table-column label="原始网络对端" min-width="130"><template #default="{row}">{{row.peer || '未记录'}}</template></el-table-column><el-table-column label="规则" min-width="120"><template #default="{row}">{{reasonName(row.reason)}}</template></el-table-column><el-table-column label="路径" min-width="150" show-overflow-tooltip><template #default="{row}">{{row.path||'—'}}<small v-if="row.path_truncated">（路径已截断）</small></template></el-table-column><el-table-column prop="method" label="方法" width="75"/><el-table-column prop="status" label="状态" width="65"/><el-table-column v-if="!apache || apacheCCSupported" label="CC 结果" min-width="175"><template #default="{row}">{{rateOutcome(row.rate)}}</template></el-table-column><el-table-column label="动作" width="80"><template #default="{row}"><el-tag :type="row.action==='observe'?'info':'danger'">{{row.action==='observe'?'观察':'阻断'}}</el-tag></template></el-table-column></el-table><el-pagination v-if="report" :current-page="page" :page-size="limit" :total="report.total" :disabled="reportBusy || reportScopeChanged" layout="total, prev, pager, next" @update:current-page="(value:number)=>refreshReport(false,value)"/><p class="waf-muted">默认最近 24 小时，最多查询 90 天。仅记录时间、站点、生效来源 IP、规范化路径和命中原因；Nginx 启用可信代理后、Apache 2.1.0 起额外记录原始网络对端，不保存查询参数、Cookie、UA 或请求体；IPv4 / IPv6 属于敏感运维数据，日志仅管理员可读。</p>
+          <el-table :data="report?.events || []" v-loading="reportBusy" max-height="350" :empty-text="reportEmptyLabel"><el-table-column label="时间" width="160"><template #default="{row}">{{formatPanelDateTime(row.time)}}</template></el-table-column><el-table-column prop="site" label="站点" min-width="130" show-overflow-tooltip/><el-table-column prop="ip" label="生效客户端 IP" min-width="130"/><el-table-column v-if="!apache" label="地区 / 数据版本" min-width="170"><template #default="{row}"><el-tooltip v-if="row.country" :content="row.country_data||'未记录原数据摘要'"><span>{{row.country==='--'?'未匹配所选地区':row.country}}</span></el-tooltip><span v-else>未记录</span></template></el-table-column><el-table-column label="原始网络对端" min-width="130"><template #default="{row}">{{row.peer || '未记录'}}</template></el-table-column><el-table-column label="规则" min-width="120"><template #default="{row}">{{reasonName(row.reason)}}</template></el-table-column><el-table-column label="路径" min-width="150" show-overflow-tooltip><template #default="{row}">{{row.path||'—'}}<small v-if="row.path_truncated">（路径已截断）</small></template></el-table-column><el-table-column prop="method" label="方法" width="75"/><el-table-column prop="status" label="状态" width="65"/><el-table-column v-if="!apache || apacheCCSupported" label="CC 结果" min-width="175"><template #default="{row}">{{rateOutcome(row.rate)}}</template></el-table-column><el-table-column label="动作" width="80"><template #default="{row}"><el-tag :type="row.action==='observe'?'info':'danger'">{{row.action==='observe'?'观察':'阻断'}}</el-tag></template></el-table-column><el-table-column v-if="!apache" label="操作" width="115"><template #default="{row}">
+            <el-button link type="primary" :disabled="!reportCanExport || !configurationVersionMatches || (!row.site_id && !confirmedReport?.draft.site_id)"
+              @click="prepareIPDeny(row.ip, row.site_id || confirmedReport?.draft.site_id || '')">填入黑名单</el-button>
+          </template></el-table-column></el-table><el-pagination v-if="report" :current-page="page" :page-size="limit" :total="report.total" :disabled="reportBusy || reportScopeChanged" layout="total, prev, pager, next" @update:current-page="(value:number)=>refreshReport(false,value)"/><p class="waf-muted">默认最近 24 小时，最多查询 90 天。仅记录时间、站点、生效来源 IP、规范化路径和命中原因；Nginx 启用可信代理后、Apache 2.1.0 起额外记录原始网络对端，不保存查询参数、Cookie、UA 或请求体；IPv4 / IPv6 属于敏感运维数据，日志仅管理员可读。</p>
         </el-tab-pane>
         <el-tab-pane v-if="!apache" lazy label="拦截报表" name="attack-report">
-          <WafAttackReport :api="api" :active="tab === 'attack-report'" :installed="!!status?.installed" :actor="actor" :sites="sites" :reason-name="reasonName"/>
+          <WafAttackReport :api="api" :active="tab === 'attack-report'" :installed="!!status?.installed" :actor="actor" :sites="sites" :reason-name="reasonName" :can-prepare-deny="configurationVersionMatches" @prepare-deny="prepareIPDeny"/>
         </el-tab-pane>
         <el-tab-pane label="配置与版本" name="config">
           <WafConfigurationInspection v-if="!apache && installState === 'installed' && tab === 'config'" :api="api" :version="status?.version || ''"/>

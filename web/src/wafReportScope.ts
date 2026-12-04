@@ -3,6 +3,13 @@ export type WAFRange={from:string;to:string};
 export type WAFDraft=WAFFilters & Partial<WAFRange>;
 const fields=['site_id','ip','rule','action'] as const;
 const hour=3600_000;
+export const wafReportShortcuts = [1, 7, 30].map(days => ({
+ text: days === 1 ? "最近 24 小时" : `最近 ${days} 天`,
+ value: () => {
+  const end = new Date();
+  return [new Date(end.getTime() - days * 24 * hour), end];
+ },
+}));
 function seconds(value: Date):string {
  return value.toISOString().replace(/\.\d{3}Z$/,'Z');
 }
