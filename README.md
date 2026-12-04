@@ -6,7 +6,7 @@
 
 [使用手册](docs/handbook/README.md) · [快速安装](#快速安装) · [功能一览](#功能一览) · [在线更新](#在线更新) · [许可与二次开发](#许可与二次开发) · [版本下载](https://github.com/yunzhanlin/yzpanel/releases)
 
-当前发布为 [v0.1.0-dev.864-m808](https://github.com/yunzhanlin/yzpanel/releases/tag/v0.1.0-dev.864-m808)，提供双架构签名安装包与对应源码。面板软件商店从 [云栈应用仓库](https://github.com/yunzhanlin/yunzhan-apps) 读取正式签名目录。
+当前发布为 [v0.1.0-dev.865-m808](https://github.com/yunzhanlin/yzpanel/releases/tag/v0.1.0-dev.865-m808)，提供双架构签名安装包与对应源码。面板软件商店从 [云栈应用仓库](https://github.com/yunzhanlin/yunzhan-apps) 读取正式签名目录。
 
 ## 快速安装
 
@@ -32,7 +32,7 @@ fi && sudo bash yzpanel-install.sh
 从 [GitHub 版本发布页](https://github.com/yunzhanlin/yzpanel/releases)下载对应架构的压缩包和同一版本的 `.manifest`、`.sig` 及 `signed-release.py`。将这些文件与仓库的[发布公钥](packaging/release-signing.pub)放在同一目录。按需修改下方的 `VERSION` 和 `ARCH`，版本号去掉标签开头的 `v`。
 
 ```bash
-VERSION=0.1.0-dev.864-m808
+VERSION=0.1.0-dev.865-m808
 ARCH=amd64 # ARM64 使用 arm64
 PACKAGE="panel-${VERSION}-linux-${ARCH}.tar.gz"
 
@@ -124,7 +124,7 @@ printf '%s  %s\n' '020caff21d9d7af7d4f14539b0a858fced9ce57087aa3dfc73ac49e882dda
 
 ```bash
 (cd web && npm ci)
-bash packaging/build-release.sh 0.1.0-dev.864-m808 amd64
+bash packaging/build-release.sh 0.1.0-dev.865-m808 amd64
 ```
 
 各版本的验收范围和已知限制见[发布说明](https://github.com/yunzhanlin/yzpanel/releases)。自行发布派生版本时，请使用自己的签名密钥。
