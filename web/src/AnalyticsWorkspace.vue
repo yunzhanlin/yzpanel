@@ -260,7 +260,7 @@ const dimensions=[{key:"pages",label:"访问页面"},{key:"entry_pages",label:"�
             <template #default="{row}"><strong>{{ row.name }}</strong><small class="analytics-site-domain">{{ row.domain }}</small></template>
           </el-table-column>
           <el-table-column label="采集状态" min-width="105">
-            <template #default="{row}"><el-tag :type="row.mode === 'off' ? 'info' : ['automatic', 'manual'].includes(row.mode) ? 'success' : 'warning'">{{ modes[row.mode] || '未知' }}</el-tag></template>
+            <template #default="{row}"><span class="analytics-mode" :class="['automatic', 'manual'].includes(row.mode) ? 'is-enabled' : row.mode === 'off' ? '' : 'is-uncertain'">{{ modes[row.mode] || '未知' }}</span></template>
           </el-table-column>
           <el-table-column label="操作" min-width="165">
             <template #default="{row}">
@@ -409,6 +409,9 @@ const dimensions=[{key:"pages",label:"访问页面"},{key:"entry_pages",label:"�
 .analytics-site-list-actions .el-input{width:min(300px,100%)}
 .analytics-range-presets .el-button{margin:0}
 .analytics-site-domain{display:block;color:var(--el-text-color-secondary);overflow-wrap:anywhere}
+.analytics-mode{display:inline-block;padding:2px 7px;border-radius:5px;color:var(--el-text-color-secondary);background:var(--el-fill-color-light)}
+.analytics-mode.is-enabled{color:var(--el-color-success-dark-2);background:var(--el-color-success-light-9)}
+.analytics-mode.is-uncertain{color:var(--el-color-warning-dark-2);background:var(--el-color-warning-light-9)}
 .analytics-date-field{flex:1 1 220px;min-width:220px}
 .analytics-date-field label{display:block;margin-bottom:6px;font-size:13px;color:var(--el-text-color-regular)}
 .analytics-date-field :deep(.el-date-editor){width:100%;min-width:0}
