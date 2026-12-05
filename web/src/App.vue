@@ -1312,11 +1312,12 @@ function openStoreRuntimeSettings(app: RegistryApp) {
   const currentVersion = registryStatus(app.id)?.installed_runtime_version;
   const candidates = runtimes.value.installed.filter(item => item.family === "php" &&
     (item.status === "installed" || item.status === "verified_base") &&
-    item.version.startsWith(`${series[0]}.${series[1]}.`));
+    item.version.startsWith(`${series[0]}.${series[1]}.`))
+    .sort((a, b) => b.version.localeCompare(a.version, "en", { numeric: true }));
   const selected = candidates.find(item => item.version === currentVersion) ||
     candidates.find(item => item.id === app.target) ||
-    (candidates.length === 1 ? candidates[0] : undefined);
-  if (!selected) { ElMessage.warning("请从运行环境选择需要管理的 PHP 精确版本"); return; }
+    candidates[0];
+  if (!selected) { ElMessage.warning("未找到该 PHP 分支下可管理的已装版本，请核对运行环境"); return; }
   if (!extensionManager.value) { ElMessage.info("PHP 工作台正在加载，请稍后重试"); return; }
   void extensionManager.value.inspect(selected.id, "overview");
 }

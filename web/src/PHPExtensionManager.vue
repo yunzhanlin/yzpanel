@@ -29,6 +29,12 @@ const visible = ref(false),
   error = ref(""),
   rows = ref<Extension[]>([]);
 const runtime = computed(() => props.installed.find(item => item.family === "php" && item.id === release.value));
+const versions = computed(() => {
+  const series = /^php-(\d+\.\d+)\./.exec(release.value)?.[1];
+  if (!series) return [];
+  return props.installed.filter(item => item.family === "php" && item.version.startsWith(`${series}.`) &&
+    (item.status === "installed" || item.status === "verified_base"));
+});
 const sites = computed(() => props.sites.filter(site => site.php_version_id === release.value));
 function close() {
   ++request;
@@ -56,6 +62,11 @@ async function inspect(id: string, initialTab: "overview" | "extensions" = "exte
   tab.value = initialTab;
   visible.value = true;
   await refresh();
+}
+function changeRelease(id: string) {
+  if (submitting.value || id === release.value || !versions.value.some(item => item.id === id)) return;
+  release.value = id;
+  void refresh();
 }
 async function install(extension: string) {
   const current = request;
@@ -86,6 +97,10 @@ defineExpose({ inspect });
     :close-on-click-modal="false"
     @close="close"
   >
+    <el-select v-if="versions.length > 1" class="php-release-select" aria-label="已安装的 PHP 版本"
+      :model-value="release" :disabled="submitting" @update:model-value="changeRelease">
+      <el-option v-for="version in versions" :key="version.id" :label="version.version" :value="version.id" />
+    </el-select>
     <el-tabs v-model="tab">
       <el-tab-pane label="运行环境" name="overview">
         <dl v-if="runtime" class="php-runtime-details">
@@ -181,6 +196,7 @@ defineExpose({ inspect });
   </el-dialog>
 </template>
 <style scoped>
+.php-release-select { width: min(260px, 100%); margin-bottom: 12px; }
 .php-runtime-details { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 10px 14px; }
 .php-runtime-details dt { color: var(--el-text-color-secondary); }
 .php-runtime-details dd { margin: 0; overflow-wrap: anywhere; }
