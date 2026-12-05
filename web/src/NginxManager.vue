@@ -47,7 +47,7 @@ function compatibility(id:string){
 }
 const currentProtectionKnown=computed(()=>!nativeRequired.value||engineKnown.value&&engines.value.some(x=>x.job_id===currentEngine.value&&verifiedEngine(x)&&boundNginxProgram(x)===info.value?.selected_id));
 function prepareWaf(id:string){open.value=false;emit("waf",id);}
-function inspect(id: string) { selected.value = id; tab.value = "status"; open.value = true; void refresh(); }
+function inspect(id = "") { selected.value = id; tab.value = "status"; open.value = true; void refresh(); }
 function close() { ++request; loading.value = false; }
 watch(() => props.activeNginx, () => { if (open.value) void refresh(); });
 defineExpose({ inspect });
@@ -55,7 +55,7 @@ defineExpose({ inspect });
 
 <template>
   <el-dialog v-model="open" title="Nginx · 设置" width="820px" class="nginx-settings-dialog app-management-surface" :close-on-click-modal="false" @closed="close">
-    <div class="nginx-settings-toolbar"><span>管理全机网站入口</span><el-button :loading="loading" @click="refresh">刷新状态</el-button></div>
+    <div class="nginx-settings-toolbar"><span>管理全机网站入口</span><el-button :loading="loading" @click="refresh">{{ tab === 'config' ? '重新校验配置' : '刷新状态' }}</el-button></div>
     <el-alert v-if="error" :title="error" type="error" :closable="false" />
     <el-tabs v-model="tab">
       <el-tab-pane label="服务状态" name="status">
@@ -71,7 +71,7 @@ defineExpose({ inspect });
               <dt>入口核对</dt><dd>{{ info.selection_matches_process ? '与当前入口一致' : '未确认一致，请核对任务和服务状态' }}</dd>
               <dt>检查时间</dt><dd>{{ formatPanelDateTime(info.checked_at) }}</dd>
             </dl>
-            <el-alert v-if="selected !== info.selected_id" :title="`卡片选择 ${selected}；全机实际入口为 ${info.selected_id}`" type="info" :closable="false" />
+            <el-alert v-if="selected && selected !== info.selected_id" :title="`卡片选择 ${selected}；全机实际入口为 ${info.selected_id}`" type="info" :closable="false" />
           </template>
         </div>
       </el-tab-pane>

@@ -1,8 +1,20 @@
 {
   "file": "web/src/App.vue",
-  "current_sha256": "bb7aed28aabb2e0203d47e3e385f6041a9b746244bacad6591af7da5f54c64a6",
+  "current_sha256": "c8a7e7a19ed9a8186ab773f6707d93e057911adaa1311a1241391f7f2c4dca66",
   "previous_sha256": "f39f6aa14b68dd760cee5cd98590f098ccfe238de6ef3793f92ec01746fe98e1",
   "changes": [
+    {
+      "current": "import SoftwareLogo from \"./SoftwareLogo.vue\";\nimport NginxManager from \"./NginxManager.vue\";\nimport RuntimeInstallRequests from \"./RuntimeInstallRequests.vue\";\n",
+      "previous": "import SoftwareLogo from \"./SoftwareLogo.vue\";\nimport RuntimeInstallRequests from \"./RuntimeInstallRequests.vue\";\n"
+    },
+    {
+      "current": "const RuntimeLifecycleManager = defineAsyncComponent(() => import(\"./RuntimeLifecycleManager.vue\")) as typeof import(\"./RuntimeLifecycleManager.vue\")[\"default\"];\nconst PHPExtensionManager = defineAsyncComponent(() => import(\"./PHPExtensionManager.vue\")) as typeof import(\"./PHPExtensionManager.vue\")[\"default\"];\n",
+      "previous": "const RuntimeLifecycleManager = defineAsyncComponent(() => import(\"./RuntimeLifecycleManager.vue\")) as typeof import(\"./RuntimeLifecycleManager.vue\")[\"default\"];\nconst NginxManager = defineAsyncComponent(() => import(\"./NginxManager.vue\")) as typeof import(\"./NginxManager.vue\")[\"default\"];\nconst PHPExtensionManager = defineAsyncComponent(() => import(\"./PHPExtensionManager.vue\")) as typeof import(\"./PHPExtensionManager.vue\")[\"default\"];\n"
+    },
+    {
+      "current": "function openRegistryApp(app: RegistryApp) {\n  if (app.id === \"nginx\" && app.provider === \"runtime\") {\n    if (!canReadPath(accessPlan.value, \"/runtimes/nginx/inspection\")) return;\n    nginxManager.value?.inspect();\n    return;\n  }\n  if (app.id === \"redis\" && app.provider === \"runtime\") {\n",
+      "previous": "function openRegistryApp(app: RegistryApp) {\n  if (app.id === \"redis\" && app.provider === \"runtime\") {\n"
+    },
     {
       "current": "[\"recommended\", \"web\", \"database\", \"cache\", \"monitoring\", \"security\", \"tools\", \"all\"].includes(category.id)",
       "previous": "[\"recommended\", \"web\", \"database\", \"cache\", \"monitoring\", \"tools\", \"all\"].includes(category.id)"

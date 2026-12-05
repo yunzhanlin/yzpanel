@@ -36,6 +36,7 @@ import { intrusionPolicyFromStatus } from "./securityPolicyEditor";
 import type { BanStatus } from "./serverSummary";
 import { fetchPanelResponse, PanelResponseError, readJSONResponse } from "./readJSONResponse";
 import SoftwareLogo from "./SoftwareLogo.vue";
+import NginxManager from "./NginxManager.vue";
 import RuntimeInstallRequests from "./RuntimeInstallRequests.vue";
 import { registryUnavailableLabel, registryUpdateLabel, registryModuleName, registryInstalledVersionLabel, registryComposeNotice } from "./registryAvailability";
 import themeLightPreview from "./assets/panel-theme-light.jpg";
@@ -110,7 +111,6 @@ const SiteArchiveManager = defineAsyncComponent(() => import("./SiteArchiveManag
 const ApacheRuntimeManager = defineAsyncComponent(() => import("./ApacheRuntimeManager.vue")) as typeof import("./ApacheRuntimeManager.vue")["default"];
 const apacheRuntimeManager = ref<InstanceType<typeof ApacheRuntimeManager>|null>(null);
 const RuntimeLifecycleManager = defineAsyncComponent(() => import("./RuntimeLifecycleManager.vue")) as typeof import("./RuntimeLifecycleManager.vue")["default"];
-const NginxManager = defineAsyncComponent(() => import("./NginxManager.vue")) as typeof import("./NginxManager.vue")["default"];
 const PHPExtensionManager = defineAsyncComponent(() => import("./PHPExtensionManager.vue")) as typeof import("./PHPExtensionManager.vue")["default"];
 const MonitoringManager = defineAsyncComponent(() => import("./MonitoringManager.vue")) as typeof import("./MonitoringManager.vue")["default"];
 const ScheduleManager = defineAsyncComponent(() => import("./ScheduleManager.vue")) as typeof import("./ScheduleManager.vue")["default"];
@@ -1049,6 +1049,11 @@ const filteredRegistryApps = computed(() => {
   ]) : items;
 });
 function openRegistryApp(app: RegistryApp) {
+  if (app.id === "nginx" && app.provider === "runtime") {
+    if (!canReadPath(accessPlan.value, "/runtimes/nginx/inspection")) return;
+    nginxManager.value?.inspect();
+    return;
+  }
   if (app.id === "redis" && app.provider === "runtime") {
     if (!canOpenView(accessPlan.value, "databases")) return;
     pendingRedisOpen.value = accessEpoch;
