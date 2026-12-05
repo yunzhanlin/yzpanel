@@ -48,11 +48,11 @@ test('store opens Nginx directly and preserves permission-scoped Redis navigatio
   const body=`let accessEpoch=3;${pending}\n${app.slice(start,end)}\n${app.slice(routeStart,routeEnd)}\n${app.slice(clearStart,clearEnd)}}\nreturn {open:openRegistryApp,clear:clearAccessData,pending:pendingRedisOpen};`;
   const code=ts.transpileModule(body,{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
   function make(allowed=true,initialView='software'){
-    const scope=effectScope(),manager=ref(null),view=ref(initialView),access=ref({}),permitted=ref(allowed),navigation=[],opened=[],inspections=[];
+    const scope=effectScope(),manager=ref(null),view=ref(initialView),access=ref({}),permitted=ref(allowed),navigation=[],opened=[],inspections=[],runtimeSettings=[];
     const nginxManager=ref({ inspect: (...args)=>inspections.push(args) });
     const canReadPath=(_,path)=>permitted.value && path==='/runtimes/nginx/inspection';
-    let control;scope.run(()=>{control=new Function('ref','watch','redisManager','view','accessPlan','canOpenView','go','nginxManager','canReadPath',code)(ref,watch,manager,view,access,()=>permitted.value,key=>{navigation.push(key);view.value=key;},nginxManager,canReadPath);});
-    return {...control,manager,view,permitted,navigation,opened,inspections,mount:()=>{manager.value={open:()=>opened.push('opened')};},stop:()=>scope.stop()};
+    let control;scope.run(()=>{control=new Function('ref','watch','redisManager','view','accessPlan','canOpenView','go','nginxManager','canReadPath','openStoreRuntimeSettings',code)(ref,watch,manager,view,access,()=>permitted.value,key=>{navigation.push(key);view.value=key;},nginxManager,canReadPath,app=>runtimeSettings.push(app.id));});
+    return {...control,manager,view,permitted,navigation,opened,inspections,runtimeSettings,mount:()=>{manager.value={open:()=>opened.push('opened')};},stop:()=>scope.stop()};
   }
   const target={id:'redis',provider:'runtime',manage_route:'databases'};
   let c=make();try{c.open(target);await nextTick();assert.deepEqual(c.navigation,['databases']);assert.equal(c.opened.length,0);c.mount();await nextTick();assert.equal(c.opened.length,1);assert.equal(c.pending.value,null);}finally{c.stop();}
@@ -71,6 +71,12 @@ test('store opens Nginx directly and preserves permission-scoped Redis navigatio
   c=make(false,'runtimes');try{
     c.open(nginx);
     assert.deepEqual(c.inspections,[]);
+    assert.deepEqual(c.navigation,[]);
+  }finally{c.stop();}
+  c=make(true,'runtimes');try{
+    c.open({id:'mysql',provider:'runtime',manage_route:'databases'});
+    c.open({id:'php-85',provider:'runtime',manage_route:'runtimes'});
+    assert.deepEqual(c.runtimeSettings,['mysql','php-85']);
     assert.deepEqual(c.navigation,[]);
   }finally{c.stop();}
   c=make();try{

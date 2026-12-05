@@ -104,6 +104,8 @@ import { composeHostPortSettings, isComposeHostPort } from "./composeHostPorts";
 const AccountManager = defineAsyncComponent(() => import("./AccountManager.vue")) as typeof import("./AccountManager.vue")["default"];
 const CertificateManager = defineAsyncComponent(() => import("./CertificateManager.vue")) as typeof import("./CertificateManager.vue")["default"];
 const DatabaseManager = defineAsyncComponent(() => import("./DatabaseManager.vue")) as typeof import("./DatabaseManager.vue")["default"];
+const MySQLRuntimeManager = defineAsyncComponent(() => import("./MySQLRuntimeManager.vue")) as typeof import("./MySQLRuntimeManager.vue")["default"];
+const mysqlRuntimeManager = ref<InstanceType<typeof MySQLRuntimeManager> | null>(null);
 const FileManager = defineAsyncComponent(() => import("./FileManager.vue")) as typeof import("./FileManager.vue")["default"];
 const SiteSettingsManager = defineAsyncComponent(() => import("./SiteSettingsManager.vue")) as typeof import("./SiteSettingsManager.vue")["default"];
 const BatchSSLManager = defineAsyncComponent(() => import("./BatchSSLManager.vue")) as typeof import("./BatchSSLManager.vue")["default"];
@@ -1054,6 +1056,10 @@ function openRegistryApp(app: RegistryApp) {
     nginxManager.value?.inspect();
     return;
   }
+  if (app.provider === "runtime" && (app.id === "mysql" || /^php-8[0-5]$/.test(app.id))) {
+    openStoreRuntimeSettings(app);
+    return;
+  }
   if (app.id === "redis" && app.provider === "runtime") {
     if (!canOpenView(accessPlan.value, "databases")) return;
     pendingRedisOpen.value = accessEpoch;
@@ -1294,8 +1300,30 @@ function openVersionManager(family: string) {
   versionManagerSelection.value = versionManagerAvailable.value[0]?.id || "";
   versionManagerOpen.value = true;
 }
+function openStoreRuntimeSettings(app: RegistryApp) {
+  if (app.id === "mysql") {
+    if (!canOpenView(accessPlan.value, "databases")) return;
+    if (!mysqlRuntimeManager.value) { ElMessage.info("MySQL 工作台正在加载，请稍后重试"); return; }
+    mysqlRuntimeManager.value.inspect(app.target);
+    return;
+  }
+  if (!canReadPath(accessPlan.value, "/runtimes")) return;
+  const series = app.id.slice(4);
+  const currentVersion = registryStatus(app.id)?.installed_runtime_version;
+  const candidates = runtimes.value.installed.filter(item => item.family === "php" &&
+    (item.status === "installed" || item.status === "verified_base") &&
+    item.version.startsWith(`${series[0]}.${series[1]}.`));
+  const selected = candidates.find(item => item.version === currentVersion) ||
+    candidates.find(item => item.id === app.target) ||
+    (candidates.length === 1 ? candidates[0] : undefined);
+  if (!selected) { ElMessage.warning("请从运行环境选择需要管理的 PHP 精确版本"); return; }
+  if (!extensionManager.value) { ElMessage.info("PHP 工作台正在加载，请稍后重试"); return; }
+  void extensionManager.value.inspect(selected.id, "overview");
+}
 function openRuntimeSettings(family: string, id: string) {
-  if (family === "mysql") go("databases");
+  if (family === "mysql") {
+    if (canOpenView(accessPlan.value, "databases")) mysqlRuntimeManager.value?.inspect(id);
+  }
   else if (family === "nginx") nginxManager.value?.inspect(id);
   else if (family === "apache") void apacheRuntimeManager.value?.open();
   else if (family === "php") extensionManager.value?.inspect(id);
@@ -3025,11 +3053,18 @@ onUnmounted(() => {
         <ApacheRuntimeManager ref="apacheRuntimeManager" :api="api" :on-job="revealJob" :on-install="() => { const app=appRegistry.catalog.apps.find(row=>row.id==='apache'); if(app) void installRegistryApp(app); }"/>
         <template v-if="view === 'runtimes'">
           <NginxManager ref="nginxManager" :api="api" :installed="runtimes.installed" :active-nginx="runtimes.active_nginx" :busy="runtimeBusy" @activate="activateNginx" @waf="prepareNginxWaf" @references="lifecycleManager?.inspect($event)" @sites="go('sites')" />
+          <MySQLRuntimeManager v-if="canOpenView(accessPlan, 'databases')" :key="accessEpoch" ref="mysqlRuntimeManager"
+            :api="api" :on-job="lifecycleJob" @databases="go('databases')" />
           <PHPExtensionManager
             ref="extensionManager"
+            :key="accessEpoch"
             :api="api"
             :on-job="lifecycleJob"
             :busy="runtimeBusy"
+            :installed="runtimes.installed"
+            :sites="sites"
+            :can-edit-site="canManageSites"
+            @site="openSiteSettings($event, 'php')"
           />
           <RuntimeLifecycleManager
             ref="lifecycleManager"

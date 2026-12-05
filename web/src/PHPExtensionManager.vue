@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref } from "vue";
+import { computed, onBeforeUnmount, ref } from "vue";
 import { ElMessage } from "element-plus";
 interface Extension {
   extension: { id: string; name: string; version: string; sha256: string };
@@ -15,48 +15,64 @@ const props = defineProps<{
   api: <T>(path: string, method?: string, body?: unknown) => Promise<T>;
   onJob: (id: string) => Promise<void>;
   busy: (id: string) => boolean;
+  installed: { id: string; version: string; binary: string; status: string; family: string }[];
+  sites: { id: string; name: string; domain: string; php_version_id?: string }[];
+  canEditSite: boolean;
 }>();
+const emit = defineEmits<{ site: [id: string] }>();
+let request = 0;
+const tab = ref<"overview" | "extensions" | "sites">("extensions");
 const visible = ref(false),
   release = ref(""),
   loading = ref(false),
   submitting = ref(false),
   error = ref(""),
   rows = ref<Extension[]>([]);
+const runtime = computed(() => props.installed.find(item => item.family === "php" && item.id === release.value));
+const sites = computed(() => props.sites.filter(site => site.php_version_id === release.value));
+function close() {
+  ++request;
+  rows.value = [];
+  loading.value = submitting.value = false;
+}
+onBeforeUnmount(close);
 async function refresh() {
+  const current = ++request;
   loading.value = true;
   error.value = "";
+  rows.value = [];
   try {
-    rows.value = await props.api<Extension[]>(
-      `/php/extensions/${release.value}`,
-    );
+    const result = await props.api<Extension[]>(`/php/extensions/${release.value}`);
+    if (current === request) rows.value = result;
   } catch (e) {
-    error.value = (e as Error).message;
+    if (current === request) error.value = (e as Error).message;
   } finally {
-    loading.value = false;
+    if (current === request) loading.value = false;
   }
 }
-async function inspect(id: string) {
+async function inspect(id: string, initialTab: "overview" | "extensions" = "extensions") {
+  close();
   release.value = id;
-  rows.value = [];
+  tab.value = initialTab;
   visible.value = true;
   await refresh();
 }
 async function install(extension: string) {
+  const current = request;
   submitting.value = true;
   error.value = "";
   try {
     const job = await props.api<{ job_id: string }>(
-      `/php/extensions/${release.value}/install`,
-      "POST",
-      { extension_id: extension },
+      `/php/extensions/${release.value}/install`, "POST", { extension_id: extension },
     );
+    if (current !== request) return;
     visible.value = false;
     ElMessage.success("扩展安装任务已提交");
     await props.onJob(job.job_id);
   } catch (e) {
-    error.value = (e as Error).message;
+    if (current === request) error.value = (e as Error).message;
   } finally {
-    submitting.value = false;
+    if (current === request) submitting.value = false;
   }
 }
 defineExpose({ inspect });
@@ -64,73 +80,99 @@ defineExpose({ inspect });
 <template>
   <el-dialog
     v-model="visible"
-    :title="'PHP 独立扩展 · ' + release.replace('php-', '')"
+    :title="'PHP 运行环境 · ' + release.replace('php-', '')"
     width="min(760px, 95vw)"
     class="php-extension-dialog app-management-surface"
     :close-on-click-modal="false"
+    @close="close"
   >
-    <p class="extension-intro">
-      扩展为当前 PHP 精确版本单独编译。安装后，在「网站设置 → PHP
-      参数」为需要的网站启用，CLI 同步生效。
-    </p>
-    <el-alert v-if="error" :title="error" type="error" :closable="false" />
-    <div v-loading="loading" class="extension-list">
-      <article
-        v-for="row in rows"
-        :key="row.extension.id"
-        class="extension-card"
-        :data-extension="row.extension.id"
-      >
-        <div class="extension-heading">
-          <div>
-            <strong>{{ row.extension.name }}</strong
-            ><span>{{ row.extension.version }}</span>
-          </div>
-          <el-tag
-            :type="
-              row.status === 'installed'
-                ? 'success'
-                : row.status === 'needs_attention'
-                  ? 'danger'
-                  : 'info'
-            "
-            >{{
-              row.status === "installed"
-                ? "已安装并核对"
-                : row.status === "needs_attention"
-                  ? "需核对"
-                  : "未安装"
-            }}</el-tag
-          >
-        </div>
-        <p>用于 PHP 应用连接 Redis 服务。</p>
-        <el-alert
-          v-if="row.error"
-          :title="row.error"
-          type="error"
-          :closable="false"
-        />
-        <dl v-if="row.manifest">
-          <dt>PHP ABI</dt>
-          <dd>{{ row.manifest.abi.extension_build }}</dd>
-          <dt>架构</dt>
-          <dd>{{ row.manifest.abi.architecture }}</dd>
-          <dt>模块 SHA-256</dt>
-          <dd class="extension-hash">{{ row.manifest.module_sha256 }}</dd>
+    <el-tabs v-model="tab">
+      <el-tab-pane label="运行环境" name="overview">
+        <dl v-if="runtime" class="php-runtime-details">
+          <dt>版本</dt><dd>{{ runtime.version }}</dd>
+          <dt>安装标识</dt><dd>{{ runtime.id }}</dd>
+          <dt>程序</dt><dd>{{ runtime.binary }}</dd>
+          <dt>安装状态</dt><dd>{{ runtime.status === 'installed' || runtime.status === 'verified_base' ? '已安装' : runtime.status }}</dd>
+          <dt>绑定网站</dt><dd>{{ sites.length }} 个</dd>
         </dl>
-        <el-button
-          v-if="row.status === 'not_installed'"
-          type="primary"
-          :loading="submitting"
-          :disabled="busy(release)"
-          @click="install(row.extension.id)"
-          >安装到 PHP {{ release.replace("php-", "") }}</el-button
-        >
-        <small v-if="row.status === 'installed'"
-          >已安装的扩展可供本站 PHP 版本的网站选择。</small
-        >
-      </article>
-    </div>
+        <el-empty v-else description="当前运行时需要重新核对" :image-size="64" />
+      </el-tab-pane>
+      <el-tab-pane label="扩展管理" name="extensions">
+        <p class="extension-intro">
+          扩展为当前 PHP 精确版本单独编译。安装后，在「网站设置 → PHP
+          参数」为需要的网站启用，CLI 同步生效。
+        </p>
+        <el-alert v-if="error" :title="error" type="error" :closable="false" />
+        <div v-loading="loading" class="extension-list">
+          <article
+            v-for="row in rows"
+            :key="row.extension.id"
+            class="extension-card"
+            :data-extension="row.extension.id"
+          >
+            <div class="extension-heading">
+              <div>
+                <strong>{{ row.extension.name }}</strong
+                ><span>{{ row.extension.version }}</span>
+              </div>
+              <el-tag
+                :type="
+                  row.status === 'installed'
+                    ? 'success'
+                    : row.status === 'needs_attention'
+                      ? 'danger'
+                      : 'info'
+                "
+                >{{
+                  row.status === "installed"
+                    ? "已安装并核对"
+                    : row.status === "needs_attention"
+                      ? "需核对"
+                      : "未安装"
+                }}</el-tag
+              >
+            </div>
+            <p>用于 PHP 应用连接 Redis 服务。</p>
+            <el-alert
+              v-if="row.error"
+              :title="row.error"
+              type="error"
+              :closable="false"
+            />
+            <dl v-if="row.manifest">
+              <dt>PHP ABI</dt>
+              <dd>{{ row.manifest.abi.extension_build }}</dd>
+              <dt>架构</dt>
+              <dd>{{ row.manifest.abi.architecture }}</dd>
+              <dt>模块 SHA-256</dt>
+              <dd class="extension-hash">{{ row.manifest.module_sha256 }}</dd>
+            </dl>
+            <el-button
+              v-if="row.status === 'not_installed'"
+              type="primary"
+              :loading="submitting"
+              :disabled="busy(release)"
+              @click="install(row.extension.id)"
+              >安装到 PHP {{ release.replace("php-", "") }}</el-button
+            >
+            <small v-if="row.status === 'installed'"
+              >已安装的扩展可供本站 PHP 版本的网站选择。</small
+            >
+          </article>
+        </div>
+      </el-tab-pane>
+      <el-tab-pane label="网站与 PHP 参数" name="sites">
+        <el-table :data="sites" empty-text="没有网站绑定这个精确 PHP 版本" max-height="440">
+          <el-table-column prop="name" label="网站" min-width="110" />
+          <el-table-column prop="domain" label="域名" min-width="140" show-overflow-tooltip />
+          <el-table-column v-if="canEditSite" label="操作" width="122">
+            <template #default="{row}">
+              <el-button link type="primary" @click="visible = false; emit('site', row.id)">查看 PHP 参数</el-button>
+            </template>
+          </el-table-column>
+        </el-table>
+      </el-tab-pane>
+    </el-tabs>
     <template #footer
       ><el-button :loading="loading" :disabled="submitting" @click="refresh"
         >重新核对</el-button
@@ -139,6 +181,9 @@ defineExpose({ inspect });
   </el-dialog>
 </template>
 <style scoped>
+.php-runtime-details { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 10px 14px; }
+.php-runtime-details dt { color: var(--el-text-color-secondary); }
+.php-runtime-details dd { margin: 0; overflow-wrap: anywhere; }
 .extension-intro {
   color: #60756a;
   line-height: 1.8;
