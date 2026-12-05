@@ -138,6 +138,8 @@ func (s *Service) moduleSyncPlans(ctx context.Context, action string, in core.Ap
 		report := out.(map[string]any)
 		report["preview_plan_id"] = plan.ID
 		report["preview_plan_revision"] = plan.Revision
+		report["source_site_id"] = plan.SiteID
+		report["target_site_id"] = plan.TargetSiteID
 		return report, nil
 	}
 	if action == "run-plan" {

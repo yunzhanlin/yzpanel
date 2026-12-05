@@ -44,9 +44,55 @@ interface Report {
 const props=defineProps<{api:API;installed:boolean;installedVersion?:string;sites:{id:string;name:string;domain:string}[]}>();
 const selected=ref(""),tab=ref("overview"),busy=ref(false),error=ref(""),saved=ref("");
 const settings=ref<Settings>(),reportValue=ref<Report>();
+interface SiteInventoryRow { id: string; name: string; domain: string; mode: string }
+const inventory = ref<SiteInventoryRow[]>([]);
+const inventoryLoading = ref(false);
+const inventoryError = ref("");
+const inventoryFilter = ref("");
+const modes: Record<string, string> = {
+  off: "未开启", manual: "手动接入", automatic: "自动接入", inconsistent: "需核对", unknown: "未知",
+};
+const filteredInventory = computed(() => {
+  const term = inventoryFilter.value.trim().toLocaleLowerCase();
+  return term ? inventory.value.filter(row => `${row.name} ${row.domain}`.toLocaleLowerCase().includes(term)) : inventory.value;
+});
+let inventoryRequest = 0;
+async function loadInventory() {
+  const current = ++inventoryRequest;
+  inventoryLoading.value = true;
+  inventoryError.value = "";
+  try {
+    const result = await props.api<{ sites: SiteInventoryRow[] }>("/analytics/sites");
+    if (current === inventoryRequest) inventory.value = result.sites;
+  } catch (cause) {
+    if (current === inventoryRequest) {
+      inventory.value = [];
+      inventoryError.value = (cause as Error).message;
+    }
+  } finally {
+    if (current === inventoryRequest) inventoryLoading.value = false;
+  }
+}
+function openSite(row: SiteInventoryRow, destination: "overview" | "settings") {
+  if (!props.sites.some(site => site.id === row.id)) return;
+  selected.value = row.id;
+  tab.value = destination;
+}
+watch(tab, destination => { if (destination === "sites") void loadInventory(); });
+
 const htmlEngineReady=ref(false);
 const htmlSupported=computed(()=>props.installed && ["2.3.0","2.3.1","2.3.2","2.4.0","2.4.1","2.4.2","2.4.3","2.4.4","2.4.5","2.4.6","2.4.7","2.4.8","2.4.9","2.4.10","2.4.11"].includes(props.installedVersion||""));
 const rangeStart=ref<Date|null>(),rangeEnd=ref<Date|null>(),heatPath=ref(""),heatPage=ref(1),heatViewport=ref<HeatViewport>();
+function applyDateRange(days: number) {
+  const now = new Date();
+  const startOfToday = new Date(now);
+  startOfToday.setHours(0, 0, 0, 0);
+  const start = new Date(startOfToday);
+  start.setDate(start.getDate() - (days === 0 ? 1 : days - 1));
+  rangeStart.value = start;
+  rangeEnd.value = days === 0 ? startOfToday : now;
+  void refresh();
+}
 const query=computed(()=>browserAnalyticsQuery(selected.value,rangeStart.value,rangeEnd.value));
 const reportFence=browserAnalyticsQueryFence(),reportTicket=ref<BrowserAnalyticsQueryTicket>();
 const report=computed(()=>reportTicket.value && reportFence.current(reportTicket.value,query.value.key) && !query.value.problem ? reportValue.value : undefined);
@@ -177,18 +223,24 @@ watch(()=>query.value.key,()=>{reportFence.invalidate();reportTicket.value=undef
 watch([selected,rangeStart,rangeEnd,funnelSteps,funnelWindow],()=>{++funnelSequence;funnelValue.value=undefined;funnelKey.value="";funnelError.value="";funnelBusy.value=false;},{deep:true,flush:"sync"});
 watch(selected,()=>void load());
 watch([()=>props.installed,htmlSupported],()=>{if(!props.installed||!htmlSupported.value)htmlEngineReady.value=false;});
-onBeforeUnmount(()=>{disposed=true;++sequence;++funnelSequence;reportFence.invalidate();});
+onBeforeUnmount(()=>{disposed=true;++sequence;++funnelSequence;++inventoryRequest;reportFence.invalidate();});
 const metrics=[{key:"pv",label:"浏览量 PV"},{key:"uv",label:"浏览器访客 UV"},{key:"sessions",label:"访问会话"},{key:"active_visitors",label:"5 分钟活跃访客"}] as const;
 const dimensions=[{key:"pages",label:"访问页面"},{key:"entry_pages",label:"入口页面"},{key:"exit_pages",label:"离开页面"},{key:"sources",label:"来源域名"},{key:"campaigns",label:"推广活动"},{key:"browsers",label:"浏览器"},{key:"devices",label:"设备"}] as const;
 </script>
 <template>
   <section class="analytics-workspace" data-testid="analytics-workspace" v-loading="busy">
-    <div class="analytics-toolbar">
+    <div v-if="tab !== 'sites'" class="analytics-toolbar">
       <el-select v-model="selected" placeholder="选择需要分析的网站" filterable :disabled="busy" aria-label="统计网站"><el-option v-for="s in sites" :key="s.id" :value="s.id" :label="`${s.name} · ${s.domain}`" /></el-select>
       <div class="analytics-date-field"><label for="analytics-report-from">开始时间（本地）</label><el-date-picker id="analytics-report-from" v-model="rangeStart" type="datetime" placeholder="未指定" :disabled="busy" aria-label="统计开始时间" /></div>
       <div class="analytics-date-field"><label for="analytics-report-to">结束时间（本地）</label><el-date-picker id="analytics-report-to" v-model="rangeEnd" type="datetime" placeholder="未指定" :disabled="busy" aria-label="统计结束时间" /></div>
       <el-button :disabled="!selected || busy || !!query.problem" @click="refresh">刷新统计</el-button>
       <el-button :disabled="!report || busy" @click="exportJSON">导出统计</el-button>
+    </div>
+    <div v-if="selected && !['sites', 'settings', 'version'].includes(tab)" class="analytics-range-presets" aria-label="快捷统计日期">
+      <el-button :disabled="busy" @click="applyDateRange(1)">今天</el-button>
+      <el-button :disabled="busy" @click="applyDateRange(0)">昨天</el-button>
+      <el-button :disabled="busy" @click="applyDateRange(7)">近 7 天</el-button>
+      <el-button :disabled="busy" @click="applyDateRange(30)">近 30 天</el-button>
     </div>
     <el-alert v-if="error" :title="error" type="error" :closable="false" />
     <el-alert v-if="selected && query.problem" :title="query.problem" type="error" :closable="false" />
@@ -197,6 +249,28 @@ const dimensions=[{key:"pages",label:"访问页面"},{key:"entry_pages",label:"�
     <el-alert v-if="saved" :title="saved" type="success" :closable="false" />
     <el-alert v-if="report?.partial" title="报告达到 20000 条事件或 8 MiB 原始数据上限，仅包含部分结果；请缩短时间范围。" type="warning" :closable="false" />
     <el-tabs v-model="tab" tab-position="left">
+      <el-tab-pane label="网站列表" name="sites" lazy>
+        <div class="analytics-site-list-actions">
+          <el-input v-model="inventoryFilter" clearable placeholder="搜索网站名称或域名" aria-label="搜索统计网站" />
+          <el-button :loading="inventoryLoading" @click="loadInventory">刷新网站列表</el-button>
+        </div>
+        <el-alert v-if="inventoryError" :title="inventoryError" type="error" :closable="false" />
+        <el-table v-else v-loading="inventoryLoading" :data="filteredInventory" row-key="id" max-height="500" empty-text="没有匹配的网站">
+          <el-table-column label="网站" min-width="180">
+            <template #default="{row}"><strong>{{ row.name }}</strong><small class="analytics-site-domain">{{ row.domain }}</small></template>
+          </el-table-column>
+          <el-table-column label="采集状态" min-width="105">
+            <template #default="{row}"><el-tag :type="row.mode === 'off' ? 'info' : ['automatic', 'manual'].includes(row.mode) ? 'success' : 'warning'">{{ modes[row.mode] || '未知' }}</el-tag></template>
+          </el-table-column>
+          <el-table-column label="操作" min-width="165">
+            <template #default="{row}">
+              <el-button link :disabled="busy" @click="openSite(row, 'overview')">查看报表</el-button>
+              <el-button link type="primary" :disabled="busy" @click="openSite(row, 'settings')">采集设置</el-button>
+            </template>
+          </el-table-column>
+        </el-table>
+      </el-tab-pane>
+
       <el-tab-pane label="网站概览" name="overview">
         <p class="analytics-intro">真实浏览器采集，与服务器日志请求统计分开；未接入时保持空数据，不生成演示指标。</p>
         <template v-if="report">
@@ -244,7 +318,7 @@ const dimensions=[{key:"pages",label:"访问页面"},{key:"entry_pages",label:"�
       <el-tab-pane label="点击热图" name="heatmap">
         <p>需在采集设置单独开启。使用文档百分比坐标，支持按采集时的屏宽查看。</p>
         <template v-if="report">
-          <div class="analytics-toolbar">
+          <div v-if="tab !== 'sites'" class="analytics-toolbar">
             <el-select v-model="heatPath" :disabled="!heatPaths.length" placeholder="选择页面" aria-label="热图页面"><el-option v-for="p in heatPaths" :key="p" :value="p" :label="p" /></el-select>
             <el-select v-if="layoutHeat" v-model="heatViewport" :disabled="!viewportOptions.length" placeholder="选择屏宽" aria-label="热图屏宽"><el-option v-for="option in viewportOptions" :key="option.value" :value="option.value" :label="option.label" /></el-select>
           </div>
@@ -331,6 +405,10 @@ const dimensions=[{key:"pages",label:"访问页面"},{key:"entry_pages",label:"�
 <style scoped>
 .analytics-workspace :deep(.el-tabs__content){min-width:0}
 .analytics-toolbar{align-items:flex-end}
+.analytics-site-list-actions,.analytics-range-presets{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px}
+.analytics-site-list-actions .el-input{width:min(300px,100%)}
+.analytics-range-presets .el-button{margin:0}
+.analytics-site-domain{display:block;color:var(--el-text-color-secondary);overflow-wrap:anywhere}
 .analytics-date-field{flex:1 1 220px;min-width:220px}
 .analytics-date-field label{display:block;margin-bottom:6px;font-size:13px;color:var(--el-text-color-regular)}
 .analytics-date-field :deep(.el-date-editor){width:100%;min-width:0}

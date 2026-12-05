@@ -298,6 +298,14 @@ func NewServer(s *Store, c Config) (*Server, error) {
 		}
 		send(w, 200, out)
 	}))
+	m.HandleFunc("GET /api/runtimes/nginx/diagnostics", a.authorize(func(w http.ResponseWriter, r *http.Request, u identity) {
+		var out map[string]any
+		if err := a.Executor.Call(r.Context(), "GET", "/v1/runtimes/nginx/diagnostics", nil, &out); err != nil {
+			fail(w, 503, err.Error())
+			return
+		}
+		send(w, 200, out)
+	}))
 	m.HandleFunc("POST /api/runtimes/install", a.authorize(a.installRuntime))
 	a.apacheRuntimeRoutes(m)
 	m.HandleFunc("POST /api/runtimes/install-bundle", a.authorize(a.installRuntimeBundle))

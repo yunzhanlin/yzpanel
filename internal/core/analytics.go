@@ -358,6 +358,7 @@ func (a *Server) analyticsRoutes(m *http.ServeMux) {
 	a.analyticsExclusionRoutes(m)
 	a.analyticsSavedFunnelRoutes(m)
 	a.analyticsDashboardRoutes(m)
+	m.HandleFunc("GET /api/analytics/sites", a.authorize(a.analyticsSiteInventory))
 	m.HandleFunc("GET /api/analytics/sites/{id}/advertising", a.authorize(a.analyticsAdvertisingReport))
 	m.HandleFunc("GET /api/analytics/sites/{id}/compare", a.authorize(a.analyticsComparePeriods))
 	m.HandleFunc("GET /api/analytics/sites/{id}/config", a.authorize(func(w http.ResponseWriter, r *http.Request, u identity) {

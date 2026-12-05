@@ -154,6 +154,8 @@ func (s *Service) inspectNginx(ctx context.Context) (map[string]any, error) {
 }
 
 func (s *Service) nginxInspectionRoutes(m *http.ServeMux) {
+	m.HandleFunc("GET /v1/runtimes/nginx/diagnostics", s.nginxDiagnostics)
+
 	m.HandleFunc("GET /v1/runtimes/nginx/inspection", func(w http.ResponseWriter, r *http.Request) {
 		out, err := s.inspectNginx(r.Context())
 		if err != nil {

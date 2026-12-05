@@ -544,7 +544,7 @@ function reportLabel(key:string):string {
   if(props.id==='platform-ops'&&key==='healthy')return 'HTTPS 与健康协议通过';
   if(props.id==='platform-ops'&&key==='expected_sha')return '主机配置摘要（只读）';
   if(props.id==="files-sync" && props.report.preview===true) {
-    const previewLabels:Record<string,string>={copied:"拟复制（尚未写入）",copied_count:"拟复制数",deletes:"拟删除（本模式不删除目标文件）"};
+    const previewLabels:Record<string,string>={source_site_id:"已保存来源标识",target_site_id:"已保存目标标识",copied:"拟复制（尚未写入）",copied_count:"拟复制数",deletes:"拟删除（本模式不删除目标文件）"};
     if(previewLabels[key])return previewLabels[key];
   }
   return names[key] || key;

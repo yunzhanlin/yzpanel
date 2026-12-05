@@ -18,6 +18,45 @@ const props = defineProps<{
 const emit = defineEmits<{ activate: [id: string]; references: [id: string]; sites: []; waf:[id:string] }>();
 const open = ref(false), loading = ref(false), error = ref(""), tab = ref("status"), selected = ref("");
 const info = ref<Inspection | null>(null);
+interface Diagnostics {
+  metrics: { tasks?: number; memory_bytes?: number; cpu_nanoseconds?: number };
+  checked_at: string;
+  metrics_error?: string;
+  journal?: string;
+  log_error?: string;
+  log_truncated?: boolean;
+  error_log_path: string;
+  error_log?: string;
+  error_log_missing?: boolean;
+  error_log_error?: string;
+  error_log_truncated?: boolean;
+}
+const diagnostics = ref<Diagnostics>();
+const diagnosticsError = ref("");
+const diagnosticsLoading = ref(false);
+let diagnosticsRequest = 0;
+const diagnosticsTab = computed(() => tab.value === "load" || tab.value === "logs");
+
+async function refreshDiagnostics() {
+  const current = ++diagnosticsRequest;
+  diagnosticsLoading.value = true;
+  diagnosticsError.value = "";
+  diagnostics.value = undefined;
+  try {
+    const result = await props.api<Diagnostics>("/runtimes/nginx/diagnostics");
+    if (current === diagnosticsRequest) diagnostics.value = result;
+  } catch (cause) {
+    if (current === diagnosticsRequest) diagnosticsError.value = (cause as Error).message;
+  } finally {
+    if (current === diagnosticsRequest) diagnosticsLoading.value = false;
+  }
+}
+function metric(value: number | undefined, divisor = 1, suffix = "") {
+  return value === undefined ? "未启用计数" : `${(value / divisor).toLocaleString("zh-CN", {maximumFractionDigits: 2})}${suffix}`;
+}
+watch(tab, () => {
+  if (open.value && diagnosticsTab.value) void refreshDiagnostics();
+});
 const wafKnown=ref(false),engineKnown=ref(false),nativeRequired=ref(false),currentEngine=ref(""),engines=ref<EngineStatus[]>([]),wafError=ref("");
 const versions = computed(() => props.installed.filter(item => item.family === "nginx"));
 let request = 0;
@@ -48,15 +87,15 @@ function compatibility(id:string){
 const currentProtectionKnown=computed(()=>!nativeRequired.value||engineKnown.value&&engines.value.some(x=>x.job_id===currentEngine.value&&verifiedEngine(x)&&boundNginxProgram(x)===info.value?.selected_id));
 function prepareWaf(id:string){open.value=false;emit("waf",id);}
 function inspect(id = "") { selected.value = id; tab.value = "status"; open.value = true; void refresh(); }
-function close() { ++request; loading.value = false; }
+function close() { ++request; ++diagnosticsRequest; loading.value = false; diagnosticsLoading.value = false; diagnostics.value = undefined; }
 watch(() => props.activeNginx, () => { if (open.value) void refresh(); });
 defineExpose({ inspect });
 </script>
 
 <template>
-  <el-dialog v-model="open" title="Nginx · 设置" width="820px" class="nginx-settings-dialog app-management-surface" :close-on-click-modal="false" @closed="close">
-    <div class="nginx-settings-toolbar"><span>管理全机网站入口</span><el-button :loading="loading" @click="refresh">{{ tab === 'config' ? '重新校验配置' : '刷新状态' }}</el-button></div>
-    <el-alert v-if="error" :title="error" type="error" :closable="false" />
+  <el-dialog v-model="open" title="Nginx · 设置" width="880px" class="nginx-settings-dialog app-management-surface" :close-on-click-modal="false" @closed="close">
+    <div class="nginx-settings-toolbar"><span>管理全机网站入口</span><el-button :loading="diagnosticsTab ? diagnosticsLoading : loading" @click="diagnosticsTab ? refreshDiagnostics() : refresh()">{{ tab === 'config' ? '重新校验配置' : tab === 'logs' ? '刷新日志' : '刷新状态' }}</el-button></div>
+    <el-alert v-if="diagnosticsTab ? diagnosticsError : error" :title="diagnosticsTab ? diagnosticsError : error" type="error" :closable="false" />
     <el-tabs v-model="tab">
       <el-tab-pane label="服务状态" name="status">
         <div v-loading="loading" class="nginx-status-body">
@@ -99,6 +138,39 @@ SHA-256: {{ info.config_sha256 }}</pre></details>
           <div class="nginx-version-actions"><el-button :disabled="loading || !['installed','verified_base'].includes(item.status)" @click="prepareWaf(item.id)">预构建 WAF</el-button><el-button :disabled="loading || !!error || !info || props.busy(item.id)" @click="emit('references', item.id)">引用检查</el-button><el-button v-if="info?.selected_id !== item.id" type="primary" :disabled="loading || !!error || !info || info.selection_state!=='committed' || !info.selection_matches_process || !currentProtectionKnown || !compatibility(item.id).ready || props.busy(item.id) || !['installed', 'verified_base'].includes(item.status)" @click="emit('activate', item.id)">设为入口</el-button></div>
         </div>
       </el-tab-pane>
+      <el-tab-pane label="负载状态" name="load" lazy>
+        <section v-loading="diagnosticsLoading" class="nginx-status-body">
+          <template v-if="diagnostics">
+            <el-alert v-if="diagnostics.metrics_error" :title="diagnostics.metrics_error" type="warning" :closable="false" />
+            <dl v-else class="nginx-status-grid">
+              <dt>服务任务数</dt><dd>{{ metric(diagnostics.metrics.tasks) }}</dd>
+              <dt>当前内存</dt><dd>{{ metric(diagnostics.metrics.memory_bytes, 1024 * 1024, ' MiB') }}</dd>
+              <dt>累计 CPU 时间</dt><dd>{{ metric(diagnostics.metrics.cpu_nanoseconds, 1e9, ' 秒') }}</dd>
+              <dt>采样时间</dt><dd>{{ formatPanelDateTime(diagnostics.checked_at) }}</dd>
+            </dl>
+          </template>
+        </section>
+      </el-tab-pane>
+      <el-tab-pane label="错误日志" name="logs" lazy>
+        <section v-loading="diagnosticsLoading" class="nginx-status-body">
+          <template v-if="diagnostics">
+            <h4>标准错误日志</h4>
+            <p class="nginx-settings-help"><code>{{ diagnostics.error_log_path }}</code></p>
+            <el-alert v-if="diagnostics.error_log_error" :title="diagnostics.error_log_error" type="warning" :closable="false" />
+            <pre v-else-if="diagnostics.error_log" class="nginx-config-code">{{ diagnostics.error_log }}</pre>
+            <el-empty v-else :description="diagnostics.error_log_missing ? '标准错误日志文件不存在' : '当前错误日志为空'" :image-size="52" />
+            <p v-if="diagnostics.error_log_truncated" class="nginx-settings-help">已显示文件末尾的日志。</p>
+            <h4>服务日志</h4>
+            <p class="nginx-settings-help">Nginx systemd 服务最近 200 条警告及更高等级事件。各站请求错误可从「网站」查看。</p>
+            <el-alert v-if="diagnostics.log_error" :title="diagnostics.log_error" type="warning" :closable="false" />
+            <template v-else>
+              <pre v-if="diagnostics.journal" class="nginx-config-code">{{ diagnostics.journal }}</pre>
+              <el-empty v-else description="服务日志没有可显示的警告或错误" />
+              <p v-if="diagnostics.log_truncated" class="nginx-settings-help">日志超过显示容量，仅显示本次查询读到的部分记录。</p>
+            </template>
+          </template>
+        </section>
+      </el-tab-pane>
     </el-tabs>
     <template #footer><el-button @click="open = false">关闭</el-button></template>
   </el-dialog>
@@ -107,7 +179,7 @@ SHA-256: {{ info.config_sha256 }}</pre></details>
 <style scoped>
 .nginx-settings-toolbar { display: flex; justify-content: space-between; align-items: center; gap: 12px; color: var(--muted); }
 .nginx-status-body { min-height: 180px; }
-.nginx-status-grid { display: grid; grid-template-columns: 88px minmax(0, 1fr); gap: 12px 16px; margin: 20px 0; font-size: 13px; }
+.nginx-status-grid { display: grid; grid-template-columns: 108px minmax(0, 1fr); gap: 12px 16px; margin: 20px 0; font-size: 13px; }
 .nginx-status-grid dt { color: var(--muted); }
 .nginx-status-grid dd { margin: 0; overflow-wrap: anywhere; }
 .nginx-config-path, .nginx-settings-help { font-size: 13px; color: var(--muted); overflow-wrap: anywhere; line-height: 1.6; }

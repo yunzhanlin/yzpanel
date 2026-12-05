@@ -310,6 +310,39 @@ const workspace = ref<Section[]>([]), history = ref<Record<string, any>>();
 const syncPreview = computed(() => definition.value?.id === 'files-sync' ? remoteSyncPreview(report.value?.remote_sync_preview) : undefined);
 const syncPreviewStale = computed(() => !!syncPreview.value && !remotePreviewMatches(syncPreview.value, form.value, expectedRevision.value));
 const localPlanPreview = ref<Record<string, any>>();
+const localSyncConfirmationOpen = ref(false);
+function syncSiteName(id: string) {
+  const site = sites.value.find(row => row.id === id);
+  return site ? `${site.name} · ${site.domain}` : id;
+}
+const localSyncDirection = computed(() => {
+  const preview = localPlanPreview.value;
+  const source = preview?.source_site_id;
+  const target = preview?.target_site_id;
+  if (typeof source !== "string" || typeof target !== "string" || source === target ||
+      !/^[0-9a-f]{32}$/.test(source) || !/^[0-9a-f]{32}$/.test(target)) return undefined;
+  return { source: syncSiteName(source), target: syncSiteName(target) };
+});
+async function confirmLocalPlanRun() {
+  if (busy.value || localSyncConfirmationOpen.value || !localPlanPreview.value || !localSyncDirection.value) return;
+  const preview = localPlanPreview.value;
+  const direction = localSyncDirection.value;
+  localSyncConfirmationOpen.value = true;
+  try {
+    await ElMessageBox.confirm(`从「${direction.source}」同步到「${direction.target}」？执行时会重新比对差异并保留冲突文件。`, "确认同步方向", {
+      confirmButtonText: "开始增量同步",
+      cancelButtonText: "取消",
+      type: "warning",
+    });
+    if (localPlanPreview.value !== preview || busy.value) return;
+    await execute("run-plan");
+  } catch {
+    // Cancelling the direction dialog leaves the verified preview in place.
+  } finally {
+    localSyncConfirmationOpen.value = false;
+  }
+}
+
 watch([visible, activeTab, () => definition.value?.id, () => form.value.resource_id, expectedRevision, report], () => {
   localPlanPreview.value = undefined;
 }, {flush: 'sync'});
@@ -1028,7 +1061,8 @@ async function execute(action: string, ruleChoice?: IDSRuleProfile) {
   if (definition.value.id === 'file-monitor' && action === 'policies') { await refreshFileMonitorPolicies(); return; }
   const userMutation = definition.value.id === 'user-manager' && isUserMutation(action);
   if (userMutation && userMutationBlocked(action)) return;
-  if (definition.value.id === 'files-sync' && action === 'run-plan' && !expectedRevision.value) return;
+  if (definition.value.id === 'files-sync' && action === 'run-plan' &&
+      (!expectedRevision.value || (installedVersion.value === '2.0.3' && !localSyncDirection.value))) return;
   const platformMutation = definition.value.id === 'platform-ops' && isPlatformMutation(action);
   if (platformMutation && platformMutationNeedsRead(platformMutationObservation.value,action)) return;
   if (definition.value.id === "network-threat-detection" && idsOperationPending.value && idsBackgroundActions.includes(action)) return;
@@ -1512,7 +1546,10 @@ defineExpose({ show });
           </template>
         </AnalyticsWorkspace>
         <WafWorkspace v-else-if="definition.id === 'apache-waf'" :api="api" :actor="geoActor" engine="apache-waf" :on-install="onInstall" />
-        <el-tabs v-else v-model="activeTab" class="module-manager-tabs" @tab-change="tabChanged">
+        <el-tabs v-else v-model="activeTab" class="module-manager-tabs"
+          :class="{ 'file-sync-workspace': definition.id === 'files-sync' }"
+          :tab-position="definition.id === 'files-sync' ? 'left' : 'top'"
+          @tab-change="tabChanged">
         <el-alert v-if="definition.id==='daily-report'" :title="dailyWorkerNotice.message" :type="dailyWorkerNotice.observed?'info':'warning'" :closable="false" class="daily-worker-status" />
         <div v-if="definition.id==='daily-report'" class="daily-outbound-settings">
           <p>日报生成后，可通过邮件或 Webhook 接收摘要；发送结果在推送通道的发送记录中查看。</p>
@@ -1856,7 +1893,7 @@ defineExpose({ show });
             v-for="action in section.actions.filter(action=>action!=='ids-rules' && (action!=='preview-plan' || installedVersion==='2.0.3'))"
             :key="action"
             :disabled="
-              !installed || busy || !canExecutePHP(action) || (definition.id === 'files-sync' && ['run-plan', 'preview-plan'].includes(action) && !expectedRevision) || (definition.id === 'file-monitor' && reportStateUnknown && ['pause', 'resume'].includes(action)) || (definition.id === 'user-manager' && userMutationBlocked(action)) || (definition.id==='platform-ops' && platformMutationNeedsRead(platformMutationObservation,action)) || (definition.id === 'network-threat-detection' && idsOperationPending && idsBackgroundActions.includes(action)) || (action === 'terminate' && !form.pid) || (definition.id === 'pure-ftpd' && ['account-limits','recount-quota'].includes(action) && report?.account_limits_ready === false)
+              !installed || busy || !canExecutePHP(action) || (definition.id === 'files-sync' && ['run-plan', 'preview-plan'].includes(action) && !expectedRevision) || (definition.id === 'files-sync' && action === 'run-plan' && installedVersion === '2.0.3' && (!localSyncDirection || localSyncConfirmationOpen)) || (definition.id === 'file-monitor' && reportStateUnknown && ['pause', 'resume'].includes(action)) || (definition.id === 'user-manager' && userMutationBlocked(action)) || (definition.id==='platform-ops' && platformMutationNeedsRead(platformMutationObservation,action)) || (definition.id === 'network-threat-detection' && idsOperationPending && idsBackgroundActions.includes(action)) || (action === 'terminate' && !form.pid) || (definition.id === 'pure-ftpd' && ['account-limits','recount-quota'].includes(action) && report?.account_limits_ready === false)
             "
             :type="
               [
@@ -1869,12 +1906,18 @@ defineExpose({ show });
                 ? 'danger'
                 : 'primary'
             "
-            @click="action === 'preview-plan' ? previewSavedSyncPlan() : execute(action)"
+            @click="action === 'preview-plan' ? previewSavedSyncPlan() : action === 'run-plan' && definition.id === 'files-sync' && installedVersion === '2.0.3' ? confirmLocalPlanRun() : execute(action)"
             >{{ definition.id === 'user-manager' && action === 'run' ? '只读刷新账户列表' : definition.id === 'platform-ops' && action === 'remove' ? '移除主机' : definition.id === 'platform-ops' && action === 'add' ? '登记或更新主机' : labels[action] || action }}</el-button
           >
         </div>
         <section v-if="definition.id==='files-sync' && section.id==='plans' && localPlanPreview" class="workflow-result" aria-label="同步计划预览">
           <h3>同步计划预览</h3>
+          <dl v-if="localSyncDirection" class="module-sync-direction">
+            <dt>来源网站</dt><dd>{{ localSyncDirection.source }}</dd>
+            <dt>目标网站</dt><dd>{{ localSyncDirection.target }}</dd>
+          </dl>
+          <el-alert v-else title="服务器未返回完整的同步方向。请刷新并重新预览计划。" type="warning" :closable="false" />
+
           <AppModuleReport id="files-sync" :report="localPlanPreview" />
         </section>
         <section v-if="sectionReport(section.id) !== undefined" class="workflow-result" aria-label="实际执行结果">
@@ -2054,6 +2097,18 @@ p {
     display: block;
   }
 }
+.file-sync-workspace :deep(.el-tabs__content) { min-width: 0; }
+.file-sync-workspace :deep(.el-tabs__item) { height: auto; min-height: 38px; padding-block: 5px; }
+@media (max-width: 800px) {
+  .file-sync-workspace :deep(.el-tabs__header.is-left) { float: none; width: 100%; height: auto; margin: 0 0 12px; }
+  .file-sync-workspace :deep(.el-tabs__nav.is-left) { float: none; display: flex; flex-wrap: wrap; }
+  .file-sync-workspace :deep(.el-tabs__nav-wrap.is-left) { overflow: visible; }
+  .file-sync-workspace :deep(.el-tabs__active-bar.is-left) { display: none; }
+  .file-sync-workspace :deep(.el-tabs__item.is-active) { background: var(--el-color-primary-light-9); }
+}
+.module-sync-direction { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 12px; margin: 12px 0; }
+.module-sync-direction dt { color: var(--el-text-color-secondary); }
+.module-sync-direction dd { margin: 0; overflow-wrap: anywhere; }
 </style>
 <style>
 .app-module-dialog {
