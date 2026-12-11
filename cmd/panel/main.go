@@ -3,8 +3,6 @@ package main
 import (
 	"context"
 	"flag"
-	"local/panel/internal/core"
-	"local/panel/internal/upgradeguard"
 	"log"
 	"net"
 	"net/http"
@@ -13,6 +11,10 @@ import (
 	"path/filepath"
 	"syscall"
 	"time"
+
+	"local/panel/internal/core"
+	"local/panel/internal/telemetry"
+	"local/panel/internal/upgradeguard"
 )
 
 func main() {
@@ -65,6 +67,10 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	listener, err := net.Listen("tcp", *listen)
+	if err != nil {
+		log.Fatal(err)
+	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	if !staging {
@@ -72,6 +78,9 @@ func main() {
 		go func() {
 			if !upgradeguard.Wait(ctx) {
 				return
+			}
+			if reporter := telemetry.FromEnvironment(*data); reporter != nil {
+				go runTelemetryWhenReady(ctx, app.Executor, reporter)
 			}
 			observeLoadBalance()
 			go core.RunWorker(ctx, store, app.Executor)
@@ -90,7 +99,27 @@ func main() {
 		_ = srv.Shutdown(stop)
 	}()
 	log.Printf("panel development server listening on %s", *listen)
-	if err = srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+	if err = srv.Serve(listener); err != nil && err != http.ErrServerClosed {
 		log.Fatal(err)
+	}
+}
+
+// The installer restarts Core after lifting its staging environment. Check the
+// same executor readiness condition as /api/ready before reporting that boot.
+func runTelemetryWhenReady(ctx context.Context, executor *core.ExecutorClient, reporter *telemetry.Reporter) {
+	for ctx.Err() == nil {
+		probe, cancel := context.WithTimeout(ctx, 2*time.Second)
+		var result map[string]string
+		err := executor.Call(probe, http.MethodGet, "/v1/health", nil, &result)
+		cancel()
+		if err == nil && result["status"] == "ok" {
+			reporter.Run(ctx)
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(5 * time.Second):
+		}
 	}
 }

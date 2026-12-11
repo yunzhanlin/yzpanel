@@ -1,0 +1,15 @@
+{
+  "name": "yzpanel-telemetry-worker",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "check": "wrangler types && tsc --noEmit",
+    "test": "node --test test/*.test.mjs"
+  },
+  "devDependencies": {
+    "miniflare": "5.20261208.1",
+    "typescript": "6.0.3",
+    "wrangler": "4.173.1"
+  }
+}

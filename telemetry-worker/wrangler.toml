@@ -1,0 +1,42 @@
+# Install dependencies with npm ci.
+# Run npx wrangler d1 create yzpanel-telemetry and set database_id below.
+# Run npx wrangler d1 execute DB --remote --file=schema.sql.
+# Run npx wrangler secret put ADMIN_STATS_TOKEN and enter a strong random token.
+# Run npx wrangler deploy.
+#
+# Set YZPANEL_TELEMETRY_URL=https://<worker>.workers.dev/api/v1/report
+# in /etc/panel/telemetry.env and restart panel.service to enable anonymous
+# installation and activity counts. YZPANEL_NO_TELEMETRY=1 disables them.
+# Set YZPANEL_NO_TELEMETRY_HEARTBEAT=1 to send install and upgrade reports only.
+# If you change TELEMETRY_KEY below, set YZPANEL_TELEMETRY_KEY to the same
+# public app identifier in the panel's environment file.
+#
+# Configure a distinct namespace_id if this value is already in use.
+name = "yzpanel-telemetry"
+main = "src/index.ts"
+compatibility_date = "2026-12-11"
+upload_source_maps = true
+workers_dev = true
+preview_urls = false
+
+[vars]
+TELEMETRY_KEY = "yzpanel"
+
+[secrets]
+required = ["ADMIN_STATS_TOKEN"]
+
+[observability]
+enabled = false
+
+[[d1_databases]]
+binding = "DB"
+database_name = "yzpanel-telemetry"
+database_id = "00000000-0000-4000-8000-000000000000"
+
+[[ratelimits]]
+name = "REPORT_LIMIT"
+namespace_id = "91721"
+
+[ratelimits.simple]
+limit = 120
+period = 60

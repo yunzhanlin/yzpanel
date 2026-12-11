@@ -8,6 +8,10 @@ import shutil
 
 DIRECTORIES=("cmd","internal","dev","packaging","scripts","web/src","web/public","web/tests")
 TOP_FILES=("go.mod","go.sum","dev.sh","install.sh",".gitignore")
+TELEMETRY_WORKER_FILES = (
+    ".gitignore", "package.json", "package-lock.json", "schema.sql",
+    "src/index.ts", "test/worker.test.mjs", "tsconfig.json", "wrangler.toml",
+)
 SKIP={".DS_Store","__pycache__","node_modules","dist",".vite",".vite-temp"}
 
 
@@ -20,6 +24,11 @@ def export(root,target):
     for name in DIRECTORIES:
         base=root/name
         if base.exists():files.extend(p for p in base.rglob("*")if p.is_file()and not SKIP.intersection(p.relative_to(root).parts))
+    worker = root / "telemetry-worker"
+    if worker.exists():
+        if not worker.is_dir() or worker.is_symlink():
+            raise ValueError("invalid telemetry Worker source directory")
+        files.extend(worker / name for name in TELEMETRY_WORKER_FILES)
     manifest={}
     for p in sorted(set(files)):
         rel=p.relative_to(root)
