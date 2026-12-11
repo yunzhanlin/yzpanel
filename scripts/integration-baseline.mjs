@@ -19,6 +19,12 @@ function beforeExactStoreChange(file,text,proof) {
  }
  return text;
 }
+const panelShellProofBytes = readFileSync(new URL('./panel-shell-optimization-baseline.json', import.meta.url));
+assert.equal(createHash('sha256').update(panelShellProofBytes).digest('hex'), "5c9698c1b1d2bdea76c67b13903f9efffafe30132fc6d6bb7081c651e77473b6");
+export const panelShellOptimizationBaseline = JSON.parse(panelShellProofBytes);
+export function beforePanelShellOptimization(file, text) {
+ return beforeExactStoreChange(file, text, panelShellOptimizationBaseline);
+}
 export function beforeStoreComposeReadiness(file,text) {
  return beforeExactStoreChange(file,text,composeReadinessBaseline);
 }
@@ -46,6 +52,7 @@ export function beforeStoreModulePrerequisite(file,text) {
  return beforeExactStoreChange(file,beforeStoreDockerHostReview(file,beforeStoreComposeStopped(file,text)),modulePrerequisiteBaseline);
 }
 export function reverseIntegration(file,text) {
+ text=beforePanelShellOptimization(file,text);
  text=beforeWafWorkspace(file,text);
  text=beforeStoreModulePrerequisite(file,text);
  text=beforeStoreNginxIngress(file,text);

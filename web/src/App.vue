@@ -23,7 +23,7 @@ import { shallowRef } from "vue";
 
 import { Fold, VideoPause, Timer } from "@element-plus/icons-vue";
 
-import { resetLoginUpdateReminder } from "./panelUpdateReminder";
+import { readReminder, reminderKey, resetLoginUpdateReminder, saveReminder, validUpdateRelease, type UpdateRelease } from "./panelUpdateReminder";
 
 import { formatPanelDate, formatPanelDateTime } from "./panelTime";
 import { randomId } from "./randomId";
@@ -85,7 +85,6 @@ import {
   Calendar,
   DataBoard,
   InfoFilled,
-  QuestionFilled,
   Search,
   Bell,
   Brush,
@@ -326,10 +325,17 @@ const accountRoleLabel = computed(() => accessPlan.value?.role === "admin" ? "�
 
 const inventoryRefreshGate = createInventoryRefreshGate();
 let inventoryReadError = "";
+const shellReadAt = new Map<string, number>();
+const shellReadErrors = new Map<string, string>();
+const updateReminder = shallowRef<UpdateRelease | null>(null);
+const panelUpdateManager = ref<InstanceType<typeof PanelUpdateManager> | null>(null);
+const canManagePanelUpdates = computed(() => accessPlan.value?.role === "admin" && canOpenView(accessPlan.value, "panel-access"));
 function clearAccessData(preserveRegistryRequests = false) {
   accessEpoch++;
   pendingRedisOpen.value = null;
   inventoryRefreshGate.reset(); inventoryReadError = "";
+  shellReadAt.clear(); shellReadErrors.clear();
+  updateReminder.value = null;
   resetSiteTraffic();
   creating.value = false; phpOpen.value = false; phpTarget.value = null; submittingPHP.value = false; phpSubmissions.value = new Map();
   registrySecuritySubmissions.value = new Map(); registrySecurityBusy.value = new Set(); registrySecurityReady.value = false; registrySecurityError.value = "";
@@ -363,7 +369,7 @@ function applyAccess(value: unknown, restoreRegistryRequests = false) {
 async function permittedRead<T>(path: string): Promise<T | undefined> {
   if (!canReadPath(accessPlan.value, path)) return undefined;
   const epoch = accessEpoch, session = csrf.value;
-  const result = await api<T>(path);
+  const result = await timedPanelRead<T>(path);
   return epoch === accessEpoch && session === csrf.value ? result : undefined;
 }
 const accountManager = ref<InstanceType<typeof AccountManager> | null>(null);
@@ -1874,7 +1880,7 @@ const go = (key: string) => {
   closeNavigation();
   void nextTick(() => window.scrollTo({ top: 0, left: 0, behavior: "instant" }));
   if (key === "sites") void loadSiteTraffic(true);
-  if (key !== previousView && ["sites", "runtimes"].includes(key)) void refresh();
+  if (key !== previousView && ["sites", "runtimes", "jobs", "audit"].includes(key)) void refresh();
 };
 // Open only after the async manager has mounted for the same actor and view.
 watch([redisManager, view, pendingRedisOpen, () => canOpenView(accessPlan.value, "databases")] as const, ([manager, target, epoch, permitted]) => {
@@ -1908,7 +1914,7 @@ async function loadSiteTraffic(force = false) {
   const epoch = siteTrafficEpoch, actor = user.value;
   siteTrafficLoading.value = true;
   try {
-    const traffic = await api<SiteTraffic>("/sites/traffic");
+    const traffic = await timedPanelRead<SiteTraffic>("/sites/traffic");
     if (epoch !== siteTrafficEpoch || actor !== user.value) return;
     siteTraffic.value = { ...traffic, days: readSiteTrafficDays(traffic.days) };
     siteTrafficError.value = "";
@@ -2064,6 +2070,60 @@ async function api<T>(
   }
   return data;
 }
+async function timedPanelRead<T>(path: string): Promise<T> {
+  const controller = new AbortController();
+  const limit = path.startsWith("/app-registry") || path === "/panel-update/check" ? 30_000 : 12_000;
+  const deadline = setTimeout(() => controller.abort(), limit);
+  try {
+    return await api<T>(path, "GET", undefined, undefined, controller.signal);
+  } catch (cause) {
+    if (controller.signal.aborted) throw new Error("读取超时，请重试");
+    throw cause;
+  } finally {
+    clearTimeout(deadline);
+  }
+}
+
+async function checkLoginUpdate(actor: string) {
+  if (!canManagePanelUpdates.value) return;
+  const epoch = accessEpoch;
+  const key = reminderKey(actor);
+  resetLoginUpdateReminder(actor);
+  try {
+    const candidate = await timedPanelRead<unknown>("/panel-update/check");
+    if (epoch !== accessEpoch || !canManagePanelUpdates.value) return;
+    if (!validUpdateRelease(candidate) || !candidate.update_available) return;
+    if (readReminder(localStorage, key + ":ignore") !== candidate.version &&
+        readReminder(sessionStorage, key + ":later") !== candidate.version) {
+      updateReminder.value = candidate;
+    }
+  } catch {
+    // 手动检查仍可从面板设置使用。
+  }
+}
+
+function dismissUpdateReminder(action: "ignore" | "later") {
+  const candidate = updateReminder.value;
+  if (candidate) {
+    const key = reminderKey(user.value);
+    try { saveReminder(action === "ignore" ? localStorage : sessionStorage, key + ":" + action, candidate.version); } catch {}
+  }
+  updateReminder.value = null;
+}
+
+async function openUpdateFromReminder() {
+  const candidate = updateReminder.value;
+  if (!candidate || candidate.blocked_reason || !canManagePanelUpdates.value) return;
+  const epoch = accessEpoch;
+  updateReminder.value = null;
+  settingsTab.value = "basic";
+  go("panel-access");
+  await nextTick();
+  if (epoch === accessEpoch && canManagePanelUpdates.value) {
+    panelUpdateManager.value?.presentRelease(candidate);
+  }
+}
+
 const overviewReadGate = new EpochReadGate();
 
 async function refreshOverview() {
@@ -2075,7 +2135,7 @@ async function refreshOverview() {
         return;
     try {
         const d = await permittedRead<Overview>("/overview");
-        if (!d)
+        if (!d || epoch !== accessEpoch || session !== csrf.value)
             return;
         overview.value = d;
         overviewReadError.value = "";
@@ -2099,111 +2159,125 @@ async function loadOverview() {
   await refreshOverview();
 }
 
-let refreshing = false;
-let fullRefreshQueued = false;
-let registryRefreshQueued = false;
-async function refresh(forceRegistry = false, background = false) {
-  if (
-    !user.value ||
-    accountChanging.value ||
-    view.value === "account" ||
-    (background && document.visibilityState === "hidden")
-  )
-    return;
-  void refreshOverview();
-  if (refreshing) {
-    if (!background) {
-      fullRefreshQueued = true;
-      registryRefreshQueued ||= forceRegistry === true;
-    }
-    return;
-  }
-  refreshing = true;
+type RefreshRun = { epoch: number; promise: Promise<void> };
+type QueuedRefresh = RefreshRun & { forceRegistry: boolean };
+let refreshRun: RefreshRun | undefined;
+let refreshQueue: QueuedRefresh | undefined;
+
+function refresh(forceRegistry = false, background = false): Promise<void> {
+  if (!user.value || accountChanging.value || view.value === "account" ||
+      (background && document.visibilityState === "hidden")) return Promise.resolve();
   const epoch = accessEpoch;
+  if (refreshRun?.epoch !== epoch) return startRefresh(epoch, forceRegistry, background);
+  if (background) return refreshRun.promise;
+  if (refreshQueue?.epoch !== epoch) {
+    const queued: QueuedRefresh = {
+      epoch, forceRegistry,
+      promise: refreshRun.promise.then(() => {
+        if (refreshQueue === queued) refreshQueue = undefined;
+        if (epoch !== accessEpoch || !user.value || accountChanging.value || view.value === "account") return;
+        return startRefresh(epoch, queued.forceRegistry, false);
+      }),
+    };
+    refreshQueue = queued;
+    return queued.promise;
+  }
+  refreshQueue.forceRegistry ||= forceRegistry;
+  return refreshQueue.promise;
+}
+
+function startRefresh(epoch: number, forceRegistry: boolean, background: boolean): Promise<void> {
+  void refreshOverview();
+  const run = {
+    epoch,
+    promise: refreshData(epoch, forceRegistry, background).finally(() => {
+      if (refreshRun === run) refreshRun = undefined;
+    }),
+  };
+  refreshRun = run;
+  return run.promise;
+}
+
+async function refreshData(epoch: number, forceRegistry: boolean, background: boolean) {
+  const page = view.value;
+  const now = performance.now();
   const includeInventory = !background || inventoryRefreshGate.due(Date.now());
-  const registryTicket = includeInventory && canReadPath(accessPlan.value, "/app-registry") ? registryFreshness.begin(forceRegistry === true ? "check" : "poll") : undefined;
+  const registryTicket = includeInventory && canReadPath(accessPlan.value, "/app-registry")
+    ? registryFreshness.begin(forceRegistry ? "check" : "poll") : undefined;
   if (registryTicket?.kind === "check") registryChecking.value = true;
-  const errors: string[] = [];
   const inventoryErrors: string[] = [];
   let inventoryFailed = false;
-  try {
-    await Promise.allSettled([
-      permittedRead<Site[]>("/sites")
-        .then((d) => { if (d) sites.value = d; })
-        .catch((e) => {
-          sites.value = sites.value.map(site => site.status === "running" ? { ...site, runtime: { state: "unknown", detail: "读取网站状态失败，请刷新后重试" } } : site);
-          errors.push(e.message);
-        }),
-      permittedRead<SiteCertificate[]>("/certificates")
-        .then((d) => { if (d) siteCertificates.value = d; })
-        .catch((e) => errors.push(e.message)),
-      ...(view.value === "sites" ? [loadSiteTraffic()] : []),
-      permittedRead<Job[]>("/jobs")
-        .then(async (d) => {
-          if (!d) return;
-          // A foreground refresh reads jobs and inventory concurrently too. Its
-          // inventory can predate a job that this same refresh sees complete.
-          if (inventoryJobFinished(jobs.value, d)) fullRefreshQueued = true;
-          jobs.value = d;
-          registryRequestIdentity.terminalJobs(d);
-          if (selectedJob.value) {
-            const id = selectedJob.value.id;
-            const found = d.find((x) => x.id === id);
-            if (found) selectedJob.value = found;
-            else if (jobOpen.value) {
-              const latest = await api<Job>("/jobs/" + id);
-              if (selectedJob.value?.id === id) selectedJob.value = latest;
-            }
-          }
-        })
-        .catch((e) => errors.push(e.message)),
-      permittedRead<Audit[]>("/audit")
-        .then((d) => { if (d) audits.value = d; })
-        .catch((e) => errors.push(e.message)),
-      permittedRead<{ notifications: PanelNotification[]; unread: number }>(
-        "/notifications?limit=30",
-      )
-        .then((d) => {
-          if (!d) return;
-          notifications.value = d.notifications;
-          notificationUnread.value = d.unread;
-        })
-        .catch((e) => errors.push(e.message)),
-      ...(includeInventory ? [permittedRead<Runtimes>("/runtimes")
-        .then((d) => {
-          if (!d) return;
-          runtimes.value = d;
-          applyRuntimeChoices(d);
-        })
-        .catch((e) => {
-          if (epoch === accessEpoch) runtimes.value = { ...runtimes.value, nginx_selection_state: undefined };
-          inventoryFailed = true;
-          inventoryErrors.push(e.message);
-        }),
-      permittedRead<SoftwareApps>("/software")
-        .then((d) => { if (d) softwareApps.value = d; })
-        .catch((e) => { inventoryFailed = true; inventoryErrors.push(e.message); }),
-      permittedRead<AppRegistry>(forceRegistry === true ? "/app-registry?refresh=1" : "/app-registry")
-        .then((d) => { if (d && registryTicket) applyRegistryRead(registryTicket, d); })
-        .catch((e) => {
-          inventoryFailed = true;
-          if (epoch !== accessEpoch) return;
-          if (registryTicket) failRegistryRead(registryTicket, e.message);
-        }).finally(() => { if (registryTicket && registryFreshness.isCurrentCheck(registryTicket)) registryChecking.value = false; })] : []),
-    ]);
-    if (epoch === accessEpoch) {
-      if (includeInventory) {
-        inventoryRefreshGate.finish(Date.now(), !inventoryFailed);
-        inventoryReadError = inventoryErrors[0] || "";
-      }
-      error.value = errors[0] || inventoryReadError;
-    }
-  } finally {
-    refreshing = false;
-    const queued = fullRefreshQueued, force = registryRefreshQueued;
-    fullRefreshQueued = false; registryRefreshQueued = false;
-    if (queued && user.value && !accountChanging.value) void refresh(force);
+
+  function read<T>(path: string, interval: number, receive: (value: T) => void | Promise<void>, failed?: () => void) {
+    if (!canReadPath(accessPlan.value, path)) return;
+    if (background && now - (shellReadAt.get(path) ?? -Infinity) < interval) return;
+    shellReadAt.set(path, now);
+    return permittedRead<T>(path).then(async (value) => {
+      if (value === undefined || epoch !== accessEpoch) return;
+      await receive(value);
+      if (epoch === accessEpoch) shellReadErrors.delete(path);
+    }).catch((cause: Error) => {
+      if (epoch !== accessEpoch) return;
+      failed?.();
+      shellReadErrors.set(path, cause.message);
+    });
   }
+
+  await Promise.allSettled([
+    read<Site[]>("/sites", page === "sites" ? 5_000 : 30_000, (value) => { sites.value = value; }, () => {
+      sites.value = sites.value.map(site => site.status === "running"
+        ? { ...site, runtime: { state: "unknown", detail: "读取网站状态失败，请刷新后重试" } }
+        : site);
+    }),
+    read<SiteCertificate[]>("/certificates", 30_000, (value) => { siteCertificates.value = value; }),
+    ...(page === "sites" ? [loadSiteTraffic()] : []),
+    read<Job[]>("/jobs", jobOpen.value || page === "jobs" || jobs.value.some(job => ["queued", "running"].includes(job.state)) ? 5_000 : 15_000, async (value) => {
+      if (inventoryJobFinished(jobs.value, value)) void refresh();
+      jobs.value = value;
+      registryRequestIdentity.terminalJobs(value);
+      if (!selectedJob.value) return;
+      const id = selectedJob.value.id;
+      const found = value.find(item => item.id === id);
+      if (found) selectedJob.value = found;
+      else if (jobOpen.value) {
+        const latest = await permittedRead<Job>("/jobs/" + id);
+        if (latest && epoch === accessEpoch && selectedJob.value?.id === id) selectedJob.value = latest;
+      }
+    }),
+    ...(!background || page === "audit" ? [read<Audit[]>("/audit", 15_000, (value) => { audits.value = value; })] : []),
+    read<{notifications: PanelNotification[]; unread: number}>("/notifications?limit=30", 15_000, (value) => {
+      notifications.value = value.notifications;
+      notificationUnread.value = value.unread;
+    }),
+    ...(includeInventory ? [
+      permittedRead<Runtimes>("/runtimes").then((value) => {
+        if (!value) return;
+        runtimes.value = value;
+        applyRuntimeChoices(value);
+      }).catch((cause: Error) => {
+        if (epoch === accessEpoch) runtimes.value = { ...runtimes.value, nginx_selection_state: undefined };
+        inventoryFailed = true;
+        inventoryErrors.push(cause.message);
+      }),
+      permittedRead<SoftwareApps>("/software").then((value) => {
+        if (value) softwareApps.value = value;
+      }).catch((cause: Error) => { inventoryFailed = true; inventoryErrors.push(cause.message); }),
+      permittedRead<AppRegistry>(forceRegistry ? "/app-registry?refresh=1" : "/app-registry")
+        .then((value) => { if (value && registryTicket) applyRegistryRead(registryTicket, value); })
+        .catch((cause: Error) => {
+          inventoryFailed = true;
+          if (epoch === accessEpoch && registryTicket) failRegistryRead(registryTicket, cause.message);
+        }).finally(() => {
+          if (registryTicket && registryFreshness.isCurrentCheck(registryTicket)) registryChecking.value = false;
+        }),
+    ] : []),
+  ]);
+  if (epoch !== accessEpoch) return;
+  if (includeInventory) {
+    inventoryRefreshGate.finish(Date.now(), !inventoryFailed);
+    inventoryReadError = inventoryErrors[0] || "";
+  }
+  error.value = shellReadErrors.values().next().value || inventoryReadError;
 }
 async function login() {
   busy.value = true;
@@ -2222,15 +2296,15 @@ async function login() {
       password: password.value,
       code: otpCode.value,
     });
-    user.value = me.username;
-    resetSiteTraffic();
     csrf.value = me.csrf;
-    applyAccess(await api<AccessPlan>("/me"));
+    applyAccess(await timedPanelRead<AccessPlan>("/me"));
+    user.value = me.username;
     lastSessionActivitySentAt = Date.now();
     password.value = "";
     otpCode.value = "";
     bootstrap.value = "";
-    await refresh();
+    void checkLoginUpdate(me.username);
+    void refresh();
   } catch (e) {
     authError.value = (e as Error).message;
   } finally {
@@ -2423,15 +2497,15 @@ onMounted(async () => {
   window.addEventListener("scroll", onSessionActivity, true);
   document.addEventListener("visibilitychange", onAppVisibilityChange);
   try {
-    const b = await api<{ initialized: boolean }>("/bootstrap");
+    const b = await timedPanelRead<{ initialized: boolean }>("/bootstrap");
     initialized.value = b.initialized;
     if (b.initialized) {
       try {
-        const me = await api<{ username: string; csrf: string }>("/me");
-        user.value = me.username;
+        const me = await timedPanelRead<{ username: string; csrf: string }>("/me");
         csrf.value = me.csrf;
         applyAccess(me);
-        await refresh();
+        user.value = me.username;
+        void refresh();
       } catch {}
     }
   } catch (e) {
@@ -2462,39 +2536,17 @@ onUnmounted(() => {
     ></span>
     <p>正在连接面板…</p>
   </div>
-  <div v-else-if="!user" class="auth-page">
-    <div class="auth-intro">
-      <div class="wordmark">
-        <span class="brand-mark"
-          ><PanelIcon name="brand" /></span
-        ><span class="brand-copy"
-          ><strong>云栈面板</strong><small>服务器运维面板</small></span
-        >
-      </div>
-      <div>
-        <span class="eyebrow">A SPACE FOR YOUR SERVER</span>
-        <h1>服务器管理，<br />从这里开始。</h1>
-        <p>
-          用自己的面板，管理自己的环境。<br />站点、服务与每一次变更，都清晰可见。
-        </p>
-        <div class="auth-lines"><span></span><span></span><span></span></div>
-      </div>
-      <small>服务器运维面板</small>
-    </div>
-    <div class="auth-box">
-      <div class="small-kicker">WORKSPACE ACCESS</div>
+  <main v-else-if="!user" class="auth-page">
+    <section class="auth-box" aria-labelledby="auth-title">
+      <header class="wordmark">
+        <span class="brand-mark" aria-hidden="true"><PanelIcon name="brand" /></span>
+        <h1 id="auth-title">云栈面板</h1>
+      </header>
       <el-alert v-if="frontendReleaseStatus.kind === 'updated'" title="面板界面已有新版" type="warning" :closable="false" role="status" data-testid="frontend-release-notice">
-        <p>刷新后继续登录。已提交的后台任务不会取消或重发。</p>
+        <p>刷新后继续登录。</p>
         <el-button type="primary" @click="reloadFrontend">加载新版界面</el-button>
       </el-alert>
-      <h2>{{ initialized ? "登录工作台" : "初始化工作台" }}</h2>
-      <p class="muted">
-        {{
-          initialized
-            ? "输入面板账户，继续管理服务器。"
-            : "使用本机初始化令牌创建第一个管理员。"
-        }}
-      </p>
+      <h2 v-if="!initialized">创建管理员</h2>
       <form @submit.prevent="login">
         <label v-if="!initialized" for="bootstrap">初始化令牌</label
         ><input
@@ -2511,7 +2563,6 @@ onUnmounted(() => {
           v-model="username"
           required
           autocomplete="username"
-          placeholder="管理员用户名"
         />
         <label for="password">密码</label
         ><input
@@ -2520,17 +2571,16 @@ onUnmounted(() => {
           required
           :autocomplete="initialized ? 'current-password' : 'new-password'"
           type="password"
-          placeholder="输入管理员密码"
           :minlength="initialized ? undefined : 12"
         />
         <template v-if="initialized"
-          ><label for="otp-code">动态码或恢复码（已开启双重验证时填写）</label
+          ><label for="otp-code">动态码或恢复码</label
           ><input
             id="otp-code"
             v-model="otpCode"
             autocomplete="one-time-code"
             maxlength="40"
-            placeholder="未开启双重验证可留空"
+            placeholder="仅在启用双重验证时填写"
         /></template>
         <el-alert
           v-if="authError"
@@ -2545,15 +2595,10 @@ onUnmounted(() => {
           size="large"
           :loading="busy"
           class="auth-submit"
-          >{{ initialized ? "进入工作台" : "创建管理员并登录" }}
-          <el-icon><ArrowRight /></el-icon
-        ></el-button>
+          >{{ initialized ? "登录" : "创建管理员并登录" }}</el-button>
       </form>
-      <div class="auth-foot">
-        <span class="live-dot"></span>独立 Linux 服务器环境
-      </div>
-    </div>
-  </div>
+    </section>
+  </main>
   <div v-else class="app-shell" :class="{ 'sidebar-compact': sidebarStyle === 'compact', 'density-compact': displayDensity === 'compact', 'files-page': view === 'files', 'terminal-view': view === 'terminal' }">
     <div v-if="sidebar && navigationIsMobile" class="sidebar-scrim" aria-hidden="true" @click="closeNavigation"></div>
     <aside id="panel-navigation" ref="sidebarElement" :class="['sidebar', { open: sidebar }]" :inert="sidebarInert" tabindex="-1" aria-label="主导航">
@@ -2565,20 +2610,6 @@ onUnmounted(() => {
           ><strong>云栈面板</strong><small>服务器运维面板</small></span
         >
       </div>
-      <div class="server-switch">
-        <span class="server-avatar"
-          ><el-icon><Monitor /></el-icon
-        ></span>
-        <div>
-          <strong>Panel Dev</strong
-          ><small
-            ><span class="live-dot"></span
-            >{{ healthState.label }}</small
-          >
-        </div>
-        <span class="mini-tag">01</span>
-      </div>
-      <div class="nav-caption">服务器管理</div>
       <nav aria-label="服务器管理">
         <button
           v-for="n in nav"
@@ -2597,10 +2628,6 @@ onUnmounted(() => {
         </button>
       </nav>
       <div class="sidebar-bottom">
-        <div class="dev-note">
-          <span class="lab-label">开发版 0.1</span>
-          <p>每一个可用状态，<br />都来自实际执行结果。</p>
-        </div>
         <button
           class="account"
           aria-label="退出登录"
@@ -2699,7 +2726,7 @@ onUnmounted(() => {
       </el-dialog>
       <div class="page-content">
       <el-alert v-if="frontendReleaseStatus.kind === 'updated'" title="面板已升级，请刷新界面" type="warning" :closable="false" role="status" data-testid="frontend-release-notice" style="margin-bottom: 16px">
-          <p>此页面仍运行旧版代码。已提交的后台任务继续执行；刷新只重新加载界面，不会自动重发操作。</p>
+          <p>刷新会丢弃未保存的修改，后台任务继续执行。</p>
           <el-button type="primary" @click="reloadFrontend">加载新版界面</el-button>
         </el-alert>
         <div
@@ -2783,7 +2810,7 @@ onUnmounted(() => {
           v-if="error"
           class="page-alert"
           :title="readErrorTitle"
-          description="正在显示最近一次读取的数据，部分状态可能已过期。请检查服务器服务，稍后重试。"
+          description="显示上次读取的数据。"
           type="error"
           :closable="false"
           show-icon
@@ -2795,7 +2822,7 @@ onUnmounted(() => {
                 ><span class="live-dot"></span
                 >{{ healthState.label }}</span
               ><span class="strip-separator"></span
-              ><span>{{ overview?.hostname || "panel-dev" }}</span
+              ><span>{{ overview?.hostname || "—" }}</span
               ><span class="subtle">{{ overview?.os || "正在读取系统信息" }}</span>
             </div>
             <small>{{ sampleIsCurrent ? "已运行" : "最近记录已运行" }} {{ overview ? uptime : "等待核对" }}</small>
@@ -2876,10 +2903,7 @@ onUnmounted(() => {
           <div class="dashboard-grid">
             <section class="panel-card resource-chart">
               <div class="card-heading">
-                <div>
-                  <h2>资源趋势</h2>
-                  <p>当前会话 · 每 5 秒尝试采样，仅记录成功结果</p>
-                </div>
+                <h2>资源趋势</h2>
                 <div class="legend">
                   <span><i class="cpu-line"></i>CPU</span
                   ><span><i class="memory-line"></i>内存</span>
@@ -2942,10 +2966,7 @@ onUnmounted(() => {
             </section>
             <section class="panel-card services">
               <div class="card-heading">
-                <div>
-                  <h2>服务状态</h2>
-                  <p>正在运行的基础环境</p>
-                </div>
+                <h2>服务状态</h2>
                 <el-icon><Connection /></el-icon>
               </div>
               <div class="service-row">
@@ -2984,19 +3005,14 @@ onUnmounted(() => {
           </div>
           <section v-if="canOpenView(accessPlan, 'jobs')" class="panel-card recent-jobs">
             <div class="card-heading">
-              <div>
-                <h2>
-                  最近任务 <span class="count-badge">{{ jobs.length }}</span>
-                </h2>
-                <p>配置校验、执行与访问验证</p>
-              </div>
+              <h2>最近任务 <span class="count-badge">{{ jobs.length }}</span></h2>
               <button class="text-link" @click="go('jobs')">
                 全部任务 <el-icon><ArrowRight /></el-icon>
               </button>
             </div>
             <el-table
               :data="jobs.slice(0, 5)"
-              empty-text="还没有任务。创建第一个网站，开始验证完整流程。"
+              empty-text="暂无任务"
               @row-click="openJob"
               ><el-table-column label="任务" min-width="160"
                 ><template #default="{ row }"
@@ -3303,7 +3319,6 @@ onUnmounted(() => {
                       >已安装</el-tag
                     >
                   </div>
-                  <p>服务器运维控制面板，统一管理网站、数据库与系统服务。</p>
                   <div class="runtime-card-footer">
                   <div class="runtime-card-tags"><span>运维工具</span><span>服务器管理</span></div>
                   <el-button
@@ -3369,7 +3384,6 @@ onUnmounted(() => {
                     <small :id="`store-queue-stage-${job.id}`" :title="storeQueueStage(job)">
                       {{ label(job.state) }} · {{ storeQueueStage(job) }}
                     </small>
-                    <span class="queue-progress" :class="{ 'is-running': job.state === 'running' }" aria-hidden="true"></span>
                   </span>
                   <el-icon class="queue-open-icon" aria-hidden="true"><ArrowRight /></el-icon>
                 </button>
@@ -3466,7 +3480,6 @@ onUnmounted(() => {
           <MemcachedUnixManager v-if="memcachedActor && canReadPath(accessPlan, '/app-registry')" :key="securityWorkspaceEpoch" ref="memcachedUnixManager" :api="api" :actor="memcachedActor" :sites="sites" :full-admin="memcachedFullAdmin" @changed="refresh()" @legacy="memcachedHistory?.open((registryStatus('memcached')?.instances||[]).filter(v=>v.version!=='1.6.45-compat4'))" />
           
           <el-dialog v-model="versionManagerOpen" :title="`${versionManagerRuntime?.name || '软件'} · 版本管理`" width="500px">
-            <p class="runtime-version-help">精确版本独立安装并存；安装后可在对应网站或数据库设置中切换，现有绑定保持不变。</p>
             <el-select v-model="versionManagerSelection" style="width: 100%" aria-label="选择另一软件版本" placeholder="当前目录中没有待安装版本">
               <el-option v-for="item in versionManagerRuntime?.releases || []" :key="item.id" :value="item.id" :label="`${item.version} · ${runtimeInstallLabel(item.id) || (runtimeInstalled(item.id) ? '已安装' : item.channel)}`" :disabled="runtimeInstalled(item.id) || !runtimeInstallable(item.id) || runtimeBusy(item.id)" />
             </el-select>
@@ -3500,17 +3513,11 @@ onUnmounted(() => {
           </section>
           <details class="panel-card installed-section">
             <summary>
-              <span
-                ><strong>已安装软件</strong
-                ><small>核对真实程序、版本和构建模块</small></span
-              ><span>{{ runtimes.installed.length }} 个精确版本 ›</span>
+              <strong>已安装软件</strong><span>{{ runtimes.installed.length }} 个精确版本 ›</span>
             </summary>
             <section class="installed-runtime-list">
               <div class="card-heading">
-                <div>
-                  <h2>已安装环境</h2>
-                  <p>从虚拟机中读取的实际版本</p>
-                </div>
+                <h2>运行时版本</h2>
                 <el-tag disable-transitions type="success"
                   >已连接执行服务</el-tag
                 >
@@ -3758,7 +3765,7 @@ onUnmounted(() => {
                   </div>
                   <dl>
                     <dt>面板版本</dt>
-                    <dd><PanelUpdateManager :api="api" :version="panelVersion" /></dd>
+                    <dd><PanelUpdateManager v-if="canManagePanelUpdates" :key="csrf" ref="panelUpdateManager" :api="api" :version="panelVersion" /><span v-else>{{ panelVersion }}</span></dd>
                     <dt>操作系统</dt>
                     <dd>{{ overview?.os || "—" }}</dd>
                     <dt>内核版本</dt>
@@ -3772,34 +3779,6 @@ onUnmounted(() => {
                     <dt>日志查看</dt>
                     <dd>journalctl -u panel</dd>
                   </dl>
-                </section>
-                <section class="panel-card settings-help-card">
-                  <div class="settings-card-title">
-                    <el-icon><QuestionFilled /></el-icon>
-                    <h2>帮助说明</h2>
-                  </div>
-                  <ol>
-                    <li>
-                      <b>如何修改面板入口？</b
-                      ><span>在基本设置的“入口设置”中查看或修改 HTTP 安全入口、HTTPS 和访问网段。</span>
-                    </li>
-                    <li>
-                      <b>忘记管理员密码怎么办？</b
-                      ><span>可在本机使用 root 救援命令重置账户密码。</span>
-                    </li>
-                    <li>
-                      <b>如何提高面板安全性？</b
-                      ><span>启用双重验证，并定期核对防火墙与 SSH。</span>
-                    </li>
-                    <li>
-                      <b>如何自定义面板域名？</b
-                      ><span>上传覆盖域名的证书，在基本设置中预览并保存。</span>
-                    </li>
-                    <li>
-                      <b>如何恢复面板？</b
-                      ><span>在系统工具中创建并下载加密整包备份。</span>
-                    </li>
-                  </ol>
                 </section>
               </aside>
             </div>
@@ -3827,12 +3806,11 @@ onUnmounted(() => {
               @updated="refresh"
             />
           </template>
-          <section v-else class="panel-card settings-placeholder theme-settings-card">
+          <section v-else class="panel-card theme-settings-card">
             <div class="settings-card-title">
               <el-icon><Brush /></el-icon>
               <h2>主题与显示</h2>
             </div>
-            <p>选择浅色或深色主题；当前服务器面板的布局与操作位置保持一致。</p>
             <div class="theme-preview" role="group" aria-label="界面主题">
               <button type="button" :class="{ active: theme === 'light' }" aria-label="浅色主题" :aria-pressed="theme === 'light'" @click="setTheme('light')"><img class="theme-thumb light" :src="themeLightPreview" alt="" :draggable="false" /><strong>浅色主题</strong></button>
               <button type="button" :class="{ active: theme === 'dark' }" aria-label="深色主题" :aria-pressed="theme === 'dark'" @click="setTheme('dark')"><img class="theme-thumb dark" :src="themeDarkPreview" alt="" :draggable="false" /><strong>深色主题</strong></button>
@@ -3841,7 +3819,6 @@ onUnmounted(() => {
               <label>侧边栏样式 <el-select :model-value="sidebarStyle" aria-label="侧边栏样式" @change="setSidebarStyle"><el-option value="default" label="默认样式"/><el-option value="compact" label="紧凑图标栏"/></el-select></label>
               <label>显示密度 <el-select :model-value="displayDensity" aria-label="显示密度" @change="setDisplayDensity"><el-option value="comfortable" label="舒适（推荐）"/><el-option value="compact" label="紧凑"/></el-select></label>
             </div>
-            <p class="theme-settings-note">主题保存在当前浏览器中，重新登录后仍会保持。</p>
           </section>
         </div>
         <SecurityManager
@@ -3962,9 +3939,23 @@ onUnmounted(() => {
             ></el-table
           >
         </section>
+        <el-dialog
+          :model-value="!!updateReminder"
+          title="发现新版本"
+          width="min(420px, 94vw)"
+          @close="dismissUpdateReminder('later')"
+        >
+          <p v-if="updateReminder">{{ updateReminder.current }} → {{ updateReminder.version }}</p>
+          <p v-if="updateReminder?.blocked_reason" role="status">{{ updateReminder.blocked_reason }}</p>
+          <template #footer>
+            <el-button @click="dismissUpdateReminder('ignore')">忽略此版本</el-button>
+            <el-button @click="dismissUpdateReminder('later')">稍后更新</el-button>
+            <el-button type="primary" :disabled="!!updateReminder?.blocked_reason" @click="openUpdateFromReminder">立即更新</el-button>
+          </template>
+        </el-dialog>
         <component :is="appModuleComponent" v-if="appModuleComponent" ref="appModuleManager" :api="appModuleAPI" :on-job="appModuleJob" :on-install="appModuleInstall" :registry="appRegistry" :access="accessPlan" @php-site-settings="openSiteSettings($event, 'php')" @outbound-settings="openOutboundSettings" />
         <el-dialog :model-value="appModuleLoading || !!appModuleLoadError" title="加载应用管理界面" width="min(520px, 94vw)" :close-on-click-modal="false" @close="cancelAppModuleLoad">
-          <p v-if="appModuleLoading" role="status">正在加载 {{appModuleLoadTarget}} 的实际管理界面，请稍候。此步骤不会安装应用或修改配置。</p>
+          <p v-if="appModuleLoading" role="status">正在加载 {{appModuleLoadTarget}}…</p>
           <el-alert v-if="appModuleLoadError" :title="appModuleLoadError" type="error" :closable="false"/>
           <p v-if="appModuleReloadRequired" role="note">浏览器可能保留失败的模块记录，需要刷新面板后重新打开应用。刷新会清除当前页面未保存的内容，不会自动重试已提交的任务。</p>
           <template #footer><el-button @click="cancelAppModuleLoad">{{appModuleLoading ? '取消界面加载' : '关闭加载提示'}}</el-button><el-button v-if="appModuleLoadError && appModuleReloadRequired" type="primary" @click="reloadAppModuleWorkspace">刷新面板</el-button><el-button v-else-if="appModuleLoadError" type="primary" @click="openAppModule(appModuleLoadTarget)">重试打开界面</el-button></template>
@@ -4137,7 +4128,7 @@ onUnmounted(() => {
     <el-drawer v-model="configOpen" title="Nginx 站点配置" size="620px"
       ><p class="code-path">{{ siteConfig.path }}</p>
       <pre class="code-block">{{ siteConfig.content }}</pre>
-      <p class="muted">这是执行服务读取的实际配置文件。</p></el-drawer
+      </el-drawer
     >
   </div>
 </template>

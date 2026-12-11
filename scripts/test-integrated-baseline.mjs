@@ -1,19 +1,29 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {readFileSync} from 'node:fs';import {createHash} from 'node:crypto';
-import {beforeWafWorkspace,wafWorkspaceBaseline,beforeStoreComposeReadiness,composeReadinessBaseline,beforeStoreComposeNotice,composeNoticeBaseline,beforeStoreNginxIngress,nginxIngressBaseline,beforeStoreModulePrerequisite,modulePrerequisiteBaseline,beforeStoreDockerHostReview,dockerHostReviewBaseline,beforeStoreComposeStopped,composeStoppedBaseline,reverseIntegration} from './integration-baseline.mjs';
+import {beforePanelShellOptimization,panelShellOptimizationBaseline,beforeWafWorkspace,wafWorkspaceBaseline,beforeStoreComposeReadiness,composeReadinessBaseline,beforeStoreComposeNotice,composeNoticeBaseline,beforeStoreNginxIngress,nginxIngressBaseline,beforeStoreModulePrerequisite,modulePrerequisiteBaseline,beforeStoreDockerHostReview,dockerHostReviewBaseline,beforeStoreComposeStopped,composeStoppedBaseline,reverseIntegration} from './integration-baseline.mjs';
 import {beforeLocalStoreApp} from './local-store-baseline.mjs';
 import {beforePHPNovemberRelease,phpNovemberBaseline} from './php-november-baseline.mjs';
 const record=JSON.parse(readFileSync(new URL('./integration-baseline-hunks.json',import.meta.url),'utf8'));
 const sha=s=>createHash('sha256').update(s).digest('hex');
 for(const [file,plan] of Object.entries(record.files))test('exact integrated source reverse preserves prior full pin and rejects altered hunks: '+file,()=>{
  const observed=readFileSync(new URL('../'+file,import.meta.url),'utf8');
- const workspacePrevious=beforeWafWorkspace(file,observed);
+ const shellPrevious = beforePanelShellOptimization(file, observed);
+ if (file === panelShellOptimizationBaseline.file) {
+  assert.equal(sha(observed), panelShellOptimizationBaseline.current_sha256);
+  assert.equal(sha(shellPrevious), panelShellOptimizationBaseline.previous_sha256);
+  assert.equal(beforePanelShellOptimization(file, observed + '\n// UNREVIEWED_EXTRA'), shellPrevious + '\n// UNREVIEWED_EXTRA');
+  assert.throws(() => beforePanelShellOptimization(file, observed + observed));
+  for (const fragment of panelShellOptimizationBaseline.changes) {
+   assert.throws(() => beforePanelShellOptimization(file, observed.replace(fragment.current, '')));
+  }
+ }
+ const workspacePrevious=beforeWafWorkspace(file,shellPrevious);
  if(file===wafWorkspaceBaseline.file){
-  assert.equal(sha(observed),wafWorkspaceBaseline.current_sha256);
+  assert.equal(sha(shellPrevious),wafWorkspaceBaseline.current_sha256);
   assert.equal(sha(workspacePrevious),wafWorkspaceBaseline.previous_sha256);
-  assert.equal(beforeWafWorkspace(file,observed+'\n// UNREVIEWED_EXTRA'),workspacePrevious+'\n// UNREVIEWED_EXTRA');
-  assert.throws(()=>beforeWafWorkspace(file,observed+observed));
+  assert.equal(beforeWafWorkspace(file,shellPrevious+'\n// UNREVIEWED_EXTRA'),workspacePrevious+'\n// UNREVIEWED_EXTRA');
+  assert.throws(()=>beforeWafWorkspace(file,shellPrevious+shellPrevious));
   for(const fragment of wafWorkspaceBaseline.changes){
-   assert.throws(()=>beforeWafWorkspace(file,observed.replace(fragment.current,'')));
+   assert.throws(()=>beforeWafWorkspace(file,shellPrevious.replace(fragment.current,'')));
   }
  }
  const stoppedPrevious=beforeStoreComposeStopped(file,workspacePrevious);

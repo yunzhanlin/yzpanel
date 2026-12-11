@@ -34,7 +34,10 @@ jobs:
         run: go test -c -o /tmp/yzpanel-executor.test ./internal/executor && go vet ./...
       - run: npm ci && npm run build
         working-directory: web
-      - run: node --test scripts/test-store-updates.mjs scripts/test-frontend-release.mjs
+      - name: Browser regression tests
+        run: npx playwright install --with-deps chromium && npm run test:e2e
+        working-directory: web
+      - run: node --test scripts/test-store-updates.mjs scripts/test-frontend-release.mjs scripts/test-app-refresh.mjs
       - name: FTP account selection preserves the requested operation
         run: node --test scripts/test-ftp-account-selection.mjs scripts/test-nfs-report-scope.mjs
       - name: Local store metadata retains actual installation identity and unknown states
