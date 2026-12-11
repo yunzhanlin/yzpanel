@@ -62,6 +62,9 @@ print(digest)
 PY_PROGRAMME_INPUTS
 )"
 PANEL_LDFLAGS="-s -w -X=local/panel/internal/appcatalog.officialCatalogChannel=$APP_CHANNEL"
+TELEMETRY_REPORT_URL="https://yzpanel-telemetry.2947003280.workers.dev/api/v1/report"
+PANEL_RELEASE_LDFLAGS="$PANEL_LDFLAGS -X=local/panel/internal/telemetry.ReleaseVersion=v$VERSION"
+PANEL_RELEASE_LDFLAGS+=" -X=local/panel/internal/telemetry.ReleaseEndpoint=$TELEMETRY_REPORT_URL"
 EXECUTOR_LDFLAGS="$PANEL_LDFLAGS -X=local/panel/internal/executor.loadBalanceStreamCompiledProgrammeInputsSHA256=$PROGRAMME_INPUTS_SHA"
 mkdir -p "$STAGE/$NAME/bin" "$STAGE/$NAME/web" "$STAGE/$NAME/systemd" "$STAGE/$NAME/config"
 (cd "$BUILD_ROOT" && go version && "$NODE_BIN" --version && go test ./... -timeout=30m && go vet ./...) 2>&1 | tee "$STAGE/$NAME/BUILD_CHECKS.txt"
@@ -203,7 +206,7 @@ printf 'Linux executor tests compiled from frozen inputs; execute separately on 
 (cd "$BUILD_ROOT" && PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s packaging -p test_control_maintenance.py -v) 2>&1 | tee -a "$STAGE/$NAME/BUILD_CHECKS.txt"
 (cd "$BUILD_ROOT" && PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s packaging -p test_ssh_recovery_units.py -v) 2>&1 | tee -a "$STAGE/$NAME/BUILD_CHECKS.txt"
 (cd "$BUILD_ROOT/web" && VITE_PANEL_VERSION="$VERSION" "$NPM_BIN" run build) 2>&1 | tee -a "$STAGE/$NAME/BUILD_CHECKS.txt"
-(cd "$BUILD_ROOT" && CGO_ENABLED=0 GOOS=linux GOARCH="$ARCH" go build -trimpath -buildvcs=false -ldflags="$PANEL_LDFLAGS -X=local/panel/internal/telemetry.ReleaseVersion=v$VERSION" -o "$STAGE/$NAME/bin/panel" ./cmd/panel)
+(cd "$BUILD_ROOT" && CGO_ENABLED=0 GOOS=linux GOARCH="$ARCH" go build -trimpath -buildvcs=false -ldflags="$PANEL_RELEASE_LDFLAGS" -o "$STAGE/$NAME/bin/panel" ./cmd/panel)
 (cd "$BUILD_ROOT" && CGO_ENABLED=0 GOOS=linux GOARCH="$ARCH" go build -trimpath -buildvcs=false -ldflags="$EXECUTOR_LDFLAGS" -o "$STAGE/$NAME/bin/panel-executor" ./cmd/executor)
 (cd "$BUILD_ROOT" && CGO_ENABLED=0 GOOS=linux GOARCH="$ARCH" go build -trimpath -buildvcs=false -ldflags="-s -w" -o "$STAGE/$NAME/bin/panel-start-guard" ./cmd/startguard)
 cp -R "$BUILD_ROOT/web/dist/." "$STAGE/$NAME/web/"

@@ -105,6 +105,28 @@ func TestDisabledAndUnconfigured(t *testing.T) {
 	}
 }
 
+func TestReleaseEndpointAndOverride(t *testing.T) {
+	dir := t.TempDir()
+	configuredReporter(t, dir, "https://custom.example/api/v1/report")
+	savedEndpoint := ReleaseEndpoint
+	ReleaseEndpoint = "https://release.example/api/v1/report"
+	t.Cleanup(func() { ReleaseEndpoint = savedEndpoint })
+
+	if r := FromEnvironment(dir); r == nil || r.endpoint != "https://custom.example/api/v1/report" {
+		t.Fatal("service environment should override the release endpoint")
+	}
+	if err := os.Unsetenv("YZPANEL_TELEMETRY_URL"); err != nil {
+		t.Fatal(err)
+	}
+	if r := FromEnvironment(dir); r == nil || r.endpoint != ReleaseEndpoint {
+		t.Fatal("an official build should use the compiled endpoint by default")
+	}
+	t.Setenv("YZPANEL_NO_TELEMETRY", "1")
+	if r := FromEnvironment(dir); r != nil {
+		t.Fatal("opt-out must override the compiled endpoint")
+	}
+}
+
 func TestTimeoutKeepsInstallPending(t *testing.T) {
 	ids := make(chan string, 2)
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {

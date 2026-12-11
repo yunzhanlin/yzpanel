@@ -8,9 +8,8 @@ Type=simple
 User=panel
 Group=panel
 WorkingDirectory=/var/lib/panel
-# Optional anonymous install, upgrade and daily activity counts. Set
-# YZPANEL_TELEMETRY_URL to the HTTPS report URL to enable, or set
-# YZPANEL_NO_TELEMETRY=1 in the environment file to disable.
+# Anonymous install, upgrade and daily activity counts use the release endpoint.
+# Override with YZPANEL_TELEMETRY_URL or disable with YZPANEL_NO_TELEMETRY=1.
 # YZPANEL_NO_TELEMETRY_HEARTBEAT=1 keeps install and upgrade reports only.
 EnvironmentFile=-/etc/panel/telemetry.env
 ExecStartPre=/usr/bin/curl --fail --silent --show-error --retry 20 --retry-delay 1 --retry-connrefused --retry-all-errors --retry-max-time 25 --max-time 2 --unix-socket /run/panel-executor/control.sock --output /dev/null http://executor/v1/overview

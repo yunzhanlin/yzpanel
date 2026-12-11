@@ -25,6 +25,9 @@ import (
 // with -ldflags; ordinary development runs have no telemetry version.
 var ReleaseVersion string
 
+// ReleaseEndpoint is set by release packaging for the hosted collector.
+var ReleaseEndpoint string
+
 const (
 	appKey            = "yzpanel"
 	requestTimeout    = 4 * time.Second
@@ -61,12 +64,16 @@ type state struct {
 	LastHeartbeatAt     int64  `json:"last_heartbeat_at"`
 }
 
-// FromEnvironment leaves telemetry dormant until a collector is configured.
+// FromEnvironment applies the opt-out and any endpoint override for this boot.
 func FromEnvironment(dataDir string) *Reporter {
 	if os.Getenv("YZPANEL_NO_TELEMETRY") == "1" || len(ReleaseVersion) > 64 || !versionTag.MatchString(ReleaseVersion) {
 		return nil
 	}
-	endpoint, err := url.Parse(os.Getenv("YZPANEL_TELEMETRY_URL"))
+	endpointURL, overridden := os.LookupEnv("YZPANEL_TELEMETRY_URL")
+	if !overridden {
+		endpointURL = ReleaseEndpoint
+	}
+	endpoint, err := url.Parse(endpointURL)
 	if err != nil || endpoint.Scheme != "https" || endpoint.Hostname() == "" ||
 		endpoint.User != nil || endpoint.ForceQuery || endpoint.RawQuery != "" || endpoint.Fragment != "" {
 		return nil

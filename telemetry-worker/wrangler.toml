@@ -4,9 +4,9 @@
 # Run npx wrangler secret put ADMIN_STATS_TOKEN and enter a strong random token.
 # Run npx wrangler deploy.
 #
-# Set YZPANEL_TELEMETRY_URL=https://<worker>.workers.dev/api/v1/report
-# in /etc/panel/telemetry.env and restart panel.service to enable anonymous
-# installation and activity counts. YZPANEL_NO_TELEMETRY=1 disables them.
+# When self-hosting, set YZPANEL_TELEMETRY_URL=https://<worker>.workers.dev/api/v1/report
+# in /etc/panel/telemetry.env and restart panel.service. The release build
+# uses the hosted collector by default. YZPANEL_NO_TELEMETRY=1 disables reports.
 # Set YZPANEL_NO_TELEMETRY_HEARTBEAT=1 to send install and upgrade reports only.
 # If you change TELEMETRY_KEY below, set YZPANEL_TELEMETRY_KEY to the same
 # public app identifier in the panel's environment file.
@@ -31,7 +31,7 @@ enabled = false
 [[d1_databases]]
 binding = "DB"
 database_name = "yzpanel-telemetry"
-database_id = "00000000-0000-4000-8000-000000000000"
+database_id = "598f6793-7e82-47a4-b4f5-bd695ed5caed"
 
 [[ratelimits]]
 name = "REPORT_LIMIT"
