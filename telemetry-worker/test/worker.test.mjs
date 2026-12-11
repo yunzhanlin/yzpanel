@@ -6,6 +6,8 @@ import { convertV4MiniflareOptions, Miniflare } from "miniflare";
 
 const appKey = "yzpanel";
 const adminToken = "local-test-token";
+const loginPassword = "local-dashboard-password";
+const origin = "https://telemetry.example";
 const now = Math.floor(Date.now() / 1000);
 const first = {
   instance_id: "550e8400-e29b-41d4-a716-446655440000",
@@ -19,23 +21,33 @@ const first = {
   timestamp: now,
 };
 
-test("report and stats on D1, including concurrent duplicates and stale delivery", async t => {
-  const code = await readFile(new URL("../src/index.ts", import.meta.url), "utf8");
+async function startWorker(t) {
   const schema = await readFile(new URL("../schema.sql", import.meta.url), "utf8");
-  const { outputText } = ts.transpileModule(code, {
-    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
-  });
+  const modules = await Promise.all(["index", "dashboard", "stats"].map(async name => {
+    const code = await readFile(new URL(`../src/${name}.ts`, import.meta.url), "utf8");
+    const { outputText } = ts.transpileModule(code, {
+      compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
+    });
+    return { type: "ESModule", path: `${name}.js`, contents: outputText };
+  }));
   const worker = new Miniflare(convertV4MiniflareOptions({
-    modules: [{ type: "ESModule", path: "index.js", contents: outputText }],
+    modules,
     compatibilityDate: "2026-12-11",
-    bindings: { TELEMETRY_KEY: appKey, ADMIN_STATS_TOKEN: adminToken },
+    bindings: { TELEMETRY_KEY: appKey, ADMIN_STATS_TOKEN: adminToken, DASHBOARD_LOGIN_PASSWORD: loginPassword },
     d1Databases: ["DB"],
-    ratelimits: { REPORT_LIMIT: { namespace_id: "91721", simple: { limit: 40, period: 60 } } },
+    ratelimits: {
+      REPORT_LIMIT: { namespace_id: "91721", simple: { limit: 40, period: 60 } },
+      LOGIN_LIMIT: { namespace_id: "91722", simple: { limit: 8, period: 60 } },
+    },
   }));
   t.after(() => worker.dispose());
   const db = await worker.getD1Database("DB");
   await db.batch(schema.split(";").map(sql => sql.trim()).filter(Boolean).map(sql => db.prepare(sql)));
-  const dispatch = (path, init) => worker.dispatchFetch("https://telemetry.example" + path, init);
+  return { db, dispatch: (path, init) => worker.dispatchFetch(origin + path, init) };
+}
+
+test("report and stats on D1, including concurrent duplicates and stale delivery", async t => {
+  const { db, dispatch } = await startWorker(t);
   const report = (value, init = {}) => dispatch("/api/v1/report", {
     method: "POST",
     body: JSON.stringify(value),
@@ -131,6 +143,80 @@ test("report and stats on D1, including concurrent duplicates and stale delivery
   let limited;
   for (let i = 0; i < 45; i++) {
     limited = await report(first, { headers: { "X-Telemetry-Key": "wrong" } });
+    if (limited.status === 429) break;
+  }
+  assert.equal(limited.status, 429);
+  assert.equal(limited.headers.get("Retry-After"), "60");
+});
+
+test("dashboard requires login, limits attempts, uses secure expiring sessions and revokes on logout", async t => {
+  const { db, dispatch } = await startWorker(t);
+  const login = (password, from = origin) => dispatch("/login", {
+    method: "POST", redirect: "manual",
+    headers: { Origin: from, "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ password }).toString(),
+  });
+  const home = cookie => dispatch("/", { headers: { Cookie: cookie } });
+
+  const publicHome = await dispatch("/");
+  assert.equal(publicHome.status, 200);
+  assert.equal(publicHome.headers.get("Cache-Control"), "no-store");
+  assert.equal(publicHome.headers.get("Referrer-Policy"), "same-origin");
+  assert.match(publicHome.headers.get("Content-Security-Policy"), /frame-ancestors 'none'/);
+  const loginHtml = await publicHome.text();
+  assert.match(loginHtml, /登录统计报表/);
+  assert.doesNotMatch(loginHtml, /版本分布|近 30 天趋势/);
+
+  assert.equal((await login(loginPassword, "https://other.example")).status, 403);
+  assert.equal((await login(adminToken)).status, 401);
+  const rejected = await login("wrong");
+  assert.equal(rejected.status, 401);
+  assert.equal(rejected.headers.get("Set-Cookie"), null);
+
+  const signedIn = await login(loginPassword);
+  assert.equal(signedIn.status, 303);
+  assert.equal(signedIn.headers.get("Location"), "/");
+  const sessionCookie = signedIn.headers.get("Set-Cookie");
+  assert.match(sessionCookie, /^__Host-yzpanel-stats=[a-f0-9]{64}; Path=\/; Max-Age=28800; Secure; HttpOnly; SameSite=Lax$/);
+  const session = sessionCookie.split(";", 1)[0];
+  const stored = await db.prepare("SELECT session_hash FROM dashboard_sessions").first();
+  assert.notEqual(stored.session_hash, session.split("=")[1]);
+
+  const installed = await dispatch("/api/v1/report", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Telemetry-Key": appKey },
+    body: JSON.stringify(first),
+  });
+  assert.equal(installed.status, 204);
+  const panel = await home(session);
+  assert.equal(panel.status, 200);
+  const dashboard = await panel.text();
+  for (const label of ["总安装数", "今日新增", "近 7 天活跃", "近 30 天活跃", "版本分布", "近 30 天趋势", "v1.0.3"]) {
+    assert.ok(dashboard.includes(label), label);
+  }
+  assert.match(dashboard, /<h2>总安装数<\/h2><strong>1<\/strong>/);
+  assert.equal((dashboard.match(/<th scope="row">[0-9]{4}-[0-9]{2}-[0-9]{2}<\/th>/g) || []).length, 30);
+  assert.equal((await dispatch("/api/v1/stats", { headers: { Cookie: session } })).status, 401);
+  assert.match(await (await home("__Host-yzpanel-stats=" + "f".repeat(64))).text(), /登录统计报表/);
+
+  const logout = from => dispatch("/logout", {
+    method: "POST", redirect: "manual", headers: { Cookie: session, Origin: from },
+  });
+  assert.equal((await logout("https://other.example")).status, 403);
+  assert.match(await (await home(session)).text(), /安装与活跃统计/);
+  const signedOut = await logout(origin);
+  assert.equal(signedOut.status, 303);
+  assert.match(signedOut.headers.get("Set-Cookie"), /Max-Age=0/);
+  assert.match(await (await home(session)).text(), /登录统计报表/);
+  assert.equal((await db.prepare("SELECT count(*) AS n FROM dashboard_sessions").first()).n, 0);
+
+  const expired = (await login(loginPassword)).headers.get("Set-Cookie").split(";", 1)[0];
+  await db.prepare("UPDATE dashboard_sessions SET expires_at = 0").run();
+  assert.match(await (await home(expired)).text(), /登录统计报表/);
+
+  let limited;
+  for (let i = 0; i < 10; i++) {
+    limited = await login("wrong");
     if (limited.status === 429) break;
   }
   assert.equal(limited.status, 429);

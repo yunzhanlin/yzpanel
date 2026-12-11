@@ -1,3 +1,6 @@
+import { dashboardHome, dashboardLogin, dashboardLogout } from "./dashboard.js";
+import { loadStats } from "./stats.js";
+
 const maxReportBytes = 4096;
 const secondsPerDay = 86400;
 const encoder = new TextEncoder();
@@ -6,8 +9,6 @@ const versionTag = /^v[0-9]+\.[0-9]+\.[0-9]+([.-][a-z0-9]+)*$/;
 const platforms = new Set(["debian", "ubuntu", "linux", "darwin", "windows", "unknown"]);
 const architectures = new Set(["amd64", "arm64"]);
 const methods = new Set(["github_release", "source", "unknown"]);
-
-type StatRow = Record<string, string | number>;
 
 type Report = {
   instance_id: string;
@@ -151,49 +152,7 @@ async function getStats(request: Request, env: Env): Promise<Response> {
   if (!(await authorized(request.headers.get("Authorization"), env.ADMIN_STATS_TOKEN))) {
     return error(401, "Unauthorized", { "WWW-Authenticate": "Bearer" });
   }
-  const now = Math.floor(Date.now() / 1000);
-  const [summary, versions, systems, architectures, countries, trend] = await env.DB.batch<StatRow>([
-    env.DB.prepare(`
-      SELECT
-        (SELECT count(*) FROM instances) AS total_instances,
-        (SELECT count(*) FROM instances WHERE last_seen_at >= ?1 - 7 * 86400) AS active_7d,
-        (SELECT count(*) FROM instances WHERE last_seen_at >= ?1 - 30 * 86400) AS active_30d,
-        COALESCE((SELECT new_installs FROM daily_stats WHERE stat_date = date(?1, 'unixepoch')), 0) AS today_new_installs
-    `).bind(now),
-    env.DB.prepare("SELECT current_version AS value, count(*) AS count FROM instances GROUP BY value ORDER BY count DESC, value"),
-    env.DB.prepare("SELECT os AS value, count(*) AS count FROM instances GROUP BY value ORDER BY count DESC, value"),
-    env.DB.prepare("SELECT arch AS value, count(*) AS count FROM instances GROUP BY value ORDER BY count DESC, value"),
-    env.DB.prepare("SELECT country AS value, count(*) AS count FROM instances GROUP BY value ORDER BY count DESC, value"),
-    env.DB.prepare(`
-      WITH RECURSIVE days(stat_date) AS (
-        SELECT date(?1, 'unixepoch', '-29 days')
-        UNION ALL
-        SELECT date(stat_date, '+1 day') FROM days WHERE stat_date < date(?1, 'unixepoch')
-      )
-      SELECT days.stat_date,
-        COALESCE(s.new_installs, 0) AS new_installs,
-        COALESCE(s.upgrades, 0) AS upgrades,
-        COALESCE(s.active_instances, 0) AS active_instances
-      FROM days LEFT JOIN daily_stats s USING (stat_date)
-      ORDER BY days.stat_date
-    `).bind(now),
-  ]);
-  const counts = summary.results[0];
-  const total = Number(counts.total_instances);
-  const distribution = (result: D1Result<StatRow>, dimension: string) =>
-    result.results.map(row => ({
-      [dimension]: row.value,
-      count: row.count,
-      percentage: 100 * Number(row.count) / total,
-    }));
-  return Response.json({
-    ...counts,
-    version_distribution: distribution(versions, "version"),
-    os_distribution: distribution(systems, "os"),
-    arch_distribution: distribution(architectures, "arch"),
-    country_distribution: distribution(countries, "country"),
-    daily_trend: trend.results,
-  }, { headers: { "Cache-Control": "no-store" } });
+  return Response.json(await loadStats(env), { headers: { "Cache-Control": "no-store" } });
 }
 
 export default {
@@ -201,6 +160,12 @@ export default {
     const { pathname } = new URL(request.url);
     try {
       switch (pathname) {
+        case "/":
+          return request.method === "GET" ? await dashboardHome(request, env) : error(405, "Method not allowed", { Allow: "GET" });
+        case "/login":
+          return request.method === "POST" ? await dashboardLogin(request, env) : error(405, "Method not allowed", { Allow: "POST" });
+        case "/logout":
+          return request.method === "POST" ? await dashboardLogout(request, env) : error(405, "Method not allowed", { Allow: "POST" });
         case "/health":
           return request.method === "GET" ? new Response("OK") : error(405, "Method not allowed", { Allow: "GET" });
         case "/api/v1/report":

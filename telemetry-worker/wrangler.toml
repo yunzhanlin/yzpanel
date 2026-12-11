@@ -2,6 +2,7 @@
 # Run npx wrangler d1 create yzpanel-telemetry and set database_id below.
 # Run npx wrangler d1 execute DB --remote --file=schema.sql.
 # Run npx wrangler secret put ADMIN_STATS_TOKEN and enter a strong random token.
+# Run npx wrangler secret put DASHBOARD_LOGIN_PASSWORD for the web login.
 # Run npx wrangler deploy.
 #
 # When self-hosting, set YZPANEL_TELEMETRY_URL=https://<worker>.workers.dev/api/v1/report
@@ -23,7 +24,7 @@ preview_urls = false
 TELEMETRY_KEY = "yzpanel"
 
 [secrets]
-required = ["ADMIN_STATS_TOKEN"]
+required = ["ADMIN_STATS_TOKEN", "DASHBOARD_LOGIN_PASSWORD"]
 
 [observability]
 enabled = false
@@ -39,4 +40,12 @@ namespace_id = "91721"
 
 [ratelimits.simple]
 limit = 120
+period = 60
+
+[[ratelimits]]
+name = "LOGIN_LIMIT"
+namespace_id = "91722"
+
+[ratelimits.simple]
+limit = 8
 period = 60
