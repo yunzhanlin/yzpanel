@@ -40,7 +40,7 @@ test('store shows actual checked time and successful resolved commit without unl
  assert.match(view,/registryInstalling\.includes\(app\.id\) \|\| appRegistry\.source\.stale/);
  assert.match(read('packaging/build-release.sh'),/test-registry-freshness\.mjs/);
  assert.match(view,/registryFreshness\.reset\(\)/);assert.match(view,/applyRegistryRead\(ticket, await api<AppRegistry>/);
- assert.match(view,/if \(d && registryTicket\) applyRegistryRead\(registryTicket, d\)/);
+ assert.match(view,/if \(value && registryTicket\) applyRegistryRead\(registryTicket, value\)/);
  assert.doesNotMatch(view,/appRegistry\.value = await api<AppRegistry>/);
 });
 test('actual receipt survives repeated cache polls without inventing a new check',()=>{

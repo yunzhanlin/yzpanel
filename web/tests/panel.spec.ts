@@ -158,10 +158,14 @@ test("网站读取挂起时首屏可用，超时后手动刷新接续", async ({
   await page.goto("/");
   await expect(page.getByRole("heading", { name: "服务器总览" })).toBeVisible();
   await expect.poll(() => api.reads("/sites")).toBe(1);
+  await expect.poll(() => api.reads("/overview")).toBe(1);
+  await page.clock.runFor(5_000);
+  await expect.poll(() => api.reads("/overview")).toBe(2);
+  expect(api.reads("/sites")).toBe(1);
   await page.getByRole("button", { name: "网站", exact: true }).click();
   await page.getByRole("button", { name: "刷新网站列表" }).click();
   expect(api.reads("/sites")).toBe(1);
-  await page.clock.runFor(12_500);
+  await page.clock.runFor(7_500);
   await expect.poll(() => api.reads("/sites")).toBe(2);
   await expect(page.getByRole("region", { name: "网站列表" }).getByText("docs.example.test")).toBeVisible();
 });

@@ -2167,6 +2167,7 @@ let refreshQueue: QueuedRefresh | undefined;
 function refresh(forceRegistry = false, background = false): Promise<void> {
   if (!user.value || accountChanging.value || view.value === "account" ||
       (background && document.visibilityState === "hidden")) return Promise.resolve();
+  void refreshOverview();
   const epoch = accessEpoch;
   if (refreshRun?.epoch !== epoch) return startRefresh(epoch, forceRegistry, background);
   if (background) return refreshRun.promise;
@@ -2187,7 +2188,6 @@ function refresh(forceRegistry = false, background = false): Promise<void> {
 }
 
 function startRefresh(epoch: number, forceRegistry: boolean, background: boolean): Promise<void> {
-  void refreshOverview();
   const run = {
     epoch,
     promise: refreshData(epoch, forceRegistry, background).finally(() => {

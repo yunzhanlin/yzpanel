@@ -19,8 +19,14 @@ function beforeExactStoreChange(file,text,proof) {
  }
  return text;
 }
+const telemetryBuildProofBytes = readFileSync(new URL('./telemetry-release-build-baseline.json', import.meta.url));
+assert.equal(createHash('sha256').update(telemetryBuildProofBytes).digest('hex'), "28ad260e4d444e2e5ec2fc76360fe5187290719d4e8b4ac167bad6d13b2136ea");
+export const telemetryReleaseBuildBaseline = JSON.parse(telemetryBuildProofBytes);
+export function beforeTelemetryReleaseBuild(file, text) {
+ return beforeExactStoreChange(file, text, telemetryReleaseBuildBaseline);
+}
 const panelShellProofBytes = readFileSync(new URL('./panel-shell-optimization-baseline.json', import.meta.url));
-assert.equal(createHash('sha256').update(panelShellProofBytes).digest('hex'), "5c9698c1b1d2bdea76c67b13903f9efffafe30132fc6d6bb7081c651e77473b6");
+assert.equal(createHash('sha256').update(panelShellProofBytes).digest('hex'), "5c1a58a053d195c05b66a430280e551d7f6ed2a805e696e9bfe4d2dc2c81f22f");
 export const panelShellOptimizationBaseline = JSON.parse(panelShellProofBytes);
 export function beforePanelShellOptimization(file, text) {
  return beforeExactStoreChange(file, text, panelShellOptimizationBaseline);
@@ -52,6 +58,7 @@ export function beforeStoreModulePrerequisite(file,text) {
  return beforeExactStoreChange(file,beforeStoreDockerHostReview(file,beforeStoreComposeStopped(file,text)),modulePrerequisiteBaseline);
 }
 export function reverseIntegration(file,text) {
+ text=beforeTelemetryReleaseBuild(file,text);
  text=beforePanelShellOptimization(file,text);
  text=beforeWafWorkspace(file,text);
  text=beforeStoreModulePrerequisite(file,text);

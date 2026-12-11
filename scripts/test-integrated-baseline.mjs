@@ -1,12 +1,21 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {readFileSync} from 'node:fs';import {createHash} from 'node:crypto';
-import {beforePanelShellOptimization,panelShellOptimizationBaseline,beforeWafWorkspace,wafWorkspaceBaseline,beforeStoreComposeReadiness,composeReadinessBaseline,beforeStoreComposeNotice,composeNoticeBaseline,beforeStoreNginxIngress,nginxIngressBaseline,beforeStoreModulePrerequisite,modulePrerequisiteBaseline,beforeStoreDockerHostReview,dockerHostReviewBaseline,beforeStoreComposeStopped,composeStoppedBaseline,reverseIntegration} from './integration-baseline.mjs';
+import {beforeTelemetryReleaseBuild,telemetryReleaseBuildBaseline,beforePanelShellOptimization,panelShellOptimizationBaseline,beforeWafWorkspace,wafWorkspaceBaseline,beforeStoreComposeReadiness,composeReadinessBaseline,beforeStoreComposeNotice,composeNoticeBaseline,beforeStoreNginxIngress,nginxIngressBaseline,beforeStoreModulePrerequisite,modulePrerequisiteBaseline,beforeStoreDockerHostReview,dockerHostReviewBaseline,beforeStoreComposeStopped,composeStoppedBaseline,reverseIntegration} from './integration-baseline.mjs';
 import {beforeLocalStoreApp} from './local-store-baseline.mjs';
 import {beforePHPNovemberRelease,phpNovemberBaseline} from './php-november-baseline.mjs';
 const record=JSON.parse(readFileSync(new URL('./integration-baseline-hunks.json',import.meta.url),'utf8'));
 const sha=s=>createHash('sha256').update(s).digest('hex');
 for(const [file,plan] of Object.entries(record.files))test('exact integrated source reverse preserves prior full pin and rejects altered hunks: '+file,()=>{
  const observed=readFileSync(new URL('../'+file,import.meta.url),'utf8');
- const shellPrevious = beforePanelShellOptimization(file, observed);
+ const telemetryPrevious = beforeTelemetryReleaseBuild(file, observed);
+ if (file === telemetryReleaseBuildBaseline.file) {
+  assert.equal(sha(observed), telemetryReleaseBuildBaseline.current_sha256);
+  assert.equal(sha(telemetryPrevious), telemetryReleaseBuildBaseline.previous_sha256);
+  assert.throws(() => beforeTelemetryReleaseBuild(file, observed + observed));
+  for (const fragment of telemetryReleaseBuildBaseline.changes) {
+   assert.throws(() => beforeTelemetryReleaseBuild(file, observed.replace(fragment.current, '')));
+  }
+ }
+ const shellPrevious = beforePanelShellOptimization(file, telemetryPrevious);
  if (file === panelShellOptimizationBaseline.file) {
   assert.equal(sha(observed), panelShellOptimizationBaseline.current_sha256);
   assert.equal(sha(shellPrevious), panelShellOptimizationBaseline.previous_sha256);

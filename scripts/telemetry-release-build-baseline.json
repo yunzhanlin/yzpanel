@@ -1,0 +1,15 @@
+{
+  "file": "packaging/build-release.sh",
+  "current_sha256": "bf93a0e9f32506c07352ab8a25f43d3c7a549531afb0d0434655fa5336268d15",
+  "previous_sha256": "984c316567cfb9ad97095c2f46a303f51967d379bc3a99e2ba7551518ec7851f",
+  "changes": [
+    {
+      "current": "TELEMETRY_REPORT_URL=\"https://yzpanel-telemetry.2947003280.workers.dev/api/v1/report\"\nPANEL_RELEASE_LDFLAGS=\"$PANEL_LDFLAGS -X=local/panel/internal/telemetry.ReleaseVersion=v$VERSION\"\nPANEL_RELEASE_LDFLAGS+=\" -X=local/panel/internal/telemetry.ReleaseEndpoint=$TELEMETRY_REPORT_URL\"\n",
+      "previous": ""
+    },
+    {
+      "current": "-ldflags=\"$PANEL_RELEASE_LDFLAGS\" -o \"$STAGE/$NAME/bin/panel\"",
+      "previous": "-ldflags=\"$PANEL_LDFLAGS\" -o \"$STAGE/$NAME/bin/panel\""
+    }
+  ]
+}
