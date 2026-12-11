@@ -1,4 +1,4 @@
-import { loadStats } from "./stats.js";
+import { loadRecentInstances, loadStats, recentInstanceLimit, type InstanceSummary } from "./stats.js";
 
 const sessionCookie = "__Host-yzpanel-stats";
 const sessionSeconds = 8 * 60 * 60;
@@ -6,6 +6,10 @@ const maxLoginBytes = 1024;
 const encoder = new TextEncoder();
 const integer = new Intl.NumberFormat("zh-CN");
 const decimal = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 1 });
+const regions = new Intl.DisplayNames("zh-CN", { type: "region", style: "short" });
+const instanceTime = new Intl.DateTimeFormat("zh-CN", {
+  timeZone: "UTC", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+});
 
 type Stats = Awaited<ReturnType<typeof loadStats>>;
 
@@ -91,8 +95,8 @@ export async function dashboardHome(request: Request, env: Env): Promise<Respons
     .bind(hash, nowSeconds()).first();
   if (!session) return loginPage();
   try {
-    const stats = await loadStats(env);
-    return page("统计报表", reportPage(stats), "report-body");
+    const [stats, instances] = await Promise.all([loadStats(env), loadRecentInstances(env)]);
+    return page("统计报表", reportPage(stats, instances), "report-body");
   } catch {
     return page("统计暂不可用", `${header()}<main class="wrap"><section class="panel notice">
       <h1>暂时无法读取统计</h1><a class="button" href="/">重试</a>
@@ -175,7 +179,7 @@ function header(): string {
   </div></header>`;
 }
 
-function reportPage(stats: Stats): string {
+function reportPage(stats: Stats, instances: InstanceSummary[]): string {
   const cards = [
     { title: "总安装数", value: stats.total_instances },
     { title: "今日新增", value: stats.today_new_installs },
@@ -194,18 +198,53 @@ function reportPage(stats: Stats): string {
         ${trendChart(stats.daily_trend)}
         ${trendDetails(stats.daily_trend)}
       </section>
-      ${versionPanel(stats.version_distribution)}
+      <div class="distribution-stack">
+        ${distributionPanel("versions", "版本分布", "当前版本", stats.version_distribution.map(({ version, count, percentage }) => ({
+          label: version, count, percentage,
+        })))}
+        ${distributionPanel("countries", "地区分布", "国家或地区", stats.country_distribution.map(({ country, count, percentage }) => ({
+          label: regionLabel(country), count, percentage,
+        })))}
+      </div>
     </div>
+    ${instancePanel(instances)}
   </main>`;
 }
 
-function versionPanel(rows: Stats["version_distribution"]): string {
-  return `<section class="panel version-panel" aria-labelledby="version-title">
-    <h2 id="version-title">版本分布</h2>
+function regionLabel(country: string | number): string {
+  const code = String(country);
+  if (!/^[A-Z]{2}$/.test(code) || code === "XX" || code === "ZZ") return "未知地区";
+  const name = regions.of(code);
+  return name && name !== code ? `${name}（${code}）` : `未知地区（${code}）`;
+}
+
+function distributionPanel(key: "versions" | "countries", title: string, column: string,
+                           rows: { label: string | number; count: string | number; percentage: number }[]): string {
+  return `<section class="panel distribution-panel" aria-labelledby="${key}-title">
+    <h2 id="${key}-title">${title}</h2>
     ${rows.length === 0 ? '<p class="empty">暂无安装记录。</p>' :
-      `<div class="table-scroll"><table class="versions"><thead><tr><th>当前版本</th><th>实例</th><th>占比</th></tr></thead>
-      <tbody>${rows.map(row => `<tr><th scope="row" class="version-tag">${escapeHtml(row.version)}</th>
+      `<div class="table-scroll"><table class="${key}"><thead><tr><th scope="col">${column}</th><th scope="col">实例</th><th scope="col">占比</th></tr></thead>
+      <tbody>${rows.map(row => `<tr><th scope="row">${escapeHtml(row.label)}</th>
         <td>${integer.format(Number(row.count))}</td><td>${decimal.format(row.percentage)}%</td></tr>`).join("")}</tbody>
+      </table></div>`}
+  </section>`;
+}
+
+function instancePanel(rows: InstanceSummary[]): string {
+  return `<section class="panel instance-panel" aria-labelledby="instance-title">
+    <h2 id="instance-title">最近上报实例</h2>
+    <p class="instance-note">最多显示 ${recentInstanceLimit} 条，IP 和地区取自上报连接的网络出口，时间为 UTC。</p>
+    ${rows.length === 0 ? '<p class="empty">暂无实例上报。</p>' :
+      `<div class="table-scroll" tabindex="0" role="region" aria-label="安装实例明细"><table class="instances">
+      <thead><tr><th scope="col">实例标识</th><th scope="col">公网出口 IP</th><th scope="col">国家或地区</th><th scope="col">当前版本</th>
+        <th scope="col">系统</th><th scope="col">架构</th><th scope="col">首次上报</th><th scope="col">最近活跃</th></tr></thead>
+      <tbody>${rows.map(row => `<tr><th scope="row" class="instance-id">${escapeHtml(row.label)}</th>
+        <td>${row.public_ip && row.ip_seen_at !== null
+          ? `<span class="instance-ip" title="IP 记录时间：${instanceTime.format(row.ip_seen_at * 1000)} UTC">${escapeHtml(row.public_ip)}</span>`
+          : '<span class="ip-pending">待上报</span>'}</td>
+        <td>${escapeHtml(regionLabel(row.country))}</td><td class="instance-version">${escapeHtml(row.version)}</td>
+        <td>${escapeHtml([row.os, row.os_version].filter(Boolean).join(" "))}</td><td>${escapeHtml(row.arch)}</td>
+        <td>${instanceTime.format(row.first_seen_at * 1000)}</td><td>${instanceTime.format(row.last_seen_at * 1000)}</td></tr>`).join("")}</tbody>
       </table></div>`}
   </section>`;
 }
@@ -276,7 +315,7 @@ const styles = `
   .metric h2 { color:var(--muted); font-size:.88rem }
   .metric strong { display:block; margin-top:8px; font-size:clamp(1.65rem,4vw,2.3rem); line-height:1.12; font-variant-numeric:tabular-nums; overflow-wrap:anywhere }
   .report-grid { display:grid; grid-template-columns:minmax(0,1.7fr) minmax(0,1fr); gap:16px; margin-top:18px; align-items:start }
-  .chart-panel,.version-panel,.notice { padding:20px; min-width:0 }
+  .chart-panel,.distribution-panel,.instance-panel,.notice { padding:20px; min-width:0 }
   .notice { margin-top:32px }
   .notice a { margin-top:16px }
   .legend { display:flex; gap:18px; flex-wrap:wrap; color:var(--muted); font-size:.85rem; margin-top:10px }
@@ -297,7 +336,13 @@ const styles = `
   th:first-child { text-align:left }
   thead th { color:var(--muted); font-weight:600 }
   tbody tr:last-child>* { border-bottom:0 }
-  .version-tag { font-family:ui-monospace,Menlo,monospace; font-size:.8rem; white-space:normal; overflow-wrap:anywhere }
+  .distribution-stack { display:grid; gap:16px; min-width:0 }
+  .versions tbody th,.instance-id,.instance-version,.instance-ip { font-family:ui-monospace,Menlo,monospace; font-size:.8rem }
+  .versions tbody th,.countries tbody th { white-space:normal; overflow-wrap:anywhere }
+  .instance-panel { margin-top:16px }
+  .ip-pending { color:var(--muted) }
+  .instance-note { margin-top:6px; color:var(--muted); font-size:.88rem }
+  .instances th,.instances td { text-align:left; padding-inline:10px }
   .empty { margin-top:13px }
   .login-body { min-height:100svh; display:grid; place-items:center; padding:24px;
     background:linear-gradient(145deg,#e8f0ff 0,#f2f6fb 54%,#eef6f5 100%) }
@@ -318,7 +363,9 @@ const styles = `
     .metrics { grid-template-columns:repeat(2,minmax(0,1fr)); gap:9px }
     .metric { padding:13px }
     .report-grid { margin-top:12px; gap:12px }
-    .chart-panel,.version-panel { padding:13px }
+    .chart-panel,.distribution-panel,.instance-panel { padding:13px }
+    .distribution-stack { gap:12px }
+    .instance-panel { margin-top:12px }
     .chart text { font-size:20px }
     .login-panel { padding:22px }
   }

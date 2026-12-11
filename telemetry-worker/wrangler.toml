@@ -3,11 +3,13 @@
 # Run npx wrangler d1 execute DB --remote --file=schema.sql.
 # Run npx wrangler secret put ADMIN_STATS_TOKEN and enter a strong random token.
 # Run npx wrangler secret put DASHBOARD_LOGIN_PASSWORD for the web login.
+# Run npx wrangler secret put INSTANCE_IP_KEY with 64 random hex characters.
 # Run npx wrangler deploy.
 #
 # When self-hosting, set YZPANEL_TELEMETRY_URL=https://<worker>.workers.dev/api/v1/report
 # in /etc/panel/telemetry.env and restart panel.service. The release build
-# uses the hosted collector by default. YZPANEL_NO_TELEMETRY=1 disables reports.
+# uses the hosted collector by default. It records the latest public egress IP
+# (encrypted at rest) and country from received reports. YZPANEL_NO_TELEMETRY=1 disables reports.
 # Set YZPANEL_NO_TELEMETRY_HEARTBEAT=1 to send install and upgrade reports only.
 # If you change TELEMETRY_KEY below, set YZPANEL_TELEMETRY_KEY to the same
 # public app identifier in the panel's environment file.
@@ -24,7 +26,7 @@ preview_urls = false
 TELEMETRY_KEY = "yzpanel"
 
 [secrets]
-required = ["ADMIN_STATS_TOKEN", "DASHBOARD_LOGIN_PASSWORD"]
+required = ["ADMIN_STATS_TOKEN", "DASHBOARD_LOGIN_PASSWORD", "INSTANCE_IP_KEY"]
 
 [observability]
 enabled = false

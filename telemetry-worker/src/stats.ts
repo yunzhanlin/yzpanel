@@ -1,3 +1,5 @@
+import { networkKey, openIP } from "./network.js";
+
 type StatRow = Record<string, string | number>;
 
 export async function loadStats(env: Env) {
@@ -52,4 +54,38 @@ export async function loadStats(env: Env) {
       active_instances: Number(row.active_instances),
     })),
   };
+}
+
+
+export const recentInstanceLimit = 50;
+
+export type InstanceSummary = {
+  label: string;
+  version: string;
+  country: string;
+  os: string;
+  os_version: string;
+  arch: string;
+  first_seen_at: number;
+  last_seen_at: number;
+  public_ip?: string;
+  ip_seen_at: number | null;
+};
+
+type InstanceRow = InstanceSummary & { instance_id: string; encrypted_ip: string | null };
+
+export async function loadRecentInstances(env: Env): Promise<InstanceSummary[]> {
+  const { results } = await env.DB.prepare(`
+    SELECT i.instance_id, substr(i.instance_id, 1, 8) || '…' || substr(i.instance_id, -4) AS label,
+      i.current_version AS version, i.country, i.os, i.os_version, i.arch, i.first_seen_at, i.last_seen_at,
+      n.encrypted_ip, n.seen_at AS ip_seen_at
+    FROM instances i LEFT JOIN instance_network n ON n.instance_id = i.instance_id
+    ORDER BY i.last_seen_at DESC, i.instance_id DESC
+    LIMIT ?
+  `).bind(recentInstanceLimit).all<InstanceRow>();
+  const key = results.some(row => row.encrypted_ip) ? await networkKey(env) : undefined;
+  return Promise.all(results.map(async ({ instance_id, encrypted_ip, ...row }) => ({
+    ...row,
+    public_ip: key && encrypted_ip ? await openIP(key, instance_id, encrypted_ip) : undefined,
+  })));
 }

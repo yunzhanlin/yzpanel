@@ -23,7 +23,7 @@ const first = {
 
 async function startWorker(t) {
   const schema = await readFile(new URL("../schema.sql", import.meta.url), "utf8");
-  const modules = await Promise.all(["index", "dashboard", "stats"].map(async name => {
+  const modules = await Promise.all(["index", "dashboard", "network", "stats"].map(async name => {
     const code = await readFile(new URL(`../src/${name}.ts`, import.meta.url), "utf8");
     const { outputText } = ts.transpileModule(code, {
       compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
@@ -33,7 +33,7 @@ async function startWorker(t) {
   const worker = new Miniflare(convertV4MiniflareOptions({
     modules,
     compatibilityDate: "2026-12-11",
-    bindings: { TELEMETRY_KEY: appKey, ADMIN_STATS_TOKEN: adminToken, DASHBOARD_LOGIN_PASSWORD: loginPassword },
+    bindings: { TELEMETRY_KEY: appKey, ADMIN_STATS_TOKEN: adminToken, DASHBOARD_LOGIN_PASSWORD: loginPassword, INSTANCE_IP_KEY: "e1".repeat(32) },
     d1Databases: ["DB"],
     ratelimits: {
       REPORT_LIMIT: { namespace_id: "91721", simple: { limit: 40, period: 60 } },
@@ -184,17 +184,39 @@ test("dashboard requires login, limits attempts, uses secure expiring sessions a
 
   const installed = await dispatch("/api/v1/report", {
     method: "POST",
-    headers: { "Content-Type": "application/json", "X-Telemetry-Key": appKey },
+    headers: { "Content-Type": "application/json", "X-Telemetry-Key": appKey, "CF-Connecting-IP": "198.51.100.41" },
     body: JSON.stringify(first),
+    cf: { country: "HK" },
   });
   assert.equal(installed.status, 204);
   const panel = await home(session);
   assert.equal(panel.status, 200);
   const dashboard = await panel.text();
-  for (const label of ["总安装数", "今日新增", "近 7 天活跃", "近 30 天活跃", "版本分布", "近 30 天趋势", "v1.0.3"]) {
+  for (const label of ["总安装数", "今日新增", "近 7 天活跃", "近 30 天活跃", "版本分布", "地区分布", "最近上报实例", "近 30 天趋势", "v1.0.3"]) {
     assert.ok(dashboard.includes(label), label);
   }
   assert.match(dashboard, /<h2>总安装数<\/h2><strong>1<\/strong>/);
+  assert.match(dashboard, /<table class="countries">[\s\S]*?香港[^<]*（HK）/);
+  assert.match(dashboard, /<table class="instances">[\s\S]*?550e8400…0000[\s\S]*?香港[^<]*（HK）/);
+  assert.ok(!dashboard.includes(first.instance_id), "only the shortened instance label should be displayed");
+  assert.match(dashboard, /class="instance-ip"[^>]*>198\.51\.100\.41<\/span>/);
+  const storedIP = await db.prepare("SELECT encrypted_ip FROM instance_network WHERE instance_id = ?")
+    .bind(first.instance_id).first();
+  assert.ok(storedIP.encrypted_ip && !storedIP.encrypted_ip.includes("198.51.100.41"));
+  const publicStats = await dispatch("/api/v1/stats", { headers: { Authorization: "Bearer " + adminToken } });
+  assert.doesNotMatch(await publicStats.text(), /198\.51\.100\.41/);
+
+  const seenAgain = await dispatch("/api/v1/report", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Telemetry-Key": appKey, "CF-Connecting-IP": "2001:0DB8:0000::25" },
+    body: JSON.stringify({ ...first, event: "heartbeat", timestamp: now + 1 }),
+    cf: { country: "HK" },
+  });
+  assert.equal(seenAgain.status, 204);
+  const refreshed = await (await home(session)).text();
+  assert.match(refreshed, /class="instance-ip"[^>]*>2001:db8::25<\/span>/);
+  assert.doesNotMatch(refreshed, /198\.51\.100\.41/);
+  assert.equal((await db.prepare("SELECT count(*) AS n FROM instance_network").first()).n, 1);
   assert.equal((dashboard.match(/<th scope="row">[0-9]{4}-[0-9]{2}-[0-9]{2}<\/th>/g) || []).length, 30);
   assert.equal((await dispatch("/api/v1/stats", { headers: { Cookie: session } })).status, 401);
   assert.match(await (await home("__Host-yzpanel-stats=" + "f".repeat(64))).text(), /登录统计报表/);

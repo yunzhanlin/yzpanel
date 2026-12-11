@@ -8,7 +8,8 @@ Type=simple
 User=panel
 Group=panel
 WorkingDirectory=/var/lib/panel
-# Anonymous install, upgrade and daily activity counts use the release endpoint.
+# Install, upgrade and activity counts use the release endpoint. The collector
+# records the latest public egress IP and country seen on incoming reports.
 # Override with YZPANEL_TELEMETRY_URL or disable with YZPANEL_NO_TELEMETRY=1.
 # YZPANEL_NO_TELEMETRY_HEARTBEAT=1 keeps install and upgrade reports only.
 EnvironmentFile=-/etc/panel/telemetry.env

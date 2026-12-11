@@ -1,3 +1,4 @@
+import { connectingIP, networkKey, sealIP } from "./network.js";
 import { dashboardHome, dashboardLogin, dashboardLogout } from "./dashboard.js";
 import { loadStats } from "./stats.js";
 
@@ -97,9 +98,9 @@ const newerVersion = `(?1 > last_event_at OR
   (?1 = last_event_at AND ?2 = 'upgrade' AND ?3 = current_version))`;
 
 async function recordReport(request: Request, env: Env): Promise<Response> {
-  // CF-Connecting-IP is used only by the short-lived edge limiter. D1 receives
-  // no address, and Worker request logging is disabled in wrangler.toml.
-  const limiterKey = request.headers.get("CF-Connecting-IP") ?? "unknown";
+  // Use the edge-supplied connection address for rate limiting and reporting.
+  const address = connectingIP(request);
+  const limiterKey = address ?? "unknown";
   if (!(await env.REPORT_LIMIT.limit({ key: limiterKey })).success) {
     return error(429, "Too many reports", { "Retry-After": "60" });
   }
@@ -116,7 +117,7 @@ async function recordReport(request: Request, env: Env): Promise<Response> {
 
   // D1 batches execute in one transaction. Count from the previous row before
   // the upsert so concurrent requests for the same UUID cannot both count it.
-  await env.DB.batch([
+  const statements = [
     env.DB.prepare(`
       INSERT INTO daily_stats (stat_date, new_installs, upgrades, active_instances)
       SELECT date(?6, 'unixepoch'), instance_id IS NULL,
@@ -144,7 +145,20 @@ async function recordReport(request: Request, env: Env): Promise<Response> {
         last_event_at = max(last_event_at, excluded.last_event_at)
     `).bind(report.timestamp, report.event, report.prev_version, report.version, report.instance_id,
       report.os, report.os_version, report.arch, report.install_method, region, now),
-  ]);
+  ];
+  if (address) {
+    const key = await networkKey(env);
+    if (key) {
+      const encrypted = await sealIP(key, report.instance_id, address);
+      statements.push(env.DB.prepare(`
+        INSERT INTO instance_network (instance_id, encrypted_ip, seen_at) VALUES (?, ?, ?)
+        ON CONFLICT(instance_id) DO UPDATE SET
+          encrypted_ip = excluded.encrypted_ip, seen_at = excluded.seen_at
+        WHERE excluded.seen_at >= instance_network.seen_at
+      `).bind(report.instance_id, encrypted, now));
+    }
+  }
+  await env.DB.batch(statements);
   return new Response(null, { status: 204 });
 }
 

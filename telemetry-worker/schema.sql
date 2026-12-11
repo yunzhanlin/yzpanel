@@ -30,3 +30,9 @@ CREATE TABLE IF NOT EXISTS dashboard_sessions (
 );
 
 CREATE INDEX IF NOT EXISTS idx_dashboard_sessions_expiry ON dashboard_sessions(expires_at);
+
+CREATE TABLE IF NOT EXISTS instance_network (
+  instance_id TEXT PRIMARY KEY NOT NULL REFERENCES instances(instance_id) ON DELETE CASCADE,
+  encrypted_ip TEXT NOT NULL,
+  seen_at INTEGER NOT NULL
+);
