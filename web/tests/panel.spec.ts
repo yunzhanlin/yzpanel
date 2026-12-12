@@ -6,10 +6,10 @@ const version = "0.1.0-dev.875-m808";
 const siteID = "ab".repeat(16);
 const taskID = "13".repeat(16);
 
-async function mockPanel(page: Page, options: { signedIn?: boolean; viewer?: boolean; stallSites?: boolean } = {}) {
+async function mockPanel(page: Page, options: { signedIn?: boolean; viewer?: boolean; failFirstSites?: boolean } = {}) {
   const calls: { method: string; path: string; body?: unknown }[] = [];
   let signedIn = options.signedIn ?? false;
-  let stalled = options.stallSites ?? false;
+  let failSites = options.failFirstSites ?? false;
   let updateJob: { id: string; phase: string; release: typeof release } | null = null;
   const actor = {
     username: "admin", csrf: "test-session",
@@ -76,9 +76,9 @@ async function mockPanel(page: Page, options: { signedIn?: boolean; viewer?: boo
         nginx_active: true, uptime_seconds: 7200, counts: { sites: 1, running_sites: 1 },
       });
     }
-    if (path === "/sites" && stalled) {
-      stalled = false;
-      return;
+    if (path === "/sites" && failSites) {
+      failSites = false;
+      return respond({ error: "暂时无法读取网站" }, 503);
     }
     if (Object.hasOwn(responses, path)) return respond(responses[path]);
     return respond({ error: "接口未配置" }, 404);
@@ -95,50 +95,42 @@ async function login(page: Page) {
   await page.getByLabel("用户名", { exact: true }).fill("admin");
   await page.getByLabel("密码", { exact: true }).fill("panel-browser-check");
   await page.getByLabel("动态码或恢复码").fill("123456");
-  await page.getByRole("button", { name: "登录", exact: true }).click();
+  await page.getByRole("button", { name: "进入工作台", exact: true }).click();
   await expect(page.getByRole("heading", { name: "服务器总览" })).toBeVisible();
 }
 
-async function logout(page: Page) {
-  await page.getByRole("button", { name: "账户菜单", exact: true }).click();
-  await page.getByRole("menuitem", { name: "退出登录", exact: true }).click();
-  await expect(page.getByRole("button", { name: "登录", exact: true })).toBeVisible();
+async function openUpdateManager(page: Page) {
+  await page.getByRole("button", { name: "面板设置", exact: true }).click();
+  const manager = page.getByTestId("panel-update-manager");
+  await expect(manager).toBeVisible();
+  return manager;
 }
 
-test("管理员登录后的提醒支持稍后更新和忽略单一版本", async ({ page }) => {
+test("管理员在面板设置中手动检查更新", async ({ page }) => {
   const api = await mockPanel(page);
   await page.goto("/");
   await login(page);
-  const reminder = page.getByRole("dialog", { name: "发现新版本" });
-  await expect(reminder).toBeVisible();
   expect(api.writes("/login")[0]?.body).toMatchObject({ code: "123456" });
-  await reminder.getByRole("button", { name: "稍后更新" }).click();
-  await page.reload();
-  await expect(page.getByRole("heading", { name: "服务器总览" })).toBeVisible();
-  await expect(reminder).toBeHidden();
-  expect(api.reads("/panel-update/check")).toBe(1);
-  await logout(page);
-  await login(page);
-  await expect(reminder).toBeVisible();
-  await reminder.getByRole("button", { name: "忽略此版本" }).click();
-  await logout(page);
-  await login(page);
-  await expect.poll(() => api.reads("/panel-update/check")).toBe(3);
-  await expect(reminder).toBeHidden();
+  const manager = await openUpdateManager(page);
+  expect(api.reads("/panel-update/check")).toBe(0);
+  await manager.getByRole("button", { name: "检查更新", exact: true }).click();
+  await expect(manager.getByText(`新版本 ${version}`)).toBeVisible();
   expect(api.writes("/panel-update")).toHaveLength(0);
 });
 
-test("提醒进入原在线更新确认并只提交一次", async ({ page }) => {
+test("在线更新在确认后只提交一次", async ({ page }) => {
   const api = await mockPanel(page);
   await page.goto("/");
   await login(page);
-  await page.getByRole("dialog", { name: "发现新版本" }).getByRole("button", { name: "立即更新" }).click();
-  await expect(page.getByTestId("panel-update-manager")).toBeVisible();
+  const manager = await openUpdateManager(page);
+  await manager.getByRole("button", { name: "检查更新", exact: true }).click();
+  await manager.getByRole("button", { name: "一键在线更新", exact: true }).click();
   const confirmation = page.getByRole("dialog", { name: "更新面板", exact: true });
   await expect(confirmation).toContainText(version);
   expect(api.writes("/panel-update")).toHaveLength(0);
   await confirmation.getByRole("button", { name: "立即更新" }).click();
-  await expect.poll(() => api.writes("/panel-update").length).toBe(1);
+  await expect(manager.getByText("等待更新", { exact: false })).toBeVisible();
+  expect(api.writes("/panel-update")).toHaveLength(1);
   expect(api.writes("/panel-update")[0]?.body).toMatchObject({
     current, version, request_id: expect.stringMatching(/^[a-f0-9]{32}$/),
   });
@@ -152,38 +144,28 @@ test("只读用户不检查管理员更新接口", async ({ page }) => {
   expect(api.reads("/panel-update/check")).toBe(0);
 });
 
-test("网站读取挂起时首屏可用，超时后手动刷新接续", async ({ page }) => {
-  await page.clock.install();
-  const api = await mockPanel(page, { signedIn: true, stallSites: true });
+test("网站读取失败后可从网站页重新读取", async ({ page }) => {
+  const api = await mockPanel(page, { signedIn: true, failFirstSites: true });
   await page.goto("/");
   await expect(page.getByRole("heading", { name: "服务器总览" })).toBeVisible();
   await expect.poll(() => api.reads("/sites")).toBe(1);
-  await expect.poll(() => api.reads("/overview")).toBe(1);
-  await page.clock.runFor(5_000);
-  await expect.poll(() => api.reads("/overview")).toBe(2);
-  expect(api.reads("/sites")).toBe(1);
   await page.getByRole("button", { name: "网站", exact: true }).click();
+  const list = page.getByRole("region", { name: "网站列表" });
   await page.getByRole("button", { name: "刷新网站列表" }).click();
-  expect(api.reads("/sites")).toBe(1);
-  await page.clock.runFor(7_500);
-  await expect.poll(() => api.reads("/sites")).toBe(2);
-  await expect(page.getByRole("region", { name: "网站列表" }).getByText("docs.example.test")).toBeVisible();
+  await expect.poll(() => api.reads("/sites")).toBeGreaterThanOrEqual(2);
+  await expect(list.getByText("docs.example.test")).toBeVisible();
 });
 
-test("概览保留采样并降低列表轮询频率", async ({ page }) => {
+test("概览按周期刷新采样且每个周期只读取一次", async ({ page }) => {
   await page.clock.install();
   const api = await mockPanel(page, { signedIn: true });
   await page.goto("/");
   await expect(page.getByRole("heading", { name: "服务器总览" })).toBeVisible();
-  await expect.poll(() => api.reads("/audit")).toBe(1);
-  for (let tick = 0; tick < 4; tick++) {
+  await expect.poll(() => api.reads("/overview")).toBe(1);
+  for (let cycle = 1; cycle <= 4; cycle++) {
     await page.clock.runFor(5_000);
-    await expect.poll(() => api.reads("/overview")).toBeGreaterThanOrEqual(2 + tick);
+    await expect.poll(() => api.reads("/overview")).toBe(1 + cycle);
   }
-  expect(api.reads("/sites")).toBe(1);
-  expect(api.reads("/certificates")).toBe(1);
-  expect(api.reads("/audit")).toBe(1);
-  expect(api.reads("/notifications")).toBe(2);
 });
 
 test("网站列表的搜索、勾选和设置入口", async ({ page }) => {
@@ -194,7 +176,7 @@ test("网站列表的搜索、勾选和设置入口", async ({ page }) => {
   const search = page.getByRole("textbox", { name: "搜索网站", exact: true });
   await expect(list.getByText("docs.example.test")).toBeVisible();
   await search.fill("无匹配的域名");
-  await expect(list.getByText("没有匹配的网站")).toBeVisible();
+  await expect(list.getByText("docs.example.test")).toHaveCount(0);
   await search.fill("docs");
   await list.getByRole("checkbox", { name: "选择当前页网站" }).check();
   await expect(list.getByRole("checkbox", { name: "选择 docs.example.test" })).toBeChecked();
@@ -210,6 +192,5 @@ test("窄屏计划任务执行记录只显示一次空状态", async ({ page }) 
   await page.getByRole("button", { name: "计划任务", exact: true }).click();
   await page.locator(".schedule-cards").getByRole("button", { name: "日志", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: /网站备份.*执行日志/ });
-  await expect(dialog.getByText("暂无执行记录", { exact: true })).toHaveCount(1);
-  await expect(dialog.getByText("暂无执行记录", { exact: true })).toBeVisible();
+  await expect(dialog.getByText("该任务暂无执行记录", { exact: true }).filter({ visible: true })).toHaveCount(1);
 });

@@ -35,7 +35,25 @@ jobs:
       - run: npm ci && npm run build
         working-directory: web
       - name: Browser regression tests
-        run: npx playwright install --with-deps chromium && npm run test:e2e
+        run: |
+          set -euo pipefail
+          npx playwright install --with-deps chromium
+          python3 -m http.server --bind 127.0.0.1 --directory dist 19100 > "$RUNNER_TEMP/yzpanel-browser-server.log" 2>&1 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          ready=false
+          for attempt in {1..30}; do
+            if curl -fsS --max-time 2 http://127.0.0.1:19100/ > /dev/null 2>&1; then
+              ready=true
+              break
+            fi
+            sleep 1
+          done
+          if ! "$ready"; then
+            cat "$RUNNER_TEMP/yzpanel-browser-server.log" >&2
+            exit 1
+          fi
+          npm run test:e2e
         working-directory: web
       - run: node --test scripts/test-store-updates.mjs scripts/test-frontend-release.mjs scripts/test-app-refresh.mjs
       - name: FTP account selection preserves the requested operation
