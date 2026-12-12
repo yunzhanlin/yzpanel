@@ -323,9 +323,13 @@ test('actual keyed security instance is removed on access reset and only receive
  assert.match(appSource,/<SecurityAppManager v-if="securityWorkspaceScope" :key="securityWorkspaceEpoch"[^>]+:api="securityWorkspaceScope.api"[^>]+:on-job="securityWorkspaceScope.job"[^>]+:on-install="securityWorkspaceScope.install"/);
  assert.equal((appSource.match(/:on-session="replaceAccountSession"/g)||[]).length,3);
  assert.doesNotMatch(appSource,/<SecurityAppManager[^>]+:api="api"/);
- assert.match(appSource,/user.value = me.username;[\s\S]*?applyAccess\(/);
- assert.match(appSource,/function applyAccess[\s\S]*?bindSecurityWorkspace\(\)/);
- assert.match(appSource,/csrf.value = me.csrf;\s*applyAccess\(/);
+ const start=appSource.indexOf('function applyAccess(');
+ const end=appSource.indexOf('async function permittedRead',start);
+ assert(start>=0&&end>start);
+ const source=appSource.slice(start,end);
+ assert.match(source,/user.value = session.username;\s*csrf.value = session.csrf;[\s\S]*?bindSecurityWorkspace\(\)/);
+ assert.match(appSource,/applyAccess\(account, false, account\)/);
+ assert.match(appSource,/applyAccess\(me, false, me\)/);
 });
 const replacementAST=ts.createSourceFile('App.ts',appSource.split('<script setup lang="ts">')[1].split('</script>')[0],ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);
 const replacement=replacementAST.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text==='replaceAccountSession').getText(replacementAST);

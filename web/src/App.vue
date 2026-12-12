@@ -367,8 +367,15 @@ function clearAccessData(preserveRegistryRequests = false) {
   selectedJob.value = null; jobOpen.value = false; createOpen.value = false;
   siteTrafficLoadedAt = 0;
 }
-function applyAccess(value: unknown, restoreRegistryRequests = false) {
-  if (!validAccessPlan(value)) throw new Error("账户授权未正确加载，请重新登录");
+type PanelSession = { username: string; csrf: string };
+function applyAccess(value: unknown, restoreRegistryRequests = false, session?: PanelSession) {
+  if (!validAccessPlan(value) || (session && (!session.username || !session.csrf))) {
+    throw new Error("账户授权未正确加载，请重新登录");
+  }
+  if (session) {
+    user.value = session.username;
+    csrf.value = session.csrf;
+  }
   accessPlan.value = value; clearAccessData(restoreRegistryRequests);
   const actor = (value as AccessPlan & { user_id?: string }).user_id || "";
   registryRequestIdentity.bind(actor, restoreRegistryRequests);
@@ -2548,9 +2555,11 @@ async function login() {
       password: password.value,
       code: otpCode.value,
     });
-    csrf.value = me.csrf;
-    applyAccess(await timedPanelRead<AccessPlan>("/me"));
-    user.value = me.username;
+    const account = await timedPanelRead<AccessPlan & PanelSession>("/me");
+    if (account.username !== me.username || account.csrf !== me.csrf) {
+      throw new Error("登录会话尚未核实，请重新登录");
+    }
+    applyAccess(account, false, account);
     lastSessionActivitySentAt = Date.now();
     password.value = "";
     otpCode.value = "";
@@ -2771,10 +2780,8 @@ onMounted(async () => {
     initialized.value = b.initialized;
     if (b.initialized) {
       try {
-        const me = await timedPanelRead<{ username: string; csrf: string }>("/me");
-        csrf.value = me.csrf;
-        applyAccess(me);
-        user.value = me.username;
+        const me = await timedPanelRead<AccessPlan & PanelSession>("/me");
+        applyAccess(me, false, me);
         void refresh();
       } catch {}
     }

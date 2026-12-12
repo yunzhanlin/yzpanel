@@ -64,6 +64,7 @@ async function mockPanel(page: Page, options: { signedIn?: boolean; viewer?: boo
       return respond({ ok: true });
     }
     if (path === "/session/activity" && method === "POST") return respond({ ok: true });
+    if (path === "/software/nginx-waf/config") return respond({ error: "测试防火墙状态已从服务器读取" }, 503);
     if (path === "/panel-update/check") {
       updateChecks += 1;
       if (updateChecks === 1 && !options.signedIn && !options.remindOnLogin) {
@@ -122,6 +123,19 @@ test("登录使用精简单栏并保留双重验证输入", async ({ page }) => 
   await expect(loginForm.getByRole("button", { name: "登录", exact: true })).toBeVisible();
   await login(page);
   expect(api.writes("/login")[0]?.body).toMatchObject({ code: "123456" });
+});
+
+test("防火墙在新登录和浏览器刷新恢复会话后均能读取状态", async ({ page }) => {
+  const api = await mockPanel(page);
+  await page.goto("/");
+  await login(page);
+  for (let requested = 1; requested <= 2; requested++) {
+    await page.getByRole("button", { name: "网站防火墙", exact: true }).click();
+    await expect.poll(() => api.reads("/software/nginx-waf/config")).toBe(requested);
+    await expect(page.getByRole("alert").filter({ hasText: "HTTP 503" })).toBeVisible();
+    await expect(page.getByText("账户或应用上下文已改变", { exact: false })).toHaveCount(0);
+    if (requested === 1) await page.reload();
+  }
 });
 
 test("管理员可从登录提醒进入原在线更新确认", async ({ page }) => {
