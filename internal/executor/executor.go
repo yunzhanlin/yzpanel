@@ -297,6 +297,11 @@ func (s *Service) applySite(ctx context.Context, in core.ApplyRequest, preserveP
 	if err := core.ValidateSiteSettings(in.Site.Settings, in.Site.Domain, in.Site.PHPVersionID); err != nil {
 		return result, err
 	}
+	if in.Enabled && in.Site.Settings.Mode == "proxy" && in.Site.Settings.LoadBalanceDomain == "" {
+		if err := core.ValidateSiteProxyUpstream(in.Site.Settings.ProxyURL); err != nil {
+			return result, err
+		}
+	}
 	if err := s.checkPHPWorkerSiteChange(in); err != nil {
 		return result, err
 	}

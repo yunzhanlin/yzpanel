@@ -10,6 +10,7 @@ import (
 	"local/panel/internal/appcatalog"
 	"local/panel/internal/runtimecatalog"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -19,7 +20,10 @@ import (
 	"time"
 )
 
-type Config struct{ DataDir, WebDir, Origin, Socket, Listen string }
+type Config struct {
+	DataDir, WebDir, Origin, Socket, Listen string
+	WebhookLoopbackAllowlist                string
+}
 type Server struct {
 	Store              *Store
 	Executor           *ExecutorClient
@@ -29,6 +33,8 @@ type Server struct {
 	mu                 sync.Mutex
 	panelAccessMu      sync.Mutex
 	attempts           map[string][]time.Time
+	loginAdmissions    []time.Time
+	loginProofs        chan struct{}
 	terminalMu         sync.Mutex
 	securityScanMu     sync.Mutex
 	terminalGrants     map[string]terminalGrant
@@ -54,13 +60,18 @@ type Server struct {
 type identity struct{ ID, Username, CSRF string }
 
 func NewServer(s *Store, c Config) (*Server, error) {
-	a := &Server{Store: s, Executor: NewExecutorClient(c.Socket), AppCatalog: appcatalog.NewRegistryClient(), Config: c, attempts: map[string][]time.Time{}, terminalGrants: map[string]terminalGrant{}, terminalSessions: map[string]terminalSessionOwner{}}
+	localWebhooks, err := parseWebhookLoopbackAllowlist(c.WebhookLoopbackAllowlist)
+	if err != nil {
+		return nil, err
+	}
+	a := &Server{Store: s, Executor: NewExecutorClient(c.Socket), AppCatalog: appcatalog.NewRegistryClient(), Config: c, attempts: map[string][]time.Time{}, loginProofs: make(chan struct{}, 4), terminalGrants: map[string]terminalGrant{}, terminalSessions: map[string]terminalSessionOwner{}}
 	key, err := s.accountKey(c.DataDir)
 	if err != nil {
 		return nil, err
 	}
 	a.accountSecretKey = key
 	s.encryptionKey = append([]byte{}, key...)
+	s.webhookLoopback = localWebhooks
 	if s.UserCount() == 0 {
 		p := filepath.Join(c.DataDir, "bootstrap-token")
 		b, err := os.ReadFile(p)
@@ -150,8 +161,15 @@ func NewServer(s *Store, c Config) (*Server, error) {
 		send(w, 200, map[string]any{"user_id": u.ID, "username": u.Username, "csrf": u.CSRF, "version": "0.1.0-dev", "role": access.Role, "menu_ids": access.MenuIDs, "menu_catalog": MenuPermissionCatalog(), "permission_revision": access.Revision})
 	}))
 	m.HandleFunc("POST /api/logout", a.authorize(func(w http.ResponseWriter, r *http.Request, u identity) {
-		c, _, _ := a.sessionCookie(r)
-		_, _ = s.DB.Exec(`DELETE FROM sessions WHERE token_hash=?`, Hash(c.Value))
+		c, _, err := a.sessionCookie(r)
+		if err != nil {
+			fail(w, http.StatusUnauthorized, "会话已失效，请重新登录")
+			return
+		}
+		if _, err = s.DB.ExecContext(r.Context(), `DELETE FROM sessions WHERE token_hash=?`, Hash(c.Value)); err != nil {
+			fail(w, http.StatusServiceUnavailable, "注销未完成，请重试")
+			return
+		}
 		_ = s.Audit(u.Username, "auth.logout", "session", "success")
 		a.cookie(w, r, "", -1)
 		send(w, 200, map[string]bool{"ok": true})
@@ -279,8 +297,12 @@ func NewServer(s *Store, c Config) (*Server, error) {
 				}
 			}
 			if retryErr == nil {
-				retryErr = s.Retry(r.PathValue("id"), u.Username)
+				retryErr = s.retryForActor(r.PathValue("id"), u.Username, u.ID)
 			}
+		}
+		if errors.Is(retryErr, errSiteProxyAdminRequired) {
+			fail(w, http.StatusForbidden, retryErr.Error())
+			return
 		}
 		if err := retryErr; err != nil {
 			fail(w, 409, err.Error())
@@ -342,6 +364,24 @@ func (a *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Frame-Options", "DENY")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'")
+	if r.Header.Get("X-Panel-Connection") == "public-http" {
+		w.Header().Set("Cache-Control", "no-store")
+		if r.Method == http.MethodGet || r.Method == http.MethodHead {
+			switch r.URL.Path {
+			case "/":
+				w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+				if r.Method == http.MethodGet {
+					_, _ = io.WriteString(w, "面板管理请使用 HTTPS 或 SSH 隧道。\n")
+				}
+				return
+			case "/api/health":
+				a.mux.ServeHTTP(w, r)
+				return
+			}
+		}
+		fail(w, http.StatusForbidden, "面板管理请使用 HTTPS 或 SSH 隧道")
+		return
+	}
 	// Only the two explicit public telemetry endpoints have their own origin and
 	// payload policy. This does not relax the admin API or its CSRF checks.
 	if r.URL.Path == "/collect/analytics/tracker.js" || r.URL.Path == "/collect/analytics/event" {
@@ -399,29 +439,23 @@ func (a *Server) originAllowed(r *http.Request, origin string) bool {
 	if e != nil || u.Host != r.Host {
 		return false
 	}
-	if u.Scheme == "https" && r.Header.Get("X-Forwarded-Proto") == "https" {
-		return true
+	if u.Scheme == "https" {
+		return r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https"
 	}
-	return u.Scheme == "http" && r.Header.Get("X-Forwarded-Proto") == "http" && r.Header.Get("X-Panel-Connection") == "public-http"
-}
-func (a *Server) sessionCookieScope(r *http.Request) (string, string) {
-	if r.Header.Get("X-Panel-Connection") == "public-http" {
-		// Cookies have no port isolation. Scope the public session to this
-		// installation's random entry, including logout, so another panel on
-		// the same IP cannot replace its session through the root cookie path.
-		if a.Store != nil {
-			if access, err := a.Store.PanelAccess(); err == nil && access.HTTPEntry != "" {
-				return "panel_session_" + access.HTTPEntry, "/" + access.HTTPEntry + "/"
-			}
-		}
-		return "panel_public_session_unavailable", "/"
+	if u.Scheme != "http" || r.Header.Get("X-Panel-Connection") != "" ||
+		r.Header.Get("Forwarded") != "" || r.Header.Get("X-Forwarded-For") != "" ||
+		r.Header.Get("X-Forwarded-Host") != "" || r.Header.Get("X-Forwarded-Proto") != "" {
+		return false
 	}
-	return a.sessionCookieName(), "/"
+	// SSH forwarding can use a different local port than the backend listener.
+	peer, peerErr := netip.ParseAddrPort(r.RemoteAddr)
+	host, hostErr := netip.ParseAddr(u.Hostname())
+	return peerErr == nil && peer.Addr().Unmap().IsLoopback() &&
+		hostErr == nil && host.Unmap().IsLoopback()
 }
 func (a *Server) cookie(w http.ResponseWriter, r *http.Request, value string, maxAge int) {
 	secure := r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https"
-	name, path := a.sessionCookieScope(r)
-	http.SetCookie(w, &http.Cookie{Name: name, Value: value, Path: path, HttpOnly: true, Secure: secure, SameSite: http.SameSiteStrictMode, MaxAge: maxAge})
+	http.SetCookie(w, &http.Cookie{Name: a.sessionCookieName(), Value: value, Path: "/", HttpOnly: true, Secure: secure, SameSite: http.SameSiteStrictMode, MaxAge: maxAge})
 }
 func (a *Server) allowed(r *http.Request) bool {
 	return a.allowedScope(r, "login")
@@ -430,16 +464,27 @@ func (a *Server) allowedScope(r *http.Request, scope string) bool {
 	ip := scope + ":" + clientRemoteIP(r)
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	cutoff := time.Now().Add(-time.Minute)
+	now := time.Now()
+	cutoff := now.Add(-time.Minute)
+	if scope == "login" {
+		first := 0
+		for first < len(a.loginAdmissions) && !a.loginAdmissions[first].After(cutoff) {
+			first++
+		}
+		a.loginAdmissions = a.loginAdmissions[:copy(a.loginAdmissions, a.loginAdmissions[first:])]
+		if len(a.loginAdmissions) >= 120 {
+			return false
+		}
+	}
 	for k, ts := range a.attempts {
-		if len(ts) == 0 || ts[len(ts)-1].Before(cutoff) {
+		if len(ts) == 0 || !ts[len(ts)-1].After(cutoff) {
 			delete(a.attempts, k)
 		}
 	}
-	if len(a.attempts) > 1024 {
+	if _, known := a.attempts[ip]; !known && len(a.attempts) >= 1024 {
 		return false
 	}
-	recent := []time.Time{}
+	recent := a.attempts[ip][:0]
 	for _, t := range a.attempts[ip] {
 		if t.After(cutoff) {
 			recent = append(recent, t)
@@ -448,7 +493,10 @@ func (a *Server) allowedScope(r *http.Request, scope string) bool {
 	if len(recent) >= 8 {
 		return false
 	}
-	a.attempts[ip] = append(recent, time.Now())
+	a.attempts[ip] = append(recent, now)
+	if scope == "login" {
+		a.loginAdmissions = append(a.loginAdmissions, now)
+	}
 	return true
 }
 func (a *Server) initialize(w http.ResponseWriter, r *http.Request) {
@@ -509,8 +557,8 @@ func (a *Server) initialize(w http.ResponseWriter, r *http.Request) {
 }
 func (a *Server) login(w http.ResponseWriter, r *http.Request) {
 	if !a.allowed(r) {
-		_ = a.Store.RecordLoginEvent("unknown", clientRemoteIP(r), "rate_limited")
-		fail(w, 429, "登录过于频繁，请稍后再试")
+		w.Header().Set("Retry-After", "60")
+		fail(w, http.StatusTooManyRequests, "登录过于频繁，请稍后再试")
 		return
 	}
 	var v struct {
@@ -521,11 +569,18 @@ func (a *Server) login(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &v) {
 		return
 	}
+	select {
+	case a.loginProofs <- struct{}{}:
+		defer func() { <-a.loginProofs }()
+	default:
+		w.Header().Set("Retry-After", "1")
+		fail(w, http.StatusTooManyRequests, "登录验证繁忙，请稍后再试")
+		return
+	}
 	session, e := a.Store.authenticateAccount(v.Username, v.Password, v.Code, a.accountSecretKey, time.Now())
 	if e != nil {
-		_ = a.Store.Audit("anonymous", "auth.login", "panel", "denied")
-		_ = a.Store.RecordLoginEvent(v.Username, clientRemoteIP(r), "denied")
 		if errors.Is(e, errCredentials) {
+			_ = a.Store.RecordLoginEvent(v.Username, clientRemoteIP(r), "denied")
 			fail(w, 401, e.Error())
 		} else {
 			fail(w, 500, "登录暂不可用")
@@ -565,7 +620,7 @@ func (a *Server) authorize(next func(http.ResponseWriter, *http.Request, identit
 			fail(w, 403, "当前角色不允许访问该资源")
 			return
 		}
-		if legacy {
+		if legacy && !(r.Method == http.MethodPost && r.URL.Path == "/api/logout") {
 			a.migrateSessionCookie(w, r, c)
 		}
 		next(w, r, u)
@@ -611,7 +666,11 @@ func (a *Server) siteAction(w http.ResponseWriter, r *http.Request, u identity) 
 		fail(w, 404, "操作不存在")
 		return
 	}
-	id, err := a.Store.QueueSiteAction(r.PathValue("id"), act+"_site", u.Username)
+	id, err := a.Store.queueSiteAction(r.PathValue("id"), act+"_site", u.Username, u.ID)
+	if errors.Is(err, errSiteProxyAdminRequired) {
+		fail(w, http.StatusForbidden, err.Error())
+		return
+	}
 	if err != nil {
 		fail(w, 409, err.Error())
 		return

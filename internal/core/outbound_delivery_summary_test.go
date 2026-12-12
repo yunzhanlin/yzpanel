@@ -56,12 +56,12 @@ func TestOutboundWebhookRebuildsClosedSavedSummaryAndRefusesCorruptionWithoutReq
 	if e := s.DB.QueryRow(`SELECT credential FROM app_outbound_notification_channels WHERE id=?`, c.ID).Scan(&d.Cipher); e != nil {
 		t.Fatal(e)
 	}
-	if code, message, _ := a.sendOutbound(context.Background(), webhookHTTPClient(), d); code != 204 || message != "" || requests != 1 || d.Payload != string(b) {
+	if code, message, _ := a.sendOutbound(context.Background(), a.Store.webhookLoopback.httpClient(), d); code != 204 || message != "" || requests != 1 || d.Payload != string(b) {
 		t.Fatal("fixed summary did not preserve original saved evidence", code, message)
 	}
 	for _, bad := range []string{strings.Replace(string(b), `"schema_version":1`, `"schema_version":1,"secret":"owned-private"`, 1), strings.Replace(string(b), `"info"`, `"critical"`, 1), "{}"} {
 		d.Payload = bad
-		if code, _, _ := a.sendOutbound(context.Background(), webhookHTTPClient(), d); code != 400 || requests != 1 || d.Payload != bad {
+		if code, _, _ := a.sendOutbound(context.Background(), a.Store.webhookLoopback.httpClient(), d); code != 400 || requests != 1 || d.Payload != bad {
 			t.Fatal("malformed saved payload sent or evidence mutated", code)
 		}
 	}

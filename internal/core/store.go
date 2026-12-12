@@ -63,6 +63,7 @@ type Store struct {
 	databaseRestoreRecoveryMu sync.Mutex
 	DB                        *sql.DB
 	encryptionKey             []byte
+	webhookLoopback           webhookLoopbackAllowlist
 }
 
 var slugPattern = regexp.MustCompile(`^[a-z][a-z0-9-]{2,31}$`)
@@ -377,9 +378,13 @@ func (s *Store) UserCount() int {
 	return n
 }
 func (s *Store) Site(id string) (Site, error) {
+	return siteByID(s.DB, id)
+}
+
+func siteByID(db accessReader, id string) (Site, error) {
 	var x Site
 	var settings string
-	err := s.DB.QueryRow(`SELECT id,name,domain,slug,status,created_at,updated_at,runtime_instance_id,php_version_id,settings_json,settings_revision FROM sites WHERE id=? AND status!='archived' AND NOT EXISTS(SELECT 1 FROM site_archives a WHERE a.site_id=sites.id)`, id).Scan(&x.ID, &x.Name, &x.Domain, &x.Slug, &x.Status, &x.CreatedAt, &x.UpdatedAt, &x.RuntimeInstanceID, &x.PHPVersionID, &settings, &x.SettingsRevision)
+	err := db.QueryRow(`SELECT id,name,domain,slug,status,created_at,updated_at,runtime_instance_id,php_version_id,settings_json,settings_revision FROM sites WHERE id=? AND status!='archived' AND NOT EXISTS(SELECT 1 FROM site_archives a WHERE a.site_id=sites.id)`, id).Scan(&x.ID, &x.Name, &x.Domain, &x.Slug, &x.Status, &x.CreatedAt, &x.UpdatedAt, &x.RuntimeInstanceID, &x.PHPVersionID, &settings, &x.SettingsRevision)
 	if err == nil {
 		err = json.Unmarshal([]byte(settings), &x.Settings)
 		x.Settings = DefaultSiteSettings(x.Settings)
@@ -489,10 +494,19 @@ func (s *Store) createSiteAtDomain(name, slug, domain, key, actor, release strin
 	return jobID, tx.Commit()
 }
 func (s *Store) QueueSiteAction(id, kind, actor string) (string, error) {
+	return s.queueSiteAction(id, kind, actor, "")
+}
+
+func (s *Store) queueSiteAction(id, kind, actor, actorID string) (string, error) {
 	if kind != "enable_site" && kind != "disable_site" {
 		return "", errors.New("不支持的操作")
 	}
-	x, err := s.Site(id)
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback()
+	x, err := siteByID(tx, id)
 	if err != nil {
 		return "", errors.New("站点不存在")
 	}
@@ -502,12 +516,12 @@ func (s *Store) QueueSiteAction(id, kind, actor string) (string, error) {
 	if x.Status == "needs_attention" {
 		return "", errors.New("请先核对并重试异常任务")
 	}
-	jobID, now := ID(), Now()
-	tx, err := s.DB.Begin()
-	if err != nil {
-		return "", err
+	if kind == "enable_site" && actorID != "" {
+		if err = authorizeSiteProxyActivation(tx, actorID, x); err != nil {
+			return "", err
+		}
 	}
-	defer tx.Rollback()
+	jobID, now := ID(), Now()
 	_, err = tx.Exec(`INSERT INTO jobs(id,site_id,kind,state,created_at,updated_at) VALUES(?,?,?,'queued',?,?)`, jobID, id, kind, now, now)
 	if err != nil {
 		return "", errors.New("该站点已有运行中的任务")
@@ -683,6 +697,10 @@ func (s *Store) finish(j Job, status, detail string, steps []Step, receipt *Site
 	return tx.Commit()
 }
 func (s *Store) Retry(id, actor string) error {
+	return s.retryForActor(id, actor, "")
+}
+
+func (s *Store) retryForActor(id, actor, actorID string) error {
 	var count int
 	_ = s.DB.QueryRow(`SELECT count(*) FROM runtime_jobs WHERE id=?`, id).Scan(&count)
 	if count > 0 {
@@ -693,9 +711,9 @@ func (s *Store) Retry(id, actor string) error {
 		return err
 	}
 	defer tx.Rollback()
-	var kind, payload, siteStatus, sitePHP string
+	var kind, payload, siteID, siteStatus, sitePHP string
 	var revision int64
-	if err = tx.QueryRow(`SELECT j.kind,j.payload,s.settings_revision,s.status,s.php_version_id FROM jobs j JOIN sites s ON s.id=j.site_id WHERE j.id=?`, id).Scan(&kind, &payload, &revision, &siteStatus, &sitePHP); err != nil {
+	if err = tx.QueryRow(`SELECT j.kind,j.payload,j.site_id,s.settings_revision,s.status,s.php_version_id FROM jobs j JOIN sites s ON s.id=j.site_id WHERE j.id=?`, id).Scan(&kind, &payload, &siteID, &revision, &siteStatus, &sitePHP); err != nil {
 		return err
 	}
 	if kind == "restore_archive" {
@@ -707,11 +725,35 @@ func (s *Store) Retry(id, actor string) error {
 	if siteRecoveryKind(kind) && siteStatus == "needs_attention" && hasFrozenSiteApply(payload) {
 		return errors.New("请先核对并恢复原网站任务，再明确重试")
 	}
+	if actorID != "" && kind == "enable_site" {
+		site, siteErr := siteByID(tx, siteID)
+		if siteErr != nil {
+			return siteErr
+		}
+		if err = authorizeSiteProxyActivation(tx, actorID, site); err != nil {
+			return err
+		}
+	}
 	if kind == "configure_site" || kind == "switch_php" {
 		var p JobPayload
 		_ = json.Unmarshal([]byte(payload), &p)
 		if kind == "configure_site" && p.ExpectedRevision != revision {
 			return errors.New("网站设置已更新，旧任务不能重试")
+		}
+		if actorID != "" && kind == "configure_site" && p.Settings != nil {
+			site, siteErr := siteByID(tx, siteID)
+			if siteErr != nil {
+				return siteErr
+			}
+			if err = authorizeSiteProxyChange(tx, actorID, site, *p.Settings); err != nil {
+				return err
+			}
+			if siteStatus != "running" && p.PreviousStatus != "stopped" {
+				site.Settings = *p.Settings
+				if err = authorizeSiteProxyActivation(tx, actorID, site); err != nil {
+					return err
+				}
+			}
 		}
 		if kind == "switch_php" && p.ExpectedPHPBinding != nil &&
 			(!p.ExpectedPHPBinding.matches(sitePHP, revision) || siteStatus != p.PreviousStatus && siteStatus != "needs_attention") {

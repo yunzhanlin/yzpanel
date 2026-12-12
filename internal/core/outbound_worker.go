@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"strconv"
 	"time"
@@ -150,37 +149,6 @@ func (a *Server) collectOneModuleNotification(ctx context.Context, module string
 	return tx.Commit()
 }
 
-// Dial the resolved address directly, keeping HTTPS hostname validation intact.
-// Resolve for every new connection, reject metadata/link-local/multicast targets,
-// and never pass credentials through a system proxy or a redirect.
-func webhookHTTPClient() *http.Client {
-	dialer := &net.Dialer{Timeout: 3 * time.Second}
-	transport := &http.Transport{TLSHandshakeTimeout: 3 * time.Second, ResponseHeaderTimeout: 5 * time.Second, DisableKeepAlives: true, MaxResponseHeaderBytes: 16 << 10}
-	transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
-		host, port, e := net.SplitHostPort(address)
-		if e != nil {
-			return nil, e
-		}
-		ips, e := net.DefaultResolver.LookupIPAddr(ctx, host)
-		if e != nil {
-			return nil, errors.New("推送地址解析失败")
-		}
-		for _, v := range ips {
-			if (!v.IP.IsGlobalUnicast() && !v.IP.IsLoopback()) || v.IP.IsLinkLocalUnicast() {
-				return nil, errors.New("推送目标地址不可用")
-			}
-		}
-		for _, v := range ips {
-			connection, e := dialer.DialContext(ctx, network, net.JoinHostPort(v.IP.String(), port))
-			if e == nil {
-				return connection, nil
-			}
-		}
-		return nil, errors.New("推送目标连接失败")
-	}
-	return &http.Client{Transport: transport, Timeout: 8 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-}
-
 type outboundDelivery struct {
 	ID, ChannelID, Payload string
 	Type                   string
@@ -244,8 +212,12 @@ func (a *Server) sendOutbound(ctx context.Context, client *http.Client, d outbou
 	if credential.channelType() != "webhook" || credential.SMTP != nil {
 		return 0, "推送协议或凭据无效", 0
 	}
-	if _, e = validateWebhookURL(credential.URL); e != nil {
+	endpoint, e := validateWebhookURL(credential.URL)
+	if e != nil {
 		return 0, "推送地址无效", 0
+	}
+	if !a.Store.webhookLoopback.allowsURL(endpoint) {
+		return 0, "Webhook 目标地址不符合推送策略", 0
 	}
 	message, e := outboundDeliverySummary(d.Payload, "")
 	if e != nil {
@@ -255,7 +227,7 @@ func (a *Server) sendOutbound(ctx context.Context, client *http.Client, d outbou
 	if e != nil || len(payload) > 4096 {
 		return 400, "脱敏推送摘要无法核对，未发送", 0
 	}
-	req, e := http.NewRequestWithContext(ctx, "POST", credential.URL, bytes.NewReader(payload))
+	req, e := http.NewRequestWithContext(ctx, "POST", endpoint.String(), bytes.NewReader(payload))
 	if e != nil {
 		return 0, "推送请求无效", 0
 	}
@@ -266,6 +238,9 @@ func (a *Server) sendOutbound(ctx context.Context, client *http.Client, d outbou
 	req.Header.Set("X-Yunzhan-Timestamp", timestamp)
 	req.Header.Set("X-Yunzhan-Signature", webhookSignature(credential.Secret, d.ID, timestamp, payload))
 	response, e := client.Do(req)
+	if errors.Is(e, errWebhookDestinationDenied) {
+		return 0, "Webhook DNS 地址不符合推送策略", 0
+	}
 	if e != nil {
 		return 0, "推送网络或证书验证失败", 0
 	}
@@ -349,7 +324,7 @@ func (a *Server) StartOutboundNotifications(ctx context.Context) {
 	go func() {
 		ticker := time.NewTicker(5 * time.Second)
 		defer ticker.Stop()
-		client := webhookHTTPClient()
+		client := a.Store.webhookLoopback.httpClient()
 		defer client.CloseIdleConnections()
 		for {
 			select {

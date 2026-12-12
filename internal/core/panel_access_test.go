@@ -135,8 +135,8 @@ func TestPublicHTTPEntryValidationAndOriginBoundary(t *testing.T) {
 		t.Fatal("HTTP proxy origin accepted without managed ingress")
 	}
 	r.Header.Set("X-Panel-Connection", "public-http")
-	if !a.originAllowed(r, "http://192.0.2.10:27727") {
-		t.Fatal("managed same-origin HTTP rejected")
+	if a.originAllowed(r, "http://192.0.2.10:27727") {
+		t.Fatal("managed HTTP must not authorize writes")
 	}
 	if a.originAllowed(r, "http://attacker.invalid") || a.originAllowed(r, "https://192.0.2.10:27727") {
 		t.Fatal("foreign HTTP origin accepted")
@@ -208,5 +208,24 @@ func TestPanelAccessPortMigrationPreservesExistingEntry(t *testing.T) {
 	}
 	if e = s.migratePanelAccess(); e != nil {
 		t.Fatal("repeat migration failed", e)
+	}
+}
+
+func TestLocalForwardingUsesTheBrowserLoopbackOrigin(t *testing.T) {
+	a := &Server{Config: Config{Origin: "http://127.0.0.1:19100"}}
+	const origin = "http://127.0.0.1:19110"
+	r := httptest.NewRequest(http.MethodPost, origin+"/api/login", nil)
+	r.RemoteAddr = "127.0.0.1:56789"
+	if !a.originAllowed(r, origin) {
+		t.Fatal("SSH forwarding on a different local port did not accept its loopback origin")
+	}
+	r.Header.Set("X-Forwarded-For", "198.51.100.10")
+	if a.originAllowed(r, origin) {
+		t.Fatal("HTTP reverse proxy was treated as a direct loopback connection")
+	}
+	r.Header.Del("X-Forwarded-For")
+	r.RemoteAddr = "198.51.100.10:56789"
+	if a.originAllowed(r, origin) {
+		t.Fatal("external connection was treated as a direct loopback connection")
 	}
 }

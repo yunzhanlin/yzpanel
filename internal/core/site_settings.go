@@ -87,6 +87,7 @@ func DefaultSiteSettings(in SiteSettings) SiteSettings {
 var domainLabel = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
 var documentPath = regexp.MustCompile(`^[A-Za-z0-9_.\-/]+$`)
 var indexName = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$`)
+var numericIPv4Host = regexp.MustCompile(`^(0x[0-9a-f]+|[0-9]+)(\.(0x[0-9a-f]+|[0-9]+))*$`)
 
 func ValidDomain(value string) bool {
 	if len(value) > 253 || value != strings.ToLower(value) || !strings.Contains(value, ".") || net.ParseIP(value) != nil {
@@ -255,6 +256,32 @@ func validateWebsiteURL(value string, proxy bool) error {
 	}
 	return nil
 }
+
+// ValidateSiteProxyUpstream checks the network destination before saving a proxy
+// candidate or rendering an active raw proxy. Stored settings can still be read
+// and stopped if their destination was accepted by an older version.
+func ValidateSiteProxyUpstream(value string) error {
+	if err := validateWebsiteURL(value, true); err != nil {
+		return err
+	}
+	u, _ := url.Parse(value)
+	host := strings.ToLower(u.Hostname())
+	ip := net.ParseIP(host)
+	// Nginx and the system resolver can interpret noncanonical numeric
+	// hostnames as addresses even when Go parses them as domain names.
+	if ip == nil && numericIPv4Host.MatchString(host) {
+		return errors.New("代理的 IPv4 地址须使用标准点分十进制")
+	}
+	if ip.Equal(net.IPv4bcast) || ip.Equal(net.ParseIP("100.100.100.200")) || ip.Equal(net.ParseIP("fd00:ec2::254")) {
+		return errors.New("代理目标不能为广播或云实例元数据地址")
+	}
+	port, _ := strconv.Atoi(u.Port())
+	switch port {
+	case 19080, 19100, 19101, 19102:
+		return errors.New("代理目标不能指向面板或网站入口自身")
+	}
+	return nil
+}
 func (s *Store) migrateSiteSettings() error {
 	var n int
 	if e := s.DB.QueryRow(`SELECT count(*) FROM schema_migrations WHERE version=4`).Scan(&n); e != nil {
@@ -282,10 +309,10 @@ func (s *Store) QueueSiteSettings(id string, in SiteSettings, revision int64, co
 	return s.queueSiteSettings(id, in, revision, configSHA, key, actor, nil)
 }
 func (s *Store) queueSiteSettings(id string, in SiteSettings, revision int64, configSHA, key, actor string, analytics *AnalyticsConfig) (string, error) {
-	return s.queueSiteSettingsCandidate(id, in, revision, configSHA, "", key, actor, analytics)
+	return s.queueSiteSettingsCandidate(id, in, revision, configSHA, "", key, actor, "", analytics)
 }
 
-func (s *Store) queueSiteSettingsCandidate(id string, in SiteSettings, revision int64, configSHA, candidateSHA, key, actor string, analytics *AnalyticsConfig) (string, error) {
+func (s *Store) queueSiteSettingsCandidate(id string, in SiteSettings, revision int64, configSHA, candidateSHA, key, actor, actorID string, analytics *AnalyticsConfig) (string, error) {
 	site, e := s.Site(id)
 	if e != nil {
 		return "", errors.New("站点不存在")
@@ -305,6 +332,11 @@ func (s *Store) queueSiteSettingsCandidate(id string, in SiteSettings, revision 
 	sort.Strings(in.Domains)
 	if e = ValidateSiteSettings(in, site.Domain, site.PHPVersionID); e != nil {
 		return "", e
+	}
+	if in.Mode == "proxy" && in.LoadBalanceDomain == "" {
+		if e = ValidateSiteProxyUpstream(in.ProxyURL); e != nil {
+			return "", e
+		}
 	}
 	if in.WebServer == "apache" && !s.apacheRuntimeInstalled() {
 		return "", errors.New("请先在软件商店安装已审核的 Apache 运行时")
@@ -367,8 +399,13 @@ func (s *Store) queueSiteSettingsCandidate(id string, in SiteSettings, revision 
 	if e = tx.QueryRow(`SELECT settings_revision,status FROM sites WHERE id=?`, id).Scan(&current, &status); e != nil {
 		return "", e
 	}
-	if current != revision {
+	if current != revision || current != site.SettingsRevision {
 		return "", errors.New("网站设置已被修改，请重新读取并预览")
+	}
+	if actorID != "" {
+		if e = authorizeSiteProxyChange(tx, actorID, site, in); e != nil {
+			return "", e
+		}
 	}
 	if status != "running" && status != "stopped" {
 		if bindingChanged {
@@ -381,6 +418,12 @@ func (s *Store) queueSiteSettingsCandidate(id string, in SiteSettings, revision 
 		status = p.PreviousStatus
 		if status != "stopped" {
 			status = "running"
+			if actorID != "" {
+				site.Settings = in
+				if e = authorizeSiteProxyActivation(tx, actorID, site); e != nil {
+					return "", e
+				}
+			}
 		}
 	}
 	job := ID()
@@ -513,9 +556,19 @@ func (a *Server) siteSettingsRoutes(m *http.ServeMux) {
 			fail(w, 409, "网站设置已变化，请重新读取")
 			return
 		}
+		if e = authorizeSiteProxyChange(a.Store.DB, u.ID, site, in.Settings); e != nil {
+			fail(w, http.StatusForbidden, e.Error())
+			return
+		}
 		if e = ValidateSiteSettings(in.Settings, site.Domain, site.PHPVersionID); e != nil {
 			fail(w, 400, e.Error())
 			return
+		}
+		if in.Settings.Mode == "proxy" && in.Settings.LoadBalanceDomain == "" {
+			if e = ValidateSiteProxyUpstream(in.Settings.ProxyURL); e != nil {
+				fail(w, 400, e.Error())
+				return
+			}
 		}
 		if in.Settings.WebServer == "apache" && !a.Store.apacheRuntimeInstalled() {
 			fail(w, 409, "请先在软件商店安装已审核的 Apache 运行时")
@@ -566,7 +619,15 @@ func (a *Server) siteSettingsRoutes(m *http.ServeMux) {
 		if !a.checkSiteLoadBalanceChange(w, u, site, in.Settings) {
 			return
 		}
-		job, e := a.Store.queueSiteSettingsCandidate(site.ID, in.Settings, in.ExpectedRevision, in.ExpectedConfigSHA, in.ExpectedCandidateSHA, r.Header.Get("Idempotency-Key"), u.Username, nil)
+		if err = authorizeSiteProxyChange(a.Store.DB, u.ID, site, in.Settings); err != nil {
+			fail(w, http.StatusForbidden, err.Error())
+			return
+		}
+		job, e := a.Store.queueSiteSettingsCandidate(site.ID, in.Settings, in.ExpectedRevision, in.ExpectedConfigSHA, in.ExpectedCandidateSHA, r.Header.Get("Idempotency-Key"), u.Username, u.ID, nil)
+		if errors.Is(e, errSiteProxyAdminRequired) {
+			fail(w, http.StatusForbidden, e.Error())
+			return
+		}
 		if e != nil {
 			fail(w, 409, e.Error())
 			return

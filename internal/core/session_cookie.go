@@ -23,13 +23,6 @@ func (a *Server) sessionCookieName() string {
 }
 
 func (a *Server) sessionCookie(r *http.Request) (*http.Cookie, bool, error) {
- if r.Header.Get("X-Panel-Connection")=="public-http" {
-  name,_:=a.sessionCookieScope(r)
-  var selected *http.Cookie
-  for _,c:=range r.Cookies(){if c.Name==name{if selected!=nil{return nil,false,errors.New("ambiguous public session cookie")};selected=c}}
-  if selected==nil{return nil,false,http.ErrNoCookie};return selected,false,nil
- }
-
 	var current, legacy []*http.Cookie
 	name := a.sessionCookieName()
 	for _, cookie := range r.Cookies() {

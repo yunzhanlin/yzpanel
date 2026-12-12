@@ -76,6 +76,7 @@ func TestOutboundLoadBalanceThresholdEventsAreDeduplicatedScopedAndHMACSigned(t 
 		w.WriteHeader(204)
 	}))
 	defer receiver.Close()
+	allowWebhookTestReceiver(t, s, receiver.URL)
 	_, err := s.SaveNotificationChannel("", NotificationChannelInput{Name: "health only", URL: receiver.URL, Secret: "fixture-signing-secret", Enabled: true, Kinds: []string{"load-balance"}})
 	if err != nil {
 		t.Fatal(err)
@@ -104,7 +105,7 @@ func TestOutboundLoadBalanceThresholdEventsAreDeduplicatedScopedAndHMACSigned(t 
 		t.Fatal(err)
 	}
 	for i := 0; i < 2; i++ {
-		if err = a.dispatchOutbound(context.Background(), webhookHTTPClient()); err != nil {
+		if err = a.dispatchOutbound(context.Background(), a.Store.webhookLoopback.httpClient()); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -51,6 +51,7 @@ func TestOutboundPHPEventCountsScopeAndPrivacy(t *testing.T) {
 		w.WriteHeader(204)
 	}))
 	defer receiver.Close()
+	allowWebhookTestReceiver(t, s, receiver.URL)
 	channel, err := s.SaveNotificationChannel("", NotificationChannelInput{Name: "PHP only", URL: receiver.URL, Secret: "fixture-signing-secret", Enabled: true, Kinds: []string{"php-security"}})
 	if err != nil {
 		t.Fatal(err)
@@ -65,7 +66,7 @@ func TestOutboundPHPEventCountsScopeAndPrivacy(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i := 0; i < 4; i++ {
-		if err = a.dispatchOutbound(context.Background(), webhookHTTPClient()); err != nil {
+		if err = a.dispatchOutbound(context.Background(), a.Store.webhookLoopback.httpClient()); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -134,6 +135,7 @@ func TestOutboundLivePHPCodeSecurity(t *testing.T) {
 		w.WriteHeader(204)
 	}))
 	defer receiver.Close()
+	allowWebhookTestReceiver(t, s, receiver.URL)
 	channel, err := s.SaveNotificationChannel("", NotificationChannelInput{Name: "owned live PHP QA", URL: receiver.URL, Secret: "fixture-signing-secret", Enabled: true, Kinds: []string{"php-security"}})
 	if err != nil {
 		t.Fatal(err)
@@ -169,7 +171,7 @@ func TestOutboundLivePHPCodeSecurity(t *testing.T) {
 	}
 	deadline := time.Now().Add(10 * time.Second)
 	for len(received) < 3 && time.Now().Before(deadline) {
-		if err = a.dispatchOutbound(context.Background(), webhookHTTPClient()); err != nil {
+		if err = a.dispatchOutbound(context.Background(), a.Store.webhookLoopback.httpClient()); err != nil {
 			t.Fatal(err)
 		}
 	}

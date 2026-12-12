@@ -24,6 +24,9 @@ func (s *Store) CreateAppProxySite(name, slug, domain, projectID string, port in
 		return "", errors.New("请填写有效的网站主域名")
 	}
 	settings := SiteSettings{Mode: "proxy", ProxyURL: fmt.Sprintf("http://127.0.0.1:%d", port), ProxyPreserveHost: true, WebServer: "nginx"}
+	if err := ValidateSiteProxyUpstream(settings.ProxyURL); err != nil {
+		return "", err
+	}
 	return s.createSiteAtDomain(name, slug, domain, key, actor, "", &settings, projectID, port)
 }
 
@@ -39,6 +42,10 @@ func (s *Store) ProjectSiteReference(projectID string) (string, error) {
 	return name, e
 }
 
+func appSiteSettingsMatch(settings SiteSettings, port int) bool {
+	return settings.Mode == "proxy" && settings.WebServer == "nginx" && settings.ProxyURL == fmt.Sprintf("http://127.0.0.1:%d", port) && settings.ProxyPreserveHost
+}
+
 func finishAppSiteBinding(tx *sql.Tx, siteID string, settings SiteSettings) error {
 	var port int
 	e := tx.QueryRow(`SELECT host_port FROM app_site_bindings WHERE site_id=?`, siteID).Scan(&port)
@@ -48,7 +55,7 @@ func finishAppSiteBinding(tx *sql.Tx, siteID string, settings SiteSettings) erro
 	if e != nil {
 		return e
 	}
-	if settings.Mode == "proxy" && settings.WebServer == "nginx" && settings.ProxyURL == fmt.Sprintf("http://127.0.0.1:%d", port) && settings.ProxyPreserveHost {
+	if appSiteSettingsMatch(settings, port) {
 		return nil
 	}
 	_, e = tx.Exec(`DELETE FROM app_site_bindings WHERE site_id=?`, siteID)
