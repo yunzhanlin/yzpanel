@@ -20,6 +20,7 @@ type AppRegistryStatus struct {
 	StateKnown              bool                      `json:"state_known"`
 	Installed               bool                      `json:"installed"`
 	Healthy                 bool                      `json:"healthy"`
+	HealthPending           bool                      `json:"health_pending,omitempty"`
 	Detail                  string                    `json:"detail"`
 	Supported               bool                      `json:"supported"`
 	ComposeReady            *bool                     `json:"compose_ready,omitempty"`
@@ -173,14 +174,6 @@ var contextWithTimeout = func(parent context.Context, timeout time.Duration) (co
 func (a *Server) appRegistryStatuses(ctx context.Context, catalog appcatalog.Catalog) []AppRegistryStatus {
 	var receiptErr error
 	receipts := map[string]registryReceipt{}
-	if a.Store != nil {
-		receiptErr = a.reconcileRegistryReceipts(ctx)
-		var readErr error
-		receipts, readErr = a.Store.registryReceipts()
-		if readErr != nil {
-			receiptErr = readErr
-		}
-	}
 	var runtimes struct {
 		Installed     []registryInstalledRuntime `json:"installed"`
 		UnverifiedPHP []string                   `json:"unverified_php_releases"`
@@ -207,6 +200,32 @@ func (a *Server) appRegistryStatuses(ctx context.Context, catalog appcatalog.Cat
 	// Independent probes must not inherit time already spent by a slow earlier probe.
 	var runtimeErr, softwareErr, composeErr error
 	var probes sync.WaitGroup
+	if a.Store != nil {
+		probes.Add(1)
+		go func() {
+			defer probes.Done()
+			receiptErr = a.reconcileRegistryReceipts(ctx)
+			var readErr error
+			receipts, readErr = a.Store.registryReceipts()
+			if readErr != nil {
+				receiptErr = readErr
+			}
+		}()
+	}
+	softwarePath := "/v1/software?inventory=1"
+	var loadBalanceReceipt SoftwareAppStatus
+	var loadBalanceErr error
+	observeLoadBalance := slices.ContainsFunc(catalog.Apps, func(app appcatalog.CatalogItem) bool {
+		return app.Provider == "panel-module" && app.Target == "load-balance" && app.Stage == "ready"
+	})
+	if observeLoadBalance {
+		softwarePath += "&exclude_load_balance=1"
+		probes.Add(1)
+		go func() {
+			defer probes.Done()
+			loadBalanceErr = a.Executor.Call(ctx, http.MethodGet, LoadBalanceInventoryPath, nil, &loadBalanceReceipt)
+		}()
+	}
 	probes.Add(3)
 	go func() {
 		defer probes.Done()
@@ -214,7 +233,7 @@ func (a *Server) appRegistryStatuses(ctx context.Context, catalog appcatalog.Cat
 	}()
 	go func() {
 		defer probes.Done()
-		softwareErr = a.Executor.Call(ctx, http.MethodGet, "/v1/software", nil, &softwareRows)
+		softwareErr = a.Executor.Call(ctx, http.MethodGet, softwarePath, nil, &softwareRows)
 	}()
 	go func() {
 		defer probes.Done()
@@ -301,8 +320,20 @@ func (a *Server) appRegistryStatuses(ctx context.Context, catalog appcatalog.Cat
 			}
 		case "panel-module":
 			row, present := software[app.Target]
-			status.StateKnown = softwareErr == nil && present && !row.StateUnknown
+			if app.Target == "load-balance" && observeLoadBalance {
+				var httpErr *ExecutorHTTPError
+				switch {
+				case loadBalanceErr == nil:
+					row, present = loadBalanceReceipt, loadBalanceReceipt.ID == app.Target
+				case errors.As(loadBalanceErr, &httpErr) && httpErr.Status == http.StatusNotFound:
+					// Before this endpoint existed, the inventory included the row.
+				default:
+					row, present = SoftwareAppStatus{}, false
+				}
+			}
+			status.StateKnown = present && !row.StateUnknown
 			status.Installed, status.Healthy = row.Installed, row.Healthy
+			status.HealthPending = status.StateKnown && row.Installed && row.HealthPending && !row.Healthy
 			status.InstalledVersion = row.Version
 			status.VersionKnown = status.Installed && appcatalog.ValidVersion(row.Version)
 			if row.Detail != "" {

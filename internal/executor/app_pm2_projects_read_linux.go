@@ -81,7 +81,7 @@ func (s *Service) readPM2Projects(ctx context.Context, in core.AppModuleInput) (
 			failures = append(failures, map[string]any{"resource_id": id, "state": "unknown", "error": "原项目身份或内容无法核对，未读取其他服务"})
 			continue
 		}
-		state, stateErr := s.readPM2UnitState(ctx, "panel-pm2@"+id+".service")
+		state, usage, stateErr := s.readPM2UnitObservation(ctx, "panel-pm2@"+id+".service", true)
 		current, nextDigest, readErr := s.pm2StopApp(id)
 		if readErr != nil || current.ID != app.ID || nextDigest != digest || !d.current() {
 			pageComplete = false
@@ -89,6 +89,9 @@ func (s *Service) readPM2Projects(ctx context.Context, in core.AppModuleInput) (
 			continue
 		}
 		row := map[string]any{"app": publicPM2App(app), "original_project_sha256": digest, "state": state.ActiveState, "state_known": stateErr == nil, "boot_enabled": state.UnitFileState == "enabled"}
+		if usage != nil {
+			row["unit_usage"] = usage
+		}
 		if stateErr != nil {
 			pageComplete = false
 			row["state"], row["boot_enabled"], row["error"] = "unknown", nil, stateErr.Error()

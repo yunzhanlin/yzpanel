@@ -173,7 +173,7 @@ func listMemcachedUnixProject(ctx context.Context, id string) (map[string]any, e
 		if err != nil || actual != p.head.ContainerID || p.current(ctx) != nil {
 			return out, nil
 		}
-		out["containers"], out["state"], out["state_known"] = 1, "stopped", true
+		out["containers"], out["state"], out["state_known"], out["all_containers_exited"] = 1, "stopped", true, true
 		return out, nil
 	}
 	actual, pid, _, err := memcachedUnixRuntime(ctx, raw, metadata, p.head.Operation.SiteID, account, read)

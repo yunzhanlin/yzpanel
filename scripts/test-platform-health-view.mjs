@@ -47,3 +47,22 @@ test('invalid context, corrupt or partial reports, excessive bytes and non-JSON 
  const c=new PlatformHealthSnapshot();for(const invalid of [undefined,{...context,generation:-1},{...context,generation:NaN},{...context,installationID:'bad'}]){assert.equal(c.remember(sample(),invalid),false);assert.equal(c.restore(context),undefined);}
  const source=readFileSync(new URL('../web/src/platformHealthSnapshot.ts',import.meta.url),'utf8');assert.doesNotMatch(source,/localStorage|sessionStorage|fetch\(|setInterval|setTimeout/);
 });
+
+test('optional native Swap and load fields preserve legacy validity and report actual zero separately', () => {
+  const r=sample(), health=r.hosts[0].report.health;
+  assert.equal(platformFleetView(r,now).hosts[0].swap.percent,null);
+  assert.equal(platformFleetView(r,now).hosts[0].load,null);
+  Object.assign(health,{swap_total:0,swap_free:0,load:'0.00 / 2.25 / 12.50',load_1:0});
+  let v=platformFleetView(r,now).hosts[0];
+  assert.equal(v.swap.capacity,'未配置');
+  assert.deepEqual(v.load,[0,2.25,12.5]);
+  assert.equal(v.cores,2);
+  Object.assign(health,{swap_total:4096,swap_free:4096,load_1:1});
+  v=platformFleetView(r,now).hosts[0];
+  assert.equal(v.swap.percent,0);
+  assert.equal(v.load,null);
+  Object.assign(health,{swap_free:3072});
+  assert.equal(platformFleetView(r,now).hosts[0].swap.percent,25);
+  Object.assign(health,{swap_free:5000});
+  assert.equal(platformFleetView(r,now).hosts[0].swap.percent,null);
+});

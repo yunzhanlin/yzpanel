@@ -182,3 +182,81 @@ func TestMemcachedReadOnlyRunNativeClosedOriginalRefusals(t *testing.T) {
 		})
 	}
 }
+
+func TestMemcachedReadOnlyRunNativeBoundedWaitPreservesOriginalLock(t *testing.T) {
+	t.Run("concurrent read-only observer", func(t *testing.T) {
+		_, root, current, valid := memcachedReadOnlyRunFixture(t)
+		prior, err := holdMemcachedReadOnlyRun(root, current, valid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer prior.Close()
+		closed := make(chan struct{})
+		go func() {
+			defer close(closed)
+			time.Sleep(200 * time.Millisecond)
+			prior.Close()
+		}()
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		next, err := holdMemcachedReadOnlyRunUntil(ctx, root, current, valid)
+		<-closed
+		if err != nil || next == nil || !next.current() {
+			t.Fatal("bounded read-only observer failed to acquire the original inode", err)
+		}
+		defer next.Close()
+		writer, err := root.OpenFile("run.lock", os.O_RDWR|unix.O_NOFOLLOW, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer writer.Close()
+		if err := unix.Flock(int(writer.Fd()), unix.LOCK_EX|unix.LOCK_NB); !errors.Is(err, unix.EWOULDBLOCK) {
+			t.Fatal("new observer did not hold the original lock exclusively", err)
+		}
+	})
+
+	t.Run("live writer reaches deadline", func(t *testing.T) {
+		_, root, current, valid := memcachedReadOnlyRunFixture(t)
+		writer, err := memcachedUnixJournalLock(root, "run.lock", false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer writer.Close()
+		ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
+		defer cancel()
+		observer, err := holdMemcachedReadOnlyRunUntil(ctx, root, current, valid)
+		if err == nil || observer != nil || !errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			t.Fatal("an active writer was not refused at the admission deadline", err)
+		}
+	})
+
+	t.Run("named lock replaced while waiting", func(t *testing.T) {
+		path, root, current, valid := memcachedReadOnlyRunFixture(t)
+		writer, err := memcachedUnixJournalLock(root, "run.lock", false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer writer.Close()
+		// The first validation sees the held inode. Replace the visible file
+		// during the wait, before the original lock is ever released.
+		checks := 0
+		anchor := func() bool {
+			checks++
+			if checks == 5 {
+				if err := os.Rename(filepath.Join(path, "run.lock"), filepath.Join(path, "original")); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(path, "run.lock"), nil, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			return current()
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		observer, err := holdMemcachedReadOnlyRunUntil(ctx, root, anchor, valid)
+		if err == nil || observer != nil || ctx.Err() != nil {
+			t.Fatal("wait subscribed to the replacement lock instead of refusing immediately", err)
+		}
+	})
+}

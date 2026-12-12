@@ -6,11 +6,12 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestAnalyticsSiteInventoryReflectsAppliedCollectionWithoutKeys(t *testing.T) {
 	a, site, config := analyticsFixture(t, false)
-	accessUser(t, a.Store, "analytics-admin", "admin", []string{"sites"})
+	actor := accessUser(t, a.Store, "analytics-admin", "admin", []string{"sites"})
 	accessUser(t, a.Store, "analytics-disallowed", "admin", []string{"runtimes"})
 	accessUser(t, a.Store, "analytics-viewer", "viewer", []string{"sites"})
 
@@ -44,10 +45,10 @@ func TestAnalyticsSiteInventoryReflectsAppliedCollectionWithoutKeys(t *testing.T
 		}
 	}
 	admin := login("analytics-admin")
-	check := func(mode string) {
+	check := func(mode string, views, visitors int, latest int64) {
 		t.Helper()
 		w := request("GET", path, "", admin)
-		if w.Code != 200 || strings.Contains(w.Body.String(), config.Key) || strings.Contains(w.Body.String(), "127.0.0.1") {
+		if w.Code != 200 || w.Header().Get("Cache-Control") != "no-store" || strings.Contains(w.Body.String(), config.Key) || strings.Contains(w.Body.String(), "127.0.0.1") {
 			t.Fatal("unexpected inventory response", w.Code, w.Body)
 		}
 		var out struct {
@@ -56,12 +57,32 @@ func TestAnalyticsSiteInventoryReflectsAppliedCollectionWithoutKeys(t *testing.T
 		if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil || len(out.Sites) != 1 || out.Sites[0].ID != site.ID || out.Sites[0].Mode != mode {
 			t.Fatal("unexpected inventory status", out, err)
 		}
+		if got := out.Sites[0]; got.PV != views || got.UV != visitors || got.Latest != latest {
+			t.Fatalf("incorrect 24 hour inventory statistics %#v", got)
+		}
 	}
-	check("off")
+	check("off", 0, 0, 0)
+	now := time.Now().Unix()
+	for _, event := range []struct {
+		at            int64
+		kind, visitor string
+	}{
+		{now - 120, "pageview", "visitor-a"},
+		{now - 70, "pageview", "visitor-a"},
+		{now - 60, "pageview", "visitor-b"},
+		{now - 10, "engagement", "visitor-c"},
+		{now - 86430, "pageview", "visitor-d"},
+		{now + 3600, "pageview", "visitor-e"},
+	} {
+		if _, err := a.Store.DB.Exec("INSERT INTO analytics_events VALUES (?,?,?,?,?,?,?,?,?)", site.ID, ID(), event.at, event.visitor, ID(), event.kind, "/", "", "{}"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check("off", 3, 2, now-60)
 	if _, err := a.Store.DB.Exec("UPDATE analytics_config SET enabled=1 WHERE site_id=?", site.ID); err != nil {
 		t.Fatal(err)
 	}
-	check("inconsistent")
+	check("inconsistent", 3, 2, now-60)
 	for _, next := range []struct {
 		inject bool
 		mode   string
@@ -75,6 +96,12 @@ func TestAnalyticsSiteInventoryReflectsAppliedCollectionWithoutKeys(t *testing.T
 		if _, err := a.Store.DB.Exec("UPDATE sites SET settings_json=? WHERE id=?", string(settings), site.ID); err != nil {
 			t.Fatal(err)
 		}
-		check(next.mode)
+		check(next.mode, 3, 2, now-60)
+	}
+	if _, err := a.Store.DB.Exec("UPDATE app_user_roles SET site_ids=? WHERE user_id=?", `["`+ID()+`"]`, actor.ID); err != nil {
+		t.Fatal(err)
+	}
+	if w := request("GET", path, "", admin); w.Code != 200 || strings.Contains(w.Body.String(), site.ID) {
+		t.Fatal("site outside assigned scope leaked in statistics", w.Code, w.Body)
 	}
 }

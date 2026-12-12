@@ -30,8 +30,9 @@ const mysqlJobs = "/var/lib/panel-executor/mysql-jobs"
 const mysqlBackups = "/var/backups/panel/mysql"
 
 type mysqlManifest struct {
-	Server core.DatabaseServer `json:"server"`
-	Ready  bool                `json:"ready"`
+	Server        core.DatabaseServer `json:"server"`
+	Ready         bool                `json:"ready"`
+	LastPortJobID string              `json:"last_port_job_id,omitempty"`
 }
 type mysqlJob struct {
 	Operation     core.DatabaseOperation     `json:"operation"`
@@ -48,7 +49,10 @@ func mysqlUser(id string) string   { return "ms" + id[:24] }
 func mysqlDir(id string) string    { return "/srv/panel/mysql/" + id }
 func mysqlConfig(id string) string { return mysqlRoot + "/" + id }
 func mysqlSocket(id string) string { return "/run/panel-mysql-" + id + "/mysql.sock" }
-func mysqlUnit(id string) string   { return "panel-mysql@" + id + ".service" }
+func managedMySQLConfig(s core.DatabaseServer, r runtimecatalog.Release) string {
+	return fmt.Sprintf("[mysqld]\nbasedir=%s\ndatadir=%s/data\nsocket=%s\npid-file=/run/panel-mysql-%s/mysql.pid\nport=%d\nbind-address=127.0.0.1\nmysqlx=OFF\nlog-error=%s/logs/error.log\ntmpdir=%s/tmp\nsecure-file-priv=NULL\nlocal-infile=OFF\npartial-revokes=ON\nskip-name-resolve\ninnodb-buffer-pool-size=128M\ninnodb-redo-log-capacity=64M\nmax-connections=20\ntable-open-cache=128\nperformance-schema=OFF\nskip-log-bin\ncharacter-set-server=utf8mb4\ncollation-server=utf8mb4_0900_ai_ci\n", r.Prefix(), mysqlDir(s.ID), mysqlSocket(s.ID), s.ID, s.Port, mysqlDir(s.ID), mysqlDir(s.ID))
+}
+func mysqlUnit(id string) string { return "panel-mysql@" + id + ".service" }
 func writeJSON(path string, v any) error {
 	b, e := json.Marshal(v)
 	if e != nil {
@@ -65,7 +69,8 @@ func readMySQL(id string) (mysqlManifest, error) {
 	if e == nil {
 		e = json.Unmarshal(b, &m)
 	}
-	if e == nil && (!core.ValidDatabaseServer(m.Server) || m.Server.ID != id) {
+	if e == nil && (!core.ValidDatabaseServer(m.Server) || m.Server.ID != id ||
+		m.LastPortJobID != "" && !core.ValidID(m.LastPortJobID)) {
 		e = errors.New("实例清单不匹配")
 	}
 	return m, e
@@ -94,6 +99,9 @@ func ServeMySQL(id string) error {
 	if e != nil {
 		return e
 	}
+	if err := verifyMySQLStorageBinding(m.Server, false); err != nil {
+		return err
+	}
 	r, _ := runtimecatalog.Find(m.Server.ReleaseID)
 	if _, e = LoadRuntime(r.ID); e != nil {
 		return e
@@ -109,8 +117,13 @@ func ServeMySQL(id string) error {
 	}
 	binary := r.Prefix() + "/bin/mysqld"
 	args := []string{binary, "--defaults-file=" + mysqlConfig(id) + "/my.cnf", "--user=" + mysqlUser(id)}
+	if m.LastPortJobID != "" {
+		args = append(args, "--port="+strconv.Itoa(m.Server.Port))
+	}
 	if !m.Ready {
 		args = append(args, "--skip-networking", "--init-file="+mysqlConfig(id)+"/bootstrap.sql")
+	} else {
+		applyMySQLMemoryProtection(id)
 	}
 	return syscall.Exec(binary, args, []string{"PATH=/usr/bin:/bin", "LANG=C", "LD_LIBRARY_PATH=" + r.Prefix() + "/lib/private:" + r.Prefix() + "/lib"})
 }
@@ -317,7 +330,7 @@ func prepareMySQL(ctx context.Context, s core.DatabaseServer, add func(string)) 
 		return e
 	}
 	r, _ := runtimecatalog.Find(s.ReleaseID)
-	config := fmt.Sprintf("[mysqld]\nbasedir=%s\ndatadir=%s/data\nsocket=%s\npid-file=/run/panel-mysql-%s/mysql.pid\nport=%d\nbind-address=127.0.0.1\nmysqlx=OFF\nlog-error=%s/logs/error.log\ntmpdir=%s/tmp\nsecure-file-priv=NULL\nlocal-infile=OFF\npartial-revokes=ON\nskip-name-resolve\ninnodb-buffer-pool-size=128M\ninnodb-redo-log-capacity=64M\nmax-connections=20\ntable-open-cache=128\nperformance-schema=OFF\nskip-log-bin\ncharacter-set-server=utf8mb4\ncollation-server=utf8mb4_0900_ai_ci\n", r.Prefix(), mysqlDir(s.ID), mysqlSocket(s.ID), s.ID, s.Port, mysqlDir(s.ID), mysqlDir(s.ID))
+	config := managedMySQLConfig(s, r)
 	if e = atomicWrite(cfg+"/my.cnf", []byte(config), 0640); e != nil {
 		return e
 	}
@@ -533,10 +546,18 @@ func (w *limitBackupWriter) Write(b []byte) (int, error) {
 func verifyMySQLBackup(b core.DatabaseBackup) error {
 	return verifyMySQLBackupAt(mysqlBackups, b)
 }
-func verifyMySQLBackupAt(base string,b core.DatabaseBackup)error{
- if filepath.Clean(base)!=base{return errors.New("备份目录无效")}
- if err:=core.ValidateDatabaseBackupProvenance(b);err!=nil{return err}
- f,_,err:=openVerifiedBackup(context.Background(),base,b);if err!=nil{return err};return f.Close()
+func verifyMySQLBackupAt(base string, b core.DatabaseBackup) error {
+	if filepath.Clean(base) != base {
+		return errors.New("备份目录无效")
+	}
+	if err := core.ValidateDatabaseBackupProvenance(b); err != nil {
+		return err
+	}
+	f, _, err := openVerifiedBackup(context.Background(), base, b)
+	if err != nil {
+		return err
+	}
+	return f.Close()
 }
 func restoreMySQL(ctx context.Context, s core.DatabaseServer, db core.Database, b core.DatabaseBackup) error {
 	return restoreMySQLAt(ctx, mysqlBackups, s, db, b)
@@ -603,6 +624,13 @@ func readMySQLJob(id string) (mysqlJob, error) {
 	}
 	return j, e
 }
+func databaseJobUnit(op core.DatabaseOperation) string {
+	if op.Action == core.MySQLStorageMoveAction {
+		return mysqlStorageJobUnit(op)
+	}
+	return "panel-mysql-job@" + op.JobID + ".service"
+}
+
 func RunDatabaseJob(id string) (ret error) {
 	j, e := readMySQLJob(id)
 	if e != nil {
@@ -625,6 +653,12 @@ func RunDatabaseJob(id string) (ret error) {
 	op := j.Operation
 	if op.JobID != id || !core.ValidDatabaseServer(op.Server) {
 		return errors.New("任务参数无效")
+	}
+	if !op.ValidStorageMove() {
+		return errors.New("MySQL 数据迁移参数无效")
+	}
+	if !op.ValidPortChange() {
+		return errors.New("MySQL 端口修改参数与任务不匹配")
 	}
 	if !core.ValidMySQLSnapshotMode(op.BackupConsistency) || (op.Action != "backup_database" && op.BackupConsistency != "") {
 		return errors.New("备份一致性参数与任务不匹配")
@@ -724,7 +758,11 @@ func RunDatabaseJob(id string) (ret error) {
 			ret = e
 		}
 	}()
-	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Minute)
+	duration := 25 * time.Minute
+	if op.Action == core.MySQLStorageMoveAction {
+		duration = 55 * time.Minute
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), duration)
 	defer cancel()
 	add("核对实例、精确版本、任务归属与独立执行锁")
 	if op.Action == "create_instance" {
@@ -733,6 +771,29 @@ func RunDatabaseJob(id string) (ret error) {
 		}
 		j.Result.ServerStatus = "running"
 		add("实际 SQL 认证、版本、端口、socket 和数据目录检查通过")
+		return nil
+	}
+	if op.Action == core.MySQLStorageMoveAction {
+		runtimeLease, err := runtimeUseLock()
+		if err != nil {
+			return err
+		}
+		defer runtimeLease.Close()
+		return moveStoppedMySQLStorage(ctx, op, add)
+	}
+	if op.Action != "stop_instance" {
+		systemdWillAttach := op.Action == "start_instance" || op.Action == "restart_instance"
+		if err := verifyMySQLStorageBinding(op.Server, systemdWillAttach); err != nil {
+			return err
+		}
+	}
+	if op.Action == core.MySQLPortChangeAction {
+		j.Result.ServerPort, e = changeStoppedMySQLPort(ctx, op)
+		if e != nil {
+			return e
+		}
+		j.Result.ServerStatus = "stopped"
+		add("新端口已经保存；启动实例后使用新端口连接")
 		return nil
 	}
 	m, e := readMySQL(op.Server.ID)
@@ -826,6 +887,10 @@ func RunDatabaseJob(id string) (ret error) {
 	return nil
 }
 func mysqlRoutes(m *http.ServeMux) {
+	mysqlDiagnosticsRoutes(m)
+	mysqlMemoryProtectionRoutes(m)
+	mysqlBinaryLogRoutes(m)
+	mysqlTuning(m)
 	m.HandleFunc("POST /v1/databases/jobs/{id}/restore-cleanup", func(w http.ResponseWriter, r *http.Request) {
 		if r.ContentLength != 0 {
 			respond(w, 400, map[string]string{"error": "原独立清理只接受固定任务ID，不接附加载荷"})
@@ -868,8 +933,16 @@ func mysqlRoutes(m *http.ServeMux) {
 			respond(w, 400, map[string]string{"error": "备份一致性参数与任务不匹配"})
 			return
 		}
+		if !op.ValidStorageMove() {
+			respond(w, 400, map[string]string{"error": "MySQL 数据迁移参数无效"})
+			return
+		}
+		if !op.ValidPortChange() {
+			respond(w, 400, map[string]string{"error": "MySQL 端口修改参数无效"})
+			return
+		}
 		switch op.Action {
-		case "create_instance", "start_instance", "stop_instance", "restart_instance", "create_database", "backup_database", "restore_database", "migrate_database", "migrate_mariadb_database", "import_database", "overwrite_database", "create_account", "update_account", "rotate_account", "enable_account", "disable_account", "quarantine_account", "restore_account", "quarantine_database", "recover_database":
+		case core.MySQLPortChangeAction, core.MySQLStorageMoveAction, "create_instance", "start_instance", "stop_instance", "restart_instance", "create_database", "backup_database", "restore_database", "migrate_database", "migrate_mariadb_database", "import_database", "overwrite_database", "create_account", "update_account", "rotate_account", "enable_account", "disable_account", "quarantine_account", "restore_account", "quarantine_database", "recover_database":
 		default:
 			respond(w, 400, map[string]string{"error": "操作不允许"})
 			return
@@ -953,7 +1026,7 @@ func mysqlRoutes(m *http.ServeMux) {
 				respond(w, 202, old.Result)
 				return
 			}
-			active, _ := RunCommand(r.Context(), "/usr/bin/systemctl", "show", "-p", "ActiveState", "--value", "panel-mysql-job@"+op.JobID+".service")
+			active, _ := RunCommand(r.Context(), "/usr/bin/systemctl", "show", "-p", "ActiveState", "--value", databaseJobUnit(op))
 			if old.Result.State == "succeeded" || strings.TrimSpace(active) == "activating" || strings.TrimSpace(active) == "active" {
 				respond(w, 202, old.Result)
 				return
@@ -974,7 +1047,11 @@ func mysqlRoutes(m *http.ServeMux) {
 		}
 		j := mysqlJob{Operation: op, Result: core.DatabaseResult{State: "queued", Steps: []core.Step{}}}
 		if e = writeJSON(mysqlJobs+"/"+op.JobID+".json", j); e == nil {
-			_, e = RunCommand(r.Context(), "/usr/bin/systemctl", "start", "--no-block", "panel-mysql-job@"+op.JobID+".service")
+			if op.Action == core.MySQLStorageMoveAction {
+				e = startMySQLStorageJob(r.Context(), op)
+			} else {
+				_, e = RunCommand(r.Context(), "/usr/bin/systemctl", "start", "--no-block", databaseJobUnit(op))
+			}
 		}
 		if e != nil {
 			respond(w, 500, map[string]string{"error": e.Error()})
@@ -1002,7 +1079,7 @@ func mysqlRoutes(m *http.ServeMux) {
 			}
 		}
 		if j.Result.State == "running" || j.Result.State == "queued" {
-			active, _ := RunCommand(r.Context(), "/usr/bin/systemctl", "show", "-p", "ActiveState", "--value", "panel-mysql-job@"+j.Operation.JobID+".service")
+			active, _ := RunCommand(r.Context(), "/usr/bin/systemctl", "show", "-p", "ActiveState", "--value", databaseJobUnit(j.Operation))
 			if strings.TrimSpace(active) == "failed" || strings.TrimSpace(active) == "inactive" {
 				// A oneshot can become inactive in the narrow interval between its
 				// final atomic journal publish and this status read. Re-read the
@@ -1022,6 +1099,9 @@ func mysqlRoutes(m *http.ServeMux) {
 					j.Result.Error = "数据库执行进程已停止，可核对后重试"
 				}
 			}
+		}
+		if j.Operation.Action == core.MySQLPortChangeAction && j.Result.State == "failed" {
+			j.Result = observeInterruptedMySQLPortChange(r.Context(), j.Operation, j.Result)
 		}
 		if j.Result.State == core.DatabaseRestoreCleanupPending {
 			view, err := observeMySQLRestoreCleanupResultAt(r.Context(), managedMySQLMaintenanceFS(), j.Operation)
@@ -1053,8 +1133,13 @@ func mysqlRoutes(m *http.ServeMux) {
 				case errors.Is(e, errMySQLInspectionDeferred):
 					item["inspection_deferred"] = true
 				case e == nil:
-					item["authenticated"] = true
-					item["version"] = strings.Split(q, "\t")[0]
+					version, port, found := strings.Cut(q, "\t")
+					actualPort, err := strconv.Atoi(port)
+					item["authenticated"] = found && err == nil
+					item["version"] = version
+					if found && err == nil {
+						item["port"] = actualPort
+					}
 				default:
 					item["authenticated"] = false
 				}
@@ -1094,7 +1179,13 @@ func mysqlRoutes(m *http.ServeMux) {
 	})
 }
 
-func verifyMySQLBackupContext(ctx context.Context,b core.DatabaseBackup)error{
- if err:=core.ValidateDatabaseBackupProvenance(b);err!=nil{return err}
- f,_,err:=openVerifiedBackup(ctx,mysqlBackups,b);if err!=nil{return err};return f.Close()
+func verifyMySQLBackupContext(ctx context.Context, b core.DatabaseBackup) error {
+	if err := core.ValidateDatabaseBackupProvenance(b); err != nil {
+		return err
+	}
+	f, _, err := openVerifiedBackup(ctx, mysqlBackups, b)
+	if err != nil {
+		return err
+	}
+	return f.Close()
 }

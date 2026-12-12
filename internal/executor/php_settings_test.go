@@ -45,3 +45,168 @@ func TestPHPConfigurationChangesCandidateWithoutChangingLegacyHealth(t *testing.
 		t.Fatal("the PHP worker must prove the configured functions are unavailable")
 	}
 }
+
+func TestPHPNamedFunctionRestrictionsReachFPMAndItsProbe(t *testing.T) {
+	options := core.DefaultPHPSettings()
+	options.BlockProcessFunctions = true
+	options.DisabledFunctions = []string{"phpinfo", "putenv", "exec"}
+	site := core.Site{ID: core.ID(), Domain: "restricted.localhost", PHPVersionID: "php-8.4.25",
+		Settings: core.DefaultSiteSettings(core.SiteSettings{PHP: &options})}
+	config := phpPoolConfiguration(site, "/srv/panel/sites/"+site.ID)
+	want := "php_admin_value[disable_functions] = exec,passthru,shell_exec,system,proc_open,popen,pcntl_exec,phpinfo,putenv\n"
+	if !strings.Contains(config, want) || strings.Count(config, "php_admin_value[disable_functions]") != 1 {
+		t.Fatal("FPM did not receive one combined function list", config)
+	}
+	if probe := phpProbeScript(site); !strings.Contains(probe, "'pcntl_exec','phpinfo','putenv'") {
+		t.Fatal("the actual FPM readback did not cover the configured functions", probe)
+	}
+}
+
+func TestPHPSessionRetentionStaysInTheSiteFPMConfiguration(t *testing.T) {
+	site := core.Site{
+		ID:           strings.Repeat("a", 32),
+		PHPVersionID: "php-8.5.13",
+	}
+	dir := "/srv/panel/sites/" + site.ID
+	settings := core.DefaultPHPSettings()
+	site.Settings.PHP = &settings
+	originalID := core.PHPInstanceID(site)
+	originalConfig := phpPoolConfiguration(site, dir)
+	if strings.Contains(originalConfig, "session.gc_maxlifetime") {
+		t.Fatal("legacy pools should inherit the runtime value")
+	}
+	settings.SessionGCLifetime = 7200
+	if err := core.ValidatePHPSettings(&settings); err != nil {
+		t.Fatal(err)
+	}
+	configured := phpPoolConfiguration(site, dir)
+	if !strings.Contains(configured, "php_admin_value[session.gc_maxlifetime] = 7200\n") ||
+		!strings.Contains(configured, "php_admin_value[session.save_path] = "+dir+"/private\n") ||
+		!strings.Contains(phpProbeScript(site), "ini_get('session.gc_maxlifetime')") ||
+		!strings.Contains(phpProbeExpected(site), "|7200|") ||
+		core.PHPInstanceID(site) == originalID {
+		t.Fatal("the site pool or the real FPM probe is missing the saved lifetime", configured)
+	}
+	for _, value := range core.PHPIniValues(&settings) {
+		if value[0] == "session.gc_maxlifetime" {
+			t.Fatal("file collection must stay in the FPM pool with its private session path")
+		}
+	}
+	settings.SessionGCLifetime = 0
+	if core.PHPInstanceID(site) != originalID || phpPoolConfiguration(site, dir) != originalConfig {
+		t.Fatal("clearing the lifetime should restore the original pool")
+	}
+	for _, value := range []int{-1, 2592001} {
+		settings.SessionGCLifetime = value
+		if core.ValidatePHPSettings(&settings) == nil {
+			t.Fatal("accepted an out-of-range cleanup threshold", value)
+		}
+	}
+}
+
+func TestPHPRequestLimitsApplyOnlyToTheSelectedFPMInstance(t *testing.T) {
+	site := core.Site{ID: strings.Repeat("b", 32), PHPVersionID: "php-8.5.13"}
+	settings := core.DefaultPHPSettings()
+	site.Settings.PHP = &settings
+	dir := "/srv/panel/sites/" + site.ID
+	originalID, originalConfig := core.PHPInstanceID(site), phpPoolConfiguration(site, dir)
+
+	timeLimit, variables, uploads := 0, 7, 2
+	settings.MaxInputTimeSeconds, settings.MaxInputVariables, settings.MaxFileUploads = &timeLimit, &variables, &uploads
+	if err := core.ValidatePHPSettings(&settings); err != nil {
+		t.Fatal(err)
+	}
+	config, probe := phpPoolConfiguration(site, dir), phpProbeScript(site)
+	for name, value := range map[string]string{"max_input_time": "0", "max_input_vars": "7", "max_file_uploads": "2"} {
+		if !strings.Contains(config, "php_admin_value["+name+"] = "+value+"\n") ||
+			!strings.Contains(probe, "ini_get('"+name+"')") {
+			t.Fatal("configuration and actual FPM probe do not agree", name)
+		}
+		for _, setting := range core.PHPIniValues(&settings) {
+			if setting[0] == name {
+				t.Fatal("FPM request settings reached the site CLI", name)
+			}
+		}
+	}
+	if !strings.Contains(phpProbeExpected(site), "|0|7|2|") || core.PHPInstanceID(site) == originalID {
+		t.Fatal("the real PHP FPM request probe lost its explicit limits")
+	}
+	timeLimit = -2
+	if core.ValidatePHPSettings(&settings) == nil {
+		t.Fatal("accepted an invalid FPM request timeout")
+	}
+	timeLimit, variables = -1, 0
+	if core.ValidatePHPSettings(&settings) == nil {
+		t.Fatal("accepted zero FPM input variables")
+	}
+	variables, uploads = 100000, 1025
+	if core.ValidatePHPSettings(&settings) == nil {
+		t.Fatal("accepted an invalid upload count")
+	}
+	settings.MaxInputTimeSeconds, settings.MaxInputVariables, settings.MaxFileUploads = nil, nil, nil
+	if core.PHPInstanceID(site) != originalID || phpPoolConfiguration(site, dir) != originalConfig {
+		t.Fatal("clearing limits did not restore byte-compatible pool settings")
+	}
+}
+
+func TestPHPURLStreamRestrictionsAreScopedToTheVerifiedFPMPool(t *testing.T) {
+	protected := core.DefaultPHPSettings()
+	enabled := true
+	protected.BlockURLStreams = &enabled
+	site := core.Site{ID: core.ID(), PHPVersionID: "php-8.5.13", Settings: core.SiteSettings{PHP: &protected}}
+	fpm := phpPoolConfiguration(site, "/srv/panel/sites/fixture")
+	for _, directive := range []string{"allow_url_fopen", "allow_url_include"} {
+		if !strings.Contains(fpm, "php_admin_value["+directive+"] = 0\n") ||
+			!strings.Contains(phpProbeScript(site), "ini_get('"+directive+"')") {
+			t.Fatalf("missing actual FPM restriction or readback for %s", directive)
+		}
+		for _, pair := range core.PHPIniValues(&protected) {
+			if pair[0] == directive {
+				t.Fatalf("the site pool directive leaked into shared CLI defaults: %s", directive)
+			}
+		}
+	}
+	protected.BlockURLStreams = nil
+	if report := phpPoolConfiguration(site, "/srv/panel/sites/fixture"); strings.Contains(report, "allow_url_") {
+		t.Fatal("existing sites lost their inherited PHP stream options")
+	}
+}
+
+func TestPHPSessionCookiePolicyUsesVerifiedFPMOnly(t *testing.T) {
+	settings := core.DefaultPHPSettings()
+	site := core.Site{ID: core.ID(), PHPVersionID: "php-8.5.13", Settings: core.SiteSettings{PHP: &settings}}
+	dir := "/srv/panel/sites/" + site.ID
+	original := phpPoolConfiguration(site, dir)
+	settings.SessionCookies = &core.PHPSessionCookies{HTTPOnly: "on", Secure: "off", SameSite: "Lax", StrictMode: "on"}
+	config, probe := phpPoolConfiguration(site, dir), phpProbeScript(site)
+	for name, val := range map[string]string{
+		"session.cookie_httponly": "1",
+		"session.cookie_secure":   "0",
+		"session.use_strict_mode": "1",
+		"session.cookie_samesite": "Lax",
+	} {
+		if !strings.Contains(config, "php_admin_value["+name+"] = "+val+"\n") ||
+			!strings.Contains(probe, "ini_get('"+name+"')") {
+			t.Fatalf("missing directive or readback for %s", name)
+		}
+		for _, value := range core.PHPIniValues(&settings) {
+			if value[0] == name {
+				t.Fatalf("FPM cookie setting %s leaked into the CLI", name)
+			}
+		}
+	}
+	if !strings.Contains(phpProbeExpected(site), "|1|0|1|Lax|") ||
+		!strings.Contains(config, "php_admin_value[session.save_path] = "+dir+"/private\n") {
+		t.Fatal("the pool probe or original session storage did not survive")
+	}
+	settings.SessionCookies = &core.PHPSessionCookies{Secure: "on", SameSite: "None"}
+	if !strings.Contains(phpPoolConfiguration(site, dir), `php_admin_value[session.cookie_samesite] = "None"`+"\n") ||
+		!strings.Contains(phpProbeExpected(site), "|1|None|") {
+		t.Fatal("SameSite=None must survive the INI scanner as a literal")
+	}
+	settings.SessionCookies = &core.PHPSessionCookies{}
+	site.Settings = core.DefaultSiteSettings(site.Settings)
+	if phpPoolConfiguration(site, dir) != original {
+		t.Fatal("cleared cookie options did not restore inherited pool settings")
+	}
+}

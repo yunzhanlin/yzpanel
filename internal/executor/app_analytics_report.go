@@ -10,6 +10,7 @@ import (
 	"math"
 	"net"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -22,7 +23,7 @@ type analyticsAccess struct {
 	Bytes                                      int64
 	Seconds                                    float64
 
-RequestID                                  string `json:"request_id,omitempty"`
+	RequestID string `json:"request_id,omitempty"`
 }
 
 type analyticsVisitor struct {
@@ -51,10 +52,22 @@ func analyticsWindow(in core.AppModuleInput) (time.Time, time.Time, error) {
 	if !from.IsZero() && !to.IsZero() && !to.After(from) {
 		return from, to, errors.New("结束时间必须晚于开始时间")
 	}
-	if len(in.Search) > 256 || in.StatusCode != 0 && (in.StatusCode < 100 || in.StatusCode > 599) || math.IsNaN(in.MinSeconds) || math.IsInf(in.MinSeconds, 0) || in.MinSeconds < 0 || in.MinSeconds > 3600 {
+	if len(in.Search) > 256 || in.HTTPMethod != "" && !validAnalyticsMethod(in.HTTPMethod) || in.StatusCode != 0 && (in.StatusCode < 100 || in.StatusCode > 599) || math.IsNaN(in.MinSeconds) || math.IsInf(in.MinSeconds, 0) || in.MinSeconds < 0 || in.MinSeconds > 3600 {
 		return from, to, errors.New("统计筛选参数无效")
 	}
 	return from, to, nil
+}
+
+func validAnalyticsMethod(value string) bool {
+	if len(value) == 0 || len(value) > 32 {
+		return false
+	}
+	for _, c := range value {
+		if !(c >= 'A' && c <= 'Z' || c == '-') {
+			return false
+		}
+	}
+	return true
 }
 
 func analyticsClient(agent string) (browser, device string, bot bool) {
@@ -117,10 +130,10 @@ func buildAnalyticsReport(ctx context.Context, reader io.Reader, id string, in c
 			return analyticsAccess{}, nil
 		}
 		return row, nil
-	}, id, in, partial, now, geo...)
+	}, id, in, partial, now, false, geo...)
 }
 
-func buildAnalyticsRows(ctx context.Context, next func() (analyticsAccess, error), id string, in core.AppModuleInput, partial bool, now time.Time, geo ...analyticsGeoLookup) (map[string]any, error) {
+func buildAnalyticsRows(ctx context.Context, next func() (analyticsAccess, error), id string, in core.AppModuleInput, partial bool, now time.Time, includeAccess bool, geo ...analyticsGeoLookup) (map[string]any, error) {
 	from, to, err := analyticsWindow(in)
 	if err != nil {
 		return nil, err
@@ -153,11 +166,16 @@ func buildAnalyticsRows(ctx context.Context, next func() (analyticsAccess, error
 	if len(geo) > 0 {
 		geography = newAnalyticsGeo(geo[0], now)
 	}
+	const sampleSize = 100
 	errorRows, slowRows := []map[string]any{}, []map[string]any{}
+	var accessRows []map[string]any
+	if includeAccess {
+		accessRows = make([]map[string]any, 0, sampleSize)
+	}
 	appendSample := func(rows []map[string]any, row map[string]any) []map[string]any {
-		if len(rows) == 100 {
+		if len(rows) == sampleSize {
 			copy(rows, rows[1:])
-			rows[99] = row
+			rows[sampleSize-1] = row
 			return rows
 		}
 		return append(rows, row)
@@ -188,7 +206,7 @@ func buildAnalyticsRows(ctx context.Context, next func() (analyticsAccess, error
 		row.Path, _, _ = strings.Cut(row.Path, "?")
 		row.Referer = analyticsReferer(row.Referer)
 		browser, device, bot := analyticsClient(row.Agent)
-		if in.OnlyBots && !bot || in.StatusCode != 0 && row.Status != in.StatusCode || in.Search != "" && !strings.Contains(row.Path, in.Search) && !strings.Contains(row.Remote, in.Search) {
+		if in.OnlyBots && !bot || in.HTTPMethod != "" && row.Method != in.HTTPMethod || in.StatusCode != 0 && row.Status != in.StatusCode || in.Search != "" && !strings.Contains(row.Path, in.Search) && !strings.Contains(row.Remote, in.Search) {
 			continue
 		}
 		requests++
@@ -245,6 +263,13 @@ func buildAnalyticsRows(ctx context.Context, next func() (analyticsAccess, error
 			cardinalityLimited = true
 		}
 		sample := map[string]any{"time": row.Time, "ip": row.Remote, "method": row.Method, "path": samplePath, "status": row.Status, "bytes": row.Bytes, "seconds": row.Seconds, "browser": browser, "device": device}
+		if includeAccess {
+			if len(accessRows) < sampleSize {
+				accessRows = append(accessRows, sample)
+			} else {
+				accessRows[(requests-1)%sampleSize] = sample
+			}
+		}
 		if row.Status >= 400 {
 			errorsCount++
 			errorRows = appendSample(errorRows, sample)
@@ -277,6 +302,16 @@ func buildAnalyticsRows(ctx context.Context, next func() (analyticsAccess, error
 		return nil, err
 	}
 	out := map[string]any{"site_id": id, "requests": requests, "bytes": transferred, "unique_ips": len(ips), "errors": errorsCount, "bots": bots, "paths": paths, "status_codes": codes, "hours": hours, "referers": referers, "total_seconds": seconds, "average_seconds": average, "max_seconds": maxSeconds, "latency": latencyReport, "qps_last_minute": float64(recent) / 60, "browsers": browsers, "devices": devices, "methods": methods, "spiders": spiders, "visitors": visitorRows, "error_requests": errorRows, "slow_requests": slowRows, "slow_count": slowCount, "slow_threshold_seconds": slowThreshold, "invalid_lines": invalid, "cardinality_limited": cardinalityLimited, "partial": partial || cardinalityLimited, "updated_at": now.UTC().Format(time.RFC3339), "filters": filters, "scope": "最后 16 MiB 网站访问日志；时间为 UTC；独立 IP 不等于 UV；错误和慢请求各保留最近 100 条"}
+	if includeAccess {
+		start := requests % sampleSize
+		if requests > sampleSize && start != 0 {
+			accessRows = slices.Concat(accessRows[start:], accessRows[:start])
+		}
+		out["access_requests"] = accessRows
+	}
+	if includeAccess || in.HTTPMethod != "" {
+		filters["http_method"] = in.HTTPMethod
+	}
 	if geography != nil {
 		out["geography"] = geography.result(partial || cardinalityLimited)
 	}

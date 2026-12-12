@@ -8,7 +8,7 @@ test('build baseline cannot hide removed gates, missing source binding or unknow
  const digest=v=>createHash('sha256').update(v).digest('hex');
  const baseline=beforeLoadBalanceStreamBuild(text);
  assert.equal(digest(baseline),'af902f50fc54ec540a221761930cecadd721fad248e31de3de456955a9c7e681');
- for(const required of ['APP_CHANNEL="${3:-stable}"', 'APP_CHANNEL" != stable && "$APP_CHANNEL" != candidate', '"$VERSION" != *candidate*', 'PROGRAMME_INPUTS_SHA=', 'PANEL_LDFLAGS=', 'scripts/test-load-balance-stream.mjs', 'scripts/test-load-balance-stream-account-entry.mjs', 'go test -c -ldflags="$EXECUTOR_LDFLAGS"', 'go build -trimpath -buildvcs=false -ldflags="$EXECUTOR_LDFLAGS"', 'go build -trimpath -buildvcs=false -ldflags="$PANEL_RELEASE_LDFLAGS"']){
+ for(const required of ['APP_CHANNEL="${3:-stable}"', 'APP_CHANNEL" != stable && "$APP_CHANNEL" != candidate', '"$VERSION" != *candidate*', 'PROGRAMME_INPUTS_SHA=', 'PANEL_LDFLAGS=', 'scripts/test-load-balance-stream.mjs', 'scripts/test-load-balance-stream-account-entry.mjs', 'go test -c -ldflags="$EXECUTOR_LDFLAGS"', 'go build -trimpath -buildvcs=false -ldflags="$EXECUTOR_LDFLAGS"', 'go build -trimpath -buildvcs=false -ldflags="$PANEL_LDFLAGS"']){
   assert(text.includes(required),'mutation input must exist: '+required);
   assert.throws(()=>beforeLoadBalanceStreamBuild(text.replace(required,'REMOVED')));
  }

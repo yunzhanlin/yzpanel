@@ -19,7 +19,15 @@ test('Socket protocol migration has a distinct manual-only label and cannot subm
  }
 });
 test('actual store template retains backend update, stale-source and navigation boundaries',()=>{
- const app=readFileSync(new URL('../web/src/App.vue',import.meta.url),'utf8');assert(app.includes('registryUpdateBadge(registryStatus(app.id))'));assert(app.includes('registryUpdateActionLabel(registryStatus(app.id))'));assert(app.includes('registryStatus(app.id)?.update_supported ? updateRegistryApp(app) : (registryManualUpdateReview(registryStatus(app.id)) ? openRegistryUpdateReview(app)'));assert(/registryInstalling\.includes\(app.id\) \|\| appRegistry.source.stale/.test(app));
+ const app=readFileSync(new URL('../web/src/App.vue',import.meta.url),'utf8');
+ assert(app.includes('registryUpdateBadge(registryStatus(app.id))'));
+ assert(app.includes('registryUpdateActionLabel(registryStatus(app.id))'));
+ assert.match(app,/registryInstalling\.value\.includes\(app.id\) \|\| appRegistry\.value\.source\.stale/);
+ const start=app.indexOf('function submitStoreUpdate'), end=app.indexOf('async function reloadStoreNginx',start);
+ const route=app.slice(start,end);
+ assert.match(route,/storeUpdateDisabled\(app\) \|\| status\?\.update_available !== true/);
+ assert.match(route,/if \(status.update_supported\) void updateRegistryApp\(app\)/);
+ assert.match(route,/registryManualUpdateReview\(status\)\) openRegistryUpdateReview\(app\)/);
 });
 
 function actualUpdate(status){

@@ -23,3 +23,5 @@ export function phpSecurityExposure(
     sites: sites.filter(site => affected.has(site.php_version_id)).length,
   };
 }
+
+export type PHPScanFindingIdentity = { site_id: string; path: string; rule: string; sha256: string };

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
+import { formatPanelDateTime } from "./panelTime";
 import {
   memcachedUnixVersion,
   memcachedConsoleBytes,
@@ -10,6 +11,9 @@ import {
   memcachedInputBytes,
   memcachedKeyBase64,
   memcachedValueText,
+  memcachedOverview,
+  memcachedPerformanceSamples,
+  type MemcachedPerformanceSample,
   type MemcachedWorkspace,
   type MemcachedCacheInput,
   type MemcachedCacheResult,
@@ -100,8 +104,11 @@ const keyMode = ref("utf8"),
   ttl = ref(0),
   valueFound = ref<boolean>(),
   cacheResult = ref<MemcachedCacheResult>(),
-  statistics = ref<Record<string, string>>(),
+  statistics = ref<{ entries: Record<string, string>; receivedAt: Date }>(),
   statisticsGroup = ref("basic");
+const performanceSamples = ref<MemcachedPerformanceSample[]>([]);
+const performanceRows = computed(() => [...performanceSamples.value].reverse());
+const rate = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 2 });
 let epoch = 0,
   abort = new AbortController(),
   lastValueMode = "utf8";
@@ -123,6 +130,12 @@ const active = computed(
   () =>
     workspace.value?.state === "running" && workspace.value?.healthy === true,
 );
+const cacheOverview = computed(() => statisticsGroup.value === "basic" && statistics.value
+  ? memcachedOverview(statistics.value.entries) : undefined);
+watch([active, selected, statisticsGroup], () => { statistics.value = undefined; }, { flush: "sync" });
+watch([active, selected, () => workspace.value?.runtime_sha256], () => {
+  performanceSamples.value = [];
+}, { flush: "sync" });
 function clearCache() {
   keyText.value = "";
   valueText.value = "";
@@ -359,6 +372,7 @@ async function cache(action: "get" | "add" | "cas" | "delete" | "stats") {
     return;
   busy.value = true;
   error.value = "";
+  if (input.action === "stats") statistics.value = undefined;
   try {
     const value = await props.api<MemcachedWorkspace>(
       "/app-registry/memcached/instances/" + project + "/workspace",
@@ -367,7 +381,7 @@ async function cache(action: "get" | "add" | "cas" | "delete" | "stats") {
       undefined,
       abort.signal,
     );
-    if (!guardGeneration(g)) return;
+    if (!guardGeneration(g) || selected.value !== project) return;
     if (
       !validMemcachedWorkspace(value, project) ||
       !value.cache ||
@@ -376,7 +390,18 @@ async function cache(action: "get" | "add" | "cas" | "delete" | "stats") {
       throw new Error("缓存回复身份或动作不能核对；未自动重试");
     workspace.value = value;
     cacheResult.value = value.cache;
-    if (action === "stats") statistics.value = value.cache.statistics || {};
+    if (action === "stats") {
+      // A successful native END with an empty items/slabs map is omitted by JSON.
+      const entries = value.cache.statistics ??
+        (input.stats === "items" || input.stats === "slabs" ? {} : undefined);
+      if (!entries || Array.isArray(entries) || typeof entries !== "object" ||
+          Object.values(entries).some(item => typeof item !== "string"))
+        throw new Error("服务器未返回可核对的统计分组");
+      if (active.value && statisticsGroup.value === input.stats) {
+        statistics.value = { entries, receivedAt: new Date() };
+        if (input.stats === "basic") performanceSamples.value = memcachedPerformanceSamples(performanceSamples.value, entries);
+      }
+    }
     if (action === "get") {
       valueFound.value = value.cache.found;
       cas.value = value.cache.cas || "";
@@ -403,7 +428,7 @@ async function cache(action: "get" | "add" | "cas" | "delete" | "stats") {
   } catch (e) {
     if (guardGeneration(g))
       error.value =
-        message(e) + "。写入或删除结果不能确认时，只读核对原键，不自动重发。";
+        action === "stats" ? message(e) : message(e) + "。写入或删除结果不能确认时，只读核对原键，不自动重发。";
   } finally {
     if (guardGeneration(g)) busy.value = false;
   }
@@ -966,7 +991,7 @@ defineExpose({ open });
       </el-tab-pane>
       <el-tab-pane label="运行统计" name="stats" lazy>
         <div class="workspace-toolbar">
-          <el-select v-model="statisticsGroup" aria-label="统计分组"
+          <el-select v-model="statisticsGroup" aria-label="统计分组" :disabled="busy || reading"
             ><el-option label="基础统计" value="basic" /><el-option
               label="服务设置"
               value="settings" /><el-option
@@ -981,11 +1006,45 @@ defineExpose({ open });
         <p class="muted">
           只读取固定统计分组，不重置计数、不触发全量键转储、不执行 flush。
         </p>
+        <section v-if="statistics" aria-label="本次统计采样" class="cache-sample">
+          <small>面板接收于 {{ statistics.receivedAt.toLocaleTimeString() }}</small>
+          <dl v-if="cacheOverview?.length" class="cache-metrics">
+            <div v-for="metric in cacheOverview" :key="metric.label"><dt>{{ metric.label }}</dt><dd>{{ metric.value }}</dd></div>
+          </dl>
+        </section>
+        <section v-if="statisticsGroup === 'basic' && performanceRows.length" aria-label="本实例性能趋势">
+          <h3>本实例性能趋势</h3>
+          <p v-if="performanceRows.length === 1" class="muted">下一次采样开始计算两次读数之间的速率。</p>
+          <el-table :data="performanceRows" max-height="270">
+            <el-table-column label="采样时间" min-width="162">
+              <template #default="{ row }">{{ formatPanelDateTime(new Date(row.observedAt * 1000).toISOString()) }}</template>
+            </el-table-column>
+            <el-table-column label="采样间隔" min-width="82">
+              <template #default="{ row }">{{ row.interval ? row.interval.seconds + " 秒" : "—" }}</template>
+            </el-table-column>
+            <el-table-column label="读取 / 秒" min-width="92">
+              <template #default="{ row }">{{ row.interval ? rate.format(row.interval.readsPerSecond) : "—" }}</template>
+            </el-table-column>
+            <el-table-column label="区间命中率" min-width="100">
+              <template #default="{ row }">{{ row.interval?.hitRate === undefined ? "—" : rate.format(row.interval.hitRate) + "%" }}</template>
+            </el-table-column>
+            <el-table-column label="新增淘汰" min-width="86">
+              <template #default="{ row }">{{ row.interval?.evicted.toLocaleString("zh-CN") ?? "—" }}</template>
+            </el-table-column>
+            <el-table-column label="缓存占用" min-width="105">
+              <template #default="{ row }">{{ row.bytes.toLocaleString("zh-CN") }} B</template>
+            </el-table-column>
+            <el-table-column label="当前连接" min-width="88">
+              <template #default="{ row }">{{ row.connections.toLocaleString("zh-CN") }}</template>
+            </el-table-column>
+          </el-table>
+        </section>
         <el-table
           v-if="statistics"
           :data="
-            Object.entries(statistics).map(([name, value]) => ({ name, value }))
+            Object.entries(statistics.entries).map(([name, value]) => ({ name, value }))
           "
+          empty-text="该分组暂无统计记录"
           max-height="420"
           ><el-table-column
             prop="name"
@@ -1289,6 +1348,10 @@ defineExpose({ open });
   scrollbar-gutter: stable;
   overscroll-behavior: contain;
 }
+.cache-sample { margin: 12px 0; }
+.cache-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 8px; margin: 8px 0; }
+.cache-metrics div { padding: 10px; background: var(--panel-soft, #f4f7fa); border-radius: 6px; }
+.cache-metrics dd { margin: 4px 0 0; font-weight: 600; overflow-wrap: anywhere; }
 </style>
 <style scoped>
 .workspace-intro,

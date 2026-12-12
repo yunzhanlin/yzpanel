@@ -158,8 +158,15 @@ class DiagnosticPolicyTests(unittest.TestCase):
             'native program pending jobs cannot be verified': 'native-job-inventory-unavailable',
             'native program operation is active, failed or transitional; upgrade refused': 'native-operation-not-closed',
             'program queue inventory changed; not a drain proof': 'queue-changed-during-read',
+            'Memcached Socket 原安装事务、独占锁或完整事件不可核对；保留原证据，不重发': 'memcached-unix-install-journal-unavailable',
+            'Memcached 原运行锁无法以只读独占方式核对；保留原事务，不重放': 'memcached-original-run-lock-unavailable',
         }
-        source = (pathlib.Path(__file__).parents[1] / 'internal/executor/program_upgrade_queues_linux.go').read_text()
+        executor = pathlib.Path(__file__).parents[1] / 'internal/executor'
+        source = ''.join((executor / name).read_text() for name in (
+            'program_upgrade_queues_linux.go',
+            'memcached_unix_journal_linux.go',
+            'memcached_read_only_run_linux.go',
+        ))
         for text, code in fixed.items():
             if code != 'reader-deadline': self.assertIn('"' + text + '"', source)
             for prefix in ('', '2026/10/19 11:24:05 '):

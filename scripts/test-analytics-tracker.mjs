@@ -4,7 +4,7 @@ import vm from "node:vm";
 import { webcrypto } from "node:crypto";
 
 const code=readFileSync(new URL("../internal/core/analytics_tracker.js",import.meta.url),"utf8");
-function fixture(privacy={}) {
+function fixture(privacy={},screen={width:1687,height:943}) {
   let clock=0;
   const sent=[],timers=new Map(),windowEvents=new Map(),documentEvents=new Map(),observers=new Map();
   let nextTimer=0;
@@ -22,7 +22,7 @@ function fixture(privacy={}) {
     performance:{now:()=>clock,getEntriesByType:()=>[{responseStart:50,startTime:0}]},
     setInterval:fn=>{timers.set(++nextTimer,fn);return nextTimer},clearInterval:id=>timers.delete(id),
     fetch:(url,options)=>{sent.push({url,options,event:JSON.parse(options.body)});return Promise.resolve({status:204})},
-    window:{addEventListener:(k,v)=>windowEvents.set(k,v)}};
+    window:{screen,addEventListener:(k,v)=>windowEvents.set(k,v)}};
   vm.runInNewContext(`(()=>{${code}\n})();`,context);
   return {context,sent,timers,observers,advance:n=>clock+=n,documentEvent:name=>documentEvents.get(name)?.(),windowEvent:(name,event={})=>windowEvents.get(name)?.(event)};
 }
@@ -31,6 +31,11 @@ for(const privacy of [{doNotTrack:"1"},{globalPrivacyControl:true}]) {const f=fi
 const f=fixture();
 assert.equal(f.sent.length,1);
 assert.equal(f.sent[0].event.kind,"pageview");
+assert.equal(f.sent[0].event.screen_band,"42");
+assert.equal(fixture({}, {width:943,height:1687}).sent[0].event.screen_band,"42");
+assert.equal(fixture({}, {width:0,height:943}).sent[0].event.screen_band,undefined);
+assert.equal(fixture({}, {width:480,height:479}).sent[0].event.screen_band,"10");
+assert.deepEqual(Object.keys(f.sent[0].event).filter(key=>key.startsWith("screen")),["screen_band"]);
 assert.equal(f.sent[0].event.referer,"https://source.example");
 assert.equal(f.sent[0].event.campaign,"launch");
 assert.ok(!JSON.stringify(f.sent).includes("private=secret"));
@@ -53,6 +58,7 @@ assert.equal(f.sent.filter(x=>x.event.kind==="pageview").length,3);
 assert.notEqual(f.sent.at(-1).event.page_id,firstPage);
 f.advance(30000);for(const timer of f.timers.values())timer();
 assert.equal(f.sent.at(-1).event.kind,"engagement");
+assert.equal(f.sent.at(-1).event.screen_band,undefined);
 assert.equal(f.sent.at(-1).event.duration,30);
 assert.equal(f.sent.at(-1).event.path,"/second");
 f.observers.get("layout-shift")({getEntries:()=>[{startTime:13000,value:.1,hadRecentInput:false},{startTime:13200,value:.2,hadRecentInput:false},{startTime:19000,value:.1,hadRecentInput:false}]});

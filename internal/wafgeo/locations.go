@@ -7,14 +7,11 @@ import (
 	"compress/gzip"
 	"crypto/sha256"
 	_ "embed"
-	"encoding/binary"
 	"encoding/csv"
 	"encoding/hex"
 	"errors"
 	"io"
-	"math/bits"
 	"net/netip"
-	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -40,18 +37,15 @@ type Region struct {
 type addressRange struct {
 	first, last netip.Addr
 	country     [2]byte
+	province    string
+	city        string
 }
 
 type database struct {
-	v4, v6       []addressRange
-	regions      []Region
-	index        map[string]Region
-	regionRanges map[string][]uint32
+	v4, v6  []addressRange
+	regions []Region
+	index   map[string]Region
 }
-
-// Range references sort in the same order as the IPv4 and IPv6 tables. The
-// loader accepts at most two million rows, so their indices fit below this bit.
-const ipv6RangeBit uint32 = 1 << 31
 
 var open = sync.OnceValues(func() (*database, error) {
 	reader, err := gzip.NewReader(bytes.NewReader(compressed))
@@ -74,10 +68,7 @@ var provinceNames = map[string]string{
 }
 
 func readDatabase(reader io.Reader) (*database, error) {
-	db := &database{
-		index:        make(map[string]Region),
-		regionRanges: make(map[string][]uint32),
-	}
+	db := &database{index: make(map[string]Region)}
 	input := csv.NewReader(reader)
 	input.FieldsPerRecord = 5
 	input.ReuseRecord = true
@@ -109,26 +100,15 @@ func readDatabase(reader io.Reader) (*database, error) {
 			if province == "" {
 				province = row[3]
 			}
-			ref := uint32(len(*target))
-			if !first.Is4() {
-				ref |= ipv6RangeBit
-			}
-			provinceID := addRegion(db, row[3], "", province, "")
-			db.regionRanges[provinceID] = append(db.regionRanges[provinceID], ref)
+			record.province = addRegion(db, row[3], "", province, "")
 			if row[4] != "" {
-				cityID := addRegion(db, row[3], row[4], province, provinceID)
-				if cityID != provinceID {
-					db.regionRanges[cityID] = append(db.regionRanges[cityID], ref)
-				}
+				record.city = addRegion(db, row[3], row[4], province, record.province)
 			}
 		}
 		*target = append(*target, record)
 	}
 	if len(db.v4) == 0 || len(db.v6) == 0 || len(db.index) == 0 {
 		return nil, errors.New("地区数据缺少地址或省市覆盖")
-	}
-	for _, refs := range db.regionRanges {
-		slices.Sort(refs)
 	}
 	for _, region := range db.index {
 		db.regions = append(db.regions, region)
@@ -183,10 +163,6 @@ func ValidateSelection(ids []string) error {
 	if err != nil {
 		return err
 	}
-	return db.validateSelection(ids)
-}
-
-func (db *database) validateSelection(ids []string) error {
 	for index, id := range ids {
 		if _, ok := db.index[id]; !ok || (index != 0 && id <= ids[index-1]) {
 			return errors.New("所选省市须来自当前签名数据且不得重复")
@@ -198,105 +174,71 @@ func (db *database) validateSelection(ids []string) error {
 // Prefixes returns the exact union of selected regional ranges, including
 // both address families. A selected province subsumes its available cities.
 func Prefixes(ids []string, limit int) ([]netip.Prefix, error) {
-	db, err := open()
-	if err != nil {
+	if err := ValidateSelection(ids); err != nil {
 		return nil, err
 	}
-	return db.prefixes(ids, limit)
-}
-
-func (db *database) prefixes(ids []string, limit int) ([]netip.Prefix, error) {
-	if err := db.validateSelection(ids); err != nil {
-		return nil, err
+	db, _ := open()
+	chosen := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		chosen[id] = true
 	}
 	out := []netip.Prefix{}
-	if len(ids) == 0 {
-		return out, nil
-	}
-	refs := db.regionRanges[ids[0]]
-	if len(ids) > 1 {
-		// A range can belong to both its province and its city. Work on a
-		// private slice so concurrent requests never reorder the catalogue.
-		refs = nil
-		for _, id := range ids {
-			refs = append(refs, db.regionRanges[id]...)
-		}
-		slices.Sort(refs)
-		refs = slices.Compact(refs)
-	}
-	var low, high netip.Addr
-	for _, ref := range refs {
-		var record addressRange
-		if ref&ipv6RangeBit == 0 {
-			record = db.v4[ref]
-		} else {
-			record = db.v6[ref&^ipv6RangeBit]
-		}
-		if high.IsValid() && high.Next() == record.first {
-			high = record.last
-			continue
+	for _, family := range [][]addressRange{db.v4, db.v6} {
+		var low, high netip.Addr
+		for _, record := range family {
+			if !chosen[record.province] && !chosen[record.city] {
+				continue
+			}
+			if high.IsValid() && high.Next() == record.first {
+				high = record.last
+				continue
+			}
+			var err error
+			out, err = appendPrefixes(out, low, high, limit)
+			if err != nil {
+				return nil, err
+			}
+			low, high = record.first, record.last
 		}
 		var err error
 		out, err = appendPrefixes(out, low, high, limit)
 		if err != nil {
 			return nil, err
 		}
-		low, high = record.first, record.last
-	}
-	return appendPrefixes(out, low, high, limit)
-}
-
-func appendPrefixes(out []netip.Prefix, low, high netip.Addr, limit int) ([]netip.Prefix, error) {
-	for low.IsValid() && low.Compare(high) <= 0 {
-		if len(out) >= limit {
-			return nil, errors.New("所选地区超过本次可渲染的网段容量")
-		}
-		prefix := netip.PrefixFrom(low, low.BitLen()-rangeHostBits(low, high))
-		out = append(out, prefix)
-		low = endOfPrefix(prefix).Next()
 	}
 	return out, nil
 }
 
-// An aligned block of size 2^n fits exactly when n is no greater than
-// both the trailing zero count of the start and floor(log2(high-low+1)).
-func rangeHostBits(low, high netip.Addr) int {
-	if low.Is4() {
-		lowBytes, highBytes := low.As4(), high.As4()
-		start := binary.BigEndian.Uint32(lowBytes[:])
-		length := uint64(binary.BigEndian.Uint32(highBytes[:])) - uint64(start) + 1
-		return min(bits.TrailingZeros32(start), bits.Len64(length)-1)
+func appendPrefixes(out []netip.Prefix, low, high netip.Addr, limit int) ([]netip.Prefix, error) {
+	for low.IsValid() && low.Compare(high) <= 0 {
+		bits := low.BitLen()
+		prefix := netip.PrefixFrom(low, bits)
+		last := low
+		for bits > 0 {
+			next := netip.PrefixFrom(low, bits-1).Masked()
+			if next.Addr() != low {
+				break
+			}
+			end := endOfPrefix(next)
+			if end.Compare(high) > 0 {
+				break
+			}
+			prefix, last, bits = next, end, bits-1
+		}
+		if len(out) >= limit {
+			return nil, errors.New("所选地区超过本次可渲染的网段容量")
+		}
+		out = append(out, prefix)
+		low = last.Next()
 	}
-
-	lowBytes, highBytes := low.As16(), high.As16()
-	startHigh := binary.BigEndian.Uint64(lowBytes[:8])
-	startLow := binary.BigEndian.Uint64(lowBytes[8:])
-	deltaLow, borrow := bits.Sub64(binary.BigEndian.Uint64(highBytes[8:]), startLow, 0)
-	deltaHigh, _ := bits.Sub64(binary.BigEndian.Uint64(highBytes[:8]), startHigh, borrow)
-	lengthLow, carry := bits.Add64(deltaLow, 1, 0)
-	lengthHigh, carry := bits.Add64(deltaHigh, 0, carry)
-	if carry != 0 {
-		return 128 // The complete IPv6 family has size 2^128.
-	}
-	alignment := bits.TrailingZeros64(startLow)
-	if startLow == 0 {
-		alignment += bits.TrailingZeros64(startHigh)
-	}
-	lengthBits := bits.Len64(lengthLow) - 1
-	if lengthHigh != 0 {
-		lengthBits = 64 + bits.Len64(lengthHigh) - 1
-	}
-	return min(alignment, lengthBits)
+	return out, nil
 }
 
 func endOfPrefix(prefix netip.Prefix) netip.Addr {
-	raw := prefix.Addr().AsSlice()
-	bits := prefix.Bits()
-	if remainder := bits % 8; remainder != 0 {
-		raw[bits/8] |= 0xff >> remainder
-	}
-	for index := (bits + 7) / 8; index < len(raw); index++ {
-		raw[index] = 0xff
+	address := prefix.Addr()
+	raw := address.AsSlice()
+	for bit := prefix.Bits(); bit < address.BitLen(); bit++ {
+		raw[bit/8] |= 0x80 >> (bit % 8)
 	}
 	end, _ := netip.AddrFromSlice(raw)
 	return end

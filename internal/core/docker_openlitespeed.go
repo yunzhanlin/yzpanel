@@ -41,25 +41,74 @@ func MatchesPanelOpenLiteSpeedImage(template, image string) bool {
 	return IsOpenLiteSpeedTemplate(template) && image == openLiteSpeedTemplateImage(template)
 }
 
-type OpenLiteSpeedListenerStatus struct {
-	Port          int   `json:"port"`
-	HTTPStatus    int   `json:"http_status"`
-	ElapsedMillis int64 `json:"elapsed_ms"`
+type ComposeTLSListenerStatus struct {
+	Protocol          string    `json:"protocol"`
+	CertificateSHA256 string    `json:"certificate_sha256"`
+	NotBefore         time.Time `json:"not_before"`
+	NotAfter          time.Time `json:"not_after"`
+}
+
+type ComposeHTTPListenerStatus struct {
+	Port          int                       `json:"port"`
+	HTTPStatus    int                       `json:"http_status"`
+	ElapsedMillis int64                     `json:"elapsed_ms"`
+	TLS           *ComposeTLSListenerStatus `json:"tls,omitempty"`
 }
 
 type OpenLiteSpeedListenerReport struct {
-	ProjectID  string                      `json:"project_id"`
-	ObservedAt string                      `json:"observed_at"`
-	Website    OpenLiteSpeedListenerStatus `json:"website"`
-	WebAdmin   OpenLiteSpeedListenerStatus `json:"webadmin"`
+	ProjectID  string                    `json:"project_id"`
+	ObservedAt string                    `json:"observed_at"`
+	Website    ComposeHTTPListenerStatus `json:"website"`
+	WebAdmin   ComposeHTTPListenerStatus `json:"webadmin"`
 }
 
-func validOpenLiteSpeedListener(status OpenLiteSpeedListenerStatus) bool {
+type OpenLiteSpeedConfigReport struct {
+	ProjectID  string `json:"project_id"`
+	ObservedAt string `json:"observed_at"`
+	ExitCode   *int   `json:"exit_code"`
+	Errors     int    `json:"errors"`
+	Warnings   int    `json:"warnings"`
+}
+
+func validComposeHTTPListener(status ComposeHTTPListenerStatus) bool {
+	if tls := status.TLS; tls != nil && (status.HTTPStatus == 0 || !validLowerSHA256(tls.CertificateSHA256) ||
+		tls.Protocol != "TLS 1.2" && tls.Protocol != "TLS 1.3" || tls.NotBefore.IsZero() || !tls.NotBefore.Before(tls.NotAfter)) {
+		return false
+	}
 	return status.Port >= 1024 && status.Port <= 65535 && status.ElapsedMillis >= 0 &&
 		(status.HTTPStatus == 0 || status.HTTPStatus >= 200 && status.HTTPStatus <= 599)
 }
 
 func (a *Server) dockerOpenLiteSpeedRoutes(m *http.ServeMux) {
+	m.HandleFunc("GET /api/docker/projects/{id}/openlitespeed-sites", a.authorize(a.openLiteSpeedSites))
+	m.HandleFunc("GET /api/docker/projects/{id}/openlitespeed-configuration", a.authorize(a.openLiteSpeedConfiguration))
+	m.HandleFunc("GET /api/docker/projects/{id}/openlitespeed-logs/{kind}", a.authorize(a.openLiteSpeedSiteLog))
+	m.HandleFunc("POST /api/docker/projects/{id}/openlitespeed-rewrite/{action}", a.authorize(a.openLiteSpeedRewrite))
+	m.HandleFunc("GET /api/docker/projects/{id}/openlitespeed-php", a.authorize(a.openLiteSpeedPHPInfo))
+	m.HandleFunc("POST /api/docker/projects/{id}/openlitespeed-config-check", a.authorize(func(w http.ResponseWriter, r *http.Request, _ identity) {
+		w.Header().Set("Cache-Control", "no-store")
+		id := r.PathValue("id")
+		if !ValidID(id) || r.URL.RawQuery != "" || r.ContentLength != 0 {
+			fail(w, http.StatusBadRequest, "OpenLiteSpeed 项目标识或请求参数无效")
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 32*time.Second)
+		defer cancel()
+		var result OpenLiteSpeedConfigReport
+		path := "/v1/docker/projects/" + id + "/openlitespeed-config-check"
+		if err := a.Executor.Call(ctx, http.MethodPost, path, nil, &result); err != nil {
+			fail(w, http.StatusConflict, err.Error())
+			return
+		}
+		_, timeErr := time.Parse(time.RFC3339Nano, result.ObservedAt)
+		if result.ProjectID != id || timeErr != nil || result.ExitCode == nil || *result.ExitCode < 0 || *result.ExitCode > 2 ||
+			result.Errors < 0 || result.Warnings < 0 {
+			fail(w, http.StatusBadGateway, "OpenLiteSpeed 配置检查结果无法核对")
+			return
+		}
+		send(w, http.StatusOK, result)
+	}))
+
 	m.HandleFunc("GET /api/docker/projects/{id}/openlitespeed-listeners", a.authorize(func(w http.ResponseWriter, r *http.Request, _ identity) {
 		w.Header().Set("Cache-Control", "no-store")
 		id := r.PathValue("id")
@@ -75,8 +124,8 @@ func (a *Server) dockerOpenLiteSpeedRoutes(m *http.ServeMux) {
 			return
 		}
 		_, timeErr := time.Parse(time.RFC3339Nano, result.ObservedAt)
-		if result.ProjectID != id || timeErr != nil || !validOpenLiteSpeedListener(result.Website) ||
-			!validOpenLiteSpeedListener(result.WebAdmin) || result.WebAdmin.Port != result.Website.Port+1 {
+		if result.ProjectID != id || timeErr != nil || !validComposeHTTPListener(result.Website) ||
+			!validComposeHTTPListener(result.WebAdmin) || result.Website.TLS != nil || result.WebAdmin.Port != result.Website.Port+1 {
 			fail(w, http.StatusBadGateway, "OpenLiteSpeed 监听检查结果无法核对")
 			return
 		}

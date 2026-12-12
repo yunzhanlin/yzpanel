@@ -16,6 +16,15 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+func openManagedMySQLConfig(id string) (*os.File, error) {
+	root, err := openMariaDBCredentialRoot(mysqlRoot)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	return openMariaDBCredentialChild(root, id, false)
+}
+
 // MariaDB and MySQL share the same root-owned, non-writable ancestor contract.
 // A service-readable instance directory is permitted; private leaves are not.
 func openMySQLDatabaseConfigAt(root *os.File, server string) (*os.File, error) {

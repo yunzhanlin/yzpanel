@@ -78,6 +78,8 @@ type OutboundDailySummary struct {
 	AuditEvents         int             `json:"audit_events_24h"`
 	CertificatesDue     int             `json:"certificates_due_14_days"`
 	CountAvailable      map[string]bool `json:"count_available,omitempty"`
+	RejectedLogins      *int            `json:"panel_login_denied_24h,omitempty"`
+	RegisteredBackups   *int            `json:"registered_backups_24h,omitempty"`
 	Resources           struct {
 		CPU    *float64 `json:"cpu_percent,omitempty"`
 		Memory *float64 `json:"memory_percent,omitempty"`

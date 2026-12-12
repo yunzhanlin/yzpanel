@@ -39,15 +39,26 @@ const hosts=computed(()=>view.value?platformHostFilter(view.value.hosts,query.va
           </header>
           <p v-if="!host.passed" class="fleet-error" role="note">{{host.error}}<span v-if="host.status">（HTTP {{host.status}}）</span></p>
           <div class="fleet-metrics">
-            <div v-for="metric in host.metrics" :key="metric.label" class="fleet-metric">
-              <div><span>{{metric.label}}</span><strong>{{metric.percent===null?'未知':`${metric.percent.toFixed(1)}%`}}</strong></div>
+            <div v-for="metric in [...host.metrics, host.swap]" :key="metric.label" class="fleet-metric">
+              <div><span>{{metric.label}}</span><strong v-if="metric.capacity === '未配置'">未配置</strong><strong v-else>{{metric.percent===null?'未知':`${metric.percent.toFixed(1)}%`}}</strong></div>
               <meter v-if="metric.percent!==null" :value="metric.percent" min="0" max="100" :aria-label="`${host.id} ${metric.label}使用率`" />
-              <small>{{metric.capacity || (metric.percent===null?'本次未取得可用指标':'本次有效采样')}}</small>
+              <small v-if="metric.capacity !== '未配置'">{{metric.capacity || (metric.percent===null?'本次未取得可用指标':'本次有效采样')}}</small>
             </div>
           </div>
+          <dl v-if="host.passed" class="fleet-load">
+            <div><dt>CPU 核心</dt><dd>{{host.cores}}</dd></div>
+            <template v-if="host.load">
+              <div v-for="(minutes, i) in [1, 5, 15]" :key="minutes"><dt>{{minutes}} 分钟负载</dt><dd>{{host.load[i].toFixed(2)}}</dd></div>
+            </template>
+            <div v-else><dt>系统负载</dt><dd>未知</dd></div>
+          </dl>
           <footer class="fleet-host-footer">
             <span>Nginx：{{host.nginx}}</span>
-            <button type="button" class="fleet-select" :aria-label="`填入主机表单：${host.id}`" @click="emit('select',host.source)">填入主机表单<span class="fleet-visually-hidden">：{{host.id}}</span></button>
+            <div class="fleet-actions">
+              <a v-if="host.passed" :href="host.url" target="_blank" rel="noopener noreferrer"
+                :aria-label="`打开已登记地址：${host.id}`">打开面板</a>
+              <button type="button" class="fleet-select" :aria-label="`填入主机表单：${host.id}`" @click="emit('select',host.source)">填入主机表单<span class="fleet-visually-hidden">：{{host.id}}</span></button>
+            </div>
           </footer>
           <details class="fleet-details"><summary>配置摘要与采样时间</summary><dl><dt>配置 SHA-256（只读）</dt><dd>{{host.source.expected_sha}}</dd><dt>健康报告时间（UTC）</dt><dd>{{host.reportAt || '未取得'}}</dd><dt>指标采样时间（UTC）</dt><dd>{{host.sampledAt || '未取得'}}</dd></dl><p>填入表单不会提交修改；实际更新或移除仍需使用本条主机的配置摘要核对。</p></details>
         </article>
@@ -74,12 +85,17 @@ const hosts=computed(()=>view.value?platformHostFilter(view.value.hosts,query.va
 .fleet-identity p {margin:6px 0; font-size:13px; line-height:1.5}
 .fleet-host-heading .el-tag {flex-shrink:0}
 .fleet-error {font-size:13px; line-height:1.6; color:var(--el-color-danger-dark-2); background:var(--el-color-danger-light-9); border-radius:6px; padding:10px; overflow-wrap:anywhere}
-.fleet-metrics {display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:16px; margin:14px 0}
+.fleet-metrics {display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:16px; margin:14px 0}
 .fleet-metric {min-width:0}
 .fleet-metric > div {display:flex; justify-content:space-between; align-items:center; gap:6px; font-size:13px}
 .fleet-metric strong {font-size:17px; font-variant-numeric:tabular-nums}
 .fleet-metric meter {display:block; width:100%; height:12px; margin:5px 0; accent-color:var(--el-color-primary)}
 .fleet-metric small {display:block; font-size:12px; color:var(--el-text-color-regular); overflow-wrap:anywhere; margin-top:5px; line-height:1.6}
+.fleet-load {display:flex; flex-wrap:wrap; gap:8px 14px; margin:12px 0; padding:10px; background:var(--el-fill-color-light); border-radius:6px}
+.fleet-load div {display:flex; gap:6px; align-items:baseline; font-size:13px}
+.fleet-load dd {margin:0; font-weight:600; font-variant-numeric:tabular-nums}
+.fleet-actions {display:flex; align-items:center; flex-wrap:wrap; gap:12px}
+.fleet-actions a {color:var(--el-color-primary)}
 .fleet-host-footer {display:flex; align-items:center; justify-content:space-between; gap:12px; font-size:13px}
 .fleet-select {font:inherit; min-height:44px; padding:8px 12px; border:1px solid var(--el-border-color); border-radius:6px; color:var(--el-color-primary); background:var(--el-bg-color); cursor:pointer}
 .fleet-select:focus-visible,.fleet-filters input:focus-visible,.fleet-filters select:focus-visible,.fleet-details summary:focus-visible {outline:2px solid var(--el-color-primary); outline-offset:3px}
@@ -88,5 +104,13 @@ const hosts=computed(()=>view.value?platformHostFilter(view.value.hosts,query.va
 .fleet-details dl {display:grid; grid-template-columns:170px minmax(0,1fr); gap:6px; margin:10px 0}
 .fleet-details dd {margin:0}
 .fleet-visually-hidden {position:absolute; width:1px; height:1px; padding:0; margin:-1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; border:0}
-@media(max-width:640px) {.fleet-summary {grid-template-columns:repeat(2,minmax(0,1fr))} .fleet-filters {grid-template-columns:minmax(0,1fr)} .fleet-host {padding:12px} .fleet-host-heading {flex-direction:column; gap:6px} .fleet-metrics {grid-template-columns:minmax(0,1fr); gap:12px} .fleet-metric {padding-top:8px; border-top:1px solid var(--el-border-color-lighter)} .fleet-details dl {grid-template-columns:minmax(0,1fr)} .fleet-host-footer {flex-wrap:wrap}}
+@media(max-width:640px) {
+  .fleet-summary {grid-template-columns:repeat(2,minmax(0,1fr))}
+  .fleet-filters, .fleet-details dl {grid-template-columns:minmax(0,1fr)}
+  .fleet-host {padding:12px}
+  .fleet-host-heading {flex-direction:column; gap:6px}
+  .fleet-metrics {grid-template-columns:minmax(0,1fr); gap:12px}
+  .fleet-metric {padding-top:8px; border-top:1px solid var(--el-border-color-lighter)}
+  .fleet-host-footer {flex-wrap:wrap}
+}
 </style>

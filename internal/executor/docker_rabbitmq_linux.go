@@ -100,8 +100,11 @@ func rabbitMQMigrationRead(ctx context.Context, id string, args ...string) ([]by
 func rabbitMQRead(ctx context.Context, id string, args ...string) ([]byte, error) {
 	// The selected name is a single positional argument. No shell, published
 	// port, network password, CLI node override or client-defined command.
+	// Keep the short-lived CLI from sizing Erlang schedulers to the entire host
+	// when it shares the broker's memory and CPU resources.
 	cmd := exec.CommandContext(ctx, "/usr/bin/docker", append(
-		[]string{"--host", "unix:///run/docker.sock", "exec", "--user", "rabbitmq", "--env", "HOME=/var/lib/rabbitmq", id,
+		[]string{"--host", "unix:///run/docker.sock", "exec", "--user", "rabbitmq", "--env", "HOME=/var/lib/rabbitmq",
+			"--env", "RABBITMQ_CTL_ERL_ARGS=+S 2:2 +SDcpu 1 +SDio 1", id,
 			"rabbitmqctl", "--quiet", "--timeout", "6", "--formatter", "json"}, args...)...)
 	cmd.Env = []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LANG=C.UTF-8"}
 	out, stderr := &boundedBuffer{max: 256 << 10}, &boundedBuffer{max: 2048}
@@ -157,64 +160,81 @@ func rabbitMQQueues(raw []byte) ([]core.RabbitMQQueueRow, error) {
 	return rows, nil
 }
 
-func readRabbitMQQueueReport(ctx context.Context, id, vhost string) (core.RabbitMQQueueReport, error) {
-	var report core.RabbitMQQueueReport
+func withRabbitMQInventory(ctx context.Context, id string, read func(string) error) error {
 	select {
 	case rabbitMQReadSlots <- struct{}{}:
 		defer func() { <-rabbitMQReadSlots }()
 	default:
-		return report, errors.New("RabbitMQ 队列读取繁忙，请稍后刷新")
+		return errors.New("RabbitMQ 队列读取繁忙，请稍后刷新")
 	}
 	dir, err := openComposeUpdateDirectory(dockerProjects, id)
 	if err != nil {
-		return report, errRabbitMQIdentity
+		return errRabbitMQIdentity
 	}
 	defer dir.Close()
 	raw, info, err := dir.read("metadata.json", 16<<10)
 	if err != nil {
-		return report, errRabbitMQIdentity
+		return errRabbitMQIdentity
 	}
 	project, err := rabbitMQProject(raw, id)
 	if err != nil {
-		return report, err
+		return err
 	}
 	before, err := inspectRabbitMQ(ctx, project)
 	if err != nil {
-		return report, err
+		return err
 	}
-	hosts, err := rabbitMQRead(ctx, before.ID, "list_vhosts", "name")
-	if err != nil {
-		return report, err
-	}
-	names, err := rabbitMQVHosts(hosts)
-	if err != nil {
-		return report, err
-	}
-	report.VHosts, report.VHost, report.Queues = names, vhost, []core.RabbitMQQueueRow{}
-	if vhost != "" && slices.Contains(names, vhost) {
-		output, err := rabbitMQRead(ctx, before.ID, "list_queues", "--vhost="+vhost, "name", "type",
-			"state", "durable", "messages_ready", "messages_unacknowledged", "consumers")
-		if err != nil {
-			return report, err
-		}
-		report.Queues, err = rabbitMQQueues(output)
-		if err != nil {
-			return report, err
-		}
+	if err := read(before.ID); err != nil {
+		return err
 	}
 	after, err := inspectRabbitMQ(ctx, project)
 	current, currentInfo, fileErr := dir.read("metadata.json", 16<<10)
 	if err != nil || fileErr != nil || before.ID != after.ID || before.State.rabbitMQProcessState != after.State.rabbitMQProcessState ||
 		!sameComposeUpdateFile(info, currentInfo) || !bytes.Equal(raw, current) {
-		return report, errors.New("读取期间 RabbitMQ 项目已变化，请重新刷新")
+		return errors.New("读取期间 RabbitMQ 项目已变化，请重新刷新")
+	}
+	return nil
+}
+
+func readRabbitMQQueueReport(ctx context.Context, id, vhost string, queuesOnly bool) (core.RabbitMQQueueReport, error) {
+	var report core.RabbitMQQueueReport
+	err := withRabbitMQInventory(ctx, id, func(containerID string) error {
+		names := []string{vhost}
+		if !queuesOnly {
+			hosts, err := rabbitMQRead(ctx, containerID, "list_vhosts", "name")
+			if err != nil {
+				return err
+			}
+			names, err = rabbitMQVHosts(hosts)
+			if err != nil {
+				return err
+			}
+		}
+		report.VHosts, report.VHost, report.Queues = names, vhost, []core.RabbitMQQueueRow{}
+		if vhost != "" && slices.Contains(names, vhost) {
+			output, err := rabbitMQRead(ctx, containerID, "list_queues", "--vhost="+vhost, "name", "type",
+				"state", "durable", "messages_ready", "messages_unacknowledged", "consumers")
+			if err != nil {
+				return err
+			}
+			report.Queues, err = rabbitMQQueues(output)
+			if err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return report, err
 	}
 	report.ProjectID, report.ObservedAt = id, core.Now()
 	return report, nil
 }
 
 type rabbitMQQueueKey struct {
-	project string
-	vhost   string
+	project    string
+	vhost      string
+	queuesOnly bool
 }
 
 type rabbitMQQueueRead struct {
@@ -279,16 +299,21 @@ func (q *rabbitMQQueueReads) read(ctx context.Context, key rabbitMQQueueKey,
 }
 
 func dockerRabbitMQRoutes(m *http.ServeMux) {
+	m.HandleFunc("GET /v1/docker/projects/{id}/rabbitmq-topology", rabbitMQTopology)
+	rabbitMQQueueDeclarationRoute(m)
 	rabbitMQMigrationPreflightRoute(m)
 	var queues rabbitMQQueueReads
 	m.HandleFunc("GET /v1/docker/projects/{id}/rabbitmq-queues", func(w http.ResponseWriter, r *http.Request) {
 		id := r.PathValue("id")
-		vhost, err := core.RabbitMQQueueVHost(r.URL.RawQuery)
+		vhost, queuesOnly, err := core.RabbitMQQueueScope(r.URL.RawQuery)
 		if !core.ValidID(id) || err != nil {
 			respond(w, 400, map[string]string{"error": "RabbitMQ 项目或虚拟主机标识无效"})
 			return
 		}
-		report, err := queues.read(r.Context(), rabbitMQQueueKey{project: id, vhost: vhost}, readRabbitMQQueueReport)
+		report, err := queues.read(r.Context(), rabbitMQQueueKey{project: id, vhost: vhost, queuesOnly: queuesOnly},
+			func(ctx context.Context, project, name string) (core.RabbitMQQueueReport, error) {
+				return readRabbitMQQueueReport(ctx, project, name, queuesOnly)
+			})
 		if err != nil {
 			respond(w, 409, map[string]string{"error": err.Error()})
 			return

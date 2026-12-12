@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, ref, watch } from "vue";
+import UserAuditLog from "./UserAuditLog.vue";
+import type { AuditRead } from "./userAuditLog";
 import { userManagementListKnown } from "./userManagementReceipt";
 
 type Role = "admin" | "operator" | "viewer";
@@ -17,11 +19,13 @@ interface AccountRow {
 interface AccountMenu { id: string; label: string; admin_only: boolean; }
 interface SiteOption { id: string; name: string; domain: string; }
 
-const props = defineProps<{ report: unknown; sites: SiteOption[]; busy: boolean }>();
+const props = defineProps<{ report: unknown; sites: SiteOption[]; busy: boolean; auditApi?: AuditRead }>();
 const emit = defineEmits<{ select: [account: AccountRow] }>();
 const query = ref("");
 const roleFilter = ref<Role | "">("");
 const menuFilter = ref("");
+const selectedActor = ref("");
+watch(() => props.auditApi, () => { selectedActor.value = ""; }, { flush: "sync" });
 const roles: Record<Role, string> = { admin: "管理员", operator: "网站操作员", viewer: "只读账户" };
 const snapshot = computed(() => userManagementListKnown(props.report)
   ? props.report as { users: AccountRow[]; menu_catalog: AccountMenu[] } : undefined);
@@ -77,13 +81,18 @@ const visibleAccounts = computed(() => {
           <div>{{ row.sessions }} 个有效会话</div>
         </template>
       </el-table-column>
-      <el-table-column label="操作" width="98">
+      <el-table-column label="操作" :width="auditApi ? 184 : 98">
         <template #default="{ row }">
           <el-button type="primary" link :disabled="busy" :aria-label="`编辑账户 ${row.username}`"
             @click="emit('select', row)">编辑权限</el-button>
+          <el-button v-if="auditApi && /^[A-Za-z][A-Za-z0-9_.-]{2,31}$/.test(row.username)"
+            type="primary" link :disabled="busy" :aria-label="`查看操作日志 ${row.username}`"
+            @click="selectedActor = row.username">操作日志</el-button>
         </template>
       </el-table-column>
     </el-table>
+    <UserAuditLog v-if="auditApi && selectedActor" :actor="selectedActor" :api="auditApi"
+      @close="selectedActor = ''" />
   </section>
 </template>
 

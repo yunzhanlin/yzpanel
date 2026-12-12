@@ -6,10 +6,12 @@ import (
 	"context"
 	"errors"
 	"local/panel/internal/core"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func wafPolicyFixture(t *testing.T) *Service {
@@ -161,4 +163,67 @@ func TestWAFBodyPolicySurvivesOlderClientWithoutSilentErase(t *testing.T) {
 	if _, err := s.prepareWAFSettings(map[string]any{"body": map[string]any{"sites": []any{}, "engine_job_id": ""}}, false); err == nil {
 		t.Fatal("body-only legacy request silently dropped")
 	}
+}
+
+// Use benign loopback requests to two separate native Nginx website scopes.
+func TestWAFReportKeywordReadsNativeNginxEvents(t *testing.T) {
+	cfg := core.DefaultWAFConfig()
+	cfg.Policy.Lists["ua_deny"] = []core.WAFEntry{{Value: "local-waf-qa", ID: core.ID()}}
+	fixture := wafTestNginxFixture(t, cfg)
+	requests := []struct{ site, path string }{
+		{"a.localhost", "/qa/Documentation"}, {"a.localhost", "/qa/Contact"}, {"b.localhost", "/qa/Documentation"},
+	}
+	for _, check := range requests {
+		status, _ := fixture.request(t, check.site, check.path, "", map[string]string{"User-Agent": "local-waf-qa"})
+		if status != 403 {
+			t.Fatal("local policy did not produce an actual event", status)
+		}
+	}
+	s := testService(t, RunCommand)
+	s.Config.SystemRoot = t.TempDir()
+	p := s.systemPath("/var/log/nginx/panel-waf.log")
+	if err := os.MkdirAll(filepath.Dir(p), 0700); err != nil {
+		t.Fatal(err)
+	}
+	// The response may arrive before the Nginx access-log phase has written
+	// the final record. Wait for the complete batch before taking a snapshot.
+	deadline := time.Now().Add(5 * time.Second)
+	var data []byte
+	for {
+		current, err := os.ReadFile(fixture.logPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Count(string(current), "\n") == len(requests) {
+			data = current
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("Nginx did not finish writing %d WAF events", len(requests))
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err := os.WriteFile(p, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	events, err := s.readWAFEvents(4*1024*1024, 5000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		name, site string
+		total      int
+	}{
+		{"documentation", strings.Repeat("a", 32), 1},
+		{"CONTACT", strings.Repeat("b", 32), 0},
+		{"A.LOCALHOST", "", 2},
+		{"127.0.0.1", "", 3},
+		{"local-waf-qa", "", 0},
+	} {
+		out, err := core.BuildWAFReport(events, url.Values{"keyword": {tt.name}, "site_id": {tt.site}}, time.Now())
+		if err != nil || out.Total != tt.total || out.Filters.Keyword != tt.name {
+			t.Fatalf("query %q failed: got %d, wanted %d: %v", tt.name, out.Total, tt.total, err)
+		}
+	}
+	t.Log("native WAF event query reused recorded site, client IP and request path without matching discarded request headers")
 }

@@ -288,6 +288,8 @@ func (a *Server) dockerRoutes(m *http.ServeMux) {
 	a.dockerRabbitMQRoutes(m)
 	a.dockerMongoDBRoutes(m)
 	a.dockerOpenLiteSpeedRoutes(m)
+	a.dockerPhpMyAdminRoutes(m)
+	m.HandleFunc("GET /api/docker/projects/{id}/legacy-php-runtime", a.authorize(a.legacyPHP8Runtime))
 	a.dockerElasticsearchRoutes(m)
 	m.HandleFunc("POST /api/docker/projects/{id}/credentials", a.authorize(func(w http.ResponseWriter, r *http.Request, u identity) {
 		var out any
@@ -662,11 +664,19 @@ func (a *Server) dockerRoutes(m *http.ServeMux) {
 			fail(w, 400, "容器标识无效")
 			return
 		}
+		query, err := ParseDockerLogQuery(r.URL.RawQuery)
+		if err != nil {
+			fail(w, 400, err.Error())
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+		defer cancel()
 		var out any
-		if e := a.Executor.Call(r.Context(), http.MethodGet, "/v1/docker/containers/"+id+"/logs", nil, &out); e != nil {
+		if e := a.Executor.Call(ctx, http.MethodGet, "/v1/docker/containers/"+id+"/logs?"+query.Values().Encode(), nil, &out); e != nil {
 			fail(w, 409, e.Error())
 			return
 		}
+		w.Header().Set("Cache-Control", "no-store")
 		send(w, 200, out)
 	}))
 	m.HandleFunc("POST /api/docker/jobs", a.authorize(func(w http.ResponseWriter, r *http.Request, u identity) {

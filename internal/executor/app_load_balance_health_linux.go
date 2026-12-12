@@ -26,34 +26,6 @@ import (
 
 const lbHealthBodyLimit = 16 << 10
 
-// Interactive health checks wait for a short competing configuration
-// transaction before reading or committing their existing samples. A retry
-// acquires the lock only. It never issues another probe or reapplies a change.
-func (s *Service) lockLoadBalanceConfiguration(ctx context.Context) (*os.File, error) {
-	bound, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
-	ticker := time.NewTicker(50 * time.Millisecond)
-	defer ticker.Stop()
-	for bound.Err() == nil {
-		lock, err := s.lockWAFConfiguration()
-		if !errors.Is(err, errWAFConfigurationBusy) {
-			if err == nil && bound.Err() != nil {
-				lock.Close()
-				break
-			}
-			return lock, err
-		}
-		select {
-		case <-bound.Done():
-		case <-ticker.C:
-		}
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	return nil, errWAFConfigurationBusy
-}
-
 type loadBalanceHTTPNode struct {
 	Address     string `json:"address"`
 	State       string `json:"state"`
@@ -439,7 +411,7 @@ func (s *Service) checkLoadBalanceHTTP(ctx context.Context, in core.AppModuleInp
 	if e := s.runLoadBalanceHTTPBatch(ctx, time.Now().UTC(), &in); e != nil {
 		return nil, e
 	}
-	lock, e := s.lockLoadBalanceConfiguration(ctx)
+	lock, e := s.lockWAFConfigurationContext(ctx)
 	if e != nil {
 		return nil, e
 	}
@@ -462,7 +434,7 @@ func (s *Service) runLoadBalanceHTTPBatch(ctx context.Context, now time.Time, se
 	acquireConfiguration := s.lockWAFConfiguration
 	if selected != nil {
 		acquireConfiguration = func() (*os.File, error) {
-			return s.lockLoadBalanceConfiguration(ctx)
+			return s.lockWAFConfigurationContext(ctx)
 		}
 	}
 	lock, e := acquireConfiguration()
@@ -491,7 +463,7 @@ func (s *Service) runLoadBalanceHTTPBatch(ctx context.Context, now time.Time, se
 		}
 		if core.LoadBalanceAutomaticTraffic(v.HealthCheck) && !core.LoadBalanceHealthRoutingVersion(s.loadBalanceHealthVersion()) {
 			lock.Close()
-			return errors.New("自动流量策略需要可信的负载均衡 v1.7.0 / v1.7.1 / v1.8.0 / v1.8.1 / v1.8.2 / v1.8.3 / v1.8.4 / v1.8.5 安装记录，未开始检查或改写")
+			return errors.New("无法核对支持自动分流的负载均衡安装记录；已保留现有配置与节点状态")
 		}
 		if (v.HealthCheck.Scheme == "https" || v.HealthCheck.CheckPort != 0) && !s.loadBalanceHTTPSInstalled() {
 			lock.Close()

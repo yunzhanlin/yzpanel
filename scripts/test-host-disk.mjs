@@ -62,6 +62,16 @@ test('directory drill is checked against the original mount and only chooses a n
  assert.match(component,/base \+ '\/requests\/' \+ original.key/);
  assert.match(component,/props\.api<.*>\(base \+ '\/jobs', 'POST', original.selection, original.key\)/);
 });
+test('file navigation keeps host paths distinct from the executor private mounts', () => {
+ for (const path of ['/tmp', '/tmp/example', '/var/tmp', '/var/tmp/example', '/home/site', '/root', '/run/user/1000']) {
+  assert.equal(h.hostFileManagerDirectory(path), undefined, path);
+ }
+ for (const path of ['/', '/tmp2', '/var/tmp-data', '/srv/example', '/var/lib/扫描示例', '/run/user-1000']) {
+  assert.equal(h.hostFileManagerDirectory(path), path);
+ }
+ assert.equal(h.hostFileManagerDirectory('/srv/a\\b'), undefined);
+ assert.equal(h.hostFileManagerDirectory('/'+'x'.repeat(1024)), undefined);
+});
 test('historical repeated failure reasons display once without mutating codes or hiding other reasons',()=>{
  const reasons=Object.freeze(['progress_or_authority_rejected','progress_or_authority_rejected','mount_changed_or_boundary','future-code']);
  assert.deepEqual(h.hostReasonLabels(reasons),[h.hostReasonLabel(reasons[0]),h.hostReasonLabel(reasons[2]),h.hostReasonLabel(reasons[3])]);

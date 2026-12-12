@@ -2,6 +2,9 @@
 import { computed, ref, watch, onBeforeUnmount } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { Plus, Refresh, Tickets } from "@element-plus/icons-vue";
+import { formatPanelDateTime } from "./panelTime";
+import RedisConfigurationDialog from "./RedisConfigurationDialog.vue";
+import { menuPermissionIDs } from "./menuPermissions";
 
 type API = <T>(path: string, method?: string, body?: unknown) => Promise<T>;
 interface Runtime {
@@ -18,10 +21,17 @@ interface Instance {
   max_memory_mb: number;
   created_at: string;
   status: string;
-  clients: number;
-  used_memory: number;
+  clients?: number;
+  used_memory?: number;
+  load?: {
+    sampled_at: string;
+    uptime_seconds: number; commands_per_second: number; total_commands: number;
+    cache_hits: number; cache_misses: number; evicted_keys: number;
+    peak_memory_bytes?: number; rejected_connections?: number; expired_keys?: number;
+  };
   logical_dbs?: { index: number; keys: number }[];
   auth_mode?: string;
+  php_session_site_id?: string;
 }
 interface RedisCredentials { host: string; port: number; username: string; password: string; auth_mode: string }
 interface KeysPage { db: number; cursor: string; keys: string[]; omitted: number }
@@ -43,6 +53,10 @@ const drawer = ref(false),
   createOpen = ref(false),
   logsOpen = ref(false),
   logs = ref(""),
+  logsInstance = ref<Instance>(),
+  logsLoading = ref(false),
+  logsError = ref(""),
+  logsQuery = ref(""),
   keysOpen = ref(false),
   keysLoading = ref(false),
   keysInstance = ref<Instance | null>(null),
@@ -57,6 +71,10 @@ const drawer = ref(false),
   keyEditing = ref(false),
   keyDraft = ref(""),
   keyValueSaving = ref(false);
+const filteredLogs = computed(() => {
+  const query = logsQuery.value.trim().toLocaleLowerCase();
+  return query ? logs.value.split("\n").filter(line => line.toLocaleLowerCase().includes(query)).join("\n") : logs.value;
+});
 const keyPreview = ref<KeyPreview | null>(null), keyPreviewLoading = ref(false);
 const keyHashField = ref<string | null>(null), keyHashValue = ref<string | null>(null), keyHashDraft = ref(""), keyHashLoading = ref(false), keyHashSaving = ref(false), keyHashDeleting = ref(false);
 const keyHashAdding = ref(false), keyHashNewField = ref(""), keyHashNewValue = ref(""), keyHashAddSaving = ref(false);
@@ -64,6 +82,9 @@ let hashFieldReadSequence = 0;
 let keyInfoReadSequence = 0;
 let keysLoadSequence = 0;
 const instances = ref<Instance[]>([]);
+const loadOpen = ref(false), loadInstanceID = ref("");
+const configurationInstance = ref<Instance>();
+const loadInstance = computed(() => instances.value.find(item => item.id === loadInstanceID.value));
 const credentialsOpen = ref(false), credentialsLoading = ref(false), credentials = ref<RedisCredentials | null>(null), credentialsName = ref("");
 let credentialsSequence = 0, credentialsTimer: ReturnType<typeof setTimeout> | null = null;
 function clearCredentials() {
@@ -95,6 +116,7 @@ const persistenceNotice = ref("");
 const persistenceConfirm = ref(false);
 let persistenceSequence = 0;
 const canManagePersistence = () => canReadCredentials() && !props.access?.site_ids?.length;
+const canCreatePHPSession = () => canManagePersistence() && props.access?.menu_ids.length === menuPermissionIDs.length;
 function resetPersistence() {
   persistenceSequence++;
   persistenceInstance.value = null;
@@ -169,7 +191,7 @@ async function repairAOFReplay() {
 }
 const canReadCredentials = () => props.access?.role === "admin" && props.access.menu_ids.includes("databases") && Boolean(props.csrf);
 async function showCredentials(item: Instance) {
-  if (!canReadCredentials() || !drawer.value || item.auth_mode !== "acl-password-v2") return;
+  if (!canReadCredentials() || !drawer.value || item.php_session_site_id || item.auth_mode !== "acl-password-v2") return;
   clearCredentials();
   const token = managerToken(), sequence = ++credentialsSequence;
   credentialsLoading.value = true;
@@ -189,7 +211,11 @@ watch(credentialsOpen, visible => { if (!visible) clearCredentials(); }, { flush
 function concealCredentialsOnVisibility() { if (typeof document !== "undefined" && document.hidden) clearCredentials(); }
 if (typeof window !== "undefined") window.addEventListener("pagehide", clearCredentials);
 if (typeof document !== "undefined") document.addEventListener("visibilitychange", concealCredentialsOnVisibility);
-const form = ref({ name: "", release_id: "", port: 16379, max_memory_mb: 128 });
+interface RedisWebsite { id: string; name: string; domain: string; php_version_id: string; status: string }
+const sessionSiteChoices = ref<RedisWebsite[]>([]);
+const sessionSiteLoading = ref(false);
+const sessionSiteError = ref("");
+const form = ref({ name: "", release_id: "", port: 16379, max_memory_mb: 128, php_session_site_id: "" });
 let managerEpoch = 0, keysEpoch = 0, managerAlive = true, resetting = false, refreshSequence = 0, logSequence = 0;
 const authority = () => JSON.stringify([props.csrf, props.access]);
 const canManage = () => Boolean(props.csrf) && Boolean(props.access?.menu_ids.some(id => id === "databases" || id === "runtimes"));
@@ -206,15 +232,28 @@ function resetKeyDetails() {
 }
 function resetKeys() { keysLoadSequence++; resetKeyDetails(); keysList.value = []; keysCursor.value = "0"; keysOmitted.value = 0; keysLoading.value = false; }
 function resetManager() {
+  sessionSiteChoices.value = [];
+  sessionSiteLoading.value = false;
+  sessionSiteError.value = "";
   if (resetting) return;
   resetting = true;
-  try { managerEpoch++; refreshSequence++; logSequence++; clearCredentials(); persistenceOpen.value = false; resetPersistence(); resetKeys(); drawer.value = false; keysOpen.value = false; keysInstance.value = null; logsOpen.value = false; logs.value = ""; instances.value = []; createOpen.value = false; loading.value = false; form.value = { name: "", release_id: "", port: 16379, max_memory_mb: 128 }; }
+  try { managerEpoch++; refreshSequence++; logSequence++; clearCredentials(); persistenceOpen.value = false; resetPersistence(); resetKeys(); drawer.value = false; keysOpen.value = false; keysInstance.value = null; logsOpen.value = false; logs.value = ""; instances.value = []; createOpen.value = false; loading.value = false; form.value = { name: "", release_id: "", port: 16379, max_memory_mb: 128, php_session_site_id: "" };
+    loadOpen.value = false; loadInstanceID.value = ""; configurationInstance.value = undefined;
+  }
   finally { resetting = false; }
 }
 watch(() => [props.csrf, JSON.stringify(props.access)], resetManager, { flush: "sync" });
 watch(drawer, visible => { if (!visible) resetManager(); }, { flush: "sync" });
 watch(() => [keysOpen.value, keysInstance.value?.id, keysDB.value], () => { if (!resetting) resetKeys(); }, { flush: "sync" });
-watch(logsOpen, visible => { if (!visible) { logSequence++; logs.value = ""; } }, { flush: "sync" });
+watch(logsOpen, visible => {
+  if (visible) return;
+  logSequence++;
+  logsInstance.value = undefined;
+  logs.value = "";
+  logsQuery.value = "";
+  logsError.value = "";
+  logsLoading.value = false;
+}, { flush: "sync" });
 onBeforeUnmount(() => {
   viewportQuery?.removeEventListener("change", updateCompactViewport);
   managerAlive = false; resetManager();
@@ -229,10 +268,26 @@ const releases = computed(() =>
 const running = computed(
   () => instances.value.filter((item) => item.status === "running").length,
 );
-const memory = (bytes: number) =>
-  bytes < 1024 * 1024
+const memory = (bytes?: number) =>
+  bytes === undefined || !Number.isSafeInteger(bytes) || bytes < 0 ? "待核对" : bytes < 1024 * 1024
     ? `${Math.round(bytes / 1024)} KB`
     : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+const loadNumber = (value?: number) => typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value.toLocaleString("zh-CN") : "待核对";
+
+function hitRate(load: NonNullable<Instance["load"]>) {
+  const { cache_hits: hits, cache_misses: misses } = load;
+  if (!Number.isSafeInteger(hits) || !Number.isSafeInteger(misses) || hits < 0 || misses < 0) return "待核对";
+  const total = hits + misses;
+  if (!total) return "暂无键查询";
+  return (hits / total).toLocaleString("zh-CN", { style: "percent", maximumFractionDigits: 2 });
+}
+
+function openLoad(item: Instance) {
+  if (!managerCurrent(managerToken()) || !drawer.value) return;
+  loadInstanceID.value = item.id;
+  loadOpen.value = true;
+  void refresh();
+}
 
 async function refresh() {
   const token = managerToken(), sequence = ++refreshSequence;
@@ -525,6 +580,24 @@ async function removeKey() {
     if (e instanceof Error) ElMessage.error(e.message);
   }
 }
+async function readSessionSiteChoices() {
+  const token = managerToken();
+  sessionSiteChoices.value = [];
+  sessionSiteError.value = "";
+  sessionSiteLoading.value = true;
+  try {
+    const rows = await props.api<RedisWebsite[]>("/sites");
+    if (!managerCurrent(token) || !createOpen.value) return;
+    if (!Array.isArray(rows)) throw new Error("网站清单无法核对");
+    sessionSiteChoices.value = rows.filter(row => /^[a-f0-9]{32}$/.test(row.id) &&
+      row.php_version_id && ["running", "stopped"].includes(row.status) &&
+      !instances.value.some(item => item.php_session_site_id === row.id));
+  } catch (e) {
+    if (managerCurrent(token) && createOpen.value) sessionSiteError.value = e instanceof Error ? e.message : "网站清单读取失败";
+  } finally {
+    if (managerCurrent(token)) sessionSiteLoading.value = false;
+  }
+}
 function create() {
   if (!managerCurrent(managerToken()) || !drawer.value) return;
   if (!releases.value.length) {
@@ -539,8 +612,10 @@ function create() {
     release_id: releases.value.at(-1)?.id || releases.value[0].id,
     port,
     max_memory_mb: 128,
+    php_session_site_id: "",
   };
   createOpen.value = true;
+  if (canCreatePHPSession()) void readSessionSiteChoices();
 }
 async function submit() {
   const token = managerToken();
@@ -554,6 +629,7 @@ async function submit() {
     await props.api("/redis/instances", "POST", {
       ...form.value,
       name: form.value.name.trim(),
+      port: form.value.php_session_site_id ? 0 : form.value.port,
     });
     if (!managerCurrent(token)) return;
     createOpen.value = false;
@@ -582,17 +658,25 @@ async function action(item: Instance, value: "start" | "stop" | "restart") {
   }
 }
 async function showLogs(item: Instance) {
-  const token = managerToken(), sequence = ++logSequence;
+  const token = managerToken();
   if (!managerCurrent(token) || !drawer.value) return;
+  const sequence = ++logSequence;
+  const current = () => managerCurrent(token) && drawer.value && logsOpen.value && sequence === logSequence;
+  if (logsInstance.value?.id !== item.id) logsQuery.value = "";
+  logsInstance.value = item;
+  logs.value = "";
+  logsError.value = "";
+  logsLoading.value = true;
+  logsOpen.value = true;
   try {
-    const content = (
-      await props.api<{ content: string }>(`/redis/instances/${item.id}/logs`)
-    ).content;
-    if (!managerCurrent(token) || !drawer.value || sequence !== logSequence) return;
+    const { content } = await props.api<{ content: string }>(`/redis/instances/${item.id}/logs`);
+    if (!current()) return;
+    if (typeof content !== "string") throw new Error("服务日志返回格式无效");
     logs.value = content;
-    logsOpen.value = true;
-  } catch (e) {
-    if (managerCurrent(token) && drawer.value && sequence === logSequence) ElMessage.error(e instanceof Error ? e.message : "读取日志失败");
+  } catch (cause) {
+    if (current()) logsError.value = cause instanceof Error ? cause.message : "读取服务日志失败";
+  } finally {
+    if (current()) logsLoading.value = false;
   }
 }
 async function remove(item: Instance) {
@@ -631,7 +715,6 @@ defineExpose({ open, refresh });
     title="Redis 实例管理"
     size="min(900px, 100vw)"
     class="redis-drawer app-management-surface"
-    @open="refresh"
   >
     <div class="redis-summary">
       <div>
@@ -673,16 +756,18 @@ defineExpose({ open, refresh });
       >
       <el-table-column label="本机地址" min-width="145"
         ><template #default="{ row }"
-          >127.0.0.1:{{ row.port }}</template
+          >{{ row.php_session_site_id ? "网站专用 Unix 套接字" : "127.0.0.1:" + row.port }}</template
         ></el-table-column
       >
       <el-table-column label="内存" min-width="115"
         ><template #default="{ row }"
-          >{{ memory(row.used_memory || 0) }} /
-          {{ row.max_memory_mb }} MB</template
+          ><template v-if="row.status === 'running'">{{ memory(row.used_memory) }} / {{ row.max_memory_mb }} MiB</template>
+          <span v-else>—</span></template
         ></el-table-column
       >
-      <el-table-column label="连接" width="75" prop="clients" />
+      <el-table-column label="连接" width="75">
+        <template #default="{ row }">{{ loadNumber(row.clients) }}</template>
+      </el-table-column>
       <el-table-column label="认证" min-width="155"><template #default="{ row }"><el-tag :type="row.auth_mode === 'acl-password-v2' ? 'success' : 'warning'">{{ row.auth_mode === 'acl-password-v2' ? 'ACL · 管理对端验真' : row.auth_mode === 'acl-password-v1' ? '旧 ACL · 需安全迁移' : '旧实例 · 未认证' }}</el-tag></template></el-table-column>
       <el-table-column label="状态" width="95"
         ><template #default="{ row }"
@@ -704,7 +789,7 @@ defineExpose({ open, refresh });
           ></template
         ></el-table-column
       >
-      <el-table-column label="操作" min-width="350" :fixed="compactViewport ? undefined : 'right'"
+      <el-table-column label="操作" min-width="390" :fixed="compactViewport ? undefined : 'right'"
         ><template #default="{ row }"
           ><el-button
             link
@@ -717,11 +802,14 @@ defineExpose({ open, refresh });
             :disabled="row.status !== 'running'"
             @click="action(row, 'restart')"
             >重启</el-button
-          ><el-button link type="primary" @click="showLogs(row)">日志</el-button
-          ><el-button link type="primary" :disabled="!canReadCredentials() || row.auth_mode !== 'acl-password-v2'" :loading="credentialsLoading" @click="showCredentials(row)">应用凭据</el-button
+          ><el-button v-if="canManagePersistence() && row.auth_mode === 'acl-password-v2'" link type="primary"
+            @click="configurationInstance = row">配置核对</el-button>
+          <el-button link type="primary" @click="showLogs(row)">日志</el-button
+          ><el-button link type="primary" :disabled="row.status !== 'running'" @click="openLoad(row)">负载状态</el-button
+          ><el-button link type="primary" :disabled="!canReadCredentials() || !!row.php_session_site_id || row.auth_mode !== 'acl-password-v2'" :loading="credentialsLoading" @click="showCredentials(row)">应用凭据</el-button
           ><el-button v-if="canManagePersistence() && row.auth_mode === 'acl-password-v2'" link type="primary"
             :disabled="row.status !== 'running'" @click="openPersistence(row)">持久化</el-button
-          ><el-button link type="primary" :disabled="row.status !== 'running'" @click="showKeys(row)">查看键</el-button
+          ><el-button link type="primary" :disabled="row.status !== 'running' || !!row.php_session_site_id" @click="showKeys(row)">查看键</el-button
           ><el-button link type="danger" @click="remove(row)"
             >删除</el-button
           ></template
@@ -731,10 +819,35 @@ defineExpose({ open, refresh });
     <div class="redis-security">
       <strong>访问边界</strong
       ><span
-        >所有实例只监听 127.0.0.1。新实例关闭默认免密账号，使用独立应用 ACL 凭据；旧实例不会自动改密或重启。逻辑库不是账号隔离边界。</span
+        >普通实例使用回环地址和独立应用 ACL 凭据。逻辑库不是账号隔离边界。PHP 会话专用实例通过本站可访问的 Unix 套接字提供会话存储。</span
       >
     </div>
   </el-drawer>
+  <el-dialog v-model="loadOpen" :title="`${loadInstance?.name || 'Redis'} · 负载状态`" width="min(580px, 96vw)" destroy-on-close>
+    <section v-loading="loading" class="redis-load" aria-label="实时负载采样">
+      <dl v-if="loadInstance?.load && loadInstance.status === 'running'">
+        <dt>当前连接</dt><dd>{{ loadNumber(loadInstance.clients) }}</dd>
+        <dt>已用内存</dt><dd>{{ memory(loadInstance.used_memory) }}</dd>
+        <dt>内存峰值</dt><dd>{{ memory(loadInstance.load.peak_memory_bytes) }}</dd>
+        <dt>累计拒绝连接</dt><dd>{{ loadNumber(loadInstance.load.rejected_connections) }}</dd>
+        <dt>每秒命令数</dt><dd>{{ loadNumber(loadInstance.load.commands_per_second) }}</dd>
+        <dt>累计命令</dt><dd>{{ loadNumber(loadInstance.load.total_commands) }}</dd>
+        <dt>缓存命中</dt><dd>{{ loadNumber(loadInstance.load.cache_hits) }}</dd>
+        <dt>缓存未命中</dt><dd>{{ loadNumber(loadInstance.load.cache_misses) }}</dd>
+        <dt>累计命中率</dt><dd>{{ hitRate(loadInstance.load) }}</dd>
+        <dt>已过期键</dt><dd>{{ loadNumber(loadInstance.load.expired_keys) }}</dd>
+        <dt>已淘汰键</dt><dd>{{ loadNumber(loadInstance.load.evicted_keys) }}</dd>
+        <dt>运行时长（秒）</dt><dd>{{ loadNumber(loadInstance.load.uptime_seconds) }}</dd>
+        <dt>采样时间</dt><dd>{{ formatPanelDateTime(loadInstance.load.sampled_at) }}</dd>
+      </dl>
+      <el-empty v-else-if="!loading" description="当前实例暂无可核对的负载样本" :image-size="64" />
+    </section>
+    <template #footer>
+      <el-button :loading="loading" @click="refresh">重新采样</el-button>
+      <el-button @click="loadOpen = false">关闭</el-button>
+    </template>
+  </el-dialog>
+  <RedisConfigurationDialog :api="api" :instance="configurationInstance" @close="configurationInstance = undefined" />
   <el-dialog v-model="credentialsOpen" :title="`${credentialsName || 'Redis'} · 应用连接凭据`" width="min(540px, 96vw)" destroy-on-close>
     <el-alert title="仅返回应用账号，不能执行管理类或危险命令。密码 60 秒后、关闭窗口、切换账号或隐藏页面时清空。" type="info" :closable="false" />
     <el-form v-if="credentials" label-position="top" autocomplete="off">
@@ -810,8 +923,16 @@ defineExpose({ open, refresh });
             :label="`Redis ${item.version}`"
             :value="item.id" /></el-select
       ></el-form-item>
+      <el-form-item v-if="canCreatePHPSession()" label="用途">
+        <el-select v-model="form.php_session_site_id" aria-label="Redis 实例用途" :loading="sessionSiteLoading">
+          <el-option label="普通应用实例" value="" />
+          <el-option v-for="site in sessionSiteChoices" :key="site.id" :value="site.id"
+            :label="'PHP 会话 · ' + site.domain" />
+        </el-select>
+        <small v-if="sessionSiteError">{{ sessionSiteError }}</small>
+      </el-form-item>
       <div class="redis-form-grid">
-        <el-form-item label="本机端口"
+        <el-form-item v-if="!form.php_session_site_id" label="本机端口"
           ><el-input-number
             v-model="form.port"
             aria-label="Redis 监听端口"
@@ -831,7 +952,9 @@ defineExpose({ open, refresh });
       <el-alert
         :closable="false"
         type="info"
-        title="默认开启 AOF 持久化，内存达到上限后按 allkeys-lru 淘汰；端口不向公网暴露。"
+        :title="form.php_session_site_id
+          ? '实例使用单站 Unix 套接字与 AOF 持久化。创建后，在该网站 PHP 设置中选择它作为会话存储。'
+          : '默认开启 AOF 持久化，内存达到上限后按 allkeys-lru 淘汰。'"
       />
     </el-form>
     <template #footer
@@ -867,17 +990,23 @@ defineExpose({ open, refresh });
         type="primary" @click="persistenceConfirm = true">创建 RDB 快照</el-button>
     </template>
   </el-dialog>
-  <el-dialog v-model="logsOpen" title="Redis 服务日志" width="min(760px, 96vw)">
-    <pre class="redis-logs">{{ logs || "暂无日志" }}</pre>
-    <template #footer
-      ><el-button :icon="Tickets" @click="logsOpen = false"
-        >关闭</el-button
-      ></template
-    ></el-dialog
-  >
+  <el-dialog v-model="logsOpen" :title="(logsInstance?.name || 'Redis') + ' · 服务日志'" width="min(760px, 96vw)">
+    <el-input v-model="logsQuery" aria-label="筛选当前 Redis 日志" placeholder="在最近 200 条服务日志中搜索"
+      maxlength="128" clearable />
+    <p v-if="logsLoading" role="status">正在读取服务日志…</p>
+    <el-alert v-else-if="logsError" :title="logsError" type="error" :closable="false" />
+    <pre v-else class="redis-logs">{{ filteredLogs || (logsQuery.trim() && logs ? "没有匹配的日志" : "暂无日志") }}</pre>
+    <template #footer>
+      <el-button :icon="Tickets" @click="logsOpen = false">关闭</el-button>
+      <el-button v-if="logsInstance" :icon="Refresh" :loading="logsLoading" @click="showLogs(logsInstance)">刷新日志</el-button>
+    </template>
+  </el-dialog>
 </template>
 
 <style scoped>
+.redis-load dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 10px 20px; }
+.redis-load dt { color: var(--muted); }
+.redis-load dd { margin: 0; overflow-wrap: anywhere; }
 .redis-summary {
   display: grid;
   grid-template-columns: repeat(3, minmax(100px, 1fr)) auto;

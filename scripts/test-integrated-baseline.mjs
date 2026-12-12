@@ -1,38 +1,110 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {readFileSync} from 'node:fs';import {createHash} from 'node:crypto';
-import {beforeTelemetryReleaseBuild,telemetryReleaseBuildBaseline,beforePanelShellOptimization,panelShellOptimizationBaseline,beforeWafWorkspace,wafWorkspaceBaseline,beforeStoreComposeReadiness,composeReadinessBaseline,beforeStoreComposeNotice,composeNoticeBaseline,beforeStoreNginxIngress,nginxIngressBaseline,beforeStoreModulePrerequisite,modulePrerequisiteBaseline,beforeStoreDockerHostReview,dockerHostReviewBaseline,beforeStoreComposeStopped,composeStoppedBaseline,reverseIntegration} from './integration-baseline.mjs';
+import {beforeStoreWorkspaceDesign,storeWorkspaceDesignBaseline,beforeMemcachedUpgradeObservation,memcachedUpgradeObservationBaseline,beforeProgramQueueBudget,programQueueBudgetBaseline,beforeMySQLStorageMove,mysqlStorageMoveBaseline,beforeMySQLWorkspaceOpen,mysqlWorkspaceOpenBaseline,beforeDockerWorkspaceOpen,dockerWorkspaceOpenBaseline,beforePhpWorkspaceOpen,phpWorkspaceOpenBaseline,beforeStoreNginxManage,storeNginxManageBaseline,beforeRegistryHealthBadge,registryHealthBadgeBaseline,beforeWafWorkspace,wafWorkspaceBaseline,beforeStoreComposeReadiness,composeReadinessBaseline,beforeStoreComposeNotice,composeNoticeBaseline,beforeStoreNginxIngress,nginxIngressBaseline,beforeStoreModulePrerequisite,modulePrerequisiteBaseline,beforeStoreDockerHostReview,dockerHostReviewBaseline,beforeStoreComposeStopped,composeStoppedBaseline,reverseIntegration} from './integration-baseline.mjs';
 import {beforeLocalStoreApp} from './local-store-baseline.mjs';
 import {beforePHPNovemberRelease,phpNovemberBaseline} from './php-november-baseline.mjs';
 const record=JSON.parse(readFileSync(new URL('./integration-baseline-hunks.json',import.meta.url),'utf8'));
 const sha=s=>createHash('sha256').update(s).digest('hex');
 for(const [file,plan] of Object.entries(record.files))test('exact integrated source reverse preserves prior full pin and rejects altered hunks: '+file,()=>{
- const observed=readFileSync(new URL('../'+file,import.meta.url),'utf8');
- const telemetryPrevious = beforeTelemetryReleaseBuild(file, observed);
- if (file === telemetryReleaseBuildBaseline.file) {
-  assert.equal(sha(observed), telemetryReleaseBuildBaseline.current_sha256);
-  assert.equal(sha(telemetryPrevious), telemetryReleaseBuildBaseline.previous_sha256);
-  assert.throws(() => beforeTelemetryReleaseBuild(file, observed + observed));
-  for (const fragment of telemetryReleaseBuildBaseline.changes) {
-   assert.throws(() => beforeTelemetryReleaseBuild(file, observed.replace(fragment.current, '')));
+ const source=readFileSync(new URL('../'+file,import.meta.url),'utf8');
+ const currentSource=beforeStoreWorkspaceDesign(file,source);
+ if(file===storeWorkspaceDesignBaseline.file) {
+  assert.equal(sha(source),storeWorkspaceDesignBaseline.current_sha256);
+  assert.equal(sha(currentSource),storeWorkspaceDesignBaseline.previous_sha256);
+  assert.equal(beforeStoreWorkspaceDesign(file,source+'\n// UNREVIEWED_EXTRA'),currentSource+'\n// UNREVIEWED_EXTRA');
+  assert.throws(()=>beforeStoreWorkspaceDesign(file,source+source));
+  for(const {current} of storeWorkspaceDesignBaseline.changes) {
+   assert.throws(()=>beforeStoreWorkspaceDesign(file,source.replace(current,'')));
   }
  }
- const shellPrevious = beforePanelShellOptimization(file, telemetryPrevious);
- if (file === panelShellOptimizationBaseline.file) {
-  assert.equal(sha(observed), panelShellOptimizationBaseline.current_sha256);
-  assert.equal(sha(shellPrevious), panelShellOptimizationBaseline.previous_sha256);
-  assert.equal(beforePanelShellOptimization(file, observed + '\n// UNREVIEWED_EXTRA'), shellPrevious + '\n// UNREVIEWED_EXTRA');
-  assert.throws(() => beforePanelShellOptimization(file, observed + observed));
-  for (const fragment of panelShellOptimizationBaseline.changes) {
-   assert.throws(() => beforePanelShellOptimization(file, observed.replace(fragment.current, '')));
+ const withMemcachedUpgrade=beforeMemcachedUpgradeObservation(file,currentSource);
+ if(file===memcachedUpgradeObservationBaseline.file) {
+  assert.equal(sha(currentSource),memcachedUpgradeObservationBaseline.current_sha256);
+  assert.equal(sha(withMemcachedUpgrade),memcachedUpgradeObservationBaseline.previous_sha256);
+  assert.equal(beforeMemcachedUpgradeObservation(file,currentSource+'\n// UNREVIEWED_EXTRA'),withMemcachedUpgrade+'\n// UNREVIEWED_EXTRA');
+  assert.throws(()=>beforeMemcachedUpgradeObservation(file,currentSource+currentSource));
+  for(const {current} of memcachedUpgradeObservationBaseline.changes) {
+   assert.throws(()=>beforeMemcachedUpgradeObservation(file,currentSource.replace(current,'')));
   }
  }
- const workspacePrevious=beforeWafWorkspace(file,shellPrevious);
+ const withQueueBudget=beforeProgramQueueBudget(file,withMemcachedUpgrade);
+ if(file===programQueueBudgetBaseline.file) {
+  assert.equal(sha(withMemcachedUpgrade),programQueueBudgetBaseline.current_sha256);
+  assert.equal(sha(withQueueBudget),programQueueBudgetBaseline.previous_sha256);
+  assert.equal(beforeProgramQueueBudget(file,withMemcachedUpgrade+'\n// UNREVIEWED_EXTRA'),withQueueBudget+'\n// UNREVIEWED_EXTRA');
+  assert.throws(()=>beforeProgramQueueBudget(file,withMemcachedUpgrade+withMemcachedUpgrade));
+  for(const {current} of programQueueBudgetBaseline.changes) {
+   assert.throws(()=>beforeProgramQueueBudget(file,withMemcachedUpgrade.replace(current,'')));
+  }
+ }
+ const withMySQLWorkspace=beforeMySQLStorageMove(file,withQueueBudget);
+ const storageMove=mysqlStorageMoveBaseline[file];
+ if(storageMove) {
+  assert.equal(sha(withQueueBudget),storageMove.current_sha256);
+  assert.equal(sha(withMySQLWorkspace),storageMove.previous_sha256);
+  assert.equal(beforeMySQLStorageMove(file,withQueueBudget+'\n// UNREVIEWED_EXTRA'),withMySQLWorkspace+'\n// UNREVIEWED_EXTRA');
+  assert.throws(()=>beforeMySQLStorageMove(file,withQueueBudget+withQueueBudget));
+  for(const {current} of storageMove.changes) {
+   assert.notEqual(sha(beforeMySQLStorageMove(file,withQueueBudget.replace(current,''))),storageMove.previous_sha256);
+  }
+ }
+ const withDockerWorkspace=beforeMySQLWorkspaceOpen(file,withMySQLWorkspace);
+ if(file===mysqlWorkspaceOpenBaseline.file) {
+  assert.equal(sha(withMySQLWorkspace),mysqlWorkspaceOpenBaseline.current_sha256);
+  assert.equal(sha(withDockerWorkspace),mysqlWorkspaceOpenBaseline.previous_sha256);
+  assert.equal(beforeMySQLWorkspaceOpen(file,withMySQLWorkspace+'\n// UNREVIEWED_EXTRA'),withDockerWorkspace+'\n// UNREVIEWED_EXTRA');
+  assert.throws(()=>beforeMySQLWorkspaceOpen(file,withMySQLWorkspace+withMySQLWorkspace));
+  for(const {current} of mysqlWorkspaceOpenBaseline.changes) {
+   assert.throws(()=>beforeMySQLWorkspaceOpen(file,withMySQLWorkspace.replace(current,'')));
+  }
+ }
+ const withPhpWorkspace=beforeDockerWorkspaceOpen(file,withDockerWorkspace);
+ if(file===dockerWorkspaceOpenBaseline.file) {
+  assert.equal(sha(withDockerWorkspace),dockerWorkspaceOpenBaseline.current_sha256);
+  assert.equal(sha(withPhpWorkspace),dockerWorkspaceOpenBaseline.previous_sha256);
+  assert.equal(beforeDockerWorkspaceOpen(file,withDockerWorkspace+'\n// UNREVIEWED_EXTRA'),withPhpWorkspace+'\n// UNREVIEWED_EXTRA');
+  assert.throws(()=>beforeDockerWorkspaceOpen(file,withDockerWorkspace+withDockerWorkspace));
+  for(const {current} of dockerWorkspaceOpenBaseline.changes) {
+   assert.throws(()=>beforeDockerWorkspaceOpen(file,withDockerWorkspace.replace(current,'')));
+  }
+ }
+ const observed=beforePhpWorkspaceOpen(file,withPhpWorkspace);
+ if(file===phpWorkspaceOpenBaseline.file) {
+  assert.equal(sha(withPhpWorkspace),phpWorkspaceOpenBaseline.current_sha256);
+  assert.equal(sha(observed),phpWorkspaceOpenBaseline.previous_sha256);
+  assert.equal(beforePhpWorkspaceOpen(file,withPhpWorkspace+'\n// UNREVIEWED_EXTRA'),observed+'\n// UNREVIEWED_EXTRA');
+  assert.throws(()=>beforePhpWorkspaceOpen(file,withPhpWorkspace+withPhpWorkspace));
+  for(const {current} of phpWorkspaceOpenBaseline.changes) {
+   assert.throws(()=>beforePhpWorkspaceOpen(file,withPhpWorkspace.replace(current,'')));
+  }
+ }
+ const managePrevious=beforeStoreNginxManage(file,observed);
+ if(file===storeNginxManageBaseline.file) {
+  assert.equal(sha(observed),storeNginxManageBaseline.current_sha256);
+  assert.equal(sha(managePrevious),storeNginxManageBaseline.previous_sha256);
+  assert.equal(beforeStoreNginxManage(file,observed+'\n// UNREVIEWED_EXTRA'),managePrevious+'\n// UNREVIEWED_EXTRA');
+  assert.throws(()=>beforeStoreNginxManage(file,observed+observed));
+  for(const {current} of storeNginxManageBaseline.changes) {
+   assert.throws(()=>beforeStoreNginxManage(file,observed.replace(current,'')));
+  }
+ }
+ const badgePrevious=beforeRegistryHealthBadge(file,managePrevious);
+ if(file===registryHealthBadgeBaseline.file) {
+  assert.equal(sha(managePrevious),'e6b0fe674806c0bf7a1a8f614d8205ab315c25ce4003565f762ba6bcb54285a3');
+  assert.equal(sha(badgePrevious),'77e1e312c769d566e833076bc03c8fb0d8a296e5dbfd7c31a9fa34bc991cabaa');
+  assert.equal(beforeRegistryHealthBadge(file,managePrevious+'\n// UNREVIEWED_EXTRA'),badgePrevious+'\n// UNREVIEWED_EXTRA');
+  assert.throws(()=>beforeRegistryHealthBadge(file,managePrevious+managePrevious));
+  for(const {current} of registryHealthBadgeBaseline.changes) {
+   assert.throws(()=>beforeRegistryHealthBadge(file,managePrevious.replace(current,'')));
+  }
+ }
+ const workspacePrevious=beforeWafWorkspace(file,badgePrevious);
  if(file===wafWorkspaceBaseline.file){
-  assert.equal(sha(shellPrevious),wafWorkspaceBaseline.current_sha256);
+  assert.equal(sha(badgePrevious),wafWorkspaceBaseline.current_sha256);
   assert.equal(sha(workspacePrevious),wafWorkspaceBaseline.previous_sha256);
-  assert.equal(beforeWafWorkspace(file,shellPrevious+'\n// UNREVIEWED_EXTRA'),workspacePrevious+'\n// UNREVIEWED_EXTRA');
-  assert.throws(()=>beforeWafWorkspace(file,shellPrevious+shellPrevious));
+  assert.equal(beforeWafWorkspace(file,badgePrevious+'\n// UNREVIEWED_EXTRA'),workspacePrevious+'\n// UNREVIEWED_EXTRA');
+  assert.throws(()=>beforeWafWorkspace(file,badgePrevious+badgePrevious));
   for(const fragment of wafWorkspaceBaseline.changes){
-   assert.throws(()=>beforeWafWorkspace(file,shellPrevious.replace(fragment.current,'')));
+   assert.throws(()=>beforeWafWorkspace(file,badgePrevious.replace(fragment.current,'')));
   }
  }
  const stoppedPrevious=beforeStoreComposeStopped(file,workspacePrevious);

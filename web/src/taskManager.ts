@@ -22,6 +22,17 @@ export function taskTerminationNotice(value:unknown,pid:unknown):string {
   return 'SIGTERM 已发送；请刷新核对实际状态，不能据此认定进程已退出或服务已停止。';
 }
 
+export function taskSampleTime(value: unknown) {
+  if (!object(value)) return;
+  const { sampled_at, sample_interval_ms } = value;
+  if (typeof sampled_at !== "string" || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(sampled_at) ||
+      !Number.isFinite(Date.parse(sampled_at)) ||
+      new Date(sampled_at).toISOString().replace(".000Z", "Z") !== sampled_at ||
+      typeof sample_interval_ms !== "number" || !Number.isSafeInteger(sample_interval_ms) ||
+      sample_interval_ms < 250 || sample_interval_ms > 300_000) return;
+  return { sampled_at, sample_interval_ms };
+}
+
 export function taskSnapshotExport(value: unknown, query: unknown, managedOnly: boolean) {
   if (!object(value) || !Array.isArray(value.processes) || value.processes.length > 500 ||
       value.displayed_processes !== value.processes.length || typeof value.partial !== "boolean") return;
@@ -49,6 +60,7 @@ export function taskSnapshotExport(value: unknown, query: unknown, managedOnly: 
     displayed_processes: value.processes.length,
     exported_processes: processes.length,
     managed_only: managedOnly,
+    ...taskSampleTime(value),
     processes,
   };
 }

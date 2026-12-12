@@ -1,15 +1,22 @@
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from "vue";
 import { ElMessage } from "element-plus";
 import { formatPanelDateTime } from "./panelTime";
 import {outboundSourceInventory,outboundSourceReplyMatches} from './outboundSourceView';
 interface SMTPPublic { host: string; port: number; tls_mode: string; server_name: string; ca_pem: string; auth_mode: string; username_set: boolean; password_set: boolean; from: string; to: string[] }
 interface Channel { id: string; name: string; endpoint_host: string; enabled: boolean; kinds: string[]; revision: number; secret_set: boolean; updated_at: string; type: string; smtp?: SMTPPublic; credential_error?: string }
 interface Delivery { id: string; event_id: string; state: string; attempts: number; http_status: number; error: string; created_at: number; completed_at: number; day?:string; source_sha?:string; channel_revision?:number; kind?:string; event_type?:string; title?:string; message?:string; severity?:string; event_created_at?:number; test?:boolean }
-const props = defineProps<{ api: <T>(path: string, method?: string, body?: unknown) => Promise<T> }>();
+const props = defineProps<{
+  api: <T>(path: string, method?: string, body?: unknown) => Promise<T>;
+  scopeKind?: "php-security";
+}>();
 const kinds = [{ id: "load-balance-source", label: "负载均衡告警来源可用性" }, { id: "load-balance-traffic", label: "负载均衡切流事务与后台调度" }, { id: "load-balance", label: "负载均衡健康变化与事件缺口" }, { id: "integrity", label: "文件监控与防篡改" }, { id: "php-security", label: "PHP 风险审查与隔离恢复" }, { id: "sync", label: "文件同步冲突与失败" }, { id: "daily", label: "每日运维报告" }, { id: "schedule", label: "计划任务失败" }, { id: "remote", label: "远端备份失败" }, { id: "monitor", label: "资源告警" }];
 const states: Record<string, string> = { pending: "等待发送 / 重试", running: "发送中", succeeded: "接收端已接收", failed: "失败，需处理", cancelled: "配置变更，已取消",source_blocked:"原日报来源待核对（未发送）",source_resolved:"来源已核对入队（非送达）" };
 const channels = ref<Channel[]>([]), deliveries = ref<Delivery[]>([]);
+const shownChannels = computed(() => {
+  const kind = props.scopeKind;
+  return kind ? channels.value.filter(channel => channel.kinds.includes(kind)) : channels.value;
+});
 const sourceInventoryKnown=ref(false),sourceTotal=ref(0),sourceShown=ref(0);
 const historyError=ref(''),historyErrorAnchor=ref<HTMLElement|null>(null);
 const sourceReconcileObservation=ref<{channel_id:string;revision:number;id:string;event_id:string;source_sha:string;state:'unverified'|'acknowledged'}|null>(null);
@@ -36,7 +43,8 @@ async function refresh() {
 function clearCredentials() { draft.value.url = ""; draft.value.secret = ""; smtpDraft.value.username = ""; smtpDraft.value.password = ""; }
 function changeProtocol() { clearCredentials(); if (draft.value.type === "smtp") draft.value.enabled = false; }
 function edit(channel?: Channel) {
-  draft.value = { id: channel?.id || "", type: channel?.type || "webhook", name: channel?.name || "", url: "", secret: "", enabled: channel?.enabled ?? true, kinds: [...(channel?.kinds || ["integrity", "sync", "daily"])], revision: channel?.revision || 0 };
+  const defaults = props.scopeKind ? [props.scopeKind] : ["integrity", "sync", "daily"];
+  draft.value = { id: channel?.id || "", type: channel?.type || "webhook", name: channel?.name || "", url: "", secret: "", enabled: channel?.enabled ?? true, kinds: [...(channel?.kinds || defaults)], revision: channel?.revision || 0 };
   smtpDraft.value = channel?.smtp ? { ...emptySMTP(), host: channel.smtp.host, port: channel.smtp.port, tls_mode: channel.smtp.tls_mode, server_name: channel.smtp.server_name, ca_pem: channel.smtp.ca_pem, auth_mode: channel.smtp.auth_mode, from: channel.smtp.from, recipients: channel.smtp.to.join("\n") } : emptySMTP();
   editor.value = true;
 }
@@ -156,9 +164,10 @@ defineExpose({ refresh });
 
 <template>
   <section class="panel-card outbound-card" v-loading="loading">
-    <div class="outbound-heading"><div><h2>外部告警与日报推送</h2><p>签名 Webhook 或强制 TLS 的 SMTP 邮件，仅发送脱敏摘要。账号、密码、密钥与完整 Webhook 地址加密保存，不回显。</p></div><div><el-button @click="refresh">刷新</el-button><el-button type="primary" :disabled="channels.length >= 8" @click="edit()">新建通道</el-button></div></div>
+    <div class="outbound-heading"><div><h2>{{ scopeKind ? "PHP 告警通道" : "外部告警与日报推送" }}</h2><p>签名 Webhook 或强制 TLS 的 SMTP 邮件，仅发送脱敏摘要。账号、密码、密钥与完整 Webhook 地址加密保存，不回显。</p></div><div><el-button @click="refresh">刷新</el-button><el-button type="primary" :disabled="channels.length >= 8" @click="edit()">新建通道</el-button></div></div>
     <el-alert v-if="error || workerError" :title="error || workerError" type="error" :closable="false" show-icon />
-    <el-table :data="channels" empty-text="尚未配置推送通道；默认不向外发送数据">
+    <p v-if="scopeKind" class="outbound-scope">通过 Webhook 或邮件接收 PHP 风险扫描命中、文件隔离和恢复的摘要。</p>
+    <el-table :data="shownChannels" :empty-text="scopeKind ? '尚未配置 PHP 告警通道' : '尚未配置推送通道；默认不向外发送数据'">
       <el-table-column label="通道 / 接收主机" min-width="190"><template #default="{ row }"><strong>{{ row.name }}</strong><small class="host">{{ row.type === 'smtp' ? 'SMTP 邮件' : row.type === 'webhook' ? 'Webhook' : '不可读取' }} · {{ row.endpoint_host }} · v{{ row.revision }}</small><small v-if="row.credential_error" class="credential-error">{{ row.credential_error }}</small></template></el-table-column>
       <el-table-column label="事件范围" min-width="210"><template #default="{ row }"><div class="event-tags"><el-tag v-for="kind in row.kinds" :key="kind" type="info" size="small">{{ kindLabel(kind) }}</el-tag></div></template></el-table-column>
       <el-table-column label="启用" width="85"><template #default="{ row }"><el-switch :model-value="row.enabled" :loading="busyID === row.id" :disabled="!!busyID || (!!row.credential_error && !row.enabled)" :aria-label="'启用推送通道 ' + row.name" @change="toggle(row)" /></template></el-table-column>
@@ -167,7 +176,7 @@ defineExpose({ refresh });
     <div class="outbound-footer"><span>最多 8 个通道 · 最多 6 次自动尝试 · 配置变更会取消旧队列</span><span v-if="workerCheckedAt">后台检查：{{ time(workerCheckedAt) }}</span></div>
     <details class="protocol"><summary>接收端接入与可靠性说明</summary><p>Webhook 公网地址使用 HTTPS。本机集成默认关闭，开放时须由运维明确授权回环 IP 和端口。请求为 JSON，最大 4 KiB，不转发任务输出、文件名、凭据或文件内容。</p><p>Webhook 请求头包含 X-Yunzhan-Delivery-ID、X-Yunzhan-Timestamp、X-Yunzhan-Signature。签名为 sha256= + HMAC-SHA256(密钥, 时间戳 + "." + 推送标识 + "." + 原始请求体) 的十六进制值。接收端需校验签名、限制时间戳偏差，并以推送标识去重。</p><p>Webhook 2xx 记为接收；网络错误、408、429、5xx 自动退避重试，遵守最长 1 小时的 Retry-After。SMTP 强制 TLS 1.2 以上及证书验证，STARTTLS 不可用时不发送认证和邮件，不回退明文；可使用系统 CA 或通道专用公共 CA，不修改系统根证书。支持 PLAIN / LOGIN 或显式无认证的 TLS 中继。</p><p>SMTP DATA 获得 250 才记为接收端接收，不代表进入收件箱，也不保证反垃圾、DKIM、SPF 或 DMARC 通过。临时 4xx 和网络错误退避重试，5xx 不自动重试。邮件重试保留相同 Message-ID，但邮件服务不一定据此去重；断线时可能已接收，应按至少一次投递理解。纯文本邮件最大 16 KiB，不含附件；最多 5 个收件地址，其他收件人可在 To 中看到它们。</p><p>重启可恢复未完成任务；每通道待发送上限 1000 条，总历史上限 10000 条，满额时显示错误，不跳过事件。成功与已取消记录保留 90 天，失败记录不静默删除。文件同步普通成功不推送；修改或重新启用通道只发送新事件，不补发停用期间的通知。站内通知策略仍决定资源、任务及远端备份事件是否生成。</p></details>
   </section>
-  <el-dialog v-model="editor" class="outbound-dialog" align-center :title="draft.id ? '修改推送通道' : '新建推送通道'" width="min(600px, 94vw)" :close-on-click-modal="!saving" :close-on-press-escape="!saving" @closed="clearCredentials">
+  <el-dialog v-model="editor" :append-to-body="!!scopeKind" class="outbound-dialog" align-center :title="draft.id ? '修改推送通道' : '新建推送通道'" width="min(600px, 94vw)" :close-on-click-modal="!saving" :close-on-press-escape="!saving" @closed="clearCredentials">
     <el-form label-position="top" @submit.prevent="save">
       <el-form-item label="通道名称"><el-input v-model="draft.name" maxlength="60" aria-label="推送通道名称" /></el-form-item>
       <el-form-item label="发送协议"><el-select v-model="draft.type" :disabled="!!draft.id" aria-label="推送通道发送协议" @change="changeProtocol"><el-option value="webhook" label="签名 Webhook" /><el-option value="smtp" label="SMTP 邮件（强制 TLS）" /></el-select></el-form-item>
@@ -199,7 +208,7 @@ defineExpose({ refresh });
     </el-form>
     <template #footer><el-button :disabled="saving" @click="editor = false">取消</el-button><el-button type="primary" :loading="saving" @click="save">保存通道</el-button></template>
   </el-dialog>
-  <el-dialog v-model="history" class="outbound-dialog" align-center :title="(selected?.name || '') + ' · 发送记录'" width="min(1080px, 96vw)">
+  <el-dialog v-model="history" :append-to-body="!!scopeKind" class="outbound-dialog" align-center :title="(selected?.name || '') + ' · 发送记录'" width="min(1080px, 96vw)">
     <div class="history-heading"><p>最近 100 条发送记录，另显示最多 100 项原来源隔离记录。自动重试沿用同一推送标识；SMTP Message-ID 不保证接收端去重或进入收件箱。</p><el-button :loading="historyLoading" @click="refreshHistory(true)">刷新记录</el-button></div>
     <div v-if="historyError" ref="historyErrorAnchor" tabindex="-1" role="alert" class="history-error-anchor"><el-alert :title="historyError" type="error" :closable="false" /></div>
     <el-alert v-if="sourceReconcileObservation?.channel_id===selected?.id&&sourceReconcileObservation?.revision===selected?.revision" type="warning" :closable="false" title="原来源操作或后续读取尚未完整核对；已暂停重复写入。后台轮询不能解除未知回执保护，请主动只读刷新核对同一原记录。" />
@@ -224,6 +233,7 @@ defineExpose({ refresh });
 .outbound-card { padding: 18px; }
 .outbound-heading,.outbound-footer,.history-heading { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
 .outbound-heading { margin-bottom: 16px; flex-wrap: wrap; }
+.outbound-scope { color: var(--el-text-color-secondary); margin-bottom: 12px; }
 .outbound-heading h2 { font-size: 16px; }
 .outbound-heading p,.history-heading p,.outbound-footer,.protocol { font-size: 12px; color: var(--el-text-color-secondary); }
 .outbound-heading p { margin-top: 6px; }

@@ -11,18 +11,35 @@ interface Rule {
   replacement: string;
   flag: string;
 }
+interface PHPSessionCookies {
+  http_only?: "on" | "off";
+  secure?: "on" | "off";
+  strict_mode?: "on" | "off";
+  same_site?: "Lax" | "Strict" | "None";
+}
 interface PHPSettings {
   extensions?: string[];
   memory_mb: number;
   max_execution_seconds: number;
   upload_mb: number;
   post_mb: number;
+  sync_nginx_upload_limit?: boolean;
   timezone: string;
   display_errors: boolean;
   max_children: number;
   max_requests: number;
   process_manager?: "ondemand" | "dynamic";
+  dynamic_spare?: { start_servers: number; min_spare_servers: number; max_spare_servers: number };
   block_process_functions?: boolean;
+  block_url_streams?: boolean;
+  disabled_functions?: string[];
+  slow_log_seconds?: number;
+  session_gc_lifetime_seconds?: number;
+  session_cookies?: PHPSessionCookies;
+  redis_session_instance?: string;
+  max_input_time_seconds?: number;
+  max_input_variables?: number;
+  max_file_uploads?: number;
 }
 interface Settings {
   public_ingress?: boolean;
@@ -75,6 +92,7 @@ const props = defineProps<{
   initialTab?: string;
   api: <T>(path: string, method?: string, body?: unknown, key?: string) => Promise<T>;
   canBindLoadBalance?: boolean;
+  canManagePhpSlowLog?: boolean;
   onJob: (id: string) => Promise<void>;
 }>();
 const emit=defineEmits<{showjobs:[];showsoftware:[]}>();
@@ -201,6 +219,46 @@ const extensions = ref<
     }[]
   >([]),
   extensionError = ref("");
+interface PHPSessionRedisChoice { id: string; name: string; status: string; php_session_site_id?: string }
+const sessionRedisChoices = ref<PHPSessionRedisChoice[]>([]);
+const sessionRedisLoading = ref(false);
+const sessionRedisError = ref("");
+let sessionRedisSequence = 0;
+async function loadSessionRedis() {
+  const epoch = loadGeneration, ticket = ++sessionRedisSequence;
+  const id = site.value?.id;
+  sessionRedisChoices.value = [];
+  sessionRedisError.value = "";
+  sessionRedisLoading.value = false;
+  if (!id || !form.value?.php || !props.canManagePhpSlowLog || tab.value !== "php") return;
+  sessionRedisLoading.value = true;
+  try {
+    const result = await props.api<{ instances: PHPSessionRedisChoice[] }>("/redis/instances");
+    if (!activeLoad(epoch) || ticket !== sessionRedisSequence) return;
+    if (!Array.isArray(result.instances)) throw new Error("Redis 会话实例清单无法核对");
+    sessionRedisChoices.value = result.instances.filter(row => row.php_session_site_id === id &&
+      /^[a-f0-9]{32}$/.test(row.id) && typeof row.name === "string");
+  } catch (e) {
+    if (activeLoad(epoch) && ticket === sessionRedisSequence) {
+      sessionRedisError.value = e instanceof Error ? e.message : "无法读取专用 Redis 会话实例";
+    }
+  } finally {
+    if (activeLoad(epoch) && ticket === sessionRedisSequence) sessionRedisLoading.value = false;
+  }
+}
+const selectedSessionRedis = computed(() => form.value?.php?.redis_session_instance || "");
+const siteUsesRedisExtension = computed(() => !!form.value?.php?.extensions?.includes("redis-6.3.0"));
+function chooseSessionRedis(value: string) {
+  const php = form.value?.php;
+  if (!php || !props.canManagePhpSlowLog) return;
+  if (value === "files") {
+    php.redis_session_instance = "";
+    return;
+  }
+  if (siteUsesRedisExtension.value && sessionRedisChoices.value.some(row => row.id === value && row.status === "running")) {
+    php.redis_session_instance = value;
+  }
+}
 async function loadExtensions() {
   const epoch=loadGeneration;
   extensions.value = [];
@@ -231,6 +289,34 @@ function setPHP(enabled: unknown) {
         process_manager: "dynamic",
       }
     : null;
+}
+
+function setPHPProcessManager(mode: "ondemand" | "dynamic") {
+  const php = form.value?.php;
+  if (!php) return;
+  php.process_manager = mode;
+  if (mode === "ondemand") php.dynamic_spare = undefined;
+}
+
+const sessionCookieSwitches = [
+  { key: "http_only", label: "Cookie HttpOnly" },
+  { key: "secure", label: "Cookie Secure" },
+  { key: "strict_mode", label: "严格会话 ID" },
+] as const;
+
+function setSessionCookie<K extends keyof PHPSessionCookies>(
+  key: K,
+  value: PHPSessionCookies[K] | "inherit",
+) {
+  const php = form.value?.php;
+  if (!php) return;
+  php.session_cookies = { ...php.session_cookies, [key]: value === "inherit" ? undefined : value };
+}
+
+function setDynamicSpare(enabled: unknown) {
+  const php = form.value?.php;
+  if (php?.process_manager !== "dynamic") return;
+  php.dynamic_spare = enabled ? {start_servers: 1, min_spare_servers: 1, max_spare_servers: 1} : undefined;
 }
 
 function payload(): Settings {
@@ -276,7 +362,7 @@ async function load() {
     baseline.value = JSON.stringify(payload());
     initControls(tab.value);
     preview.value = null;
-    await Promise.all([loadExtensions(), loadCertificates()]);
+    await Promise.all([loadExtensions(), loadCertificates(), loadSessionRedis()]);
   } catch (e) {
     if(activeLoad(epoch))error.value = (e as Error).message;
   } finally {
@@ -389,6 +475,7 @@ async function logs() {
 }
 watch(tab, (value: unknown) => {
   initControls(String(value));
+  if (value === "php") void loadSessionRedis();
   if (value === "logs") void logs();
   if (value === "preview") void readConfig();
 });
@@ -686,6 +773,23 @@ const rewriteOptions = [
                 aria-label="PHP 执行时间"
               /></el-form-item
             >
+            <el-form-item label="请求输入解析上限（秒）">
+              <el-input-number v-model="form.php.max_input_time_seconds" :min="-1" :max="3600" :precision="0"
+                placeholder="运行时默认" aria-label="PHP 输入解析上限" />
+              <small class="settings-help">留空采用运行时默认。-1 沿用脚本执行上限，0 为不限。</small>
+            </el-form-item>
+            <el-form-item label="每类输入变量上限">
+              <el-input-number v-model="form.php.max_input_variables" :min="1" :max="100000" :precision="0"
+                placeholder="运行时默认" aria-label="PHP 输入变量上限" />
+            </el-form-item>
+            <el-form-item v-if="canManagePhpSlowLog" label="慢请求记录阈值（秒）">
+              <el-input-number
+                :model-value="form.php.slow_log_seconds || 0"
+                @update:model-value="(value: number | undefined) => { if (form?.php) form.php.slow_log_seconds = value || 0; }"
+                :min="0" :max="300" aria-label="PHP 慢日志阈值"
+              />
+              <small class="settings-help">0 为关闭。保存后可在该 PHP 版本的「慢请求日志」中查看超过阈值的调用栈。</small>
+            </el-form-item>
             <el-form-item label="单文件上传上限（MiB）"
               ><el-input-number
                 v-model="form.php.upload_mb"
@@ -701,6 +805,82 @@ const rewriteOptions = [
                 aria-label="PHP POST 上限"
               /></el-form-item
             >
+            <el-form-item label="单次上传文件数上限">
+              <el-input-number v-model="form.php.max_file_uploads" :min="1" :max="1024" :precision="0"
+                placeholder="运行时默认" aria-label="PHP 上传文件数上限" />
+            </el-form-item>
+            <el-form-item v-if="form.mode === 'files' && form.web_server !== 'apache' && !form.load_balance_domain"
+              label="同步 Nginx 请求体上限">
+              <el-switch
+                :model-value="form.php.sync_nginx_upload_limit === true"
+                aria-label="同步 Nginx 请求体上限"
+                @update:model-value="(value: boolean) => { if (form?.php) form.php.sync_nginx_upload_limit = value || undefined; }"
+              />
+              <small class="settings-help">启用后，此站点的 Nginx 请求体上限采用 PHP POST 上限。</small>
+            </el-form-item>
+            <el-form-item label="本站禁用函数">
+              <el-select
+                :model-value="form.php.disabled_functions || []"
+                multiple filterable allow-create default-first-option :multiple-limit="64"
+                aria-label="本站禁用函数" placeholder="输入函数名后按回车"
+                @update:model-value="(names: string[]) => {
+                  const normalized = [...new Set(names.map(name => name.trim().toLowerCase()).filter(Boolean))];
+                  if (form?.php) form.php.disabled_functions = normalized.length ? normalized : undefined;
+                }"
+              >
+                <el-option v-for="name in ['phpinfo', 'show_source', 'putenv', 'dl', 'exec', 'shell_exec', 'system', 'proc_open', 'popen']"
+                  :key="name" :value="name" :label="name" />
+              </el-select>
+              <small class="settings-help">保存后对本站 PHP-FPM、受管 PHP 进程及任务生效。</small>
+            </el-form-item>
+            <el-form-item label="PHP 会话存储">
+              <template v-if="canManagePhpSlowLog">
+                <el-select :model-value="selectedSessionRedis || 'files'" aria-label="PHP 会话存储" :loading="sessionRedisLoading"
+                  :disabled="busy" @update:model-value="chooseSessionRedis">
+                  <el-option label="网站私有文件" value="files" />
+                  <el-option v-if="selectedSessionRedis && !sessionRedisChoices.some(row => row.id === selectedSessionRedis)"
+                    label="当前专用 Redis · 状态待核对" :value="selectedSessionRedis" disabled />
+                  <el-option v-for="row in sessionRedisChoices" :key="row.id" :value="row.id" :label="row.name"
+                    :disabled="row.status !== 'running' || !siteUsesRedisExtension" />
+                </el-select>
+                <small v-if="!sessionRedisChoices.length || !siteUsesRedisExtension" class="settings-help">
+                  使用 Redis 前，请为本站创建专用实例，并在 PHP 扩展中启用 Redis。
+                </small>
+                <small v-else class="settings-help">切换后应用会使用所选存储。原会话数据会保留在原存储中。</small>
+                <small v-if="sessionRedisError" class="settings-help">{{ sessionRedisError }}</small>
+              </template>
+              <span v-else>{{ selectedSessionRedis ? '网站专用 Redis' : '网站私有文件' }}</span>
+            </el-form-item>
+            <el-form-item label="会话文件清理阈值（秒）">
+              <el-input-number
+                :model-value="form.php.session_gc_lifetime_seconds ?? 0"
+                :min="0"
+                :max="2592000"
+                :precision="0"
+                aria-label="PHP 会话文件清理阈值"
+                @update:model-value="(value: number | undefined) => { if (form?.php) form.php.session_gc_lifetime_seconds = value || undefined; }"
+              />
+              <small class="settings-help">0 为沿用 PHP 运行时设置。该值也用于 Redis 会话的过期时间。</small>
+            </el-form-item>
+            <el-form-item v-for="field in sessionCookieSwitches" :key="field.key" :label="field.label">
+              <el-select :model-value="form.php.session_cookies?.[field.key] ?? 'inherit'" :aria-label="field.label"
+                @update:model-value="(value: 'on' | 'off' | 'inherit') => setSessionCookie(field.key, value)">
+                <el-option label="沿用运行时" value="inherit" />
+                <el-option label="开启" value="on" />
+                <el-option label="关闭" value="off" />
+              </el-select>
+              <small v-if="field.key === 'secure'" class="settings-help">开启后，浏览器只通过 HTTPS 回传此会话 Cookie。</small>
+            </el-form-item>
+            <el-form-item label="Cookie SameSite">
+              <el-select :model-value="form.php.session_cookies?.same_site ?? 'inherit'" aria-label="Cookie SameSite"
+                @update:model-value="(value: 'Lax' | 'Strict' | 'None' | 'inherit') => setSessionCookie('same_site', value)">
+                <el-option label="沿用运行时" value="inherit" />
+                <el-option label="Lax" value="Lax" />
+                <el-option label="Strict" value="Strict" />
+                <el-option label="None" value="None" :disabled="form.php.session_cookies?.secure !== 'on'" />
+              </el-select>
+              <small class="settings-help">None 允许跨站发送会话 Cookie，需要同时开启 Secure。</small>
+            </el-form-item>
             <el-form-item label="PHP 时区"
               ><el-select
                 v-model="form.php.timezone"
@@ -730,7 +910,7 @@ const rewriteOptions = [
             <el-form-item label="进程管理模式">
               <el-select
                 :model-value="form.php.process_manager || 'ondemand'"
-                @update:model-value="(value: 'ondemand' | 'dynamic') => { if (form?.php) form.php.process_manager = value; }"
+                @update:model-value="setPHPProcessManager"
                 aria-label="FPM 进程管理模式"
               >
                 <el-option label="动态（推荐）" value="dynamic" />
@@ -738,12 +918,31 @@ const rewriteOptions = [
               </el-select>
               
             </el-form-item>
+            <el-form-item v-if="form.php.process_manager === 'dynamic'" label="自定义空闲子进程">
+              <el-switch :model-value="!!form.php.dynamic_spare" aria-label="自定义 FPM 空闲子进程" @update:model-value="setDynamicSpare" />
+            </el-form-item>
+            <template v-if="form.php.dynamic_spare">
+              <el-form-item label="最少空闲子进程">
+                <el-input-number v-model="form.php.dynamic_spare.min_spare_servers" :min="1" :max="form.php.max_children" :precision="0" aria-label="FPM 最少空闲子进程" />
+              </el-form-item>
+              <el-form-item label="预启动子进程">
+                <el-input-number v-model="form.php.dynamic_spare.start_servers" :min="1" :max="form.php.max_children" :precision="0" aria-label="FPM 预启动子进程" />
+              </el-form-item>
+              <el-form-item label="最多空闲子进程">
+                <el-input-number v-model="form.php.dynamic_spare.max_spare_servers" :min="1" :max="form.php.max_children" :precision="0" aria-label="FPM 最多空闲子进程" />
+                <small class="settings-help">预启动数量需在最少与最多空闲子进程之间。</small>
+              </el-form-item>
+            </template>
             <el-form-item label="限制 PHP 调用系统命令">
               <el-switch
                 v-model="form.php.block_process_functions"
                 aria-label="限制 PHP 调用系统命令"
               />
               <small class="settings-help">禁用 exec、system、shell_exec 等进程函数。保存后应用于此网站的 PHP-FPM。</small>
+            </el-form-item>
+            <el-form-item label="禁止 PHP 文件函数使用远程 URL">
+              <el-switch v-model="form.php.block_url_streams" aria-label="禁止 PHP 文件函数使用远程 URL" />
+              <small class="settings-help">通过 PHP-FPM 关闭 URL 文件和包含功能，使用这些功能的采集和远程下载会受影响。cURL 扩展仍使用原配置。</small>
             </el-form-item>
             <el-form-item label="FPM 最大子进程"
               ><el-input-number

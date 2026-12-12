@@ -3,6 +3,7 @@
 package executor
 
 import (
+	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/rand"
@@ -18,7 +19,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strings"
 	"syscall"
@@ -41,10 +41,11 @@ type moduleBaseline struct {
 	AutoRestore bool                  `json:"auto_restore"`
 }
 type moduleChange struct {
-	Path   string `json:"path"`
-	Kind   string `json:"kind"`
-	Before string `json:"before,omitempty"`
-	After  string `json:"after,omitempty"`
+	Path    string              `json:"path"`
+	Kind    string              `json:"kind"`
+	Before  string              `json:"before,omitempty"`
+	After   string              `json:"after,omitempty"`
+	PHPScan *fileMonitorPHPScan `json:"php_scan,omitempty"`
 }
 
 func (s *Service) moduleDir(id string) string {
@@ -378,6 +379,14 @@ func (s *Service) appModuleLifecycleVersion(ctx context.Context, id, action stri
 			return errors.New("模块未安装")
 		}
 		if id == "files-sync" {
+			guard, err := s.lockFilesSyncReceivers()
+			if err != nil {
+				return err
+			}
+			defer guard.Close()
+			if err := s.filesSyncReceiversUninstallReady(ctx); err != nil {
+				return err
+			}
 			if err := s.remoteSyncUninstallPreflight(); err != nil {
 				return err
 			}
@@ -779,6 +788,7 @@ func (s *Service) updateSoftware(ctx context.Context, id, version string, add fu
 	return nil
 }
 func (s *Service) appModuleRoutes(m *http.ServeMux) {
+	s.filesSyncReceiverRoutes(m)
 	s.ftpTransferHistoryRoutes(m)
 	s.taskInventoryRoutes(m)
 	s.remoteIndependentDownloadRoutes(m)
@@ -935,7 +945,9 @@ func (s *Service) appModuleRoutes(m *http.ServeMux) {
 				return
 			}
 		}
-		if action != "history" && !planPreview && !(id == "pm2-manager" && (action == "stop" || action == "recover-configuration" || action == "cancel-configuration-request" || action == "recover-configuration-archive" || action == "restore-configuration-archive")) {
+		phpExceptions := id == "php-code-security" && core.PHPScanExceptionAction(action)
+		readPHPExceptions := phpExceptions && action == "scan-exceptions"
+		if action != "history" && !planPreview && !readPHPExceptions && !(id == "pm2-manager" && (action == "stop" || action == "recover-configuration" || action == "cancel-configuration-request" || action == "recover-configuration-archive" || action == "restore-configuration-archive")) {
 			if err := s.moduleRetrospectivePreflight(id); err != nil {
 				respond(w, 409, map[string]any{"error": err.Error(), "report_state_unknown": true})
 				return
@@ -943,7 +955,7 @@ func (s *Service) appModuleRoutes(m *http.ServeMux) {
 		}
 		out, e := s.runAppModule(r.Context(), id, action, in)
 		stopResult, verifiedStop := pm2VerifiedStopResult(id, action, out, e)
-		if action != "history" && action != "policies" && action != "run-plan" && !planPreview {
+		if action != "history" && action != "policies" && action != "run-plan" && !planPreview && !readPHPExceptions {
 			if historyErr := s.appendModuleEvent(id, action, "manual", in, out, e); historyErr != nil && e == nil {
 				if verifiedStop {
 					stopResult["history_persisted"] = false
@@ -962,7 +974,7 @@ func (s *Service) appModuleRoutes(m *http.ServeMux) {
 			respond(w, 409, map[string]string{"error": e.Error()})
 			return
 		}
-		if action == "history" || planPreview {
+		if action == "history" || planPreview || phpExceptions {
 			respond(w, 200, out)
 			return
 		}
@@ -1128,6 +1140,9 @@ func baselineSignature(b moduleBaseline, key []byte) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 func (s *Service) moduleIntegrity(ctx context.Context, id, action string, in core.AppModuleInput) (any, error) {
+	if !core.ValidIntegritySuffixExcludes(id, action, in.ExcludeSuffixes) {
+		return nil, errors.New("扩展名例外无效")
+	}
 	if action == "restore" && !core.ValidFilePath(in.Path, false) {
 		return nil, errors.New("请选择基线中的一个文件")
 	}
@@ -1166,17 +1181,28 @@ func (s *Service) moduleIntegrity(ctx context.Context, id, action string, in cor
 					return nil, errors.New("单个模块最多 100 个监控策略")
 				}
 			}
+			excludes := in.Excludes
+			var verifiedSuffixFiles []integrityKernelFileException
+			if len(in.ExcludeSuffixes) != 0 {
+				excludes, verifiedSuffixFiles, e = expandIntegritySuffixExcludes(ctx, f, in.Excludes, in.ExcludeSuffixes)
+				if e != nil {
+					return nil, e
+				}
+			}
 			if e = os.MkdirAll(filepath.Join(dir, "blobs"), 0700); e != nil {
 				return nil, e
 			}
-			files, partial, e := scanModuleFiles(ctx, f, in.Excludes, func(hash string, b []byte) error { return atomicWrite(filepath.Join(dir, "blobs", hash), b, 0600) })
+			files, partial, e := scanModuleFiles(ctx, f, excludes, func(hash string, b []byte) error { return atomicWrite(filepath.Join(dir, "blobs", hash), b, 0600) })
 			if e != nil {
 				return nil, e
 			}
 			if partial {
 				return nil, errors.New("扫描超过文件或体积上限，未保存不完整基线")
 			}
-			base := moduleBaseline{SiteID: site, CreatedAt: core.Now(), Files: files, Excludes: in.Excludes, AutoRestore: in.AutoRestore && id == "enterprise-tamper-proof"}
+			if e := verifyIntegritySuffixExcludes(f, verifiedSuffixFiles); e != nil {
+				return nil, e
+			}
+			base := moduleBaseline{SiteID: site, CreatedAt: core.Now(), Files: files, Excludes: excludes, AutoRestore: in.AutoRestore && id == "enterprise-tamper-proof"}
 			base.Signature = baselineSignature(base, key)
 			oldControl, e := backupFile(s.integrityControlPath(id, site))
 			if e != nil {
@@ -1194,7 +1220,13 @@ func (s *Service) moduleIntegrity(ctx context.Context, id, action string, in cor
 			delete(s.moduleAutoBlocked, id+"/"+site)
 			s.wakeIntegrityWatcher()
 			policy, _ := s.readIntegrityPolicy(id, site)
-			results = append(results, map[string]any{"site_id": site, "files": len(files), "signature": base.Signature, "auto_restore": base.AutoRestore, "realtime": policy.Realtime, "revision": policy.Revision})
+			result := map[string]any{"site_id": site, "files": len(files), "signature": base.Signature, "auto_restore": base.AutoRestore, "realtime": policy.Realtime, "revision": policy.Revision}
+			if len(in.ExcludeSuffixes) != 0 {
+				result["exclude_suffixes"] = in.ExcludeSuffixes
+				result["suffix_matched_files"] = len(excludes) - len(in.Excludes)
+				result["excludes"] = excludes
+			}
+			results = append(results, result)
 			continue
 		}
 		var base moduleBaseline
@@ -1286,9 +1318,21 @@ func (s *Service) moduleIntegrity(ctx context.Context, id, action string, in cor
 		}
 		visible := []moduleChange{}
 		budget := 256 << 10
+		inspectPHP := false
+		if id == "file-monitor" && action == "check" {
+			policy, err := s.readIntegrityPolicy(id, site)
+			inspectPHP = err == nil && policy.MonitorPHPChanges
+		}
+		remainingPHP := 32
 		for _, change := range changes {
+			if len(visible) >= 200 {
+				break
+			}
+			if inspectPHP && fileMonitorPHPChangeEligible(change) {
+				change.PHPScan = inspectFileMonitorPHPChange(ctx, f, change, current[change.Path].Size, &remainingPHP)
+			}
 			raw, _ := json.Marshal(change)
-			if len(visible) >= 200 || len(raw) > budget {
+			if len(raw) > budget {
 				break
 			}
 			budget -= len(raw)
@@ -1392,7 +1436,9 @@ func (s *Service) moduleDiskAt(ctx context.Context, id, selectedPath string) (an
 	return s.diskUsageReport(ctx, id, selectedPath)
 }
 
-var phpModuleRules = []struct{ name, pattern, severity string }{
+type phpModuleRule struct{ name, pattern, severity string }
+
+var phpModuleRules = []phpModuleRule{
 	{"dynamic-evaluation", `(?i)\b(?:eval|assert)\s*\(`, "high"}, {"encoded-code", `(?i)\b(?:base64_decode|gzinflate|str_rot13)\s*\(`, "warning"}, {"command-execution", `(?i)\b(?:shell_exec|system|passthru|exec|popen|proc_open)\s*\(`, "high"}, {"unsafe-deserialization", `(?i)\bunserialize\s*\(.*\$_(?:GET|POST|REQUEST|COOKIE)`, "high"}, {"untrusted-file-write", `(?i)\b(?:file_put_contents|fwrite|move_uploaded_file)\s*\(`, "warning"},
 }
 
@@ -1409,7 +1455,15 @@ func (s *Service) modulePHPScanFiltered(ctx context.Context, in core.AppModuleIn
 		return nil, e
 	}
 	defer f.Close()
-	files, partial, e := scanModuleFiles(ctx, f, in.Excludes, nil)
+	exceptions, err := s.phpScanExceptionSnapshot(id)
+	if err != nil {
+		return nil, err
+	}
+	approved := make(map[phpScanFindingIdentity]bool, len(exceptions.Entries))
+	for _, entry := range exceptions.Entries {
+		approved[entry.phpScanFindingIdentity] = true
+	}
+	files, partial, e := scanModuleFilesMatching(ctx, f, in.Excludes, phpValidPath, nil)
 	if e != nil {
 		return nil, e
 	}
@@ -1421,13 +1475,10 @@ func (s *Service) modulePHPScanFiltered(ctx context.Context, in core.AppModuleIn
 	}
 	sort.Strings(paths)
 	severityCounts, ruleCounts := map[string]int{}, map[string]int{}
+	reviewed := 0
 	search := strings.ToLower(in.Search)
 scan:
 	for _, p := range paths {
-		ext := strings.ToLower(filepath.Ext(p))
-		if ext != ".php" && ext != ".phtml" && ext != ".inc" {
-			continue
-		}
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
@@ -1436,23 +1487,32 @@ scan:
 		if err != nil {
 			return nil, err
 		}
-		for _, rule := range phpModuleRules {
+		sha := files[p].SHA
+		if phpSHA(b) != sha {
+			return nil, errors.New("扫描时 PHP 文件发生变化，请重新扫描")
+		}
+		for i, rule := range phpModuleRules {
 			if in.Severity != "" && in.Severity != rule.severity {
 				continue
 			}
 			if search != "" && !strings.Contains(strings.ToLower(p), search) && !strings.Contains(rule.name, search) {
 				continue
 			}
-			re := regexp.MustCompile(rule.pattern)
-			matches := re.FindAllIndex(b, 21)
+			matches := phpModulePatterns[i].FindAllIndex(b, 21)
 			if len(matches) > 20 {
 				partial = true
 				matches = matches[:20]
 			}
+			if approved[phpScanFindingIdentity{Path: p, SHA256: sha, Rule: rule.name}] {
+				reviewed += len(matches)
+				continue
+			}
+			line, previous := 1, 0
 			for _, index := range matches {
-				line := strings.Count(string(b[:index[0]]), "\n") + 1
+				line += bytes.Count(b[previous:index[0]], []byte{'\n'})
+				previous = index[0]
 				evidence := string(b[index[0]:min(index[1], index[0]+512)])
-				findings = append(findings, map[string]any{"site_id": id, "path": p, "line": line, "rule": rule.name, "severity": rule.severity, "evidence": evidence, "sha256": phpSHA(b)})
+				findings = append(findings, map[string]any{"site_id": id, "path": p, "line": line, "rule": rule.name, "severity": rule.severity, "evidence": evidence, "sha256": sha})
 				severityCounts[rule.severity]++
 				ruleCounts[rule.name]++
 				if len(findings) >= 500 {
@@ -1462,7 +1522,7 @@ scan:
 			}
 		}
 	}
-	return map[string]any{"site_id": id, "scanned_php": scanned, "findings": findings, "findings_count": len(findings), "severity_counts": severityCounts, "rule_counts": ruleCounts, "excludes": in.Excludes, "checked_at": core.Now(), "partial": partial, "interpretation": "只读静态扫描 PHP / PHTML / INC；注释和合法函数也可能命中，需要结合上下文人工判断；未修改或隔离文件"}, nil
+	return map[string]any{"site_id": id, "scanned_php": scanned, "findings": findings, "findings_count": len(findings), "reviewed_hits": reviewed, "severity_counts": severityCounts, "rule_counts": ruleCounts, "excludes": in.Excludes, "checked_at": core.Now(), "partial": partial, "interpretation": "只读静态扫描 PHP / PHTML / INC；注释和合法函数也可能命中，需要结合上下文人工判断；未修改或隔离文件"}, nil
 }
 func (s *Service) moduleAnalytics(ctx context.Context, id string) (any, error) {
 	return s.moduleAnalyticsFiltered(ctx, core.AppModuleInput{SiteID: id})
@@ -1560,7 +1620,9 @@ func (s *Service) moduleTasks(ctx context.Context, action string, in core.AppMod
 	if e != nil {
 		return nil, e
 	}
-	processes := computeProcesses(first, second, total, totalSecond, time.Since(started))
+	sampledAt := time.Now()
+	sampleInterval := sampledAt.Sub(started)
+	processes := computeProcesses(first, second, total, totalSecond, sampleInterval)
 	if len(processes) > 500 {
 		processes = processes[:500]
 	}
@@ -1580,6 +1642,7 @@ func (s *Service) moduleTasks(ctx context.Context, action string, in core.AppMod
 	}
 	connections, connectionErr := s.Config.Run(ctx, "/usr/bin/ss", "-H", "-ntp")
 	out := processSnapshotLimits(first, second, len(rows))
+	out["sampled_at"], out["sample_interval_ms"] = sampledAt.UTC().Format(time.RFC3339), sampleInterval.Milliseconds()
 	out["processes"], out["connections"], out["connections_available"] = rows, connections, connectionErr == nil
 	return out, nil
 }

@@ -77,3 +77,35 @@ type networkTestError struct{}
 
 func (*networkTestError) Error() string { return "secret-password secret-token command failed" }
 
+func TestPHPScanUsesOnlyPHPFilesForContentBudget(t *testing.T) {
+	_, site := fileFixture(t)
+	public := filepath.Join(site, "public")
+	asset := filepath.Join(public, "000-large-asset.tar")
+	file, err := os.OpenFile(asset, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Truncate(16 << 20); err != nil {
+		file.Close()
+		t.Fatal(err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	php := []byte("<?php\n/* harmless scan fixture: fwrite(\n followed by fwrite( */\necho 'test';\n")
+	if err := os.WriteFile(filepath.Join(public, "a.php"), php, 0644); err != nil {
+		t.Fatal(err)
+	}
+	s := New(Config{SitesDir: filepath.Dir(site)})
+	out, err := s.modulePHPScan(context.Background(), filepath.Base(site))
+	if err != nil {
+		t.Fatal(err)
+	}
+	report := out.(map[string]any)
+	rows := report["findings"].([]map[string]any)
+	if report["partial"] != false || report["scanned_php"] != 1 || len(rows) != 2 ||
+		rows[0]["line"] != 2 || rows[1]["line"] != 3 ||
+		rows[0]["sha256"] != phpSHA(php) || rows[1]["sha256"] != phpSHA(php) {
+		t.Fatalf("incomplete or incorrect PHP scan: %+v", out)
+	}
+}

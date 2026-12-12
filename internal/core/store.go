@@ -114,6 +114,7 @@ func OpenStore(path string) (*Store, error) {
  CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY, site_id TEXT NOT NULL REFERENCES sites(id), kind TEXT NOT NULL, state TEXT NOT NULL, error TEXT NOT NULL DEFAULT '', steps TEXT NOT NULL DEFAULT '[]', idempotency_key TEXT UNIQUE, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
  CREATE UNIQUE INDEX IF NOT EXISTS one_active_site_job ON jobs(site_id) WHERE state IN ('queued','running');
  CREATE TABLE IF NOT EXISTS audit_logs(id INTEGER PRIMARY KEY AUTOINCREMENT, actor TEXT NOT NULL, action TEXT NOT NULL, target TEXT NOT NULL, result TEXT NOT NULL, created_at TEXT NOT NULL);
+ CREATE INDEX IF NOT EXISTS audit_logs_actor_id ON audit_logs(actor,id);
  CREATE TABLE IF NOT EXISTS app_registry_receipts(app_id TEXT NOT NULL,scope TEXT NOT NULL,version TEXT NOT NULL,sha256 TEXT NOT NULL,target TEXT NOT NULL,updated_at TEXT NOT NULL,PRIMARY KEY(app_id,scope));
  CREATE TABLE IF NOT EXISTS app_registry_pending(job_id TEXT PRIMARY KEY,app_id TEXT NOT NULL,scope TEXT NOT NULL,version TEXT NOT NULL,sha256 TEXT NOT NULL,target TEXT NOT NULL,provider TEXT NOT NULL,created_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS disk_host_jobs(id TEXT PRIMARY KEY,actor_id TEXT NOT NULL,request TEXT NOT NULL,idempotency_key TEXT NOT NULL UNIQUE,state TEXT NOT NULL CHECK(state IN ('queued','dispatching','running','cancel_requested','uncertain','complete','partial','canceled','failed')),dispatch_sha256 TEXT NOT NULL DEFAULT '',cancel_state TEXT NOT NULL DEFAULT '',created_at TEXT NOT NULL,updated_at TEXT NOT NULL,CHECK(length(id)=32 AND length(actor_id)=32 AND length(idempotency_key)=32));
@@ -474,6 +475,9 @@ func (s *Store) createSiteAtDomain(name, slug, domain, key, actor, release strin
 		return "", errors.New("域名已被其他站点绑定或预留")
 	}
 	if appProjectID != "" {
+		if name, err := reservedPhpMyAdminProject(tx, appProjectID, ""); err != nil || name != "" {
+			return "", errors.New("此应用项目在另一个入口切换任务中")
+		}
 		if _, err = tx.Exec(`INSERT INTO app_site_bindings(site_id,project_id,host_port,created_at) VALUES(?,?,?,?)`, siteID, appProjectID, appHostPort, now); err != nil {
 			return "", errors.New("该应用项目已绑定网站")
 		}
@@ -620,7 +624,7 @@ func (s *Store) Recover() error {
 
 	_, err := s.DB.Exec(`
  UPDATE jobs SET state='queued',error='' WHERE state='running' AND kind IN ('create_site','switch_php','configure_site','enable_site','disable_site','archive_site','restore_archive') AND CASE WHEN json_valid(payload) THEN json_type(payload,'$.root_apply_request')='object' ELSE 0 END;
- UPDATE sites SET status='needs_attention' WHERE id IN (SELECT site_id FROM jobs WHERE state='running' AND kind!='backup_site'); UPDATE jobs SET state='queued',error='' WHERE state='running' AND kind='backup_site'; UPDATE jobs SET state='needs_attention',error='服务曾中断；请核对并重试，执行器将按资源标识检查已有结果。' WHERE state='running'; UPDATE runtime_jobs SET state='needs_attention',error='Apache 原切换曾中断；仅核对原生回执，不自动重新排队。' WHERE state='running' AND kind='switch_apache'; UPDATE runtime_jobs SET state='queued' WHERE state='running' AND kind!='switch_apache' AND id NOT IN(SELECT job_id FROM load_balance_stream_install_requests) AND NOT(target_id='load-balance'AND kind IN('software_install','software_update')AND CASE WHEN json_valid(payload)THEN json_extract(payload,'$.version') ELSE '' END='1.9.0'); UPDATE mysql_jobs SET state='queued' WHERE state='running'; UPDATE acme_orders SET state='queued' WHERE state='running'`)
+ UPDATE sites SET status='needs_attention' WHERE id IN (SELECT site_id FROM jobs WHERE state='running' AND kind!='backup_site'); UPDATE jobs SET state='queued',error='' WHERE state='running' AND kind='backup_site'; UPDATE jobs SET state='needs_attention',error='服务曾中断；请核对并重试，执行器将按资源标识检查已有结果。' WHERE state='running'; UPDATE runtime_jobs SET state='needs_attention',error='Apache 原切换曾中断；仅核对原生回执，不自动重新排队。' WHERE state='running' AND kind='switch_apache'; UPDATE runtime_jobs SET state='needs_attention',error='原 Nginx 服务操作曾中断，请核对实际状态。' WHERE state='running' AND kind='control_nginx'; UPDATE runtime_jobs SET state='queued' WHERE state='running' AND kind NOT IN ('switch_apache','control_nginx') AND id NOT IN(SELECT job_id FROM load_balance_stream_install_requests) AND NOT(target_id='load-balance'AND kind IN('software_install','software_update')AND CASE WHEN json_valid(payload)THEN json_extract(payload,'$.version') ELSE '' END='1.9.0'); UPDATE mysql_jobs SET state='queued' WHERE state='running'; UPDATE acme_orders SET state='queued' WHERE state='running'`)
 	return err
 }
 func (s *Store) NextJob() (Job, error) {
@@ -739,6 +743,9 @@ func (s *Store) retryForActor(id, actor, actorID string) error {
 		_ = json.Unmarshal([]byte(payload), &p)
 		if kind == "configure_site" && p.ExpectedRevision != revision {
 			return errors.New("网站设置已更新，旧任务不能重试")
+		}
+		if p.PhpMyAdminMove != nil {
+			return errors.New("请在 phpMyAdmin 核对当前入口和目标运行环境后重新提交")
 		}
 		if actorID != "" && kind == "configure_site" && p.Settings != nil {
 			site, siteErr := siteByID(tx, siteID)

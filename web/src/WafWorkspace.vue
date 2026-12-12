@@ -1,11 +1,12 @@
 <script setup lang="ts">
+import { csvRecords } from "./csvRecords";
 import WafRecoveredHistory from "./WafRecoveredHistory.vue";
 
 import { installedNginxTargets, verifiedEngine, engineCompatibility, boundNginxProgram, parseWafBuildIntent, submitWafBuild, lookupWafBuild, type EngineStatus, type NginxTarget, type RuntimeInventory, type WafBuildIntent } from "./wafEngineTargets";
 
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
+import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
-import { formatPanelDateTime } from "./panelTime";
+import { formatPanelDateTime, panelTimeZone } from "./panelTime";
 import { createRotationRefresh } from "./wafRotationRefresh";
 import { bodyInventoryPresentation } from "./wafBodyInventory";
 import { wafCapabilities } from "./wafCapabilities";
@@ -37,7 +38,7 @@ import { readWafSites, type WafSiteChoice } from "./wafSites";
 import { wafIPRange } from "./wafIPRange";
 import { softwareInstallState } from "./softwareState";
 import { wafConfigurationVersionMatches } from "./wafConfigurationVersion";
-import { wafDraft, wafReportSearch, wafReportScope, wafReportShortcuts, type WAFDraft, type WAFRange } from "./wafReportScope";
+import { wafDraft, wafReportSearch, wafReportScope, wafReportShortcuts, wafReportPeriod, type WAFDraft, type WAFRange, type WAFReportPeriod } from "./wafReportScope";
 type API = <T>(path: string, method?: string, body?: unknown, key?: string, signal?: AbortSignal) => Promise<T>;
 interface Entry { id: string; value: string; site_id?: string }
 interface Rule { id: string; name: string; site_id?: string; field: string; operator: string; value: string; action: string; enabled: boolean }
@@ -106,33 +107,23 @@ const countryAvailable = computed(() =>
   !!status.value?.installed && isCountryWafVersion(status.value.version) && !!props.actor,
 );
 const nginxNavigation = computed(() => [
-  { label: "防护概览", pages: [{ id: "overview", label: "防护概览" }] },
-  { label: "网站防护", pages: [
-    { id: "sites", label: "站点列表" },
-    { id: "trusted-proxy", label: "可信代理" },
+  { label: "概览与监控", pages: [
+    { id: "overview", label: "防护概览" }, { id: "attack-map", label: "攻击地图" }, { id: "attack-report", label: "拦截报表" },
   ] },
-  { label: "防护事件", pages: [
-    { id: "logs", label: "事件查询" },
-    { id: "temporary-bans", label: "临时封禁" },
+  { label: "站点防护列表", pages: [{ id: "sites", label: "站点列表" }, { id: "trusted-proxy", label: "可信代理" }] },
+  { label: "全局防御规则", pages: [
+    { id: "global", label: "防御模块" }, { id: "cc", label: "CC 限流" }, { id: "body", label: "请求体防护" },
+    { id: "config", label: "配置与版本" }, { id: "config-backups", label: "配置备份" },
+    { id: "history", label: "操作记录" }, { id: "request-recovery", label: "原任务恢复" },
   ] },
-  { label: "黑白名单", pages: [{ id: "lists", label: "黑白名单" }] },
-  ...(countryAvailable.value ? [{ label: "地区限制", pages: [
-    { id: "country-policy", label: "地区策略" },
-    { id: "subnational", label: "省市限制" },
-    { id: "country", label: "网段数据" },
-  ] }] : []),
-  { label: "流量限制", pages: [{ id: "cc", label: "CC 限流" }] },
-  { label: "自定义规则", pages: [{ id: "rules", label: "自定义规则" }] },
-  { label: "请求体防护", pages: [{ id: "body", label: "请求体防护" }] },
-  { label: "攻击地图", pages: [{ id: "attack-map", label: "攻击地图" }] },
-  { label: "拦截报表", pages: [{ id: "attack-report", label: "拦截报表" }] },
-  { label: "全局设置", pages: [
-    { id: "global", label: "防护设置" },
-    { id: "config", label: "配置与版本" },
-    { id: "config-backups", label: "配置备份" },
-    { id: "history", label: "操作记录" },
-    { id: "request-recovery", label: "原任务恢复" },
+  { label: "黑白名单与地区限制", pages: [
+    { id: "lists", label: "黑白名单" },
+    ...(countryAvailable.value ? [
+      { id: "country-policy", label: "地区策略" }, { id: "subnational", label: "省市限制" }, { id: "country", label: "网段数据" },
+    ] : []),
   ] },
+  { label: "自定义规则 / UA 过滤", pages: [{ id: "rules", label: "自定义规则" }, { id: "ua-presets", label: "UA 过滤" }] },
+  { label: "拦截日志与封锁记录", pages: [{ id: "logs", label: "事件查询" }, { id: "temporary-bans", label: "临时封禁" }] },
 ]);
 const operationsAvailable = computed(() => status.value?.installed === true && status.value.version === "2.7.0" && configurationVersionMatches.value);
 const banPrefill = ref<{ ip: string; site: string }>();
@@ -146,7 +137,7 @@ const nginxSection = computed(() => nginxNavigation.value.find(section =>
   section.pages.some(page => page.id === tab.value),
 ));
 const nginxConfigurationPages = new Set([
-  "global", "cc", "trusted-proxy", "body", "lists", "rules", "config", "country-policy", "temporary-bans", "subnational",
+  "global", "cc", "trusted-proxy", "body", "lists", "rules", "ua-presets", "config", "country-policy", "temporary-bans", "subnational",
 ]);
 watch([countryAvailable, busy], ([available, loading]) => {
   if (!apache && !loading && status.value && !available && (["country", "country-policy", "subnational"].includes(tab.value))) {
@@ -277,13 +268,176 @@ watch(() => props.initialNginxTarget, target => {
 const verifiedEngines = computed(() => engines.value.filter(x => compatible(x).selectable));
 const bodyDefault = (): BodyPolicy => ({ mode: "observe", paranoia_level: 1, inbound_threshold: 5, body_limit_kib: 1024, non_file_limit_kib: 256, json_depth: 64, argument_limit: 256 });
 const buildState = (s: string) => ({ queued:"排队", running:"构建中", ready:"程序已验证", succeeded:"构建任务完成", failed:"构建失败", needs_attention:"需要核对" }[s] || s);
-const filter = ref({ site_id: "", ip: "", rule: "", action: "" }), range = ref<[Date, Date]>(), page = ref(1), limit = 50;
+const filter = ref({ site_id: "", ip: "", rule: "", action: "", keyword: "" }), range = ref<[Date, Date]>(), page = ref(1), limit = 50;
+const logPeriods = [
+  { value: "last-24-hours", label: "近 24 小时" },
+  { value: "today", label: "今天" },
+  { value: "yesterday", label: "昨天" },
+] as const;
+const reportPreset = ref<{ period: WAFReportPeriod; range: [Date, Date]; timeZone: string }>();
+function reportPeriodSelected(period: WAFReportPeriod) {
+  const selected = reportPreset.value;
+  return selected?.period === period && selected.timeZone === panelTimeZone.value &&
+    range.value?.[0]?.getTime() === selected.range[0].getTime() &&
+    range.value?.[1]?.getTime() === selected.range[1].getTime();
+}
+function selectReportPeriod(period: WAFReportPeriod) {
+  if (!status.value?.installed || reportBusy.value) return;
+  const timeZone = panelTimeZone.value;
+  const dates = wafReportPeriod(period, timeZone);
+  reportPreset.value = { period, range: dates, timeZone };
+  range.value = dates;
+  void refreshReport(true);
+}
+const todayBlocked = ref<Report>();
+const overviewPeriods = [
+  { value: "hour", label: "近 1 小时" },
+  { value: "today", label: "今日" },
+  { value: "week", label: "近 7 天" },
+] as const;
+type OverviewPeriod = typeof overviewPeriods[number]["value"];
+const overviewSelection = ref<{ period: OverviewPeriod; from: string; to: string }>();
+function selectOverviewPeriod(period: OverviewPeriod) {
+  if (!status.value?.installed || reportBusy.value) return;
+  const end = new Date(Math.floor(Date.now() / 1000) * 1000);
+  const dates = period === "today" ? wafReportPeriod("today", panelTimeZone.value, end) :
+    [new Date(end.getTime() - (period === "hour" ? 1 : 168) * 3600_000), end] as [Date, Date];
+  range.value = dates;
+  const [from, to] = dates.map(date => date.toISOString().replace(".000Z", "Z"));
+  overviewSelection.value = { period, from, to };
+  void refreshReport(true);
+}
+const activeOverviewPeriod = computed(() => {
+  const selected = overviewSelection.value;
+  const result = report.value;
+  if (!reportScopeChanged.value && result && selected?.from === result.from && selected.to === result.to) return selected.period;
+});
+const overviewTrend = computed(() => {
+  const result = report.value;
+  if (!result?.hours.length) return [];
+  const start = Date.parse(result.from), end = Date.parse(result.to);
+  const daily = end - start > 48 * 3600_000;
+  const interval = (daily ? 24 : 1) * 3600_000;
+  const counts = new Map<string, number>();
+  for (const hour of result.hours) {
+    const label = daily ? hour.name.slice(0, 10) : hour.name;
+    counts.set(label, (counts.get(label) ?? 0) + hour.count);
+  }
+  const peak = Math.max(1, ...counts.values());
+  const points = [];
+  for (let time = Math.floor(start / interval) * interval; time <= end; time += interval) {
+    const label = new Date(time).toISOString().slice(0, daily ? 10 : 16).replace("T", " ");
+    const count = counts.get(label) ?? 0;
+    points.push({ label, count, height: 100 * count / peak });
+  }
+  return points;
+});
+const overviewRankings = computed(() => [
+  { id: "rule", label: "防护类型", items: report.value?.rules.slice(0, 5) ?? [] },
+  { id: "site", label: "受保护站点 Top 5", items: report.value?.sites.slice(0, 5) ?? [] },
+] as const);
+function openOverviewRanking(kind: "rule" | "site", name: string) {
+  const confirmed = confirmedReport.value;
+  if (!confirmed || reportBusy.value || reportScopeChanged.value) return;
+  const site = kind === "site" ? sites.value.find(item => item.domain === name) : undefined;
+  if (kind === "site" && !site) return;
+  const { site_id, ip, rule, action, keyword = "" } = confirmed.draft;
+  filter.value = { site_id: site?.id ?? site_id, ip, rule: kind === "rule" ? name : rule, action, keyword };
+  range.value = [new Date(confirmed.range.from), new Date(confirmed.range.to)];
+  tab.value = "logs";
+  void refreshReport(true);
+}
+const reportAutoRefresh = ref(false);
+const measuredNow = ref(Date.now());
+let reportInterval: ReturnType<typeof setInterval> | undefined;
+let headlineController: AbortController | undefined;
+const headlineMetrics = computed(() => {
+  const read = todayBlocked.value;
+  const temporary = applied.value?.operations?.temporary_bans ?? [];
+  const activeBans = status.value?.healthy && applied.value?.policy.mode === "block"
+    ? new Set(temporary.filter(row => !row.revoked && Date.parse(row.expires_at) > measuredNow.value &&
+      !["off", "observe"].includes(applied.value?.policy.sites.find(site => site.site_id === row.site_id)?.mode || ""))
+      .map(row => row.ip)).size : undefined;
+  const ruled = (name: string) => read?.rules.find(row => row.name === name)?.count ??
+    (read && read.rules.length < 20 ? 0 : undefined);
+  return [
+    { label: "今日拦截", value: read?.blocked, rule: "" },
+    { label: "今日 CC 拦截", value: ruled("cc"), rule: "cc" },
+    { label: "今日扫描器拦截", value: ruled("scanner"), rule: "scanner" },
+    { label: "临时封禁 IP", value: activeBans, rule: "bans" },
+  ];
+});
+const overviewMetrics = computed(() => [
+  { label: "防护事件", count: report.value?.total },
+  { label: "已阻断", count: report.value?.blocked },
+  { label: "仅观察", count: report.value?.observed },
+  { label: "来源 IP", count: report.value?.sources },
+]);
+async function readHeadlineEvents() {
+  if (apache || status.value?.installed !== true || props.active === false || headlineController || disposed) return;
+  const controller = new AbortController();
+  headlineController = controller;
+  const actor = props.actor;
+  const [from, to] = wafReportPeriod("today", panelTimeZone.value);
+  const draft = wafDraft({site_id: "", ip: "", rule: "", action: "block", keyword: ""}, [from, to]);
+  try {
+    const read = await props.api<Report>(reportURL(draft, 1, 50), "GET", undefined, undefined, controller.signal);
+    if (!disposed && !controller.signal.aborted && actor === props.actor && headlineController === controller &&
+        wafReportScope(read, draft, 1, 50)) todayBlocked.value = read;
+  } catch {
+    if (headlineController === controller) todayBlocked.value = undefined;
+  } finally {
+    if (headlineController === controller) headlineController = undefined;
+  }
+}
+function openHeadlineEvents(rule: string) {
+  if (!status.value?.installed || reportBusy.value) return;
+  if (rule === "bans") { tab.value = "temporary-bans"; return; }
+  filter.value = { site_id: "", ip: "", rule, action: "block", keyword: "" };
+  tab.value = "logs";
+  selectReportPeriod("today");
+}
+function setWafMode(mode: string) {
+  if (!cfg.value || !configurationVersionMatches.value || pendingApply.value || busy.value || !["block", "observe", "off"].includes(mode)) return;
+  cfg.value.policy.mode = mode;
+  tab.value = "global";
+}
+const uaBots = ["GPTBot", "ClaudeBot", "Bytespider", "AhrefsBot", "SemrushBot", "MJ12bot", "Scrapy", "python-requests"];
+const uaSelection = ref<string[]>([]);
+const uaProbe = ref("");
+const uaProbeSite = ref("");
+const uaProbeSiteAvailable = computed(() => !uaProbeSite.value || sites.value.some(site => site.id === uaProbeSite.value));
+const uaMatches = computed(() => {
+  const config = cfg.value;
+  const value = uaProbe.value.toLowerCase();
+  if (!value.trim() || !config || !uaProbeSiteAvailable.value) return [];
+  return (["ua_allow", "ua_deny"] as const).flatMap(kind =>
+    (config.policy.lists[kind] || [])
+      .filter(entry => (!entry.site_id || entry.site_id === uaProbeSite.value) && value.includes(entry.value.toLowerCase()))
+      .map(entry => ({ value: entry.value, scope: siteName(entry.site_id), kind })));
+});
+const uaProbeResult = computed(() => {
+  if (!uaProbeSiteAvailable.value) return "该站点已不在可用列表，请重新选择。";
+  if (!uaProbe.value.trim()) return "";
+  if (uaMatches.value.some(entry => entry.kind === "ua_allow")) return "UA 白名单命中";
+  if (uaMatches.value.length) return "UA 黑名单命中";
+  return "未命中 UA 名单";
+});
+function addUASelection() {
+  if (!cfg.value || pendingApply.value || !configurationVersionMatches.value || busy.value) return;
+  listKind.value = "ua_deny";
+  if (appendList(uaSelection.value.filter(value => uaBots.includes(value)))) {
+    uaSelection.value = [];
+    tab.value = "lists";
+  }
+}
 const eventDetail = ref<Event>();
 watch([tab, () => props.actor, () => props.active], () => { eventDetail.value = undefined; });
 function resetEventFilters() {
   if (reportBusy.value) return;
-  filter.value = { site_id: "", ip: "", rule: "", action: "" };
+  filter.value = { site_id: "", ip: "", rule: "", action: "", keyword: "" };
   range.value = undefined;
+  reportPreset.value = undefined;
   void refreshReport(true);
 }
 const confirmedReport=ref<{draft:WAFDraft;range:WAFRange}>();
@@ -300,7 +454,8 @@ const reportScopeText=computed(()=>{
   if(!report.value||!confirmedReport.value)return "";
   const d=confirmedReport.value.draft;
   return [d.site_id?siteName(d.site_id):"全部站点",d.ip||"全部来源",d.rule?reasonName(d.rule):"全部规则",
-    d.action==="block"?"已阻断":d.action==="observe"?"仅观察":"全部动作"].join(" · ");
+    d.action==="block"?"已阻断":d.action==="observe"?"仅观察":"全部动作",
+    d.keyword ? `关键词 ${d.keyword}` : ""].filter(Boolean).join(" · ");
 });
 let reportController:AbortController|undefined;
 watch(()=>props.actor,()=>{
@@ -316,7 +471,25 @@ const visibleList = computed(() => {
   return query ? entries.filter(entry => `${entry.value} ${siteName(entry.site_id)}`.toLowerCase().includes(query)) : entries;
 });
 watch(listKind, () => { listSearch.value = ""; });
-const newRule = ref<Omit<Rule, "id">>({ name: "", site_id: "", field: "uri", operator: "contains", value: "", action: "block", enabled: true });
+const blankRule = (): Omit<Rule, "id"> => ({ name: "", site_id: "", field: "uri", operator: "contains", value: "", action: "block", enabled: true });
+const newRule = ref(blankRule());
+const customRulePane = ref(false);
+const editedRuleID = ref("");
+function openCustomRule(rule?: Rule) {
+  if (!cfg.value || busy.value || pendingApply.value || !configurationVersionMatches.value) return;
+  editedRuleID.value = rule?.id || "";
+  newRule.value = rule ? clone(rule) : blankRule();
+  customRulePane.value = true;
+}
+function moveCustomRule(id: string, step: -1 | 1) {
+  if (!cfg.value || busy.value || pendingApply.value || !configurationVersionMatches.value) return;
+  const rules = cfg.value.policy.rules;
+  const index = rules.findIndex(rule => rule.id === id);
+  const destination = index + step;
+  if (index < 0 || destination < 0 || destination >= rules.length) return;
+  const [item] = rules.splice(index, 1);
+  rules.splice(destination, 0, item);
+}
 const newCC = ref<Omit<CCRule, "id">>({ site_id: "", path: "", prefix: false, rate_per_second: 5, burst: 10, enabled: true });
 const dirty = computed(() => !!cfg.value && JSON.stringify(cfg.value) !== JSON.stringify(applied.value));
 const disabledTrustedProxy = (): TrustedProxy => ({ enabled:false, header:"X-Forwarded-For", recursive:apache, trusted_cidrs:[], acknowledge_header_control:false });
@@ -344,12 +517,21 @@ function editTrustedProxyCIDRs(value: string) {
   cfg.value.trusted_proxy.acknowledge_header_control = false;
 }
 const listCount = computed(() => Object.values(cfg.value?.policy.lists || {}).reduce((sum, xs) => sum + xs.length, 0));
-const scopedSites = computed(() => sites.value.filter(s => !siteSearch.value || `${s.name} ${s.domain}`.toLowerCase().includes(siteSearch.value.toLowerCase())));
+const scopedSites = computed(() => sites.value.filter(site => {
+  const term = siteSearch.value.trim().toLowerCase();
+  if (term && !`${site.name} ${site.domain}`.toLowerCase().includes(term)) return false;
+  if (apache || siteStatusFilter.value === "all") return true;
+  const mode = savedSitePolicies.value.get(site.id)?.mode || "inherit";
+  const enabled = site.settings.waf_enabled && applied.value?.policy.mode !== "off" && mode !== "off";
+  if (siteStatusFilter.value === "enabled") return enabled;
+  if (siteStatusFilter.value === "disabled") return !enabled;
+  return enabled && (savedSitePolicies.value.get(site.id)?.cc_enabled ?? applied.value?.policy.cc_enabled) === true;
+}));
 const siteInventoryPage = ref(1);
 const siteInventoryLimit = 15;
-const siteEditor = ref<HTMLElement>();
-const focusedSite = ref("");
-watch(siteSearch, () => { siteInventoryPage.value = 1; });
+const siteStatusFilter = ref("all");
+const sitePolicyDraft = ref<SitePolicy>();
+watch([siteSearch, siteStatusFilter], () => { siteInventoryPage.value = 1; });
 watch(scopedSites, (current) => {
   siteInventoryPage.value = Math.min(siteInventoryPage.value, Math.max(1, Math.ceil(current.length / siteInventoryLimit)));
 });
@@ -359,27 +541,33 @@ const siteInventory = computed(() => scopedSites.value.slice(
 ));
 const savedSitePolicies = computed(() => new Map(applied.value?.policy.sites.map(policy => [policy.site_id, policy])));
 const draftSitePolicies = computed(() => new Map(cfg.value?.policy.sites.map(policy => [policy.site_id, policy])));
-const sitePoliciesInEditor = computed(() => {
-  const policies = cfg.value?.policy.sites || [];
-  return apache || !focusedSite.value ? policies : policies.filter(policy => policy.site_id === focusedSite.value);
-});
+const sitePoliciesInEditor = computed(() => cfg.value?.policy.sites ?? []);
 function savedSiteMode(id: string) {
   const mode = savedSitePolicies.value.get(id)?.mode;
   return !mode || mode === "inherit" ? `继承 · ${modeLabel(applied.value?.policy.mode || "")}` : modeLabel(mode);
 }
 function editNginxSite(id: string) {
-  if (!cfg.value || busy.value || !configurationVersionMatches.value || !sites.value.some(site => site.id === id)) return;
-  selectedSite.value = id;
-  if (!draftSitePolicies.value.has(id)) addSite();
-  focusedSite.value = id;
-  void nextTick(() => {
-    siteEditor.value?.scrollIntoView({ block: "nearest" });
-    siteEditor.value?.focus({ preventScroll: true });
-  });
+  if (!cfg.value || busy.value || pendingApply.value || !configurationVersionMatches.value ||
+      !sites.value.some(site => site.id === id)) return;
+  const existing = draftSitePolicies.value.get(id);
+  sitePolicyDraft.value = existing ? clone(existing) : {
+    site_id: id, mode: "inherit", rate_per_second: 0, burst: 0, groups: {},
+  };
+}
+function saveNginxSiteDraft() {
+  const item = sitePolicyDraft.value;
+  const config = cfg.value;
+  if (!item || !config || busy.value || pendingApply.value || !configurationVersionMatches.value ||
+      !sites.value.some(site => site.id === item.site_id)) return;
+  const index = config.policy.sites.findIndex(row => row.site_id === item.site_id);
+  if (index >= 0) config.policy.sites.splice(index, 1, clone(item));
+  else if (config.policy.sites.length < 64) config.policy.sites.push(clone(item));
+  else { ElMessage.warning("站点独立策略已达上限"); return; }
+  sitePolicyDraft.value = undefined;
 }
 function showSiteEvents(id: string) {
   if (!status.value?.installed || reportBusy.value || !sites.value.some(site => site.id === id)) return;
-  filter.value = { site_id: id, ip: "", rule: "", action: "" };
+  filter.value = { site_id: id, ip: "", rule: "", action: "", keyword: "" };
   range.value = undefined;
   tab.value = "logs";
   void refreshReport(true);
@@ -536,7 +724,7 @@ async function refresh() {
     const choices = await readWafSites(engine, path => props.api(path), () => !disposed);
     if (disposed) return;
     sites.value = choices;
-    await Promise.all([refreshReport(), refreshHistory(), refreshEngineContext(), refreshBodyReport(),refreshBodyArchives()]);
+    await Promise.all([refreshReport(), readHeadlineEvents(), refreshHistory(), refreshEngineContext(), refreshBodyReport(),refreshBodyArchives()]);
     await refreshBodyRotation();
     const running = engines.value.find(x=>["queued", "running"].includes(x.state))?.job_id || history.value.find(x=>x.kind==="waf_engine_build" && ["queued","running"].includes(x.state))?.id;
     if (running && !engineTimer) await pollEngine(running);
@@ -702,7 +890,24 @@ function addIPRange() {
     error.value = (cause as Error).message;
   }
 }
-function addRule() { if (!cfg.value || !newRule.value.name.trim() || !newRule.value.value) { error.value = "请填写规则名称和匹配内容"; return; } if (cfg.value.policy.rules.length >= 64) { error.value = "自定义规则最多 64 条"; return; } cfg.value.policy.rules.push({ ...clone(newRule.value), id: newID() }); newRule.value.name = ""; newRule.value.value = ""; }
+function addRule() {
+  const target = cfg.value?.policy.rules;
+  const draft = newRule.value;
+  if (!target || busy.value || pendingApply.value || !configurationVersionMatches.value) return;
+  if (!draft.name.trim() || !draft.value.trim()) { ElMessage.warning("请填写规则名称和匹配内容"); return; }
+  const existing = editedRuleID.value;
+  if (existing) {
+    const index = target.findIndex(rule => rule.id === existing);
+    if (index < 0) { ElMessage.warning("原规则已变更，请重新打开"); return; }
+    target.splice(index, 1, { ...clone(draft), id: existing });
+  } else {
+    if (target.length >= 64) { ElMessage.warning("自定义规则最多 64 条"); return; }
+    target.push({ ...clone(draft), id: newID() });
+  }
+  newRule.value = blankRule();
+  editedRuleID.value = "";
+  customRulePane.value = false;
+}
 function addCC() { if (!cfg.value || !newCC.value.path.startsWith("/")) { error.value = "请填写以 / 开头的路径"; return; } if (cfg.value.policy.cc_rules.length >= 20) { error.value = "URL CC 规则最多 20 条"; return; } cfg.value.policy.cc_rules.push({ ...clone(newCC.value), id: newID() }); newCC.value.path = ""; }
 async function importConfig() {
   if (!cfg.value || busy.value) return;
@@ -717,7 +922,7 @@ async function importConfig() {
   } catch (e) { error.value = (e as Error).message; } finally { busy.value = false; }
 }
 function download(name: string, value: unknown) { const url = URL.createObjectURL(new Blob([JSON.stringify(value, null, 2)], { type: "application/json" })); const a = document.createElement("a"); a.href = url; a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(url), 500); }
-async function exportLogs() {
+async function exportLogs(format: "json" | "csv" = "json") {
   if(!reportCanExport.value||!confirmedReport.value||disposed)return;
   const original=confirmedReport.value;
   const actor=props.actor;
@@ -727,18 +932,61 @@ async function exportLogs() {
     if(disposed||active.signal.aborted||reportController!==active||props.actor!==actor)return;
     if(reportScopeChanged.value || !wafReportScope(result,original.draft,1,5000,original.range))
       throw Error("筛选条件已改变，或导出报告与已核对范围不符；未生成文件。");
-    download("yunzhan-waf-events.json",result);
+    if (format === "json") download("yunzhan-waf-events.json", result);
+    else {
+      const csv = csvRecords(["时间", "站点", "客户端 IP", "地区", "方法", "请求路径", "动作", "规则", "HTTP 状态"], result.events.map(event => [
+        event.time, event.site, event.ip, event.country || "", event.method, event.path || "",
+        event.action, reasonName(event.reason), String(event.status),
+      ]));
+      const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
+      const link = document.createElement("a");
+      link.href = url; link.download = "yunzhan-waf-events.csv"; link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
   }catch(cause){
     if(reportController===active&&!active.signal.aborted)reportError.value=cause instanceof Error?cause.message:"事件导出失败。";
   }finally{if(reportController===active){reportController=undefined;reportBusy.value=false;}}
 }
-onMounted(refresh);
-onUnmounted(() => { disposed=true; reportController?.abort(); if(engineTimer) clearTimeout(engineTimer); if(bodyRotationTimer)clearTimeout(bodyRotationTimer); });
+onMounted(() => {
+  void refresh();
+  if (!apache) reportInterval = setInterval(() => {
+    measuredNow.value = Date.now();
+    if (props.active === false || document.hidden) return;
+    if (reportAutoRefresh.value && tab.value === "logs" && !reportScopeChanged.value && !reportBusy.value) void refreshReport();
+    if (Math.floor(measuredNow.value / 5000) % 6 === 0) void readHeadlineEvents();
+  }, 5000);
+});
+watch([() => props.actor, () => props.active], () => {
+  headlineController?.abort();
+  headlineController = undefined;
+  todayBlocked.value = undefined;
+  if (props.active !== false) void readHeadlineEvents();
+});
+onUnmounted(() => { disposed=true; headlineController?.abort(); if (reportInterval) clearInterval(reportInterval); reportController?.abort(); if(engineTimer) clearTimeout(engineTimer); if(bodyRotationTimer)clearTimeout(bodyRotationTimer); });
 </script>
 
 <template>
-  <section class="waf-workspace" :class="{ 'waf-nginx-workspace app-management-surface': !apache }" v-loading="busy">
-    <div class="waf-heading"><h3 v-if="apache">{{ engineName }} 请求防火墙</h3><h1 v-else class="waf-engine-label">Nginx 请求防火墙</h1><div class="waf-actions"><el-tag :type="installState === 'unknown' ? 'warning' : status?.healthy ? 'success' : 'warning'">{{ installState === 'unknown' ? (busy ? '正在读取真实状态' : '安装状态待核对') : installState === 'absent' ? '未安装' : status?.healthy ? `已加载 · ${modeLabel(applied?.policy.mode || '')}` : '需要核对' }}</el-tag><el-tag type="info">v{{ status?.version || implementation || '—' }}</el-tag><el-button v-if="sharedUpdateAvailable || upgradeIntent" type="primary" :disabled="busy || dirty || upgradeTrackingBlocked || (!upgradeIntent && !status?.healthy)" @click="updateSharedRules">{{ upgradeIntent ? "继续核对更新" : "更新并保留配置" }}</el-button><el-button v-if="upgradeIntent?.jobID && onJob" :disabled="busy" @click="onJob?.(upgradeIntent.jobID)">查看原更新任务</el-button><el-button :disabled="busy || dirty" @click="refresh">刷新状态</el-button></div></div>
+  <section class="waf-workspace" :class="{ 'waf-nginx-workspace app-management-surface software-module': !apache }" v-loading="busy">
+    <div class="waf-heading"><div v-if="apache"><h3>{{ engineName }} 请求防火墙</h3><p>请求防护 · 站点策略 · 独立名单 · 审计与报表</p></div><h1 v-else class="waf-engine-label">Nginx 请求防火墙</h1><div class="waf-actions"><el-tag :type="installState === 'unknown' ? 'warning' : status?.healthy ? 'success' : 'warning'">{{ installState === 'unknown' ? (busy ? '正在读取真实状态' : '安装状态待核对') : installState === 'absent' ? '未安装' : status?.healthy ? `已加载 · ${modeLabel(applied?.policy.mode || '')}` : '需要核对' }}</el-tag><el-tag type="info">v{{ status?.version || implementation || '—' }}</el-tag><el-button v-if="sharedUpdateAvailable || upgradeIntent" type="primary" :disabled="busy || dirty || upgradeTrackingBlocked || (!upgradeIntent && !status?.healthy)" @click="updateSharedRules">{{ upgradeIntent ? "继续核对更新" : "更新并保留配置" }}</el-button><el-button v-if="upgradeIntent?.jobID && onJob" :disabled="busy" @click="onJob?.(upgradeIntent.jobID)">查看原更新任务</el-button><el-button :disabled="busy || dirty" @click="refresh">刷新状态</el-button></div></div>
+    <div v-if="!apache && status?.installed" class="waf-command-bar">
+      <div class="waf-command-controls">
+        <div class="waf-command-toggle">
+          <span>总开关</span>
+          <el-switch :model-value="cfg?.policy.mode === 'block' || cfg?.policy.mode === 'observe'" aria-label="防火墙总开关"
+            :disabled="!cfg || !configurationVersionMatches || busy || !!pendingApply" @change="setWafMode($event ? 'block' : 'off')" />
+        </div>
+        <el-select :model-value="cfg?.policy.mode" aria-label="防火墙运行模式"
+          :disabled="!cfg || !configurationVersionMatches || busy || !!pendingApply" @change="setWafMode">
+          <el-option label="防御模式" value="block" /><el-option label="观察模式" value="observe" /><el-option label="已关闭" value="off" />
+        </el-select>
+        <small v-if="dirty" role="status">草稿待保存</small>
+      </div>
+      <div class="waf-command-metrics" aria-label="今日拦截与封禁">
+        <button v-for="item in headlineMetrics" :key="item.rule" type="button" :disabled="reportBusy" @click="openHeadlineEvents(item.rule)">
+          <span>{{ item.label }}</span><strong>{{ todayBlocked?.partial && item.rule !== 'bans' && item.value !== undefined ? '≥ ' : '' }}{{ item.value?.toLocaleString() ?? '—' }}</strong>
+        </button>
+      </div>
+    </div>
     <el-alert v-if="error" :title="error" type="error" :closable="false" />
     <el-alert v-if="saved" :title="saved" type="success" :closable="!apache" @close="saved = ''" />
     <el-alert v-if="recoveredApplyNote" :title="recoveredApplyNote" type="info" :closable="false"/>
@@ -767,20 +1015,75 @@ onUnmounted(() => { disposed=true; reportController?.abort(); if(engineTimer) cl
         <el-tab-pane label="原任务恢复" name="request-recovery"><WafApplyRecovery :api="api" :engine="engine" :active="tab==='request-recovery'" :blocked="!!pendingApply || busy" @restore="recoverOriginalApply"/></el-tab-pane>
         <el-tab-pane label="防护概览" name="overview">
           <p v-if="reportScopeChanged" role="status">筛选已修改；概览仍显示上次核对的范围。</p>
+          <template v-if="!apache">
+            <div class="waf-overview-cards" aria-label="当前范围防护统计">
+              <article v-for="item in overviewMetrics" :key="item.label" class="waf-dashboard-panel">
+                <span>{{ item.label }}</span><strong>{{ item.count?.toLocaleString() ?? '—' }}</strong>
+              </article>
+            </div>
+            <div class="waf-overview-analysis">
+              <section class="waf-dashboard-panel waf-overview-trend" aria-labelledby="waf-overview-trend-heading">
+                <header>
+                  <h4 id="waf-overview-trend-heading">防护事件趋势</h4>
+                  <div class="waf-overview-periods" aria-label="趋势时间范围">
+                    <el-button v-for="period in overviewPeriods" :key="period.value" size="small"
+                      :type="activeOverviewPeriod === period.value ? 'primary' : 'default'" :aria-pressed="activeOverviewPeriod === period.value"
+                      :disabled="!status?.installed || reportBusy" @click="selectOverviewPeriod(period.value)">{{ period.label }}</el-button>
+                  </div>
+                </header>
+                <p v-if="reportError" role="alert" class="waf-muted">{{ reportError }}</p>
+                <div v-if="overviewTrend.length" class="waf-overview-chart" aria-label="实际防护事件，UTC 时间">
+                  <div v-for="point in overviewTrend" :key="point.label" :title="`${point.label} UTC · ${point.count} 次`">
+                    <span :style="{ height: `${point.height}%` }" />
+                  </div>
+                </div>
+                <div v-else class="waf-overview-empty">{{ reportBusy ? '正在读取防护事件…' : report ? '本时段暂无防护事件' : '暂无可用统计' }}</div>
+                <div v-if="overviewTrend.length" class="waf-overview-axis"><span>{{ overviewTrend[0].label }} UTC</span><span>{{ overviewTrend[overviewTrend.length - 1].label }} UTC</span></div>
+                <p v-if="report" class="waf-muted waf-overview-scope">{{ formatPanelDateTime(report.from) }} 至 {{ formatPanelDateTime(report.to) }} · {{ reportScopeText }}</p>
+                <el-button v-if="status?.installed" link type="primary" @click="tab = 'logs'">查看事件</el-button>
+              </section>
+              <section class="waf-dashboard-panel waf-overview-top" aria-label="防护事件排行">
+                <div v-for="ranking in overviewRankings" :key="ranking.id">
+                  <h4>{{ ranking.label }}</h4>
+                  <ul v-if="ranking.items.length">
+                    <li v-for="item in ranking.items" :key="item.name">
+                      <button type="button" :disabled="!status?.installed || reportBusy || reportScopeChanged || (ranking.id === 'site' && !sites.some(site => site.domain === item.name))"
+                        @click="openOverviewRanking(ranking.id, item.name)">
+                        <span>{{ ranking.id === 'rule' ? reasonName(item.name) : item.name === '-' ? '未识别站点' : item.name }}</span><strong>{{ item.count.toLocaleString() }}</strong>
+                        <progress :value="item.count" :max="Math.max(1, report?.total ?? 0)" :aria-label="`${item.count} 条事件占比`" />
+                      </button>
+                    </li>
+                  </ul>
+                  <p v-else class="waf-muted">暂无排行</p>
+                </div>
+              </section>
+            </div>
+            <WafRealtimeTraffic v-if="status?.installed" :api="api" :actor="actor" :active="active !== false && tab === 'overview'"/>
+            <section class="waf-dashboard-panel" aria-label="防御模块草稿">
+              <h4>防御模块</h4>
+              <div class="waf-overview-switches">
+                <label><span>CC 防御</span><el-switch v-model="cfg.policy.cc_enabled" aria-label="CC 防御" :disabled="busy || !!pendingApply || !configurationVersionMatches" /></label>
+                <label v-for="group in groups.filter(item => ['sql', 'xss', 'scanner', 'traversal'].includes(item.id))" :key="group.id">
+                  <span>{{ group.name }}</span><el-switch v-model="cfg.policy.groups[group.id]" :aria-label="group.name" :disabled="busy || !!pendingApply || !configurationVersionMatches" />
+                </label>
+              </div>
+            </section>
+          </template>
+          <template v-else>
           <p v-if="reportScopeText" class="waf-muted">{{reportScopeText}}</p>
           <div class="waf-overview-summary">
             <section class="waf-dashboard-panel waf-overview-metrics">
-              <header><h4>防护统计</h4><el-button v-if="!apache && status?.installed" link type="primary" @click="tab = 'logs'">查看事件</el-button></header>
+              <header><h4>防护统计</h4></header>
               <div class="waf-metrics"><article v-for="m in [{name:'防护事件',value:report?.total},{name:'已阻断',value:report?.blocked},{name:'仅观察',value:report?.observed},{name:'来源 IP',value:report?.sources}]" :key="m.name"><span>{{m.name}}</span><strong>{{m.value ?? '—'}}</strong></article></div>
             </section>
             <section class="waf-dashboard-panel waf-overview-trend">
               <h4>每小时防护事件（UTC）</h4><div class="waf-trend" v-if="report?.hours.length"><div v-for="h in report.hours.slice(-48)" :key="h.name" :title="`${h.name} UTC · ${h.count} 次`"><span :style="{height: `${h.count / Math.max(1, ...report.hours.map(x=>x.count)) * 90}px`}"></span><small>{{h.name.slice(-5)}}</small></div></div><el-empty v-else description="暂无防护事件；没有事件不代表已完成安全审计" :image-size="64"/>
             </section>
-            <WafRealtimeTraffic v-if="!apache && status?.installed" :api="api" :actor="actor" :active="active !== false && tab === 'overview'"/>
           </div>
           <p class="waf-muted">{{ report ? `${formatPanelDateTime(report.from)} — ${formatPanelDateTime(report.to)}；已读取最近 ${report.scanned} 条日志` : '安装后读取真实日志，不使用演示数据' }}。概览与防护日志共用筛选条件。</p>
-          <el-alert v-if="report?.partial" title="日志读取达到最近 4 MiB / 5000 条上限；统计不是全历史总数，更早记录仍在服务器日志中。" type="warning" :closable="false" />
           <div class="waf-two waf-overview-rankings"><section><h4>命中规则排行</h4><el-table :data="report?.rules || []" max-height="220" empty-text="暂无命中"><el-table-column label="规则"><template #default="{row}">{{reasonName(row.name)}}</template></el-table-column><el-table-column prop="count" label="次数" width="80"/></el-table></section><section><h4>来源 IP 排行</h4><el-table :data="report?.ips || []" max-height="220" empty-text="暂无来源"><el-table-column prop="name" label="生效客户端 IP"/><el-table-column prop="count" label="次数" width="80"/></el-table></section></div>
+          </template>
+          <el-alert v-if="report?.partial" title="日志读取达到最近 4 MiB / 5000 条上限；统计不是全历史总数，更早记录仍在服务器日志中。" type="warning" :closable="false" />
           <el-alert :title="apache ? '本页概览与防护日志仅统计独立请求元数据防护。引擎构建完成不代表已安装的元数据应用已升级、加载或启用请求体防护；原生程序、已安装应用版本、网站策略和实际加载须分别核实。CRS 规则命中数不是 HTTP 阻断次数，观察模式不能绕过服务器原生拒绝。' : '元数据防护与原生请求体防护独立配置。请求体防护使用固定版本 ModSecurity / OWASP CRS，须先构建兼容引擎，再逐网站明确启用；概览和防护日志当前统计元数据事件，不将 CRS 规则命中数伪装成 HTTP 阻断次数。'" type="info" :closable="false" />
         </el-tab-pane>
         <el-tab-pane label="全局防护" name="global">
@@ -793,7 +1096,13 @@ onUnmounted(() => { disposed=true; reportController?.abort(); if(engineTimer) cl
           <template v-if="!apache">
             <div class="waf-site-heading">
               <div><h4>网站防护</h4><p class="waf-muted">独立策略可覆盖全局设置。站点入口关闭时不执行该站点的 WAF 策略。</p></div>
-              <el-input v-model="siteSearch" clearable placeholder="搜索域名或站点名称" aria-label="搜索防护站点"/>
+              <div class="waf-filter">
+                <el-input v-model="siteSearch" clearable placeholder="搜索域名或站点名称" aria-label="搜索防护站点"/>
+                <el-select v-model="siteStatusFilter" aria-label="站点防护状态筛选">
+                  <el-option value="all" label="全部站点"/><el-option value="enabled" label="防护已开启"/>
+                  <el-option value="disabled" label="防护已关闭"/><el-option value="cc" label="CC 已开启"/>
+                </el-select>
+              </div>
             </div>
             <el-table :data="siteInventory" row-key="id" size="small" stripe max-height="480" :empty-text="siteSearch ? '没有匹配的站点' : '暂无受管 Nginx 站点'">
               <el-table-column label="网站" min-width="190" show-overflow-tooltip>
@@ -826,14 +1135,40 @@ onUnmounted(() => { disposed=true; reportController?.abort(); if(engineTimer) cl
             <el-pagination v-if="scopedSites.length > siteInventoryLimit" class="waf-site-pagination"
               v-model:current-page="siteInventoryPage" :page-size="siteInventoryLimit" :total="scopedSites.length"
               layout="total, prev, pager, next" :pager-count="5" />
-            <div v-if="cfg.policy.sites.length || focusedSite" ref="siteEditor" tabindex="-1" class="waf-site-heading waf-site-editor">
-              <div><h4>{{ focusedSite ? siteName(focusedSite) : '独立站点策略' }}</h4><p class="waf-muted">修改先进入草稿，保存并应用后生效。</p></div>
-              <el-button v-if="focusedSite" text @click="focusedSite = ''">查看全部独立策略</el-button>
-            </div>
+            <el-drawer v-if="sitePolicyDraft" :model-value="true" :title="siteName(sitePolicyDraft.site_id) + ' · 防护策略'"
+              size="min(680px, 100vw)" append-to-body class="software-manager-drawer" @close="sitePolicyDraft = undefined">
+              <el-form label-position="top">
+                <el-form-item label="站点模式"><el-select v-model="sitePolicyDraft.mode"><el-option v-for="mode in ['inherit','block','observe','off']" :key="mode" :value="mode" :label="modeLabel(mode)" /></el-select></el-form-item>
+                <el-form-item label="CC 防护"><el-select :model-value="sitePolicyDraft.cc_enabled === undefined ? 'inherit' : sitePolicyDraft.cc_enabled ? 'on' : 'off'"
+                  @change="(value: string) => { if (sitePolicyDraft) { if (value === 'inherit') delete sitePolicyDraft.cc_enabled; else sitePolicyDraft.cc_enabled = value === 'on'; } }">
+                  <el-option label="继承" value="inherit" /><el-option label="开启" value="on" /><el-option label="关闭" value="off" />
+                </el-select></el-form-item>
+                <div class="waf-two">
+                  <el-form-item label="每 IP 速率 / 秒"><el-input-number v-model="sitePolicyDraft.rate_per_second" :min="0" :max="200" /></el-form-item>
+                  <el-form-item label="突发容量"><el-input-number v-model="sitePolicyDraft.burst" :min="0" :max="1000" /></el-form-item>
+                </div>
+                <p>速率和突发容量填写 0 时继承全局配置。</p>
+                <div class="waf-two">
+                  <el-form-item v-for="group in groups" :key="group.id" :label="group.name">
+                    <el-select :model-value="sitePolicyDraft.groups?.[group.id] === undefined ? 'inherit' : sitePolicyDraft.groups[group.id] ? 'on' : 'off'"
+                      @change="(value: string) => sitePolicyDraft && siteGroup(sitePolicyDraft, group.id, value)">
+                      <el-option label="继承" value="inherit" /><el-option label="开启" value="on" /><el-option label="关闭" value="off" />
+                    </el-select>
+                  </el-form-item>
+                </div>
+                <el-button link type="primary" @click="listScope = sitePolicyDraft.site_id; tab = 'lists'; sitePolicyDraft = undefined">管理本站 IP、路径及 UA 名单</el-button>
+              </el-form>
+              <template #footer>
+                <el-button @click="sitePolicyDraft = undefined">取消</el-button>
+                <el-button v-if="draftSitePolicies.has(sitePolicyDraft.site_id)" :disabled="busy || !!pendingApply || !configurationVersionMatches"
+                  @click="cfg.policy.sites = cfg.policy.sites.filter(item => item.site_id !== sitePolicyDraft?.site_id); sitePolicyDraft = undefined">恢复继承</el-button>
+                <el-button type="primary" :disabled="busy || !!pendingApply || !configurationVersionMatches" @click="saveNginxSiteDraft">保存至草稿</el-button>
+              </template>
+            </el-drawer>
           </template>
           <div v-else class="waf-filter"><el-input v-model="siteSearch" placeholder="搜索站点名称 / 域名" aria-label="搜索防护站点"/><el-select v-model="selectedSite" filterable placeholder="选择独立配置站点"><el-option v-for="s in scopedSites" :key="s.id" :value="s.id" :label="s.domain"/></el-select><el-button @click="addSite">添加站点策略</el-button></div>
           <p v-if="apache">未列出的受管 Apache 站点继承全局策略。</p>
-          <el-table v-if="apache || cfg.policy.sites.length || focusedSite" :data="sitePoliciesInEditor" empty-text="当前无独立策略" max-height="450"><el-table-column type="expand"><template #default="{row}"><div class="waf-site-groups"><el-form-item v-for="g in groups" :key="g.id" :label="g.name"><el-select :model-value="row.groups?.[g.id] === undefined ? 'inherit' : row.groups[g.id] ? 'on' : 'off'" @change="(value: string)=>siteGroup(row,g.id,value)"><el-option label="继承" value="inherit"/><el-option label="开启" value="on"/><el-option label="关闭" value="off"/></el-select></el-form-item></div></template></el-table-column><el-table-column label="站点" min-width="210"><template #default="{row}"><strong>{{siteName(row.site_id)}}</strong><small class="waf-site-warning" v-if="!apache && sites.find(s=>s.id===row.site_id)?.settings?.waf_enabled === false">网站设置已关闭 WAF，本策略不会生效</small></template></el-table-column><el-table-column label="模式" width="125"><template #default="{row}"><el-select v-model="row.mode"><el-option v-for="m in ['inherit','block','observe','off']" :key="m" :label="modeLabel(m)" :value="m"/></el-select></template></el-table-column><el-table-column v-if="!apache || apacheCCSupported" label="CC 防护" width="125"><template #default="{row}"><el-select :model-value="row.cc_enabled === undefined ? 'inherit' : row.cc_enabled ? 'on' : 'off'" @change="(v: string)=>{if(v==='inherit')delete row.cc_enabled;else row.cc_enabled=v==='on'}"><el-option label="继承" value="inherit"/><el-option label="开启" value="on"/><el-option label="关闭" value="off"/></el-select></template></el-table-column><el-table-column v-if="!apache || apacheCCSupported" label="速率 / 秒" width="150"><template #default="{row}"><el-input-number v-model="row.rate_per_second" :min="0" :max="200" controls-position="right"/></template></el-table-column><el-table-column v-if="!apache || apacheCCSupported" label="突发容量" width="150"><template #default="{row}"><el-input-number v-model="row.burst" :min="0" :max="1000" controls-position="right"/></template></el-table-column><el-table-column width="75"><template #default="{row}"><el-button text type="danger" @click="cfg.policy.sites=cfg.policy.sites.filter(p=>p!==row)">移除</el-button></template></el-table-column></el-table><p v-if="apache || cfg.policy.sites.length || focusedSite" class="waf-muted">展开每行可覆盖规则分类；{{ apache && !apacheCCSupported ? "Apache CC 需要升级到 2.5.0。" : "速率 / 突发值为 0 表示继承，独立速率须为 5–200。" }}移除策略只恢复继承，不删除网站。</p>
+          <el-table v-if="apache" :data="sitePoliciesInEditor" empty-text="当前无独立策略" max-height="450"><el-table-column type="expand"><template #default="{row}"><div class="waf-site-groups"><el-form-item v-for="g in groups" :key="g.id" :label="g.name"><el-select :model-value="row.groups?.[g.id] === undefined ? 'inherit' : row.groups[g.id] ? 'on' : 'off'" @change="(value: string)=>siteGroup(row,g.id,value)"><el-option label="继承" value="inherit"/><el-option label="开启" value="on"/><el-option label="关闭" value="off"/></el-select></el-form-item></div></template></el-table-column><el-table-column label="站点" min-width="210"><template #default="{row}"><strong>{{siteName(row.site_id)}}</strong><small class="waf-site-warning" v-if="!apache && sites.find(s=>s.id===row.site_id)?.settings?.waf_enabled === false">网站设置已关闭 WAF，本策略不会生效</small></template></el-table-column><el-table-column label="模式" width="125"><template #default="{row}"><el-select v-model="row.mode"><el-option v-for="m in ['inherit','block','observe','off']" :key="m" :label="modeLabel(m)" :value="m"/></el-select></template></el-table-column><el-table-column v-if="!apache || apacheCCSupported" label="CC 防护" width="125"><template #default="{row}"><el-select :model-value="row.cc_enabled === undefined ? 'inherit' : row.cc_enabled ? 'on' : 'off'" @change="(v: string)=>{if(v==='inherit')delete row.cc_enabled;else row.cc_enabled=v==='on'}"><el-option label="继承" value="inherit"/><el-option label="开启" value="on"/><el-option label="关闭" value="off"/></el-select></template></el-table-column><el-table-column v-if="!apache || apacheCCSupported" label="速率 / 秒" width="150"><template #default="{row}"><el-input-number v-model="row.rate_per_second" :min="0" :max="200" controls-position="right"/></template></el-table-column><el-table-column v-if="!apache || apacheCCSupported" label="突发容量" width="150"><template #default="{row}"><el-input-number v-model="row.burst" :min="0" :max="1000" controls-position="right"/></template></el-table-column><el-table-column width="75"><template #default="{row}"><el-button text type="danger" @click="cfg.policy.sites=cfg.policy.sites.filter(p=>p!==row)">移除</el-button></template></el-table-column></el-table><p v-if="apache" class="waf-muted">展开每行可覆盖规则分类；{{ apache && !apacheCCSupported ? "Apache CC 需要升级到 2.5.0。" : "速率 / 突发值为 0 表示继承，独立速率须为 5–200。" }}移除策略只恢复继承，不删除网站。</p>
         </el-tab-pane>
         <el-tab-pane v-if="!apache || apacheCCSupported" label="CC 防护" name="cc">
           <ApacheCCEngine v-if="apache" :api="api" :active="tab==='cc'" :installed="status?.installed" :version="status?.version" :implementation="implementation" :settings="cfg" :parent-busy="busy" @request-build="tab='apache-body-build'"/>
@@ -953,12 +1288,77 @@ onUnmounted(() => { disposed=true; reportController?.abort(); if(engineTimer) cl
         </el-tab-pane>
         <el-tab-pane label="自定义规则" name="rules">
           <p>使用固定字段、字面匹配构建规则，不执行任意正则、脚本或 Nginx 指令。名称只用于管理；规则命中写入稳定标识。最多 64 条。</p>
-          <el-form label-position="top" class="waf-three"><el-form-item label="规则名称"><el-input v-model="newRule.name" :maxlength="80"/></el-form-item><el-form-item label="适用范围"><el-select v-model="newRule.site_id" filterable><el-option value="" label="全部受管站点"/><el-option v-for="s in sites" :key="s.id" :value="s.id" :label="s.domain"/></el-select></el-form-item><el-form-item label="检测字段"><el-select v-model="newRule.field"><el-option v-for="f in fields" :key="f.id" :value="f.id" :label="f.name"/></el-select></el-form-item><el-form-item label="匹配方式（不区分大小写）"><el-select v-model="newRule.operator"><el-option value="exact" label="精确匹配"/><el-option value="prefix" label="前缀匹配"/><el-option value="contains" label="包含"/></el-select></el-form-item><el-form-item label="匹配内容"><el-input v-model="newRule.value" :maxlength="256"/></el-form-item><el-form-item label="命中动作"><el-select v-model="newRule.action"><el-option value="block" label="阻断（403）"/><el-option value="observe" label="仅记录"/></el-select></el-form-item></el-form><el-button @click="addRule">添加规则</el-button>
-          <el-table :data="cfg.policy.rules" max-height="320" empty-text="暂无自定义规则"><el-table-column prop="name" label="名称"/><el-table-column label="范围"><template #default="{row}">{{siteName(row.site_id)}}</template></el-table-column><el-table-column label="匹配" min-width="190" show-overflow-tooltip><template #default="{row}">{{fields.find(f=>f.id===row.field)?.name}} · {{row.operator}} · {{row.value}}</template></el-table-column><el-table-column label="动作" width="85"><template #default="{row}">{{row.action==='observe'?'仅记录':'阻断'}}</template></el-table-column><el-table-column label="启用" width="80"><template #default="{row}"><el-switch v-model="row.enabled"/></template></el-table-column><el-table-column width="75"><template #default="{row}"><el-button text type="danger" @click="cfg.policy.rules=cfg.policy.rules.filter(r=>r!==row)">删除</el-button></template></el-table-column></el-table>
+          <div v-if="!apache" class="waf-filter">
+            <el-button type="primary" :disabled="busy || !!pendingApply || !configurationVersionMatches" @click="openCustomRule()">新建规则</el-button>
+          </div>
+          <el-dialog v-if="!apache && customRulePane" v-model="customRulePane" :title="editedRuleID ? '编辑规则' : '新建规则'"
+            width="min(620px, 96vw)" append-to-body class="software-manager-drawer">
+                      <el-form label-position="top" class="waf-three"><el-form-item label="规则名称"><el-input v-model="newRule.name" :maxlength="80"/></el-form-item><el-form-item label="适用范围"><el-select v-model="newRule.site_id" filterable><el-option value="" label="全部受管站点"/><el-option v-for="s in sites" :key="s.id" :value="s.id" :label="s.domain"/></el-select></el-form-item><el-form-item label="检测字段"><el-select v-model="newRule.field"><el-option v-for="f in fields" :key="f.id" :value="f.id" :label="f.name"/></el-select></el-form-item><el-form-item label="匹配方式（不区分大小写）"><el-select v-model="newRule.operator"><el-option value="exact" label="精确匹配"/><el-option value="prefix" label="前缀匹配"/><el-option value="contains" label="包含"/></el-select></el-form-item><el-form-item label="匹配内容"><el-input v-model="newRule.value" :maxlength="256"/></el-form-item><el-form-item label="命中动作"><el-select v-model="newRule.action"><el-option value="block" label="阻断（403）"/><el-option value="observe" label="仅记录"/></el-select></el-form-item></el-form>
+            <template #footer><el-button @click="customRulePane = false">取消</el-button>
+              <el-button type="primary" :disabled="busy || !!pendingApply || !configurationVersionMatches" @click="addRule">保存至草稿</el-button></template>
+          </el-dialog>
+          <template v-if="apache">
+                      <el-form label-position="top" class="waf-three"><el-form-item label="规则名称"><el-input v-model="newRule.name" :maxlength="80"/></el-form-item><el-form-item label="适用范围"><el-select v-model="newRule.site_id" filterable><el-option value="" label="全部受管站点"/><el-option v-for="s in sites" :key="s.id" :value="s.id" :label="s.domain"/></el-select></el-form-item><el-form-item label="检测字段"><el-select v-model="newRule.field"><el-option v-for="f in fields" :key="f.id" :value="f.id" :label="f.name"/></el-select></el-form-item><el-form-item label="匹配方式（不区分大小写）"><el-select v-model="newRule.operator"><el-option value="exact" label="精确匹配"/><el-option value="prefix" label="前缀匹配"/><el-option value="contains" label="包含"/></el-select></el-form-item><el-form-item label="匹配内容"><el-input v-model="newRule.value" :maxlength="256"/></el-form-item><el-form-item label="命中动作"><el-select v-model="newRule.action"><el-option value="block" label="阻断（403）"/><el-option value="observe" label="仅记录"/></el-select></el-form-item></el-form>
+            <el-button @click="addRule">添加规则</el-button>
+          </template>
+          <el-table :data="cfg.policy.rules" max-height="320" empty-text="暂无自定义规则"><el-table-column prop="name" label="名称"/><el-table-column label="范围"><template #default="{row}">{{siteName(row.site_id)}}</template></el-table-column><el-table-column label="匹配" min-width="190" show-overflow-tooltip><template #default="{row}">{{fields.find(f=>f.id===row.field)?.name}} · {{row.operator}} · {{row.value}}</template></el-table-column><el-table-column label="动作" width="85"><template #default="{row}">{{row.action==='observe'?'仅记录':'阻断'}}</template></el-table-column><el-table-column label="启用" width="80"><template #default="{row}"><el-switch v-model="row.enabled"/></template></el-table-column><el-table-column label="操作" min-width="230"><template #default="{row,$index}">
+            <el-button v-if="!apache" link type="primary" :disabled="busy || !!pendingApply || !configurationVersionMatches" @click="openCustomRule(row)">编辑</el-button>
+            <el-button v-if="!apache" link :disabled="$index === 0 || busy || !!pendingApply || !configurationVersionMatches" @click="moveCustomRule(row.id, -1)">上移</el-button>
+            <el-button v-if="!apache" link :disabled="$index === cfg.policy.rules.length - 1 || busy || !!pendingApply || !configurationVersionMatches" @click="moveCustomRule(row.id, 1)">下移</el-button>
+            <el-button link type="danger" :disabled="busy || !!pendingApply || !configurationVersionMatches" @click="cfg.policy.rules=cfg.policy.rules.filter(r=>r!==row)">删除</el-button>
+          </template></el-table-column></el-table>
+        </el-tab-pane>
+        <el-tab-pane v-if="!apache" label="UA 过滤" name="ua-presets">
+          <section class="software-manager-panel">
+            <h3>常见爬虫 User-Agent</h3>
+            <el-checkbox-group v-model="uaSelection" aria-label="爬虫预设">
+              <el-checkbox v-for="bot in uaBots" :key="bot" :label="bot" :value="bot" />
+            </el-checkbox-group>
+            <div class="waf-filter">
+              <el-select v-model="listScope" filterable aria-label="预设适用范围"><el-option label="全部站点" value="" />
+                <el-option v-for="site in sites" :key="site.id" :label="site.domain" :value="site.id" />
+              </el-select>
+              <el-button type="primary" :disabled="!uaSelection.length || busy || !!pendingApply || !configurationVersionMatches" @click="addUASelection">加入黑名单草稿</el-button>
+            </div>
+          </section>
+          <section class="software-manager-panel waf-ua-test">
+            <h3>测试名单匹配</h3>
+            <div class="waf-filter">
+              <el-select v-model="uaProbeSite" filterable aria-label="测试站点">
+                <el-option label="仅全局规则" value="" />
+                <el-option v-for="site in sites" :key="site.id" :label="site.domain" :value="site.id" />
+              </el-select>
+              <el-input v-model="uaProbe" maxlength="512" clearable aria-label="测试 User-Agent" placeholder="输入 User-Agent 字符串" />
+            </div>
+            <p class="waf-muted">按当前草稿检查 UA 名单。选择网站后同时匹配全局及本站规则。实际处置还取决于网站模式和其他防护规则。</p>
+            <p v-if="uaProbeResult" role="status">{{ uaProbeResult }}</p>
+            <el-table :data="uaMatches" empty-text="未匹配 UA 名单">
+              <el-table-column prop="value" label="匹配内容" /><el-table-column prop="scope" label="站点" />
+              <el-table-column label="名单"><template #default="{row}">{{ row.kind === 'ua_allow' ? '白名单' : '黑名单' }}</template></el-table-column>
+            </el-table>
+          </section>
         </el-tab-pane>
         <el-tab-pane label="防护日志" name="logs"><p v-if="!apache&&isCountryWafVersion(status?.version)">地域日志来源：<a href="https://db-ip.com/" target="_blank" rel="noopener noreferrer">IP Geolocation by DB-IP Lite</a> · <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener noreferrer">CC BY 4.0</a>。地区为近似网络归属；悬停查看该条记录使用的原签名数据摘要。</p>
           <div class="waf-filter"><el-select v-model="filter.site_id" filterable aria-label="日志站点"><el-option value="" label="全部站点"/><el-option v-for="s in sites" :key="s.id" :value="s.id" :label="s.domain"/></el-select><el-input v-model="filter.ip" placeholder="精确来源 IP" aria-label="来源 IP"/><el-select v-model="filter.action" aria-label="日志动作"><el-option label="全部动作" value=""/><el-option label="已阻断" value="block"/><el-option label="仅观察" value="observe"/></el-select><el-select v-model="filter.rule" filterable aria-label="命中规则"><el-option label="全部规则" value=""/><el-option v-for="r in [...groups.map(g=>({id:g.id,name:g.name})),...cfg.policy.rules.map(r=>({id:`custom-${r.id}`,name:r.name})),...(!apache ? [{id:'cc',name:'CC 限速'},{id:'country',name:'国家 / 地区策略'}] : apacheCCSupported ? [{id:'cc',name:'CC 限速'},{id:'cc-capacity',name:'CC 计数空间不足'},{id:'cc-unavailable',name:'CC 状态暂不可用'}] : []),{id:'ip-deny',name:'IP 黑名单'},{id:'url-deny',name:'URL 黑名单'},{id:'ua-deny',name:'UA 黑名单'}]" :key="r.id" :label="r.name" :value="r.id"/></el-select></div>
-          <div class="waf-filter"><el-date-picker v-model="range" type="datetimerange" :shortcuts="wafReportShortcuts" start-placeholder="开始时间" end-placeholder="结束时间"/><el-button :loading="reportBusy" @click="refreshReport(true)">查询</el-button><el-button :disabled="reportBusy || !status?.installed" @click="resetEventFilters">重置筛选</el-button><el-button :disabled="!reportCanExport" @click="exportLogs">导出筛选结果</el-button></div>
+          <div class="waf-filter">
+            <el-input v-model="filter.keyword" clearable maxlength="256" aria-label="事件关键词"
+              placeholder="搜索域名、IP、路径或地区代码" @keyup.enter="refreshReport(true)" />
+          </div>
+          <div class="waf-filter">
+            <el-button-group role="group" aria-label="按面板时区筛选防护事件">
+              <el-button v-for="period in logPeriods" :key="period.value"
+                :type="reportPeriodSelected(period.value) ? 'primary' : 'default'"
+                :aria-pressed="reportPeriodSelected(period.value)" :disabled="reportBusy || !status?.installed"
+                @click="selectReportPeriod(period.value)">{{ period.label }}</el-button>
+            </el-button-group>
+            <el-date-picker v-model="range" type="datetimerange" :shortcuts="wafReportShortcuts"
+              start-placeholder="开始时间" end-placeholder="结束时间"/>
+            <el-button :loading="reportBusy" @click="refreshReport(true)">查询</el-button>
+            <el-button :disabled="reportBusy || !status?.installed" @click="resetEventFilters">重置筛选</el-button>
+            <el-button :disabled="!reportCanExport" @click="exportLogs('json')">导出 JSON</el-button>
+            <el-button :disabled="!reportCanExport" @click="exportLogs('csv')">导出 CSV</el-button>
+            <el-switch v-if="!apache" v-model="reportAutoRefresh" aria-label="自动刷新防护日志" active-text="自动刷新（5 秒）" />
+          </div>
           <p v-if="reportError" role="alert">{{reportError}}<template v-if="report"> 下方保留上次核对结果。</template></p>
           <p v-if="reportScopeChanged" role="status">筛选已修改；下方仍为上次核对的结果。请查询后再翻页或导出。</p>
           <p v-if="reportScopeText && report" class="waf-muted" aria-label="已核对的事件范围">{{reportScopeText}} · {{formatPanelDateTime(report.from)}} 至 {{formatPanelDateTime(report.to)}}</p>
@@ -973,8 +1373,8 @@ onUnmounted(() => { disposed=true; reportController?.abort(); if(engineTimer) cl
               @click="prepareIPDeny(row.ip, row.site_id || confirmedReport?.draft.site_id || '')">填入黑名单</el-button>
           </template></el-table-column></el-table><el-pagination v-if="report" :current-page="page" :page-size="limit" :total="report.total" :disabled="reportBusy || reportScopeChanged" layout="total, prev, pager, next" @update:current-page="(value:number)=>refreshReport(false,value)"/><p class="waf-muted">默认最近 24 小时，最多查询 90 天。仅记录时间、站点、生效来源 IP、规范化路径和命中原因；Nginx 启用可信代理后、Apache 2.1.0 起额外记录原始网络对端，不保存查询参数、Cookie、UA 或请求体；IPv4 / IPv6 属于敏感运维数据，日志仅管理员可读。</p>
         </el-tab-pane>
-        <el-dialog v-if="eventDetail" :model-value="true" title="防护事件详情"
-          width="min(580px, 94vw)" append-to-body class="app-management-surface" @close="eventDetail = undefined">
+        <el-drawer v-if="eventDetail" :model-value="true" title="防护事件详情"
+          size="min(640px, 100vw)" append-to-body class="software-manager-drawer" @close="eventDetail = undefined">
           <dl class="waf-event-detail">
             <dt>时间</dt><dd>{{ formatPanelDateTime(eventDetail.time) }}</dd>
             <dt>站点</dt><dd>{{ eventDetail.site }}</dd>
@@ -987,7 +1387,7 @@ onUnmounted(() => { disposed=true; reportController?.abort(); if(engineTimer) cl
             <template v-if="eventDetail.country"><dt>近似地区</dt><dd>{{ eventDetail.country }}</dd></template>
           </dl>
           <template #footer><el-button @click="eventDetail = undefined">关闭</el-button></template>
-        </el-dialog>
+        </el-drawer>
         <el-tab-pane v-if="!apache" lazy label="拦截报表" name="attack-report">
           <WafAttackReport :api="api" :active="active !== false && tab === 'attack-report'" :installed="!!status?.installed" :actor="actor" :sites="sites" :reason-name="reasonName" :can-prepare-deny="configurationVersionMatches" @prepare-deny="prepareIPDeny"/>
         </el-tab-pane>
@@ -1027,6 +1427,43 @@ onUnmounted(() => { disposed=true; reportController?.abort(); if(engineTimer) cl
 </template>
 
 <style scoped>
+.waf-nginx-workspace { container: waf / inline-size; }
+.waf-command-bar {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: center;
+  gap: 14px;
+  min-height: 64px;
+  margin: 12px 0;
+  padding: 8px 12px;
+  border: 1px solid var(--store-border);
+  border-radius: 8px;
+  background: var(--store-subtle);
+}
+.waf-command-controls, .waf-command-toggle { display: flex; align-items: center; gap: 8px; }
+.waf-command-controls { display: grid; grid-template-columns: max-content 120px; min-width: 0; }
+.waf-command-toggle { white-space: nowrap; }
+.waf-command-controls small { grid-column: 1 / -1; color: var(--store-warning); }
+.waf-command-metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.waf-command-metrics button {
+  min-width: 0;
+  padding: 4px 9px;
+  border: 0;
+  border-left: 1px solid var(--store-border);
+  background: transparent;
+  color: var(--store-text);
+  text-align: left;
+  cursor: pointer;
+}
+.waf-command-metrics button:hover:not(:disabled) { background: var(--store-selected); }
+.waf-command-metrics button:disabled { cursor: default; }
+.waf-command-metrics button span, .waf-command-metrics button strong { display: block; }
+.waf-command-metrics button span { font-size: 12px; color: var(--store-secondary); }
+.waf-command-metrics button strong { font-size: 18px; font-variant-numeric: tabular-nums; }
+.waf-overview-switches { display: flex; flex-wrap: wrap; gap: 6px 12px; }
+.waf-overview-switches label { display: flex; align-items: center; gap: 8px; padding: 3px 8px; background: var(--store-subtle); border: 1px solid var(--store-border); border-radius: 6px; }
+.waf-ua-test{margin-top:12px}.waf-ua-test .el-input{margin-bottom:10px;width:min(520px,100%)}
+
 .waf-tabs-with-navigation :deep(> .el-tabs__header) {
   display: none;
 }
@@ -1054,7 +1491,7 @@ onUnmounted(() => { disposed=true; reportController?.abort(); if(engineTimer) cl
 .waf-engine-build-controls{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:12px 0}.waf-engine-build-controls>.el-select{max-width:340px;min-width:220px}.waf-engine-build-controls .el-button{margin:0;max-width:100%}.waf-pending-build{border:1px solid var(--border,#e4e9f0);padding:10px 14px;border-radius:6px}.waf-pending-build p{margin:0;overflow-wrap:anywhere}.waf-engine-steps{max-height:170px;overflow:auto;padding-left:24px;overflow-wrap:anywhere}.waf-engine-steps li{line-height:1.7}@media(max-width:600px){.waf-engine-build-controls>.el-select{max-width:100%;min-width:0;width:100%}.waf-engine-build-controls>.el-button{flex:1 1 auto;white-space:normal;height:auto;min-height:32px;padding:8px}.waf-pending-build{padding:10px}}
 
 .waf-proxy-ack{height:auto;max-width:100%;align-items:flex-start}.waf-proxy-ack :deep(.el-checkbox__label){white-space:normal;line-height:1.6}.waf-proxy-ack :deep(.el-checkbox__input){margin-top:4px}
-.waf-workspace{color:#30475b;font-size:13px}.waf-heading,.waf-toolbar,.waf-actions{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}.waf-heading{padding-bottom:14px;border-bottom:1px solid #e6edf2}.waf-heading h3{font-size:22px;color:#173e35;margin:0}.waf-toolbar{margin:16px 0;padding:12px 14px;background:#f3f8f6;border:1px solid #e0eee7;border-radius:7px}.waf-toolbar>span{font-size:12px;color:#527165}.waf-workspace :deep(.el-alert){margin:12px 0}.waf-workspace :deep(.el-tabs__item){padding:0 12px;font-size:13px}.waf-workspace h4{margin:20px 0 10px;color:#263e51}.waf-workspace p{line-height:1.7}.waf-two,.waf-three{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}.waf-three{grid-template-columns:repeat(3,minmax(0,1fr))}.waf-metrics{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;padding-top:12px}.waf-metrics article{border:1px solid #e1ebe7;border-radius:8px;padding:17px;background:var(--panel-surface)}.waf-metrics span,.waf-metrics small,.waf-metrics strong{display:block}.waf-metrics strong{font-size:30px;color:#127848;margin:7px 0}.waf-metrics small,.waf-muted{font-size:12px;color:#73869b}.waf-group-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-top:12px}.waf-group-grid article{display:flex;align-items:center;justify-content:space-between;padding:16px;border:1px solid #e6edf2;border-radius:6px}.waf-group-grid small{display:block;margin-top:6px;color:#73869b}.waf-filter,.waf-editor{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:12px 0}.waf-filter>.el-input,.waf-filter>.el-select{width:220px}.waf-editor>.el-input,.waf-editor>.el-select{width:200px}.waf-site-groups{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;padding:15px}.waf-site-groups .el-form-item{display:block}.waf-site-warning{display:block;color:#b86521;margin-top:5px}.waf-add{margin:12px 0}.waf-code{white-space:pre-wrap;overflow-wrap:anywhere;max-height:320px;overflow:auto;background:#152b32;color:#dcefe4;padding:15px;border-radius:7px;font-size:12px}.waf-trend{display:flex;align-items:flex-end;gap:8px;height:125px;overflow:auto;border-bottom:1px solid #e1e9ed;padding-bottom:5px}.waf-trend>div{min-width:42px;display:flex;flex-direction:column;align-items:center;gap:8px}.waf-trend span{width:20px;background:#25b479;border-radius:3px 3px 0 0}.waf-trend small{color:#7e8ca0;font-size:10px}.waf-workspace :deep(.el-input-number){max-width:100%}.waf-workspace :deep(.el-select){width:100%}.waf-filter :deep(.el-select),.waf-editor :deep(.el-select){width:220px}@media(max-width:800px){.waf-two,.waf-three,.waf-group-grid,.waf-site-groups{grid-template-columns:1fr}.waf-metrics{grid-template-columns:repeat(2,1fr)}.waf-toolbar>div{display:flex;flex-wrap:wrap;gap:5px}.waf-toolbar .el-button{margin:0}.waf-heading{gap:15px}}
+.waf-workspace{color:#30475b;font-size:13px}.waf-heading,.waf-toolbar,.waf-actions{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}.waf-heading{padding-bottom:14px;border-bottom:1px solid #e6edf2}.waf-heading h3{font-size:22px;color:#173e35;margin:0 0 7px}.waf-heading p{margin:0;color:#77899d}.waf-toolbar{margin:16px 0;padding:12px 14px;background:#f3f8f6;border:1px solid #e0eee7;border-radius:7px}.waf-toolbar>span{font-size:12px;color:#527165}.waf-workspace :deep(.el-alert){margin:12px 0}.waf-workspace :deep(.el-tabs__item){padding:0 12px;font-size:13px}.waf-workspace h4{margin:20px 0 10px;color:#263e51}.waf-workspace p{line-height:1.7}.waf-two,.waf-three{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}.waf-three{grid-template-columns:repeat(3,minmax(0,1fr))}.waf-metrics{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;padding-top:12px}.waf-metrics article{border:1px solid #e1ebe7;border-radius:8px;padding:17px;background:linear-gradient(120deg,#f5faf7,#fff)}.waf-metrics span,.waf-metrics small,.waf-metrics strong{display:block}.waf-metrics strong{font-size:30px;color:#127848;margin:7px 0}.waf-metrics small,.waf-muted{font-size:12px;color:#73869b}.waf-group-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-top:12px}.waf-group-grid article{display:flex;align-items:center;justify-content:space-between;padding:16px;border:1px solid #e6edf2;border-radius:6px}.waf-group-grid small{display:block;margin-top:6px;color:#73869b}.waf-filter,.waf-editor{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:12px 0}.waf-filter>.el-input,.waf-filter>.el-select{width:220px}.waf-editor>.el-input,.waf-editor>.el-select{width:200px}.waf-site-groups{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;padding:15px}.waf-site-groups .el-form-item{display:block}.waf-site-warning{display:block;color:#b86521;margin-top:5px}.waf-add{margin:12px 0}.waf-code{white-space:pre-wrap;overflow-wrap:anywhere;max-height:320px;overflow:auto;background:#152b32;color:#dcefe4;padding:15px;border-radius:7px;font-size:12px}.waf-trend{display:flex;align-items:flex-end;gap:8px;height:125px;overflow:auto;border-bottom:1px solid #e1e9ed;padding-bottom:5px}.waf-trend>div{min-width:42px;display:flex;flex-direction:column;align-items:center;gap:8px}.waf-trend span{width:20px;background:#25b479;border-radius:3px 3px 0 0}.waf-trend small{color:#7e8ca0;font-size:10px}.waf-workspace :deep(.el-input-number){max-width:100%}.waf-workspace :deep(.el-select){width:100%}.waf-filter :deep(.el-select),.waf-editor :deep(.el-select){width:220px}@media(max-width:800px){.waf-two,.waf-three,.waf-group-grid,.waf-site-groups{grid-template-columns:1fr}.waf-metrics{grid-template-columns:repeat(2,1fr)}.waf-toolbar>div{display:flex;flex-wrap:wrap;gap:5px}.waf-toolbar .el-button{margin:0}.waf-heading{gap:15px}}
 
 :global(html.dark .waf-workspace){color:var(--panel-text)}
 :global(html.dark .waf-heading h3),:global(html.dark .waf-workspace h4){color:var(--panel-text)}
@@ -1132,9 +1569,28 @@ onUnmounted(() => { disposed=true; reportController?.abort(); if(engineTimer) cl
   gap: 12px;
   margin-top: 10px;
 }
-.waf-nginx-workspace .waf-overview-summary {
-  grid-template-columns: minmax(230px, .95fr) minmax(280px, 1.36fr) minmax(210px, .9fr);
-}
+.waf-overview-cards, .waf-overview-analysis { display: grid; gap: 12px; margin: 12px 0; }
+.waf-overview-cards { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.waf-overview-cards article { display: grid; gap: 6px; background: var(--store-subtle); }
+.waf-overview-cards strong { color: var(--store-accent); font-size: 24px; font-variant-numeric: tabular-nums; }
+.waf-overview-analysis { grid-template-columns: minmax(0, 65fr) minmax(0, 35fr); }
+.waf-overview-trend header { flex-wrap: wrap; }
+.waf-overview-periods { display: flex; flex-wrap: wrap; gap: 5px; }
+.waf-overview-periods .el-button { margin: 0; }
+.waf-overview-chart, .waf-overview-empty { height: 138px; margin-top: 10px; border-bottom: 1px solid var(--store-border); }
+.waf-overview-chart { display: flex; gap: 2px; }
+.waf-overview-chart > div { display: flex; flex: 1 1 0; align-items: flex-end; justify-content: center; min-width: 0; }
+.waf-overview-chart span { width: 80%; max-width: 32px; background: var(--store-primary); border-radius: 3px 3px 0 0; }
+.waf-overview-empty { display: grid; place-items: center; color: var(--store-secondary); }
+.waf-overview-axis { display: flex; justify-content: space-between; gap: 8px; margin-top: 5px; color: var(--store-secondary); font-size: 11px; }
+.waf-overview-scope { margin: 8px 0 0; }
+.waf-overview-top > div + div { margin-top: 14px; }
+.waf-overview-top ul { margin: 0; padding: 0; list-style: none; }
+.waf-overview-top button { display: grid; width: 100%; grid-template-columns: minmax(0, 1fr) max-content; gap: 4px 8px; padding: 4px; border: 0; border-radius: 4px; background: transparent; color: var(--store-text); font: inherit; text-align: left; }
+.waf-overview-top button > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.waf-overview-top button:not(:disabled) { cursor: pointer; }
+.waf-overview-top button:hover:not(:disabled) { background: var(--store-selected); }
+.waf-overview-top progress { grid-column: 1 / -1; width: 100%; height: 5px; accent-color: var(--store-primary); }
 .waf-dashboard-panel {
   min-width: 0;
   padding: 14px;
@@ -1158,7 +1614,6 @@ onUnmounted(() => { disposed=true; reportController?.abort(); if(engineTimer) cl
 }
 .waf-overview-metrics .waf-metrics article { padding: 8px 10px; }
 .waf-overview-metrics .waf-metrics strong { font-size: 23px; }
-.waf-overview-summary :deep(.waf-traffic) { margin: 0; min-width: 0; }
 .waf-site-state {
   display: inline-flex;
   align-items: center;
@@ -1180,12 +1635,16 @@ onUnmounted(() => { disposed=true; reportController?.abort(); if(engineTimer) cl
   border-radius: 8px;
 }
 .waf-overview-rankings h4 { margin: 0 0 9px; }
-@media (max-width: 1180px) {
-  .waf-nginx-workspace .waf-overview-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .waf-overview-summary :deep(.waf-traffic) { grid-column: 1 / -1; }
+@container waf (max-width: 650px) {
+  .waf-command-bar, .waf-overview-analysis { grid-template-columns: minmax(0, 1fr); }
+  .waf-command-metrics button { border: 0; border-top: 1px solid var(--store-border); }
+  .waf-overview-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@container waf (max-width: 410px) {
+  .waf-command-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-width: 760px) {
-  .waf-overview-summary, .waf-nginx-workspace .waf-overview-summary { grid-template-columns: minmax(0, 1fr); }
+  .waf-overview-summary { grid-template-columns: minmax(0, 1fr); }
   .waf-primary-navigation button, .waf-secondary-navigation button { min-height: 42px; }
 }
 </style>

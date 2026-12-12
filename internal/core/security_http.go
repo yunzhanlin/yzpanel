@@ -21,6 +21,7 @@ func requestConnectionID(r *http.Request) string {
 }
 
 func (a *Server) securityRoutes(m *http.ServeMux) {
+	m.HandleFunc("GET /api/security/ssh/auth-events", a.authorize(a.sshAuthEvents))
 	a.sshConfigurationRoutes(m)
 	m.HandleFunc("GET /api/security/firewall", a.authorize(func(w http.ResponseWriter, r *http.Request, u identity) {
 		a.Store.PruneExpiredFirewallPending()

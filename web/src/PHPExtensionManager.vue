@@ -1,6 +1,12 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref } from "vue";
-import { ElMessage } from "element-plus";
+import { Download, Setting, Delete } from "@element-plus/icons-vue";
+import SoftwareLogo from "./SoftwareLogo.vue";
+import PHPSessionPolicy from "./PHPSessionPolicy.vue";
+import PHPRequestDefaults from "./PHPRequestDefaults.vue";
+import PHPRuntimeINISettings from "./PHPRuntimeINISettings.vue";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
+import { formatPanelDateTime } from "./panelTime";
+import { ElMessage, ElMessageBox } from "element-plus";
 interface Extension {
   extension: { id: string; name: string; version: string; sha256: string };
   release_id: string;
@@ -11,17 +17,90 @@ interface Extension {
     module_sha256: string;
   };
 }
+interface PoolDiagnostics {
+  site_id: string;
+  release_id: string;
+  instance_id?: string;
+  service_invocation?: string;
+  state: "running" | "failed" | "stopped" | "unknown";
+  sampled_at: string;
+  metrics: { tasks?: number; memory_bytes?: number; cpu_nanoseconds?: number };
+  journal?: string;
+  journal_state: "ready" | "restricted" | "unavailable";
+  log_truncated?: boolean;
+  slow_log?: string;
+  slow_log_state?: "ready" | "disabled" | "restricted" | "unavailable";
+  slow_log_seconds?: number;
+  slow_log_truncated?: boolean;
+  fpm_config?: string;
+  fpm_config_state?: "ready" | "differs" | "restricted" | "unavailable";
+}
+const poolStates = { running: "运行中", failed: "启动失败", stopped: "已停止", unknown: "未能确认" };
+interface PHPSite {
+  id: string;
+  name: string;
+  domain: string;
+  php_version_id?: string;
+  settings?: {
+    mode?: string;
+    web_server?: "nginx" | "apache";
+    load_balance_domain?: string;
+    php?: {
+      process_manager?: "ondemand" | "dynamic";
+      dynamic_spare?: { start_servers: number; min_spare_servers: number; max_spare_servers: number };
+      max_children: number;
+      max_requests: number;
+      memory_mb: number;
+      max_execution_seconds?: number;
+      upload_mb?: number;
+      post_mb?: number;
+      sync_nginx_upload_limit?: boolean;
+      block_process_functions?: boolean;
+      disabled_functions?: string[];
+      session_gc_lifetime_seconds?: number;
+      redis_session_instance?: string;
+      session_cookies?: { http_only?: string; secure?: string; strict_mode?: string; same_site?: string };
+      max_input_time_seconds?: number;
+      max_input_variables?: number;
+      max_file_uploads?: number;
+    } | null;
+  };
+}
+function hasPool(site: PHPSite) {
+  return !site.settings?.mode || site.settings.mode === "files";
+}
 const props = defineProps<{
   api: <T>(path: string, method?: string, body?: unknown) => Promise<T>;
   onJob: (id: string) => Promise<void>;
   busy: (id: string) => boolean;
   installed: { id: string; version: string; binary: string; status: string; family: string }[];
-  sites: { id: string; name: string; domain: string; php_version_id?: string }[];
+  available?: { id: string; version: string; series: string }[];
+  installBlocked?: boolean;
+  sites: PHPSite[];
   canEditSite: boolean;
+  canReadConfiguration?: boolean;
 }>();
-const emit = defineEmits<{ site: [id: string] }>();
+const emit = defineEmits<{ site: [id: string]; installVersion: [id: string]; retire: [id: string] }>();
+const extensionDescriptions: Record<string, string> = {
+  redis: "从 PHP 应用连接独立 Redis 服务。",
+  apcu: "在本站 PHP-FPM 进程中缓存应用数据。",
+};
 let request = 0;
-const tab = ref<"overview" | "extensions" | "sites">("extensions");
+const poolTabs = [
+  { name: "diagnostics", label: "负载状态", scope: "metrics" },
+  { name: "fpm-config", label: "FPM 配置文件", scope: "config" },
+  { name: "service-log", label: "服务日志", scope: "service" },
+  { name: "slow-log", label: "慢请求日志", scope: "slow" },
+] as const;
+type PoolTab = (typeof poolTabs)[number]["name"];
+const parameterTabs = [
+  { name: "upload-limits", label: "上传限制" },
+  { name: "execution-limit", label: "超时限制" },
+  { name: "disabled-functions", label: "禁用函数" },
+  { name: "session", label: "会话配置" },
+] as const;
+type ParameterTab = (typeof parameterTabs)[number]["name"];
+const tab = ref<"overview" | "versions" | "extensions" | "sites" | "information" | "runtime-configuration" | ParameterTab | PoolTab>("extensions");
 const visible = ref(false),
   release = ref(""),
   loading = ref(false),
@@ -29,15 +108,275 @@ const visible = ref(false),
   error = ref(""),
   rows = ref<Extension[]>([]);
 const runtime = computed(() => props.installed.find(item => item.family === "php" && item.id === release.value));
-const versions = computed(() => {
-  const series = /^php-(\d+\.\d+)\./.exec(release.value)?.[1];
-  if (!series) return [];
-  return props.installed.filter(item => item.family === "php" && item.version.startsWith(`${series}.`) &&
-    (item.status === "installed" || item.status === "verified_base"));
+const versions = computed(() => props.installed.filter(item => item.family === "php" && item.version.startsWith("8.") &&
+  (item.status === "installed" || item.status === "verified_base")));
+const versionRows = computed(() => {
+  const rows = versions.value.map(item => ({
+    id: item.id, version: item.version, installed: true,
+    siteCount: props.sites.filter(site => site.php_version_id === item.id && hasPool(site)).length,
+  }));
+  const available = new Map<string, { id: string; version: string; series: string }>();
+  for (const item of props.available ?? []) {
+    if (!/^8\.[2-5]$/.test(item.series) || rows.some(row => row.id === item.id)) continue;
+    const prior = available.get(item.series);
+    if (!prior || item.version.localeCompare(prior.version, "en", { numeric: true }) > 0) available.set(item.series, item);
+  }
+  for (const item of available.values()) {
+    if (!rows.some(row => row.version.localeCompare(item.version, "en", { numeric: true }) >= 0 &&
+        row.version.startsWith(item.series + "."))) rows.push({ id: item.id, version: item.version, installed: false, siteCount: 0 });
+  }
+  return rows.sort((a, b) => b.version.localeCompare(a.version, "en", { numeric: true }));
 });
+const tabGroups = [
+  { label: "概览", panes: ["overview", "information", "sites"] },
+  { label: "版本管理", panes: ["versions"] },
+  { label: "配置", panes: ["runtime-configuration", "upload-limits", "execution-limit", "disabled-functions", "session", "fpm-config"] },
+  { label: "性能", panes: ["diagnostics"] },
+  { label: "日志", panes: ["service-log", "slow-log"] },
+  { label: "扩展", panes: ["extensions"] },
+] as const;
+const paneLabels: Partial<Record<typeof tab.value,string>> = {
+  overview: "运行环境", information: "PHP 运行信息", sites: "网站与 PHP 参数",
+  "runtime-configuration": "PHP 基础配置", ...Object.fromEntries(parameterTabs.map(item => [item.name, item.label])),
+  ...Object.fromEntries(poolTabs.map(item => [item.name, item.label])),
+};
+const activeGroup = computed(() => tabGroups.find(group => (group.panes as readonly string[]).includes(tab.value)) ?? tabGroups[0]);
+function openGroup(group: (typeof tabGroups)[number]) {
+  tab.value = group.panes[0] === "runtime-configuration" && !props.canReadConfiguration ? "upload-limits" : group.panes[0];
+}
 const sites = computed(() => props.sites.filter(site => site.php_version_id === release.value));
+const poolSites = computed(() => sites.value.filter(hasPool));
+const poolSiteID = ref("");
+const poolReport = ref<PoolDiagnostics>();
+const poolLoading = ref(false);
+const poolError = ref("");
+const logKeyword = ref("");
+let poolRequest = 0;
+interface RuntimeInformation {
+  release_id: string;
+  version: string;
+  architecture: "amd64" | "arm64";
+  sapi: "fpm-fcgi";
+  thread_safety?: "NTS" | "ZTS";
+  php_modules: string[];
+  zend_modules: string[];
+  observed_at: string;
+}
+const information = ref<RuntimeInformation>();
+const infoLoading = ref(false), infoError = ref("");
+let infoRequest = 0;
+const informationOpen = computed(() => visible.value && tab.value === "information");
+async function refreshInformation() {
+  const current = ++infoRequest, id = release.value;
+  information.value = undefined;
+  infoLoading.value = false;
+  infoError.value = "";
+  if (!informationOpen.value || !runtime.value) return;
+  infoLoading.value = true;
+  try {
+    const out = await props.api<RuntimeInformation>(`/php/runtime/${id}/information`);
+    if (current !== infoRequest) return;
+    if (out.release_id !== id || out.version !== runtime.value?.version || out.sapi !== "fpm-fcgi") {
+      throw new Error("返回的程序信息与所选 PHP 版本不一致");
+    }
+    information.value = out;
+  } catch (cause) {
+    if (current === infoRequest) infoError.value = cause instanceof Error ? cause.message : "读取 PHP-FPM 信息失败";
+  } finally {
+    if (current === infoRequest) infoLoading.value = false;
+  }
+}
+watch([informationOpen, release], () => { void refreshInformation(); });
+interface RuntimeConfiguration {
+  release_id: string;
+  path: string;
+  content: string;
+  sha256: string;
+}
+const configuration = ref<RuntimeConfiguration>();
+const configurationLoading = ref(false), configurationError = ref("");
+const configurationOpen = computed(() => visible.value && props.canReadConfiguration && tab.value === "runtime-configuration");
+let configurationRequest = 0;
+async function refreshConfiguration() {
+  const current = ++configurationRequest, id = release.value;
+  configuration.value = undefined;
+  configurationLoading.value = false;
+  configurationError.value = "";
+  if (!configurationOpen.value || !runtime.value) return;
+  configurationLoading.value = true;
+  try {
+    const out = await props.api<RuntimeConfiguration>(`/php/runtime/${id}/configuration`);
+    if (current !== configurationRequest) return;
+    if (out.release_id !== id || out.path !== `/opt/panel/runtimes/php/${runtime.value?.version}/etc/php.ini` ||
+        typeof out.content !== "string" || !out.content || !/^[a-f0-9]{64}$/.test(out.sha256)) {
+      throw new Error("基础配置与所选 PHP 版本不一致");
+    }
+    configuration.value = out;
+  } catch (cause) {
+    if (current === configurationRequest) configurationError.value = cause instanceof Error ? cause.message : "读取 PHP 基础配置失败";
+  } finally {
+    if (current === configurationRequest) configurationLoading.value = false;
+  }
+}
+watch([configurationOpen, release], () => { void refreshConfiguration(); });
+function downloadConfiguration() {
+  const out = configuration.value;
+  if (configurationOpen.value && out?.release_id === release.value) {
+    downloadPoolText(out.content, `${out.release_id}-php.ini`);
+  }
+}
+const poolView = computed(() => visible.value ? poolTabs.find(entry => entry.name === tab.value) : undefined);
+const poolDiagnosisOpen = computed(() => poolView.value !== undefined);
+const currentPoolReport = computed(() => {
+  const report = poolReport.value;
+  if (poolDiagnosisOpen.value && report?.site_id === poolSiteID.value && report.release_id === release.value &&
+      poolSites.value.some(site => site.id === report.site_id)) return report;
+});
+const poolLogs = computed(() => {
+  const report = currentPoolReport.value;
+  const service = report?.journal_state === "ready" ? report.journal || "" : "";
+  const slow = report?.slow_log_state === "ready" || report?.slow_log_state === "disabled" ? report.slow_log || "" : "";
+  return { service, slow };
+});
+const filteredPoolLogs = computed(() => {
+  const keyword = logKeyword.value.trim().toLowerCase();
+  const { service, slow } = poolLogs.value;
+  if (!keyword) return poolLogs.value;
+  const matching = (record: string) => record.toLowerCase().includes(keyword);
+  const lines = service.match(/[^\n]*\n|[^\n]+$/g) || [];
+  // The native FPM header starts each stack. Keep the script path and frames together.
+  const traces = slow.split(/(?=^\[\d{2}-[A-Za-z]{3}-\d{4} \d{2}:\d{2}:\d{2}\] pool )/m);
+  return { service: lines.filter(matching).join(""), slow: traces.filter(matching).join("") };
+});
+watch([poolView, poolSiteID, release], () => { logKeyword.value = ""; });
+
+function downloadPoolLog(kind: keyof typeof poolLogs.value) {
+  const report = currentPoolReport.value;
+  const text = filteredPoolLogs.value[kind];
+  if (!report || !text || poolView.value?.scope !== kind) return;
+  downloadPoolText(text, `${report.release_id}-${report.site_id}-${kind}.log`);
+}
+
+function downloadFPMConfig() {
+  const report = currentPoolReport.value;
+  if (poolView.value?.scope !== "config" || report?.fpm_config_state !== "ready" || !report.fpm_config) return;
+  downloadPoolText(report.fpm_config, `${report.release_id}-${report.site_id}-fpm.conf`);
+}
+
+function downloadPoolText(text: string, filename: string) {
+  const href = URL.createObjectURL(new Blob([text], { type: "text/plain;charset=utf-8" }));
+  const link = document.createElement("a");
+  link.href = href;
+  link.download = filename;
+  link.click();
+  window.setTimeout(() => URL.revokeObjectURL(href), 1000);
+}
+
+async function refreshPool() {
+  const current = ++poolRequest;
+  poolReport.value = undefined;
+  poolError.value = "";
+  poolLoading.value = false;
+  const id = poolSiteID.value, expectedRelease = release.value;
+  const view = poolView.value;
+  if (!view || !poolSites.value.some(site => site.id === id)) return;
+  poolLoading.value = true;
+  try {
+    const report = await props.api<PoolDiagnostics>(`/sites/${id}/php/diagnostics?scope=${view.scope}`);
+    if (current !== poolRequest) return;
+    if (report.site_id !== id || report.release_id !== expectedRelease) throw new Error("PHP-FPM 结果与所选站点或版本不一致");
+    poolReport.value = report;
+  } catch (cause) {
+    if (current === poolRequest) poolError.value = (cause as Error).message;
+  } finally {
+    if (current === poolRequest) poolLoading.value = false;
+  }
+}
+
+watch([poolView, release, () => poolSites.value.map(site => site.id).join(",")], () => {
+  if (!poolSites.value.some(site => site.id === poolSiteID.value)) poolSiteID.value = poolSites.value[0]?.id || "";
+  void refreshPool();
+});
+
+const restartingPool = ref(false);
+const serviceInvocationValid = (id: string | undefined): id is string =>
+  typeof id === "string" && /^[a-f0-9]{32}$/.test(id) && id !== "0".repeat(32);
+const canRestartPool = computed(() => {
+  const report = currentPoolReport.value;
+  return props.canReadConfiguration && poolView.value?.scope === "metrics" && report?.state === "running" &&
+    serviceInvocationValid(report.service_invocation) && !!report.instance_id;
+});
+async function restartPool() {
+  const report = currentPoolReport.value;
+  const site = poolSites.value.find(item => item.id === report?.site_id);
+  const invocation = report?.service_invocation;
+  if (!report || !site || !serviceInvocationValid(invocation) || !canRestartPool.value || restartingPool.value) return;
+  restartingPool.value = true;
+  try {
+    await ElMessageBox.confirm(`重启「${site.name}」的 PHP-FPM 可能短暂影响本站请求。`, "重启站点 PHP-FPM", {
+      type: "warning", confirmButtonText: "重启 PHP-FPM", cancelButtonText: "取消",
+    });
+  } catch {
+    restartingPool.value = false;
+    return;
+  }
+  try {
+    if (currentPoolReport.value !== report || !canRestartPool.value) return;
+    const result = await props.api<{ instance_id: string; invocation: string }>(`/sites/${site.id}/php/restart`, "POST", {
+      expected_invocation: invocation,
+    });
+    if (result.instance_id !== report.instance_id || !serviceInvocationValid(result.invocation) || result.invocation === invocation) {
+      throw new Error("重启回执无法核对，请重新核对站点 PHP-FPM");
+    }
+    ElMessage.success(`「${site.name}」的新 PHP-FPM 进程已开始接收连接`);
+    if (currentPoolReport.value === report) await refreshPool();
+  } catch (cause) {
+    if (currentPoolReport.value === report) {
+      poolReport.value = undefined;
+      poolError.value = cause instanceof Error ? cause.message : "无法确认 PHP-FPM 重启结果";
+    }
+  } finally {
+    restartingPool.value = false;
+  }
+}
+
+function openPoolDiagnostics(site: PHPSite) {
+  if (!poolSites.value.some(item => item.id === site.id)) return;
+  poolSiteID.value = site.id;
+  tab.value = "diagnostics";
+}
+function openSiteParameters(id: string) {
+  if (!props.canEditSite || !poolSites.value.some(site => site.id === id)) return;
+  visible.value = false;
+  emit("site", id);
+}
+
+function selectPool(id: string) {
+  if (!poolSites.value.some(site => site.id === id) || id === poolSiteID.value) return;
+  poolSiteID.value = id;
+  void refreshPool();
+}
+
+function inputTimeLabel(value?: number) {
+  if (value === undefined) return "运行时默认";
+  if (value === -1) return "沿用脚本执行上限";
+  if (value === 0) return "不限";
+  return `${value} 秒`;
+}
+
+function poolMetric(value: number | undefined, scale = 1, suffix = "") {
+  return value === undefined ? "未采集" : `${(value / scale).toLocaleString("zh-CN", { maximumFractionDigits: 2 })}${suffix}`;
+}
+
 function close() {
+  ++infoRequest;
+  information.value = undefined;
+  infoLoading.value = false;
   ++request;
+  ++poolRequest;
+  logKeyword.value = "";
+  poolReport.value = undefined;
+  poolLoading.value = false;
   rows.value = [];
   loading.value = submitting.value = false;
 }
@@ -56,7 +395,7 @@ async function refresh() {
     if (current === request) loading.value = false;
   }
 }
-async function inspect(id: string, initialTab: "overview" | "extensions" = "extensions") {
+async function inspect(id: string, initialTab: "overview" | "versions" | "extensions" = "extensions") {
   close();
   release.value = id;
   tab.value = initialTab;
@@ -89,19 +428,58 @@ async function install(extension: string) {
 defineExpose({ inspect });
 </script>
 <template>
-  <el-dialog
-    v-model="visible"
-    :title="'PHP 运行环境 · ' + release.replace('php-', '')"
-    width="min(760px, 95vw)"
-    class="php-extension-dialog app-management-surface"
-    :close-on-click-modal="false"
-    @close="close"
-  >
-    <el-select v-if="versions.length > 1" class="php-release-select" aria-label="已安装的 PHP 版本"
-      :model-value="release" :disabled="submitting" @update:model-value="changeRelease">
-      <el-option v-for="version in versions" :key="version.id" :label="version.version" :value="version.id" />
-    </el-select>
-    <el-tabs v-model="tab">
+  <el-drawer v-model="visible" title="PHP 管理" size="min(890px, 100vw)"
+    class="php-extension-dialog software-manager-drawer" append-to-body
+    :close-on-click-modal="false" @close="close">
+    <div class="software-manager-identity">
+      <SoftwareLogo family="php" />
+      <div>
+        <h2>PHP <code v-if="runtime" class="software-version">{{ runtime.version }}</code>
+          <span v-if="runtime" class="software-state is-installed">已安装</span></h2>
+        <small v-if="runtime">安装路径 <code>{{ runtime.binary.replace(/\/(?:bin|sbin)\/[^/]+$/, '') }}</code>
+          · {{ poolSites.length }} 个站点使用独立 PHP-FPM 服务</small>
+      </div>
+      <div v-if="runtime && canReadConfiguration" class="software-manager-identity-actions">
+        <el-button :icon="Setting" @click="tab = 'diagnostics'">FPM 服务</el-button>
+        <el-button type="danger" plain :icon="Delete" :disabled="busy(runtime.id) || submitting"
+          @click="visible = false; emit('retire', runtime.id)">卸载</el-button>
+      </div>
+    </div>
+    <nav class="software-installed-filters php-main-tabs" aria-label="PHP 管理分区">
+      <button v-for="group in tabGroups" :key="group.label" type="button" :aria-pressed="activeGroup === group"
+        @click="openGroup(group)">{{ group.label }}</button>
+    </nav>
+    <nav v-if="activeGroup.panes.length > 1" class="software-installed-filters php-secondary-tabs" :aria-label="activeGroup.label">
+      <template v-for="pane in activeGroup.panes" :key="pane">
+        <button v-if="pane !== 'runtime-configuration' || canReadConfiguration" type="button" :aria-pressed="tab === pane"
+          @click="tab = pane">{{ paneLabels[pane] }}</button>
+      </template>
+    </nav>
+    <el-tabs v-model="tab" class="php-runtime-tabs">
+      <el-tab-pane label="版本管理" name="versions">
+        <section class="software-manager-panel" aria-label="PHP 版本">
+          <h3>PHP 版本</h3>
+          <div class="software-manager-table-wrap" tabindex="0">
+            <table class="software-data-table">
+              <thead><tr><th scope="col">版本</th><th scope="col">安装状态</th><th scope="col">站点 / 服务</th><th scope="col">操作</th></tr></thead>
+              <tbody>
+                <tr v-for="row in versionRows" :key="row.id">
+                  <th scope="row"><code class="software-version">{{ row.version }}</code></th>
+                  <td><span class="software-state" :class="{ 'is-installed': row.installed }">{{ row.installed ? '已安装' : '未安装' }}</span></td>
+                  <td>{{ row.installed ? `${row.siteCount} 个站点` : '—' }}</td>
+                  <td>
+                    <el-button v-if="row.installed" size="small" :icon="Setting" :disabled="submitting"
+                      @click="changeRelease(row.id); tab = 'overview'">设置</el-button>
+                    <el-button v-else size="small" type="primary" :icon="Download" :disabled="installBlocked || busy(row.id)"
+                      @click="emit('installVersion', row.id)">安装</el-button>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <p class="php-version-guidance">各版本可并行安装。网站的 PHP 版本与 FPM 服务在各自的网站设置中管理。</p>
+        </section>
+      </el-tab-pane>
       <el-tab-pane label="运行环境" name="overview">
         <dl v-if="runtime" class="php-runtime-details">
           <dt>版本</dt><dd>{{ runtime.version }}</dd>
@@ -112,10 +490,49 @@ defineExpose({ inspect });
         </dl>
         <el-empty v-else description="当前运行时需要重新核对" :image-size="64" />
       </el-tab-pane>
+      <el-tab-pane label="PHP 运行信息" name="information">
+        <section v-loading="infoLoading" aria-label="PHP-FPM 运行信息" class="extension-list">
+          <el-alert v-if="infoError" :title="infoError" type="error" :closable="false" />
+          <template v-if="information">
+            <dl class="extension-summary">
+              <dt>PHP 版本</dt><dd>{{ information.version }}</dd>
+              <dt>运行接口</dt><dd>{{ information.sapi }}</dd>
+              <dt>架构</dt><dd>{{ information.architecture }}</dd>
+              <dt v-if="information.thread_safety">线程安全</dt><dd v-if="information.thread_safety">{{ information.thread_safety }}</dd>
+              <dt>核对时间</dt><dd>{{ formatPanelDateTime(information.observed_at) }}</dd>
+            </dl>
+            <h4>编译内置模块</h4>
+            <div class="php-info-modules"><el-tag v-for="item in information.php_modules" :key="item" type="info">{{ item }}</el-tag></div>
+            <template v-if="information.zend_modules.length">
+              <h4>内置 Zend 模块</h4>
+              <div class="php-info-modules"><el-tag v-for="item in information.zend_modules" :key="item" type="info">{{ item }}</el-tag></div>
+            </template>
+            <p class="extension-intro">各站点单独启用的扩展可在「网站与 PHP 参数」中查看。</p>
+          </template>
+          <el-button :loading="infoLoading" @click="refreshInformation">重新核对</el-button>
+        </section>
+      </el-tab-pane>
+      <el-tab-pane v-if="canReadConfiguration" label="PHP 基础配置" name="runtime-configuration" lazy>
+        <PHPRuntimeINISettings v-if="configurationOpen && release.startsWith('php-8.')" :release="release" :api="api" />
+        <PHPRequestDefaults v-if="configurationOpen && release.startsWith('php-8.')" :key="release"
+          :release="release" mode="memory-limit" :api="api" />
+        <section v-if="configurationOpen" v-loading="configurationLoading" aria-label="当前 PHP 版本基础配置" class="extension-list">
+          <el-alert v-if="configurationError" :title="configurationError" type="error" :closable="false" />
+          <template v-if="configuration">
+            <div class="php-log-heading">
+              <h4>php.ini</h4>
+              <el-button size="small" @click="downloadConfiguration">下载 php.ini</el-button>
+            </div>
+            <p class="php-site-detail">{{ configuration.path }}</p>
+            <p class="php-site-detail">各站点的 FPM 参数在「FPM 配置文件」中查看。</p>
+            <pre class="php-pool-log" tabindex="0" aria-label="php.ini 内容">{{ configuration.content }}</pre>
+          </template>
+          <el-button :loading="configurationLoading" @click="refreshConfiguration">重新核对</el-button>
+        </section>
+      </el-tab-pane>
       <el-tab-pane label="扩展管理" name="extensions">
         <p class="extension-intro">
-          扩展为当前 PHP 精确版本单独编译。安装后，在「网站设置 → PHP
-          参数」为需要的网站启用，CLI 同步生效。
+          扩展按 PHP 版本分别编译。安装后，在「网站设置 → PHP 参数」为对应网站启用。
         </p>
         <el-alert v-if="error" :title="error" type="error" :closable="false" />
         <div v-loading="loading" class="extension-list">
@@ -147,7 +564,7 @@ defineExpose({ inspect });
                 }}</el-tag
               >
             </div>
-            <p>用于 PHP 应用连接 Redis 服务。</p>
+            <p v-if="extensionDescriptions[row.extension.name]">{{ extensionDescriptions[row.extension.name] }}</p>
             <el-alert
               v-if="row.error"
               :title="row.error"
@@ -178,25 +595,217 @@ defineExpose({ inspect });
       </el-tab-pane>
       <el-tab-pane label="网站与 PHP 参数" name="sites">
         <el-table :data="sites" empty-text="没有网站绑定这个精确 PHP 版本" max-height="440">
-          <el-table-column prop="name" label="网站" min-width="110" />
-          <el-table-column prop="domain" label="域名" min-width="140" show-overflow-tooltip />
-          <el-table-column v-if="canEditSite" label="操作" width="122">
-            <template #default="{row}">
-              <el-button link type="primary" @click="visible = false; emit('site', row.id)">查看 PHP 参数</el-button>
+          <el-table-column label="网站" min-width="142">
+            <template #default="{ row }">
+              <strong>{{ row.name }}</strong>
+              <small class="php-site-detail">{{ row.domain }}</small>
+            </template>
+          </el-table-column>
+          <el-table-column label="已保存的站点参数" min-width="175">
+            <template #default="{ row }">
+              <span v-if="!hasPool(row)">无 PHP-FPM 池</span>
+              <span v-else-if="!row.settings?.php">沿用默认池配置</span>
+              <template v-else>
+                <span>{{ row.settings.php.process_manager === 'dynamic' ? '动态' : '按需' }} · 最多 {{ row.settings.php.max_children }} 个子进程</span>
+                <small class="php-site-detail">内存 {{ row.settings.php.memory_mb }} MiB · {{ row.settings.php.max_requests }} 次请求后回收</small>
+                <small v-if="row.settings.php.process_manager === 'dynamic'" class="php-site-detail">
+                  预启动 {{ row.settings.php.dynamic_spare?.start_servers ?? 1 }} · 空闲 {{ row.settings.php.dynamic_spare?.min_spare_servers ?? 1 }}–{{ row.settings.php.dynamic_spare?.max_spare_servers ?? 1 }}
+                </small>
+              </template>
+            </template>
+          </el-table-column>
+          <el-table-column label="操作" min-width="130">
+            <template #default="{ row }">
+              <div v-if="hasPool(row)" class="php-site-actions">
+                <el-button v-if="canEditSite" link type="primary" @click="openSiteParameters(row.id)">调整参数</el-button>
+                <el-button link type="primary" @click="openPoolDiagnostics(row)">查看负载</el-button>
+              </div>
             </template>
           </el-table-column>
         </el-table>
       </el-tab-pane>
+      <el-tab-pane v-for="view in parameterTabs" :key="view.name" :label="view.label" :name="view.name" lazy>
+        <PHPRequestDefaults v-if="(view.name === 'upload-limits' || view.name === 'execution-limit' || view.name === 'disabled-functions') && tab === view.name && canReadConfiguration && release.startsWith('php-8.')"
+          :release="release" :api="api" :mode="view.name" />
+        <PHPSessionPolicy v-if="view.name === 'session' && tab === 'session' && canReadConfiguration && release.startsWith('php-8.')"
+          :release="release" :api="api" />
+        <el-table v-if="tab === view.name" :data="poolSites" empty-text="当前版本没有已绑定的 PHP-FPM 网站" max-height="440">
+          <el-table-column label="网站" min-width="145">
+            <template #default="{ row }">
+              <strong>{{ row.name }}</strong>
+              <small class="php-site-detail">{{ row.domain }}</small>
+            </template>
+          </el-table-column>
+          <template v-if="view.name === 'upload-limits'">
+            <el-table-column label="PHP 单文件上限" min-width="138">
+              <template #default="{ row }">
+                {{ row.settings?.php?.upload_mb === undefined ? "运行时默认" : `${row.settings.php.upload_mb} MiB` }}
+              </template>
+            </el-table-column>
+            <el-table-column label="PHP POST 上限" min-width="136">
+              <template #default="{ row }">
+                {{ row.settings?.php?.post_mb === undefined ? "运行时默认" : `${row.settings.php.post_mb} MiB` }}
+              </template>
+            </el-table-column>
+            <el-table-column label="单次最多文件" min-width="115">
+              <template #default="{ row }">
+                {{ row.settings?.php?.max_file_uploads ?? "运行时默认" }}
+              </template>
+            </el-table-column>
+            <el-table-column label="Nginx 上限联动" min-width="132">
+              <template #default="{ row }">
+                {{ row.settings?.web_server === "apache" || row.settings?.load_balance_domain ? "不适用" : row.settings?.php?.sync_nginx_upload_limit ? "已配置" : "未配置" }}
+              </template>
+            </el-table-column>
+          </template>
+          <template v-else-if="view.name === 'execution-limit'">
+            <el-table-column label="PHP 脚本执行上限" min-width="150">
+              <template #default="{ row }">
+                {{ row.settings?.php?.max_execution_seconds === undefined ? "运行时默认" : row.settings.php.max_execution_seconds === 0 ? "不限" : `${row.settings.php.max_execution_seconds} 秒` }}
+              </template>
+            </el-table-column>
+            <el-table-column label="输入解析上限" min-width="140">
+              <template #default="{ row }">
+                {{ inputTimeLabel(row.settings?.php?.max_input_time_seconds) }}
+              </template>
+            </el-table-column>
+            <el-table-column label="每类输入变量上限" min-width="140">
+              <template #default="{ row }">
+                {{ row.settings?.php?.max_input_variables ?? "运行时默认" }}
+              </template>
+            </el-table-column>
+          </template>
+          <template v-else-if="view.name === 'session'">
+            <el-table-column label="会话文件清理阈值" min-width="150">
+              <template #default="{ row }">
+                {{ row.settings?.php?.session_gc_lifetime_seconds ? row.settings.php.session_gc_lifetime_seconds + ' 秒' : '运行时默认' }}
+                <small class="php-site-detail">{{ row.settings?.php?.redis_session_instance ? "本站专用 Redis" : "本站私有目录" }}</small>
+              </template>
+            </el-table-column>
+            <el-table-column label="会话 Cookie" min-width="245">
+              <template #default="{ row }">
+                <div v-if="Object.values(row.settings?.php?.session_cookies ?? {}).some(Boolean)" class="php-info-modules">
+                  <el-tag v-if="row.settings.php.session_cookies.http_only" effect="plain">
+                    HttpOnly {{ row.settings.php.session_cookies.http_only === 'on' ? '开启' : '关闭' }}
+                  </el-tag>
+                  <el-tag v-if="row.settings.php.session_cookies.secure" effect="plain">
+                    Secure {{ row.settings.php.session_cookies.secure === 'on' ? '开启' : '关闭' }}
+                  </el-tag>
+                  <el-tag v-if="row.settings.php.session_cookies.same_site" effect="plain">
+                    SameSite {{ row.settings.php.session_cookies.same_site }}
+                  </el-tag>
+                  <el-tag v-if="row.settings.php.session_cookies.strict_mode" effect="plain">
+                    严格 ID {{ row.settings.php.session_cookies.strict_mode === 'on' ? '开启' : '关闭' }}
+                  </el-tag>
+                </div>
+                <span v-else>沿用运行时</span>
+              </template>
+            </el-table-column>
+          </template>
+          <el-table-column v-else label="已保存的函数限制" min-width="240">
+            <template #default="{ row }">
+              <div v-if="row.settings?.php?.block_process_functions || row.settings?.php?.disabled_functions?.length" class="php-info-modules">
+                <el-tag v-if="row.settings.php.block_process_functions" type="warning" effect="plain">进程执行函数已禁用</el-tag>
+                <el-tag v-for="name in row.settings.php.disabled_functions || []" :key="name" type="info" effect="plain">{{ name }}</el-tag>
+              </div>
+              <span v-else>沿用运行时默认设置</span>
+            </template>
+          </el-table-column>
+          <el-table-column v-if="canEditSite" label="操作" width="105">
+            <template #default="{ row }">
+              <el-button link type="primary" @click="openSiteParameters(row.id)">调整参数</el-button>
+            </template>
+          </el-table-column>
+        </el-table>
+      </el-tab-pane>
+      <el-tab-pane v-for="view in poolTabs" :key="view.name" :label="view.label" :name="view.name" lazy>
+        <el-empty v-if="tab === view.name && poolSites.length === 0" description="当前版本没有已绑定的 PHP-FPM 网站" :image-size="64" />
+        <section v-else-if="tab === view.name" :aria-label="view.label">
+          <el-select aria-label="PHP-FPM 站点" class="php-release-select" :model-value="poolSiteID" @update:model-value="selectPool">
+            <el-option v-for="site in poolSites" :key="site.id" :value="site.id" :label="`${site.name} · ${site.domain}`" />
+          </el-select>
+          <el-button v-if="canEditSite && poolSiteID" link type="primary" class="php-pool-settings" @click="openSiteParameters(poolSiteID)">调整站点 PHP 参数</el-button>
+          <div v-loading="poolLoading" class="php-pool-diagnostics">
+            <el-alert v-if="poolError" :title="poolError" type="error" :closable="false" />
+            <template v-if="currentPoolReport">
+              <dl v-if="view.name === 'diagnostics'" class="php-runtime-details">
+                <dt>服务状态</dt><dd>{{ poolStates[currentPoolReport.state] }}</dd>
+                <dt>服务任务数</dt><dd>{{ poolMetric(currentPoolReport.metrics.tasks) }}</dd>
+                <dt>当前内存</dt><dd>{{ poolMetric(currentPoolReport.metrics.memory_bytes, 1024 * 1024, ' MiB') }}</dd>
+                <dt>累计 CPU 时间</dt><dd>{{ poolMetric(currentPoolReport.metrics.cpu_nanoseconds, 1e9, ' 秒') }}</dd>
+                <dt>采样时间</dt><dd>{{ formatPanelDateTime(currentPoolReport.sampled_at) }}</dd>
+              </dl>
+              <el-button v-if="view.name === 'diagnostics' && canRestartPool" type="warning" plain
+                :loading="restartingPool" @click="restartPool">重启 PHP-FPM</el-button>
+              <el-input v-if="view.name === 'service-log' && poolLogs.service || view.name === 'slow-log' && poolLogs.slow"
+                v-model="logKeyword" clearable maxlength="200"
+                aria-label="筛选当前 PHP 日志" placeholder="在当前日志中搜索" class="php-log-search" />
+              <template v-if="view.name === 'fpm-config'">
+                <div v-if="currentPoolReport.fpm_config_state === 'ready' && currentPoolReport.fpm_config">
+                  <div class="php-log-heading">
+                    <h4>已核对的站点 FPM 配置</h4>
+                    <el-button size="small" @click="downloadFPMConfig">下载配置</el-button>
+                  </div>
+                  <pre class="php-pool-log" tabindex="0" aria-label="当前站点 FPM 配置">{{ currentPoolReport.fpm_config }}</pre>
+                </div>
+                <el-alert v-else-if="currentPoolReport.fpm_config_state === 'differs'" title="配置文件与本站受管设置有差异，请从服务器核对原文件" type="warning" :closable="false" />
+                <el-alert v-else-if="currentPoolReport.fpm_config_state === 'restricted'" title="配置文件仅完整主机管理员可查看" type="info" :closable="false" />
+                <el-alert v-else title="暂时无法核对当前 FPM 配置" type="warning" :closable="false" />
+              </template>
+              <template v-if="view.name === 'service-log'">
+                <div class="php-log-heading">
+                  <h4>PHP-FPM 服务日志</h4>
+                  <el-button v-if="poolLogs.service" size="small" :disabled="!filteredPoolLogs.service"
+                    @click="downloadPoolLog('service')">下载服务日志</el-button>
+                </div>
+                <el-alert v-if="currentPoolReport.journal_state === 'restricted'" title="服务日志仅完整管理员可查看" type="info" :closable="false" />
+                <el-alert v-else-if="currentPoolReport.journal_state === 'unavailable'" title="暂时无法读取服务日志" type="warning" :closable="false" />
+                <pre v-else-if="filteredPoolLogs.service" class="php-pool-log">{{ filteredPoolLogs.service }}</pre>
+                <el-empty v-else :description="poolLogs.service ? '没有匹配的服务日志' : '当前没有服务日志'" :image-size="52" />
+                <small v-if="currentPoolReport.log_truncated">仅显示有限范围内的日志。</small>
+              </template>
+              <template v-else-if="view.name === 'slow-log'">
+                <div class="php-log-heading">
+                  <h4>PHP-FPM 慢请求日志</h4>
+                  <el-button v-if="poolLogs.slow" size="small" :disabled="!filteredPoolLogs.slow"
+                    @click="downloadPoolLog('slow')">下载慢请求日志</el-button>
+                </div>
+                <el-alert v-if="currentPoolReport.slow_log_state === 'restricted'" title="慢请求日志仅完整管理员可查看" type="info" :closable="false" />
+                <el-alert v-else-if="!currentPoolReport.slow_log_state || currentPoolReport.slow_log_state === 'unavailable'" title="暂时无法读取慢请求日志" type="warning" :closable="false" />
+                <template v-else>
+                  <p>{{ currentPoolReport.slow_log_state === 'ready' ? `记录超过 ${currentPoolReport.slow_log_seconds} 秒的请求` : '记录已关闭' }}</p>
+                  <pre v-if="filteredPoolLogs.slow" class="php-pool-log">{{ filteredPoolLogs.slow }}</pre>
+                  <el-empty v-else :description="poolLogs.slow ? '没有匹配的慢请求日志' : '当前没有慢请求记录'" :image-size="52" />
+                  <small v-if="currentPoolReport.slow_log_truncated">显示最新记录，磁盘保留当前及上一份轮转日志。</small>
+                </template>
+              </template>
+            </template>
+          </div>
+        </section>
+      </el-tab-pane>
     </el-tabs>
     <template #footer
-      ><el-button :loading="loading" :disabled="submitting" @click="refresh"
+      ><el-button v-if="tab !== 'versions' && tab !== 'sites' && tab !== 'information' && tab !== 'runtime-configuration' && !parameterTabs.some(view => view.name === tab)" :loading="poolDiagnosisOpen ? poolLoading : loading" :disabled="submitting" @click="poolDiagnosisOpen ? refreshPool() : refresh()"
         >重新核对</el-button
       ><el-button @click="visible = false">关闭</el-button></template
     >
-  </el-dialog>
+  </el-drawer>
 </template>
 <style scoped>
-.php-release-select { width: min(260px, 100%); margin-bottom: 12px; }
+.php-runtime-tabs > :deep(.el-tabs__header) { display: none; }
+.php-version-guidance { margin: 12px 0 0; background: var(--store-selected); color: var(--store-accent); border-radius: 6px; padding: 9px 11px; }
+.php-main-tabs { margin-bottom: 12px; }
+.php-secondary-tabs { margin-bottom: 10px; }
+.php-info-modules { display: flex; flex-wrap: wrap; gap: 8px; }
+
+.php-pool-diagnostics { min-height: 140px; }
+.php-pool-settings { margin: 0 12px 12px; }
+.php-site-detail { display: block; color: var(--el-text-color-secondary); overflow-wrap: anywhere; }
+.php-site-actions { display: flex; flex-wrap: wrap; gap: 2px 8px; }
+.php-site-actions .el-button { margin: 0; }
+.php-log-search { width: min(320px, 100%); }
+.php-log-heading { display: flex; align-items: center; justify-content: space-between; gap: 6px 12px; flex-wrap: wrap; }
+.php-pool-log { max-height: 260px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--panel-bg, #f2f5f8); padding: 12px; border-radius: 6px; }
 .php-runtime-details { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 10px 14px; }
 .php-runtime-details dt { color: var(--el-text-color-secondary); }
 .php-runtime-details dd { margin: 0; overflow-wrap: anywhere; }

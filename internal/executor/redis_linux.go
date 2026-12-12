@@ -77,6 +77,11 @@ func ServeRedis(id string) error {
 		if uid <= 0 || gid <= 0 || validateRedisNewRuntimeDirectory(id, uint32(gid)) != nil {
 			return errRedisPeer
 		}
+		if instance.PHPSessionSiteID != "" {
+			if e := permitPHPSessionRedisSocket(instance, uint32(uid), uint32(gid)); e != nil {
+				return e
+			}
+		}
 	} else {
 		if e = os.Chown("/run/panel-redis-"+id, uid, gid); e != nil {
 			return e
@@ -116,6 +121,12 @@ func createRedis(ctx context.Context, instance core.RedisInstance) (ret error) {
 		return e
 	}
 	instance.AuthMode = core.RedisACLAuthMode
+	instance.Load = nil
+	if instance.PHPSessionSiteID != "" {
+		if e := verifyPHPSessionRedisAccount(ctx, instance.PHPSessionSiteID); e != nil {
+			return e
+		}
+	}
 	release, ok := runtimecatalog.Find(instance.ReleaseID)
 	if !ok || release.Family != "redis" {
 		return errors.New("Redis 版本不在固定目录")
@@ -140,18 +151,23 @@ func createRedis(ctx context.Context, instance core.RedisInstance) (ret error) {
 		if other.Name == instance.Name {
 			return errors.New("Redis 实例名称已被使用")
 		}
-		if other.Port == instance.Port {
+		if instance.PHPSessionSiteID != "" && other.PHPSessionSiteID == instance.PHPSessionSiteID {
+			return errors.New("该网站已有专用 Redis 会话实例")
+		}
+		if instance.Port != 0 && other.Port == instance.Port {
 			return errors.New("Redis 实例端口已被使用")
 		}
 	}
 	if count >= 32 {
 		return errors.New("Redis 实例数量已达到 32 个上限")
 	}
-	listener, e := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", instance.Port))
-	if e != nil {
-		return errors.New("Redis 实例端口已被其他服务使用")
+	if instance.Port != 0 {
+		listener, e := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", instance.Port))
+		if e != nil {
+			return errors.New("Redis 实例端口已被其他服务使用")
+		}
+		listener.Close()
 	}
-	listener.Close()
 	u, e := user.Lookup("panel-redis")
 	if e != nil {
 		return errors.New("Redis 服务账户不存在，请重新运行安装程序")
@@ -216,6 +232,8 @@ func createRedis(ctx context.Context, instance core.RedisInstance) (ret error) {
 
 func inspectRedis(ctx context.Context, instance core.RedisInstance) core.RedisInstance {
 	instance.LogicalDBs = []core.RedisLogicalDB{{Index: 0}}
+	instance.Load = nil
+	instance.Clients, instance.UsedMemory = 0, 0
 	instance.Status = "stopped"
 	if validateRedisAuthMode(instance) != nil {
 		instance.Status = "needs_attention"
@@ -230,6 +248,10 @@ func inspectRedis(ctx context.Context, instance core.RedisInstance) core.RedisIn
 	if e != nil {
 		instance.Status = "needs_attention"
 		return instance
+	}
+	if live, err := redisLiveCache(instance, info); err == nil && live.MaxMemoryBytes >= 32<<20 &&
+		live.MaxMemoryBytes <= 16384<<20 && live.MaxMemoryBytes%(1<<20) == 0 {
+		instance.MaxMemoryMB = int(live.MaxMemoryBytes >> 20)
 	}
 	clientsFound := false
 	for _, line := range strings.Split(info, "\n") {
@@ -252,7 +274,55 @@ func inspectRedis(ctx context.Context, instance core.RedisInstance) core.RedisIn
 		return instance
 	}
 	instance.LogicalDBs = parseRedisKeyspace(info)
+	instance.Load = parseRedisLoad(info)
+	if instance.Load != nil {
+		instance.Load.SampledAt = time.Now().UTC().Format(time.RFC3339)
+	}
 	return instance
+}
+
+func parseRedisLoad(info string) *core.RedisLoad {
+	var load core.RedisLoad
+	fields := map[string]*uint64{
+		"uptime_in_seconds": &load.UptimeSeconds, "instantaneous_ops_per_sec": &load.CommandsPerSec,
+		"total_commands_processed": &load.TotalCommands, "keyspace_hits": &load.CacheHits,
+		"keyspace_misses": &load.CacheMisses, "evicted_keys": &load.EvictedKeys,
+	}
+	optional := map[string]*uint64{
+		"used_memory_peak": nil, "rejected_connections": nil, "expired_keys": nil,
+	}
+	for line := range strings.SplitSeq(info, "\n") {
+		name, value, found := strings.Cut(strings.TrimSpace(line), ":")
+		if !found {
+			continue
+		}
+		if dst, known := fields[name]; known {
+			if dst == nil {
+				return nil
+			}
+			parsed, err := strconv.ParseUint(value, 10, 63)
+			if err != nil || parsed > (1<<53)-1 {
+				return nil
+			}
+			*dst = parsed
+			fields[name] = nil
+		} else if previous, known := optional[name]; known {
+			parsed, err := strconv.ParseUint(value, 10, 63)
+			if previous != nil || err != nil || parsed > (1<<53)-1 {
+				return nil
+			}
+			optional[name] = &parsed
+		}
+	}
+	for _, missing := range fields {
+		if missing != nil {
+			return nil
+		}
+	}
+	load.PeakMemoryBytes = optional["used_memory_peak"]
+	load.RejectedConnections = optional["rejected_connections"]
+	load.ExpiredKeys = optional["expired_keys"]
+	return &load
 }
 
 func parseRedisKeyspace(info string) []core.RedisLogicalDB {
@@ -326,6 +396,7 @@ func listRedis(ctx context.Context) ([]core.RedisInstance, error) {
 func (s *Service) redisRoutes(m *http.ServeMux) {
 	s.redisAuthRoutes(m)
 	redisPersistenceRoutes(m)
+	redisConfigurationRoutes(m)
 	s.redisKeyRoutes(m)
 	m.HandleFunc("GET /v1/redis/instances", func(w http.ResponseWriter, r *http.Request) {
 		items, e := listRedis(r.Context())
@@ -340,6 +411,9 @@ func (s *Service) redisRoutes(m *http.ServeMux) {
 		if !readJSON(w, r, &in) {
 			return
 		}
+		createLock := fileMutex("redis-instances-create")
+		createLock.Lock()
+		defer createLock.Unlock()
 		if e := createRedis(r.Context(), in); e != nil {
 			respond(w, 409, map[string]string{"error": e.Error()})
 			return
@@ -361,6 +435,14 @@ func (s *Service) redisRoutes(m *http.ServeMux) {
 		if action != "start" && action != "stop" && action != "restart" {
 			respond(w, 400, map[string]string{"error": "Redis 操作无效"})
 			return
+		}
+		if action == "stop" && instance.PHPSessionSiteID != "" {
+			lock, err := lockUnusedPHPSessionRedis(r.Context(), instance)
+			if err != nil {
+				respond(w, http.StatusConflict, map[string]string{"error": err.Error()})
+				return
+			}
+			defer lock.Close()
 		}
 		if _, e = RunCommand(r.Context(), "/usr/bin/systemctl", action, redisUnit(instance.ID)); e != nil {
 			respond(w, 409, map[string]string{"error": e.Error()})
@@ -401,6 +483,14 @@ func (s *Service) redisRoutes(m *http.ServeMux) {
 		if in.ConfirmName != instance.Name {
 			respond(w, 409, map[string]string{"error": "请输入实例名称确认删除"})
 			return
+		}
+		if instance.PHPSessionSiteID != "" {
+			lock, err := lockUnusedPHPSessionRedis(r.Context(), instance)
+			if err != nil {
+				respond(w, http.StatusConflict, map[string]string{"error": err.Error()})
+				return
+			}
+			defer lock.Close()
 		}
 		if _, e = RunCommand(r.Context(), "/usr/bin/systemctl", "disable", "--now", redisUnit(instance.ID)); e != nil && !strings.Contains(e.Error(), "not loaded") {
 			respond(w, 409, map[string]string{"error": e.Error()})

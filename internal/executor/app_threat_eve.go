@@ -120,7 +120,22 @@ func threatIDSCaptureState(stats *threatEVEStats, now, started time.Time, proces
 	return "observing"
 }
 
+type threatEVEQuery struct {
+	From     string `json:"from_time"`
+	To       string `json:"to_time"`
+	Search   string `json:"search"`
+	Severity int    `json:"severity"`
+}
+
+func threatEVETime(value time.Time) string {
+	if value.IsZero() {
+		return ""
+	}
+	return value.UTC().Format(time.RFC3339Nano)
+}
+
 type threatEVEReport struct {
+	Query          *threatEVEQuery  `json:"query,omitempty"`
 	Alerts         []threatEVEAlert `json:"alerts"`
 	Stats          *threatEVEStats  `json:"capture_stats"`
 	MatchingAlerts int              `json:"matching_alerts"`
@@ -248,7 +263,10 @@ func readThreatEVESources(ctx context.Context, sources []threatEVESource, in thr
 	if err != nil {
 		return threatEVEReport{}, err
 	}
-	out := threatEVEReport{Alerts: []threatEVEAlert{}, SeverityCounts: map[int]int{}, Limit: in.Limit, Offset: in.Offset, Partial: tailPartial}
+	out := threatEVEReport{
+		Query:  &threatEVEQuery{From: threatEVETime(in.From), To: threatEVETime(in.To), Search: in.Search, Severity: in.Severity},
+		Alerts: []threatEVEAlert{}, SeverityCounts: map[int]int{}, Limit: in.Limit, Offset: in.Offset, Partial: tailPartial,
+	}
 	matched := []threatEVEAlert{}
 Sources:
 	for sourceIndex, source := range sources {

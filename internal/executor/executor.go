@@ -262,7 +262,7 @@ func (s *Service) applySite(ctx context.Context, in core.ApplyRequest, preserveP
 		return core.ApplyResult{Restored: true}, e
 	}
 	defer unlockWeb()
-	finishWAF, wafErr := s.lockWAFSiteMutation()
+	finishWAF, wafErr := s.lockWAFSiteMutationContext(ctx)
 	if wafErr != nil {
 		return core.ApplyResult{Restored: true}, wafErr
 	}
@@ -345,6 +345,12 @@ func (s *Service) applySite(ctx context.Context, in core.ApplyRequest, preserveP
 				return result, errors.New("候选分流配置已变化，请重新预览")
 			}
 		}
+	}
+	if in.PhpMyAdminMove != nil {
+		if err := verifyPhpMyAdminPortalMove(ctx, in); err != nil {
+			return result, err
+		}
+		add("已核对目标 phpMyAdmin 的 PHP 环境、登录页和数据库连接")
 	}
 	add("校验站点标识、目录归属与期望状态")
 	transition, transitionErr := s.beginSiteWorkerTransition(ctx, in, add)
@@ -718,6 +724,7 @@ func (s *Service) Handler() http.Handler {
 	m.HandleFunc("GET /v1/health", func(w http.ResponseWriter, r *http.Request) { respond(w, 200, map[string]string{"status": "ok"}) })
 	runtimeRoutes(m)
 	phpExtensionRoutes(m)
+	phpRuntimeInfoRoutes(m)
 	s.panelUpdateRoutes(m)
 	s.certificateRoutes(m)
 	mysqlRoutes(m)
@@ -733,6 +740,7 @@ func (s *Service) Handler() http.Handler {
 	runtimeReferenceRoutes(m)
 	s.lifecycleRoutes(m)
 	s.monitorServiceRoutes(m)
+	s.phpPoolDiagnosticRoutes(m)
 	s.monitorProcessRoutes(m)
 	s.securityRoutes(m)
 	s.siteSecurityScanRoutes(m)

@@ -8,13 +8,18 @@ export function dailySnapshot(value:unknown):boolean {
 export function dailySummary(value:unknown) {
  const r=object(value)||{},resources=object(r.resources)||{};
  const counts=[['sites','网站总数'],['running_sites','运行网站'],['failed_site_jobs','失败网站任务'],['failed_runtime_jobs','失败运行时任务'],['certificates_due_14_days','14 天内到期证书'],['audit_events_24h','24 小时审计事件']].map(([key,label])=>({key,label,value:count(r[key])}));
+ const operations = [
+  ["panel_login_denied_24h", "已记录的面板登录拒绝及限速"],
+  ["registered_backups_24h", "已登记且仍保留的备份"],
+ ].filter(([key]) => key in r || typeof r[key+"_error"] === "string")
+  .map(([key,label])=>({key,label,value:count(r[key])}));
  const metrics=[['cpu_percent','cpu_available','CPU 使用率'],['memory_percent','memory_available','内存使用率'],['disk_percent','disk_percent_available','磁盘使用率']].map(([key,flag,label])=>{
   return {key,label,value:resourcePercent(resources[key],resources[flag],key==='cpu_percent')};
  });
  const traffic=object(r.traffic),days=traffic?.days;
  const seen=new Set<string>();
  const trafficValid=Array.isArray(days)&&days.length<=31&&days.every(day=>{const d=object(day);if(!d||typeof d.date!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(d.date)||Number.isNaN(Date.parse(d.date+'T00:00:00Z'))||new Date(d.date+'T00:00:00Z').toISOString().slice(0,10)!==d.date||seen.has(d.date)||count(d.requests)===null||typeof d.bytes!=='number'||!Number.isSafeInteger(d.bytes)||d.bytes<0)return false;seen.add(d.date);return true;});
- return {counts,metrics,organizationHeading:typeof r.organization_heading==='string'?r.organization_heading:undefined,createdAt:typeof r.created_at==='string'&&!Number.isNaN(Date.parse(r.created_at))?r.created_at:undefined,trafficDays:trafficValid?days as {date:string;bytes:number;requests:number}[]:undefined,trafficPartial:traffic?.partial===true,trafficFailed:typeof r.traffic_error==='string',securityFailed:typeof r.security_error==='string',security:Array.isArray(r.security)&&r.security.length<=128?r.security.map(v=>{const row=object(v)||{};return {id:typeof row.id==='string'?row.id:'身份待核对',state:row.state_unknown===true||typeof row.installed!=='boolean'||typeof row.healthy!=='boolean'?'待核对':!row.installed?'未安装':row.healthy?'状态检查通过':'状态异常'};}):undefined};
+ return {counts,operations,metrics,organizationHeading:typeof r.organization_heading==='string'?r.organization_heading:undefined,createdAt:typeof r.created_at==='string'&&!Number.isNaN(Date.parse(r.created_at))?r.created_at:undefined,trafficDays:trafficValid?days as {date:string;bytes:number;requests:number}[]:undefined,trafficPartial:traffic?.partial===true,trafficFailed:typeof r.traffic_error==='string',securityFailed:typeof r.security_error==='string',security:Array.isArray(r.security)&&r.security.length<=128?r.security.map(v=>{const row=object(v)||{};return {id:typeof row.id==='string'?row.id:'身份待核对',state:row.state_unknown===true||typeof row.installed!=='boolean'||typeof row.healthy!=='boolean'?'待核对':!row.installed?'未安装':row.healthy?'状态检查通过':'状态异常'};}):undefined};
 }
 
 export function dailyWorkerMessage(value:unknown,now=Date.now()):{message:string;observed:boolean} {

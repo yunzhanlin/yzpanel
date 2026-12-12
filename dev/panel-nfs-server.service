@@ -43,7 +43,10 @@ ProtectSystem=full
 ProtectHome=read-only
 RuntimeDirectory=panel-nfs-server
 RuntimeDirectoryMode=0700
-ReadWritePaths=/srv/panel/sites /var/lib/panel-executor/nfs-server-recovery
+# Older packaged Ganesha uses a compiled-in recovery directory. Keep it
+# bound to the same private state used by newer versions inside this unit.
+BindPaths=/var/lib/panel-executor/nfs-server-recovery:/var/lib/nfs/ganesha
+ReadWritePaths=/srv/panel/sites /var/lib/panel-executor/nfs-server-recovery /var/lib/nfs/ganesha
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 [Install]
 WantedBy=multi-user.target

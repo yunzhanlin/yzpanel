@@ -40,13 +40,19 @@ function diagnosisSection(report: Record<string, unknown>): string {
     const tlsFields = key === "tls_certificate"
       ? ([
           ["tls_version", "协议"], ["not_before", "生效时间"], ["not_after", "到期时间"],
-          ["issuer", "签发者"], ["reason_code", "诊断代码"],
+          ["issuer", "签发者"], ["tls_peer", "校验地址"],
         ] as const).flatMap(([field, label]) => {
           const value = check[field];
           return typeof value === "string" && value.length <= 1024 ? [`${label} ${html(value)}`] : [];
         })
       : [];
-    const metadata = [redirect, http, milliseconds, ...tlsFields].filter(Boolean).join(" · ");
+    const dns = key === "dns" ? [
+      typeof check.dns_ms === "number" ? `解析耗时 ${html(check.dns_ms)} 毫秒` : "",
+      Array.isArray(check.addresses) && check.addresses.length ? `解析地址 ${check.addresses.slice(0, 32).map(html).filter(Boolean).join("、")}` : "",
+      check.addresses_truncated === true ? "仅列出前 32 个地址" : "",
+    ] : [];
+    const reason = typeof check.reason_code === "string" ? `诊断代码 ${html(check.reason_code)}` : "";
+    const metadata = [redirect, http, milliseconds, ...tlsFields, ...dns, reason].filter(Boolean).join(" · ");
     return `<tr><th scope="row">${siteDiagnosisCheckLabels[key]}</th><td>${verdict}</td><td>${html(check.detail)}${metadata ? `<p>${metadata}</p>` : ""}</td></tr>`;
   });
   return `<section><h2>${html(report.domain)}${html(report.path)}</h2><p>${html(report.checked_at)}</p>
@@ -67,4 +73,16 @@ export function renderSiteDiagnosisHTML(report: Record<string, unknown>): string
 <title>网站诊断</title>
 <style>body{margin:2rem auto;padding:0 1rem;max-width:64rem;color:#172535;font:1rem/1.55 system-ui,sans-serif}table{width:100%;border-collapse:collapse}th,td{text-align:left;vertical-align:top;border:1px solid #cfd6df;padding:.6rem}thead{background:#eef3f8}p{margin:.4rem 0;overflow-wrap:anywhere}</style></head>
 <body><h1>网站诊断</h1>${sections.join("")}</body></html>`;
+}
+
+export function siteDiagnosisRetryTarget(
+  source: { site_id: string; domain: string; path: string },
+  sites: readonly { id: string; domain: string }[],
+) {
+  const { site_id, domain, path } = source;
+  if (!/^[0-9a-f]{32}$/.test(site_id) || !sites.some(site => site.id === site_id && site.domain === domain) ||
+      typeof path !== "string" || !path.startsWith("/") || path.startsWith("//") ||
+      new TextEncoder().encode(path).length > 512 || /[?#%\\]/.test(path) ||
+      Array.from(path).some(char => char.charCodeAt(0) < 32 || (char.charCodeAt(0) >= 127 && char.charCodeAt(0) <= 159))) return;
+  return { site_id, domain, path };
 }

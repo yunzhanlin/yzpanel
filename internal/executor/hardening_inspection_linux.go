@@ -243,6 +243,44 @@ func (s *Service) inspectHardeningWorkspace(ctx context.Context) (hardeningInspe
 }
 
 func (s *Service) hardeningInspectionRoutes(m *http.ServeMux) {
+	m.HandleFunc("POST /v1/software/system-hardening/critical-files/{file}/repair", s.serveHardeningFileModeRepair)
+	m.HandleFunc("POST /v1/software/system-hardening/critical-files/{file}/{action}", s.serveHardeningFileProtection)
+	m.HandleFunc("GET /v1/software/system-hardening/services/{unit}", s.serveHardeningServiceDetail)
+	m.HandleFunc("GET /v1/software/system-hardening/inventory/{view}", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		view := r.PathValue("view")
+		if !core.ValidHardeningInventoryView(view) {
+			respond(w, http.StatusNotFound, map[string]string{"error": "未知的系统审计清单"})
+			return
+		}
+		if r.URL.RawQuery != "" || r.URL.ForceQuery {
+			respond(w, http.StatusBadRequest, map[string]string{"error": "系统审计清单不支持附加查询参数"})
+			return
+		}
+		out := taskInventory{View: view, CheckedAt: core.Now(), Rows: []map[string]string{}}
+		var err error
+		switch view {
+		case "critical-files":
+			err = s.hardeningFileInventory(&out)
+		case "kernel-audit":
+			err = hardeningAuditInventory(r.Context(), &out)
+		case "sysv-startup":
+			err = s.taskSysVStartup(&out)
+		case "ssh":
+			err = s.taskSSHInventoryWithNativeFallback(r.Context(), &out)
+		case "accounts":
+			err = s.taskLocalAccounts(&out)
+		case "cron":
+			err = s.taskCronInventory(&out)
+		default:
+			err = s.taskSystemdInventory(r.Context(), &out)
+		}
+		out.Available = err == nil
+		if err != nil {
+			out.Detail = err.Error()
+		}
+		respond(w, http.StatusOK, out)
+	})
 	m.HandleFunc("GET /v1/software/system-hardening/inspection", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		out, err := s.inspectHardeningWorkspace(r.Context())

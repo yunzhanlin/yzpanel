@@ -32,6 +32,9 @@ type wafTransaction struct {
 var errWAFConfigurationBusy = errors.New("WAF 正在变更或恢复，请稍后重试")
 
 func (s *Service) wafPendingPath() string {
+	if s.fileTransactionApplication == "nginx-tuning" {
+		return filepath.Join(s.Config.StateDir, "nginx-performance", "pending.json")
+	}
 	if s.fileTransactionApplication == "statistics-nginx" {
 		return filepath.Join(s.moduleDir("website-statistics-v2"), "config-transactions", "pending.json")
 	}
@@ -50,6 +53,9 @@ func (s *Service) wafPendingPath() string {
 func (s *Service) wafChangePathAllowed(path string) bool {
 	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
 		return false
+	}
+	if s.fileTransactionApplication == "nginx-tuning" {
+		return path == s.Config.NginxConf
 	}
 	// Each independent application owns only its declared closed file set.
 	for application, paths := range map[string][]string{
@@ -131,6 +137,33 @@ func (s *Service) lockWAFConfiguration() (*os.File, error) {
 	return s.lockWAFFile(syscall.LOCK_EX)
 }
 
+// Wait for short contention before acquiring the shared configuration lock.
+// Pending transactions and invalid lock files remain immediate failures.
+func (s *Service) lockWAFConfigurationContext(ctx context.Context) (*os.File, error) {
+	bound, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	ticker := time.NewTicker(50 * time.Millisecond)
+	defer ticker.Stop()
+	for bound.Err() == nil {
+		lock, err := s.lockWAFConfiguration()
+		if !errors.Is(err, errWAFConfigurationBusy) {
+			if err == nil && bound.Err() != nil {
+				lock.Close()
+				break
+			}
+			return lock, err
+		}
+		select {
+		case <-bound.Done():
+		case <-ticker.C:
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return nil, errWAFConfigurationBusy
+}
+
 // Metadata observations are mutually compatible, but remain excluded from
 // rotation, policy changes, recovery and deletion across executor processes.
 func (s *Service) lockWAFObservation() (*os.File, error) {
@@ -185,10 +218,22 @@ func (s *Service) lockWAFFile(operation int) (*os.File, error) {
 			return nil, errors.New("统计日志格式有待恢复事务；禁止其他 Nginx 变更覆盖恢复集合")
 		}
 	}
+	if operation == syscall.LOCK_EX && s.fileTransactionApplication != "nginx-tuning" &&
+		s.fileTransactionApplication != "apache-waf" && s.fileTransactionApplication != "network-ids" {
+		if err := s.nginxTuningPendingGuard(); err != nil {
+			f.Close()
+			return nil, err
+		}
+	}
 	return f, nil
 }
 
 func (s *Service) wafTransactionContract(tx wafTransaction) error {
+	if s.fileTransactionApplication == "nginx-tuning" {
+		if err := s.nginxTuningTransactionContract(tx); err != nil {
+			return err
+		}
+	}
 	if s.fileTransactionApplication == "statistics-nginx" {
 		paths := s.statisticsLogConfigurationPaths()
 		if tx.Format != 2 || len(tx.Changes) != len(paths) {
@@ -357,8 +402,8 @@ func (s *Service) wafCurrentMatches(c wafConfigChange, next bool) (bool, error) 
 	var err error
 	if s.fileTransactionApplication == "analytics-html" {
 		b, err = s.analyticsHTMLStableBackup(c.Path)
-	} else if s.fileTransactionApplication == "statistics-nginx" {
-		b, err = s.statisticsLogStableBackup(c.Path)
+	} else if s.fileTransactionApplication == "statistics-nginx" || s.fileTransactionApplication == "nginx-tuning" {
+		b, err = s.stableNginxConfigurationBackup(c.Path)
 	} else if s.fileTransactionApplication == "network-ids" {
 		b, err = s.threatIDSStableBackup(c.Path)
 	} else if s.fileTransactionApplication == "nginx-switch" {
@@ -441,7 +486,7 @@ func (s *Service) recoverWAFTransaction() (bool, error) {
 		return false, err
 	}
 	if tx.State != "applying" {
-		if s.fileTransactionApplication == "apache-waf" || s.fileTransactionApplication == "analytics-html" || s.fileTransactionApplication == "network-ids" || s.fileTransactionApplication == "statistics-nginx" {
+		if s.fileTransactionApplication == "apache-waf" || s.fileTransactionApplication == "analytics-html" || s.fileTransactionApplication == "network-ids" || s.fileTransactionApplication == "statistics-nginx" || s.fileTransactionApplication == "nginx-tuning" {
 			for _, c := range tx.Changes {
 				match, e := s.wafCurrentMatches(c, tx.State == "committed")
 				if e != nil || !match {
@@ -473,7 +518,7 @@ func (s *Service) recoverWAFTransaction() (bool, error) {
 		}
 	}
 	tx.State = "recovered"
-	if s.fileTransactionApplication == "apache-waf" || s.fileTransactionApplication == "analytics-html" || s.fileTransactionApplication == "network-ids" || s.fileTransactionApplication == "statistics-nginx" {
+	if s.fileTransactionApplication == "apache-waf" || s.fileTransactionApplication == "analytics-html" || s.fileTransactionApplication == "network-ids" || s.fileTransactionApplication == "statistics-nginx" || s.fileTransactionApplication == "nginx-tuning" {
 		return true, wafWriteTransaction(s.wafPendingPath(), tx)
 	}
 	return true, s.finishWAFTransaction(tx)
@@ -481,6 +526,9 @@ func (s *Service) recoverWAFTransaction() (bool, error) {
 
 func RecoverWAFConfiguration() error {
 	s := nativeWAFService()
+	if err := s.recoverNginxTuningAtStartup(); err != nil {
+		return err
+	}
 	// An absent application has nothing to recover; do not create new dirs on
 	// unrelated installations merely because this recovery unit is enabled.
 	if _, err := os.Lstat(s.wafPendingPath()); errors.Is(err, os.ErrNotExist) {

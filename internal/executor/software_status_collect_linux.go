@@ -13,18 +13,27 @@ import (
 // rows are never cached across requests or substituted for a fresh health check.
 var softwareStatusSlots = make(chan struct{}, 4)
 
-func softwareStatusCost(id string) int {
+func softwareStatusOrder(id string) int {
 	switch id {
-	case "nginx-waf", "system-hardening", "intrusion-prevention", "apache-waf",
-		"website-statistics-v2", "load-balance", "pm2-manager", "pure-ftpd",
-		"nfs-manager", "php-code-security":
-		return 1
-	default:
+	case "load-balance":
 		return 0
+	case "nginx-waf", "system-hardening", "intrusion-prevention", "apache-waf",
+		"website-statistics-v2", "pm2-manager", "pure-ftpd", "nfs-manager", "php-code-security":
+		return 2
+	default:
+		return 1
 	}
 }
 
-func collectSoftwareStatus(parent context.Context, ids []string, overall, individual time.Duration,
+func softwareStatusBudget(id string) time.Duration {
+	if id == "load-balance" {
+		// Verify the original installation receipt within the shared ceiling.
+		return 14 * time.Second
+	}
+	return 8 * time.Second
+}
+
+func collectSoftwareStatus(parent context.Context, ids []string, overall time.Duration, budget func(string) time.Duration,
 	slots chan struct{}, probe func(context.Context, string) core.SoftwareAppStatus,
 ) []core.SoftwareAppStatus {
 	ctx, cancel := context.WithTimeout(parent, overall)
@@ -39,11 +48,11 @@ func collectSoftwareStatus(parent context.Context, ids []string, overall, indivi
 	for i, id := range ids {
 		out[i] = core.SoftwareAppStatus{ID: id, StateUnknown: true, Detail: "状态暂未确认，请刷新；不会据此重复安装"}
 	}
-	// Probe cheaper receipt-only modules first. The result stays in its
-	// original public catalogue order.
-	for weight := 0; weight < 2; weight++ {
+	// Start the longer load-balancer read beside the cheaper receipt-only
+	// probes. The result stays in its original public catalogue order.
+	for weight := 0; weight < 3; weight++ {
 		for i, id := range ids {
-			if softwareStatusCost(id) == weight {
+			if softwareStatusOrder(id) == weight {
 				work <- i
 			}
 		}
@@ -61,7 +70,7 @@ func collectSoftwareStatus(parent context.Context, ids []string, overall, indivi
 					<-slots
 					return
 				}
-				child, stop := context.WithTimeout(ctx, individual)
+				child, stop := context.WithTimeout(ctx, budget(ids[i]))
 				v := probe(child, ids[i])
 				valid := child.Err() == nil && v.ID == ids[i]
 				stop()

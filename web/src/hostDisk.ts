@@ -179,6 +179,14 @@ export function hostDrillDirectory(m: HostMount | undefined, r: HostUsageRow, di
   p = p.slice(prefix.length);
   return hostRelative(p) ? p : undefined;
 }
+export function hostFileManagerDirectory(path: string): string | undefined {
+  if (!hostPath(path) || path.includes("\\") || new TextEncoder().encode(path).length > 1024) return;
+  // The scan uses the host mount namespace. File listings run with PrivateTmp
+  // and ProtectHome, where the corresponding paths can name different data.
+  const isolated = ["/tmp", "/var/tmp", "/home", "/root", "/run/user"];
+  if (!isolated.some(directory => path === directory || path.startsWith(directory + "/"))) return path;
+}
+
 export const hostStateLabel = (s: string) => ({queued:'等待派发',dispatching:'已提交派发，待核对',starting:'正在核对启动',running:'扫描中',settling:'正在核对退出',uncertain:'状态待核对',cancel_requested:'已请求取消，待核对退出',complete:'完整枚举',partial:'部分结果',failed:'失败',canceled:'已取消'}[s] ?? '未知状态');
 // Historical signed receipts can contain repeated codes. Deduplicate only the
 // presentation; the original reply, validation and exact JSON export stay intact.

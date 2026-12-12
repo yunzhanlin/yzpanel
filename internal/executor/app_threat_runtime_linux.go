@@ -89,7 +89,8 @@ func (s *Service) validateThreatIDSRuntime(v threatIDSRuntime) (threatIDSRuntime
 	allowed := map[string]bool{"bin": true, "licenses": true, "bin/suricata": true, "licenses/suricata-copyright.txt": true, "licenses/GPL-2.txt": true, "runtime-manifest.json": true}
 	if v.Format == 3 {
 		allowed["libraries"] = true
-		for name, spec := range threatIDSEventLibraries {
+		abi, _ := threatIDSEventLibraryABI(v.Platform, p.Architecture)
+		for name, spec := range abi.libraries {
 			file := "libraries/" + spec.SONAME
 			data, err := apacheWAFReadStableFile(filepath.Join(base, file), 8<<20)
 			if err != nil || validateThreatIDSEventELF(data, name, p.Architecture) != nil {
@@ -238,15 +239,16 @@ func (s *Service) stagePrivateThreatIDSRuntime(ctx context.Context, out *threatI
 	}
 	var libraries *threatIDSLibraryBundle
 	var libraryFiles map[string][]byte
-	if runtimecatalog.HostPlatform() == "ubuntu-24.04" {
+	platform := runtimecatalog.HostPlatform()
+	if abi, isolated := threatIDSEventLibraryABI(platform, p.Architecture); isolated {
 		seen := map[string]bool{}
 		for _, name := range deps {
 			seen[name] = true
 		}
-		if !seen["libevent-2.1-7t64"] || !seen["libevent-pthreads-2.1-7t64"] {
+		if !seen[abi.eventPackage] || !seen[abi.threadsPackage] {
 			return errors.New("IDS 当前候选不属于已审核私有事件库 ABI")
 		}
-		libraries, libraryFiles, err = s.stageThreatIDSEventLibraries(ctx, work)
+		libraries, libraryFiles, err = s.stageThreatIDSEventLibraries(ctx, work, platform, abi)
 		if err != nil {
 			return err
 		}

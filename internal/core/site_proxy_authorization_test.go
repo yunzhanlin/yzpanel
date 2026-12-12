@@ -144,7 +144,7 @@ func TestDelegatedSiteProxySettingsAndActivation(t *testing.T) {
 		t.Fatal("rejected settings reached the executor")
 	}
 
-	unauthorizedJob, err := store.queueSiteSettingsCandidate(fileSite.ID, originalProxy, fileSite.SettingsRevision, Hash("current"), "", ID(), operator.Username, operator.ID, nil)
+	unauthorizedJob, err := store.queueSiteSettingsCandidate(fileSite.ID, originalProxy, fileSite.SettingsRevision, Hash("current"), "", ID(), operator.Username, operator.ID, nil, "", nil)
 	if unauthorizedJob != "" || err != errSiteProxyAdminRequired {
 		t.Fatalf("transaction did not enforce proxy authorization: %q, %v", unauthorizedJob, err)
 	}

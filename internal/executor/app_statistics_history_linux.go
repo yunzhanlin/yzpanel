@@ -182,17 +182,12 @@ func statisticsLogAnchor(f *os.File, offset int64) (string, error) {
 // arbitrary secrets in this second database.
 func statisticsPrivateRow(raw []byte, now time.Time) (analyticsAccess, int64, bool) {
 	var row analyticsAccess
-	if json.Unmarshal(raw, &row) != nil || row.RequestID != "" && !statisticsRequestID(row.RequestID) || row.Status < 100 || row.Status > 599 || row.Bytes < 0 || row.Bytes > 1<<40 || math.IsNaN(row.Seconds) || math.IsInf(row.Seconds, 0) || row.Seconds < 0 || row.Seconds > 86400 || len(row.Path) > 8192 || len(row.Agent) > 16384 || len(row.Referer) > 16384 || len(row.Method) < 1 || len(row.Method) > 32 || row.Remote != "" && net.ParseIP(row.Remote) == nil {
+	if json.Unmarshal(raw, &row) != nil || row.RequestID != "" && !statisticsRequestID(row.RequestID) || row.Status < 100 || row.Status > 599 || row.Bytes < 0 || row.Bytes > 1<<40 || math.IsNaN(row.Seconds) || math.IsInf(row.Seconds, 0) || row.Seconds < 0 || row.Seconds > 86400 || len(row.Path) > 8192 || len(row.Agent) > 16384 || len(row.Referer) > 16384 || !validAnalyticsMethod(row.Method) || row.Remote != "" && net.ParseIP(row.Remote) == nil {
 		return row, 0, false
 	}
 	ts, err := time.Parse(time.RFC3339, row.Time)
 	if err != nil || ts.After(now.Add(time.Minute)) {
 		return row, 0, false
-	}
-	for _, c := range row.Method {
-		if !(c >= 'A' && c <= 'Z' || c == '-') {
-			return row, 0, false
-		}
 	}
 	row.Time = ts.UTC().Format(time.RFC3339Nano)
 	row.Path, _, _ = strings.Cut(row.Path, "?")
@@ -784,11 +779,11 @@ func statisticsHistoryReport(ctx context.Context, db *sql.DB, in core.AppModuleI
 			return row, errors.New("统计历史内容与索引身份不符，保留并拒绝生成误导报告")
 		}
 		return row, nil
-	}, in.SiteID, in, partial, now, geo...)
+	}, in.SiteID, in, partial, now, true, geo...)
 	if err != nil {
 		return nil, err
 	}
-	out["scope"] = "网站日志增量历史；最近 30 天、全站合计最多 250000 条及 512 MiB；时间 UTC，独立 IP 不等于 UV；错误/慢请求各显示最近 100 条。原日志不被修改。"
+	out["scope"] = "网站日志增量历史；最近 30 天、全站合计最多 250000 条及 512 MiB；时间 UTC，独立 IP 不等于 UV；访问、错误和慢请求各显示最近 100 条匹配记录。原日志不被修改。"
 	out["history_persistent"] = true
 	out["history_retention_days"] = statisticsHistoryDays
 	out["history_row_limit"] = statisticsHistoryRows

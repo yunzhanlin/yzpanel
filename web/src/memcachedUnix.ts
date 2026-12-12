@@ -279,3 +279,65 @@ export function validMemcachedControlReview(
     sha.test(v.runtime_sha256 || "")
   );
 }
+
+function statInteger(value: string | undefined): bigint | undefined {
+  if (value && /^[0-9]{1,20}$/.test(value)) return BigInt(value);
+}
+
+export function memcachedOverview(stats: Record<string, string>): { label: string; value: string }[] {
+  const metrics: { label: string; value: string }[] = [];
+  const percentage = (numerator: bigint, denominator: bigint) =>
+    (Number((numerator * 10000n + denominator / 2n) / denominator) / 100).toFixed(2) + "%";
+
+  const hits = statInteger(stats.get_hits), misses = statInteger(stats.get_misses);
+  if (hits !== undefined && misses !== undefined && hits + misses > 0n)
+    metrics.push({ label: "读取命中率", value: percentage(hits, hits + misses) });
+
+  const bytes = statInteger(stats.bytes), limit = statInteger(stats.limit_maxbytes);
+  if (bytes !== undefined && limit !== undefined && limit > 0n)
+    metrics.push({ label: "缓存容量占用", value: percentage(bytes, limit) });
+
+  const counters = { curr_items: "缓存项", curr_connections: "当前连接", evictions: "累计淘汰" };
+  for (const [key, label] of Object.entries(counters)) {
+    const count = statInteger(stats[key]);
+    if (count !== undefined) metrics.push({ label, value: count.toLocaleString() });
+  }
+  return metrics;
+}
+
+export interface MemcachedPerformanceSample {
+  observedAt: number;
+  hits: bigint;
+  misses: bigint;
+  evictions: bigint;
+  bytes: bigint;
+  connections: bigint;
+  interval?: { seconds: number; readsPerSecond: number; hitRate: number | undefined; evicted: bigint };
+}
+
+export function memcachedPerformanceSamples(
+  samples: MemcachedPerformanceSample[],
+  stats: Record<string, string>,
+): MemcachedPerformanceSample[] {
+  const observedAt = Number(statInteger(stats.time));
+  const hits = statInteger(stats.get_hits), misses = statInteger(stats.get_misses);
+  const evictions = statInteger(stats.evictions), bytes = statInteger(stats.bytes), connections = statInteger(stats.curr_connections);
+  if (!Number.isSafeInteger(observedAt) || observedAt <= 0 || observedAt > 8640000000000 ||
+      hits === undefined || misses === undefined || evictions === undefined || bytes === undefined || connections === undefined) return samples;
+
+  const sample: MemcachedPerformanceSample = { observedAt, hits, misses, evictions, bytes, connections };
+  const previous = samples.at(-1);
+  if (!previous || observedAt < previous.observedAt || hits < previous.hits || misses < previous.misses || evictions < previous.evictions) return [sample];
+  if (observedAt === previous.observedAt) return samples;
+
+  const seconds = observedAt - previous.observedAt;
+  const newHits = hits - previous.hits;
+  const reads = newHits + misses - previous.misses;
+  sample.interval = {
+    seconds,
+    readsPerSecond: Number(reads) / seconds,
+    hitRate: reads > 0n ? Number((newHits * 10000n + reads / 2n) / reads) / 100 : undefined,
+    evicted: evictions - previous.evictions,
+  };
+  return [...samples.slice(-11), sample];
+}

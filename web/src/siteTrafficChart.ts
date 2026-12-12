@@ -4,6 +4,20 @@ export interface SiteTrafficDay {
   requests: number;
 }
 
+export interface SiteTrafficSite {
+  id: string;
+  today_bytes: number;
+  today_requests?: number;
+  log_available?: boolean;
+}
+
+export interface SiteTrafficSummary {
+  days: SiteTrafficDay[];
+  sites: SiteTrafficSite[];
+  partial: boolean;
+  updated_at: string;
+}
+
 export interface TrafficAxis {
   unit: string;
   divisor: number;

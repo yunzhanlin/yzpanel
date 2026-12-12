@@ -23,14 +23,25 @@ type threatIDSOperationRecord struct {
 	Operation core.NetworkIDSOperation `json:"operation"`
 }
 
-// Only the two pre-dispatch legacy-profile gates construct this type. Generic
-// native failures, interrupted operations and merely dispatched recovery are
-// deliberately NOT terminal declines, even if they contain the same text.
+// Only fixed pre-mutation gates construct this type. Generic native
+// failures and interruptions are not terminal declines.
 type threatIDSPreMutationDecline struct{ error }
+
+var errThreatIDSPreparationIncomplete = errors.New("IDS 原生准备尚未完成；请先准备引擎并刷新状态")
 
 func threatIDSOperationDeclined(action string, input core.NetworkIDSOperationInput, err error) bool {
 	var declined threatIDSPreMutationDecline
-	return errors.As(err, &declined) && errors.Is(declined.error, errThreatIDSLegacyCapture) && (action == "ids-start" || action == "ids-boot" && input.Enabled != nil && *input.Enabled)
+	if !errors.As(err, &declined) {
+		return false
+	}
+	switch {
+	case errors.Is(declined.error, errThreatIDSPreparationIncomplete):
+		return action == "ids-config"
+	case errors.Is(declined.error, errThreatIDSLegacyCapture):
+		return action == "ids-start" || action == "ids-boot" && input.Enabled != nil && *input.Enabled
+	default:
+		return false
+	}
 }
 
 func (s *Service) threatIDSOperationsDir() string {
@@ -321,7 +332,7 @@ func (s *Service) drainThreatIDSOperations(execute func(context.Context, string,
 			message = "原生操作未通过完整核对；保留原事务、日志和任务，未自动重放"
 			if threatIDSOperationDeclined(next.Operation.Action, next.Operation.Input, err) {
 				next.Operation.State = "failed"
-				message = "旧采集配置在原生命令和配置写入前被拒绝；原请求未执行，不自动重放"
+				message = "原生前置核对拒绝了请求；未执行变更，不自动重放"
 			}
 		}
 		next.Operation.UpdatedAt = core.Now()

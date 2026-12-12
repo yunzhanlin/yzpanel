@@ -184,6 +184,7 @@ func (s *Service) integrityKernelVerify(ctx context.Context, plan integrityKerne
 	for _, target := range plan.Targets {
 		byPath[target.Path] = target
 	}
+	fileExcludes := integrityKernelFileExceptionsByPath(plan.FileExcludes)
 	seen := 0
 	err = fs.WalkDir(site.public.FS(), ".", func(path string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
@@ -197,6 +198,13 @@ func (s *Service) integrityKernelVerify(ctx context.Context, plan integrityKerne
 				return fs.SkipDir
 			}
 			return errors.New("排除目录类型变化")
+		}
+		if expected, excluded := fileExcludes[path]; excluded {
+			if err := verifyIntegrityKernelFileException(public, expected); err != nil {
+				return err
+			}
+			delete(fileExcludes, path)
+			return nil
 		}
 		target, ok := byPath[path]
 		if !ok || target.Directory != entry.IsDir() {
@@ -229,7 +237,7 @@ func (s *Service) integrityKernelVerify(ctx context.Context, plan integrityKerne
 	if err != nil {
 		return err
 	}
-	if seen != len(plan.Targets) {
+	if seen != len(plan.Targets) || len(fileExcludes) != 0 {
 		return errors.New("保护对象缺失，未宣称完整启用")
 	}
 	// Reopen the actual named site, rather than validating only detached FDs.

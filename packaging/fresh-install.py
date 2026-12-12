@@ -22,6 +22,8 @@ import time
 import urllib.request
 import uuid
 
+LOCAL_HTTP = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
 # Helpers execute from a checksum-bound release, including forward recovery.
 # Importing them must never add unindexed bytecode to that immutable payload.
 sys.dont_write_bytecode = True
@@ -485,7 +487,7 @@ table inet panel {
     def health(self,gateway=False):
         for _ in range(40):
             try:
-                with urllib.request.urlopen('http://127.0.0.1:19100/api/ready',timeout=3) as response:
+                with LOCAL_HTTP.open('http://127.0.0.1:19100/api/ready', timeout=3) as response:
                     if json.load(response).get('status')=='ok': break
             except (OSError,ValueError): pass
             time.sleep(1)

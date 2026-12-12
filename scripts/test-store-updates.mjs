@@ -1,17 +1,20 @@
+import {registryStoreCategory,storeAppPriority} from "../web/src/softwareStoreCatalog.ts";
 import {registryModuleName,registryComposeNotice} from '../web/src/registryAvailability.ts';
 import test from 'node:test';import assert from 'node:assert/strict';import {readFileSync} from 'node:fs';import ts from '../web/node_modules/typescript/lib/typescript.js';
 const source=readFileSync(new URL('../web/src/App.vue',import.meta.url),'utf8').split('<script setup lang="ts">')[1].split('</script>')[0],ast=ts.createSourceFile('App.ts',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);
 const labelCode=ts.transpileModule(readFileSync(new URL('../web/src/registryVersionLabel.ts',import.meta.url),'utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText;
-const {registryNginxIngressLabel,registryVersionLabel}=await import('data:text/javascript;base64,'+Buffer.from(labelCode).toString('base64'));
+const {registryNginxIngressLabel,registryVersionLabel,verifiedRegistryNginxIngress}=await import('data:text/javascript;base64,'+Buffer.from(labelCode).toString('base64'));
 const searchCode=ts.transpileModule(readFileSync(new URL('../web/src/storeSearch.ts',import.meta.url),'utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText;
 const {normalizeStoreSearch,sortStoreSearchResults}=await import('data:text/javascript;base64,'+Buffer.from(searchCode).toString('base64'));
 function actual(name,b){const declarations=ast.statements.filter(ts.isVariableStatement).flatMap(n=>[...n.declarationList.declarations]),d=declarations.find(d=>d.name.getText(ast)===name);assert(d,name);const js=ts.transpileModule('const '+d.getText(ast)+';',{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;return new Function('b','with(b){'+js+';return '+name+';}')(b);}
 function fixture(){
  const app=(id,risk='maintained')=>({id,name:id==='website-analytics'?'网站分析':'PHP 5.6',target:id,category:'professional',stage:'ready',risk,summary:'',capabilities:[]});
- const b={computed:fn=>({get value(){return fn()}}),storeCategory:{value:'recommended'},storeSearch:{value:''},storeStatus:{value:'all'},storeSort:{value:'recommended'},appRegistry:{value:{catalog:{apps:[app('website-analytics'),app('php-56','eol')]}}},softwareApps:{value:{catalog:[]}},normalizeStoreSearch:s=>s.replace(/\s/g,'').toLowerCase(),registryCategoryMap:{monitoring:['website-analytics'],cache:['redis']},storeFamilies:{web:['nginx'],cache:['redis']},runtimes:{value:{catalog:[{id:'nginx',family:'nginx',name:'Nginx',description:'',versions:[],state:'available'},{id:'redis',family:'redis',name:'Redis',description:'',versions:[],state:'available'}]}},versions:{value:{redis:'redis-installed'}},runtimeInstalled:id=>id==='redis-installed',registryStatus:()=>({installed:true,update_available:true,update_supported:true})};
+ const b={computed:fn=>({get value(){return fn()}}),storeCategory:{value:'recommended'},storeSearch:{value:''},storeStatus:{value:'all'},storeSort:{value:'recommended'},appRegistry:{value:{catalog:{apps:[app('website-analytics'),app('php-56','eol')]}}},softwareApps:{value:{catalog:[]}},normalizeStoreSearch:s=>s.replace(/\s/g,'').toLowerCase(),storeFamilies:{web:['nginx'],cache:['redis']},runtimes:{value:{catalog:[{id:'nginx',family:'nginx',name:'Nginx',description:'',versions:[],state:'available'},{id:'redis',family:'redis',name:'Redis',description:'',versions:[],state:'available'}]}},versions:{value:{redis:'redis-installed'}},runtimeInstalled:id=>id==='redis-installed',registryStatus:()=>({installed:true,update_available:true,update_supported:true})};
  // Execute the real new imported helpers in the original compiled selectors;
  // do not stub relevance to a no-op or remove existing update-policy cases.
- Object.assign(b,{normalizeStoreSearch,sortStoreSearchResults,registryModuleName,registryComposeNotice});b.registryName=actual('registryName',b);
+ Object.assign(b,{normalizeStoreSearch,sortStoreSearchResults,registryModuleName,registryComposeNotice,registryStoreCategory,storeAppPriority});b.registryName=actual('registryName',b);
+ Object.assign(b,{verifiedRegistryNginxIngress,accessPlan:{value:null},canReadPath:(plan,path)=>plan?.read===path});
+ b.canManageRegistryNginxIngress=actual('canManageRegistryNginxIngress',b);
  b.showReferenceRuntimeCards=actual('showReferenceRuntimeCards',b);b.filteredCatalog=actual('filteredCatalog',b);b.filteredRegistryApps=actual('filteredRegistryApps',b);return b;
 }
 test('actual signed registry selector prioritizes exact localized identity only in comprehensive search',()=>{
@@ -56,7 +59,7 @@ test('Compose installability requires positive readiness while an existing updat
 test('offline runtime catalog cannot fabricate available application updates',()=>{const b=fixture();b.appRegistry.value.catalog.apps=[];b.storeStatus.value='updates';assert.deepEqual(b.filteredCatalog.value,[]);assert.deepEqual(b.filteredRegistryApps.value,[]);});
 test('actual default recommendations and installed runtime choices retain their old behavior',()=>{const b=fixture();assert.equal(b.showReferenceRuntimeCards.value,false);assert.equal(b.filteredRegistryApps.value.length,1);b.appRegistry.value.catalog.apps=[];assert(b.showReferenceRuntimeCards.value);assert.equal(b.filteredCatalog.value.length,2);assert.deepEqual(b.filteredRegistryApps.value,[]);b.storeStatus.value='installed';assert.equal(b.filteredCatalog.value.length,1);assert.equal(b.filteredCatalog.value[0].family,'redis');});
 test('updates still require an actual update signal; unavailable handler remains visible without granting installation',()=>{const b=fixture();b.storeStatus.value='updates';b.registryStatus=id=>({installed:true,update_available:id==='website-analytics',update_supported:false});const rows=b.filteredRegistryApps.value;assert.equal(rows.length,1);assert.equal(rows[0].id,'website-analytics');assert.equal(b.registryStatus(rows[0].id).update_supported,false);});
-test('actual update category and Chinese search keep narrowing known updates',()=>{const b=fixture();b.storeStatus.value='updates';b.storeCategory.value='monitoring';assert.equal(b.filteredRegistryApps.value.length,1);b.storeCategory.value='all';b.storeSearch.value='网站 分析';assert.equal(b.filteredRegistryApps.value.length,1);b.storeSearch.value='没有此应用';assert.deepEqual(b.filteredRegistryApps.value,[]);});
+test('actual update category and Chinese search keep narrowing known updates',()=>{const b=fixture();b.storeStatus.value='updates';b.storeCategory.value='building';assert.equal(b.filteredRegistryApps.value.length,1);b.storeCategory.value='all';b.storeSearch.value='网站 分析';assert.equal(b.filteredRegistryApps.value.length,1);b.storeSearch.value='没有此应用';assert.deepEqual(b.filteredRegistryApps.value,[]);});
 test('actual signed registry filtering finds PHP-8.5 while preserving exact app identity and version boundaries',()=>{
  const b=fixture();b.storeCategory.value='all';b.storeStatus.value='updates';
  b.appRegistry.value.catalog.apps=[
@@ -92,4 +95,24 @@ test('store shows the committed Nginx ingress independently of the installed app
   const ubuntu = {...installed[0],version:'nginx version: nginx/1.24.0 (Ubuntu)'};
   assert.equal(registryNginxIngressLabel({...system,installed:[ubuntu]}), '网站入口选择 · 系统 Nginx 1.24.0');
   assert.equal(registryNginxIngressLabel({...system,installed:[{...ubuntu,version:ubuntu.version+' unexpected'}]}), '网站入口选择待核对');
+});
+
+test('a verified existing Nginx ingress remains manageable without a signed app install or a false update', () => {
+  const b = fixture();
+  const app = {id:"nginx",name:"Nginx",provider:"runtime",category:"deployment",stage:"ready",risk:"maintained",target:"nginx-1.30.6",summary:"",capabilities:[]};
+  const ingress = {id:"nginx-system",family:"nginx",version:"nginx version: nginx/1.24.0 (Ubuntu)",status:"verified_base"};
+  b.appRegistry.value.catalog.apps=[app];
+  b.registryStatus=()=>({installed:false,state_known:true,supported:true,update_available:false});
+  b.storeCategory.value="all";
+  b.storeStatus.value="installed";
+  Object.assign(b.runtimes.value,{installed:[ingress],active_nginx:ingress.id,nginx_selection_state:"committed"});
+  assert.deepEqual(b.filteredRegistryApps.value,[]);
+  b.accessPlan.value={read:"/runtimes/nginx/inspection"};
+  assert.deepEqual(b.filteredRegistryApps.value,[app]);
+  assert.equal(b.registryStatus().installed,false);
+  b.storeStatus.value="updates";
+  assert.deepEqual(b.filteredRegistryApps.value,[]);
+  b.storeStatus.value="installed";
+  b.runtimes.value.nginx_selection_state="pending";
+  assert.deepEqual(b.filteredRegistryApps.value,[]);
 });

@@ -1,0 +1,279 @@
+.software-store,
+.software-module,
+.software-manager-drawer {
+  --store-primary: #20a53a;
+  --store-primary-hover: #188a2e;
+  --store-accent: #16732a;
+  --store-selected: #e7f6e9;
+  --store-warning: #905107;
+  --store-warning-bg: #fff3dc;
+  --store-danger: #b82b37;
+  --store-danger-bg: #fff0f1;
+  --store-background: #f5f7f9;
+  --store-surface: #fff;
+  --store-subtle: #f9fafb;
+  --store-border: #e5e7eb;
+  --store-border-hover: #d1d5db;
+  --store-text: #1f2937;
+  --store-secondary: #6b7280;
+  --store-code: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --el-color-primary: var(--store-primary);
+  --el-color-primary-dark-2: var(--store-primary-hover);
+  --el-color-primary-light-9: var(--store-selected);
+  color: var(--store-text);
+}
+html.dark :is(.software-store,.software-module,.software-manager-drawer),
+[data-theme="dark"] :is(.software-store,.software-module,.software-manager-drawer) {
+  --store-accent: #8bdf9a;
+  --store-selected: #193a26;
+  --store-background: #151b25;
+  --store-surface: #202835;
+  --store-subtle: #293241;
+  --store-border: #364050;
+  --store-border-hover: #4f596a;
+  --store-text: #e5e7eb;
+  --store-secondary: #a8b0bd;
+  --store-warning: #ffcd7d;
+  --store-warning-bg: #472f18;
+  --store-danger: #ff9da5;
+  --store-danger-bg: #46232a;
+}
+.software-store {
+  margin-inline: -3px;
+  font: 13px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"PingFang SC","Microsoft YaHei",sans-serif;
+  container-type: inline-size;
+}
+.software-store h1 { margin: 0 0 14px; font-size: 22px; font-weight: 650; }
+.software-store-toolbar,
+.software-store-index,
+.software-installed,
+.software-store-categories {
+  background: var(--store-surface);
+  border: 1px solid var(--store-border);
+  border-radius: 8px;
+}
+.software-store-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  padding: 10px 12px;
+  margin-bottom: 14px;
+}
+.software-store-toolbar nav, .software-store-tools, .software-installed-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+.software-store-toolbar nav button,
+.software-installed-filters button,
+.software-store-categories button,
+.software-installed-name {
+  color: var(--store-text);
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+}
+.software-store-toolbar nav button {
+  padding: 7px 12px;
+  border-radius: 5px;
+  font: inherit;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.software-store-toolbar nav button[aria-pressed="true"] { color: var(--store-accent); background: var(--store-selected); }
+.software-store-toolbar .software-store-filters { border-left: 1px solid var(--store-border); padding-left: 12px; }
+.software-store .software-store-filters button,
+.software-installed-filters button {
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  background: transparent;
+}
+.software-store .software-store-filters button[aria-pressed="true"],
+.software-installed-filters button[aria-pressed="true"] {
+  border-bottom-color: var(--store-primary);
+  color: var(--store-accent);
+  background: transparent;
+}
+.software-store-tools { margin-left: auto; gap: 8px; flex: 1 1 330px; justify-content: flex-end; }
+.software-store-tools .el-button + .el-button { margin-left: 0; }
+.software-store-search {
+  display: flex;
+  flex: 0 1 310px;
+  min-width: 145px;
+  align-items: center;
+  gap: 8px;
+  padding: 0 9px;
+  background: var(--store-subtle);
+  border: 1px solid var(--store-border);
+  border-radius: 5px;
+}
+.software-store-search input { width: 100%; min-width: 0; background: none; color: var(--store-text); border: 0; outline: 0; padding: 6px 0; font: inherit; }
+.software-store-search:focus-within { outline: 2px solid var(--store-primary); outline-offset: 1px; }
+.software-store-body { display: grid; grid-template-columns: 186px minmax(0,1fr); gap: 12px; }
+.software-store-results { min-width: 0; }
+.software-store-categories { padding: 10px 6px; }
+.software-store-categories h2 { font-size: 16px; margin: 0 0 12px 8px; }
+.software-store-categories button {
+  display: grid;
+  grid-template-columns: 17px 1fr auto;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  border-radius: 5px;
+  margin: 2px 0;
+  padding: 7px 8px;
+  text-align: left;
+  font: inherit;
+}
+.software-store-categories button small { font: inherit; font-variant-numeric: tabular-nums; }
+.software-store-categories button[aria-pressed="true"],
+.software-store-categories button:hover { background: var(--store-selected); color: var(--store-accent); }
+.software-store-mobile-category { display: none; }
+.software-store-index {
+  display: flex;
+  min-height: 43px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 11px;
+  padding: 7px 12px;
+  color: var(--store-secondary);
+  background: var(--store-subtle);
+}
+.software-store-index-actions { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
+.software-store-source { position:relative; }
+.software-store-source summary { cursor:pointer; font-size:12px; }
+.software-store-source[open] {
+  background:var(--store-surface); border:1px solid var(--store-border); border-radius:6px; padding:6px 8px;
+}
+.software-store-source p { margin:6px 0 1px; }
+.software-store-source small { display:block; }
+.software-store .software-store-update {
+  color: var(--store-warning);
+  background: var(--store-warning-bg);
+  border-color: var(--store-border);
+}
+.software-store .software-card-grid { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 12px; }
+.software-store .software-card-grid .registry-runtime-card {
+  min-width: 0;
+  min-height: 152px;
+  display: flex;
+  flex-direction: column;
+  padding: 12px;
+  gap: 9px;
+  background: var(--store-surface);
+  border: 1px solid var(--store-border);
+  border-radius: 8px;
+  box-shadow: 0 1px 2px #0000000a;
+  cursor: pointer;
+}
+.software-store .registry-runtime-card:hover { border-color: var(--store-border-hover); box-shadow: 0 4px 12px #0000000f; }
+.software-store .registry-runtime-card .runtime-card-head { display: flex; align-items: flex-start; gap: 10px; margin: 0; }
+.software-store .registry-runtime-card .software-logo { width: 50px; height: 50px; flex: 0 0 50px; }
+.software-store .registry-runtime-card .runtime-product { flex: 1; min-width: 0; }
+.software-store .runtime-product h2 { margin: 0 0 4px; font-size: 16px; line-height: 1.3; }
+.software-store .registry-runtime-card .software-version { color: var(--store-text); }
+.software-store .registry-summary {
+  margin: 0 0 0 60px;
+  min-height: 19px;
+  color: var(--store-secondary);
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+.software-store .registry-card-actions,
+.software-row-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.software-store .registry-card-actions { margin-top: auto; }
+.software-store :is(.registry-card-actions,.software-row-actions) .el-button { float: none; margin: 0; }
+.software-store .registry-card-more { margin-left: auto; }
+.software-version,
+.software-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 1px 7px;
+  white-space: nowrap;
+  border-radius: 5px;
+  vertical-align: middle;
+  width: fit-content;
+  font-size: 12px;
+}
+.software-version { background: var(--store-subtle); border: 1px solid var(--store-border); font-family: var(--store-code); }
+.software-state { background: var(--store-subtle); color: var(--store-secondary); }
+.software-state.is-running, .software-state.is-installed { background: var(--store-selected); color: var(--store-accent); }
+.software-state.is-stopped { background: var(--store-danger-bg); color: var(--store-danger); }
+.software-state.is-update { background: var(--store-warning-bg); color: var(--store-warning); }
+.software-state:is(.is-running,.is-stopped)::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+.software-installed { padding: 12px; min-width: 0; }
+.software-installed-filters { border-bottom: 1px solid var(--store-border); margin-bottom: 14px; }
+.software-installed-filters button { padding: 5px 10px 9px; font: inherit; }
+.software-installed-table-wrap, .software-manager-table-wrap { overflow-x: auto; }
+.software-data-table { border-collapse: collapse; width: 100%; table-layout: auto; text-align: left; min-width: 665px; }
+.software-data-table :is(th,td) { padding: 11px 10px; border-bottom: 1px solid var(--store-border); }
+.software-data-table thead { background: var(--store-subtle); }
+.software-data-table tbody tr:hover { background: var(--store-subtle); }
+.software-data-table code { font-family: var(--store-code); overflow-wrap: anywhere; }
+.software-data-table td > .software-version + .software-state { margin-left: 5px; }
+.software-installed-name { padding: 0; display: inline-flex; align-items: center; gap: 8px; font: inherit; font-weight: 650; text-align: left; }
+.software-installed-name .software-logo { width: 30px; height: 30px; }
+.software-table-count { color: var(--store-secondary); margin: 12px 0 0; }
+.software-store-notice { margin-bottom: 12px; }
+.software-store-notice:empty { display: none; }
+.software-store-extra { margin: 14px 0 0; }
+.software-store-extra summary { cursor: pointer; }
+.software-store-extra .store-side { margin-top: 10px; display: flex; flex-wrap: wrap; gap: 12px; }
+.software-store-extra .store-side > section { flex: 1 1 290px; }
+.software-manager-drawer.el-drawer { background: var(--store-surface); }
+.software-manager-drawer .el-drawer__header { color: var(--store-text); border-bottom: 1px solid var(--store-border); margin: 0; padding: 16px 18px; }
+.software-manager-drawer .el-drawer__title { color: var(--store-text); font-weight: 650; font-size: 19px; }
+.software-manager-drawer .el-drawer__body { padding: 14px 16px 20px; }
+.software-manager-identity { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }
+.software-manager-identity .software-logo { width: 50px; height: 50px; flex: 0 0 50px; }
+.software-manager-identity h2 { font-size: 18px; margin: 0 0 3px; }
+.software-manager-identity .software-version { margin-left: 6px; }
+.software-manager-identity small { display: block; color: var(--store-secondary); overflow-wrap: anywhere; }
+.software-manager-identity code { font-family: var(--store-code); }
+.software-manager-identity-actions { margin-left: auto; display: flex; flex-wrap: wrap; gap: 6px; }
+.software-manager-identity-actions .el-button + .el-button { margin-left: 0; }
+.software-manager-panel { padding: 12px; border: 1px solid var(--store-border); border-radius: 8px; }
+.software-manager-panel h3 { margin: 0 0 12px; font-size: 16px; }
+
+@container (min-width: 1500px) {
+  .software-store .software-card-grid { grid-template-columns: repeat(4,minmax(0,1fr)); }
+}
+@container (max-width: 1040px) {
+  .software-store .software-card-grid { grid-template-columns: repeat(2,minmax(0,1fr)); }
+}
+@container (max-width: 655px) {
+  .software-store-body { grid-template-columns: minmax(0,1fr); gap: 8px; }
+  .software-store-categories { display: none; }
+  .software-store-categories.is-open { display: block; }
+  .software-store-mobile-category {
+    display: block;
+    width: fit-content;
+    padding: 5px 10px;
+    background: var(--store-surface);
+    color: var(--store-text);
+    border: 1px solid var(--store-border);
+    border-radius: 5px;
+  }
+  .software-store-toolbar nav button { padding: 6px 9px; }
+  .software-store-toolbar .software-store-filters { padding-left: 0; border: 0; }
+}
+@container (max-width: 470px) {
+  .software-store .software-card-grid { grid-template-columns: minmax(0,1fr); }
+  .software-store-tools { justify-content: flex-start; }
+  .software-store-search { flex: 1 1 100%; }
+}
+@media (max-width: 600px) {
+  .software-manager-identity { flex-wrap: wrap; }
+  .software-manager-identity-actions { margin-left: 0; }
+}

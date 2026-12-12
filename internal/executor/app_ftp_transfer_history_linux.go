@@ -31,6 +31,10 @@ const ftpTransferUnit = "panel-pure-ftpd.service"
 
 var ftpTransferMessage = regexp.MustCompile(`^\(([a-z][a-z0-9-]{2,31})@([^ )]+)\) \[NOTICE\] (/[^\r\n]+) (uploaded|downloaded)  \(([0-9]{1,20}) bytes, ([0-9]{1,16}\.[0-9]{2})KB/sec\)$`)
 
+var ftpLoginMessage = regexp.MustCompile(`^\((\?|[a-z][a-z0-9-]{2,31})@([^ )]+)\) \[(INFO|WARNING)\] (.+)$`)
+var ftpLoginSuccess = regexp.MustCompile(`^([a-z][a-z0-9-]{2,31}) is now logged in$`)
+var ftpLoginFailure = regexp.MustCompile(`^Authentication failed for user \[([a-z][a-z0-9-]{2,31})\]$`)
+
 type ftpTransferJournalEntry struct {
 	Time       string          `json:"__REALTIME_TIMESTAMP"`
 	Unit       string          `json:"_SYSTEMD_UNIT"`
@@ -40,15 +44,46 @@ type ftpTransferJournalEntry struct {
 	Message    json.RawMessage `json:"MESSAGE"`
 }
 
-func parseFTPTransfer(entry ftpTransferJournalEntry, executables []string, sitesDir string) (core.FTPTransferRecord, bool) {
+func trustedFTPJournalMessage(entry ftpTransferJournalEntry, executables []string) string {
 	if entry.Unit != ftpTransferUnit || !slices.Contains(executables, entry.Executable) || entry.Identifier != "pure-ftpd" ||
 		entry.Transport != "syslog" || len(entry.Message) > 8192 {
-		return core.FTPTransferRecord{}, false
+		return ""
 	}
 	var message string
 	if json.Unmarshal(entry.Message, &message) != nil || len(message) > 4096 || !utf8.ValidString(message) {
-		return core.FTPTransferRecord{}, false
+		return ""
 	}
+	return message
+}
+
+func parseFTPLogin(entry ftpTransferJournalEntry, executables []string) (core.FTPLoginRecord, bool) {
+	parts := ftpLoginMessage.FindStringSubmatch(trustedFTPJournalMessage(entry, executables))
+	if parts == nil {
+		return core.FTPLoginRecord{}, false
+	}
+	address, ipErr := netip.ParseAddr(parts[2])
+	micros, timeErr := strconv.ParseInt(entry.Time, 10, 64)
+	if ipErr != nil || !address.Unmap().Is4() || timeErr != nil || micros <= 0 {
+		return core.FTPLoginRecord{}, false
+	}
+	got := core.FTPLoginRecord{Time: time.UnixMicro(micros).UTC(), ClientIP: address.Unmap().String()}
+	switch parts[3] {
+	case "INFO":
+		if success := ftpLoginSuccess.FindStringSubmatch(parts[4]); success != nil && (parts[1] == "?" || parts[1] == success[1]) {
+			got.Username, got.Outcome = success[1], "success"
+		} else if parts[4] == "Logout." && parts[1] != "?" {
+			got.Username, got.Outcome = parts[1], "logout"
+		}
+	case "WARNING":
+		if failure := ftpLoginFailure.FindStringSubmatch(parts[4]); failure != nil && (parts[1] == "?" || parts[1] == failure[1]) {
+			got.Username, got.Outcome = failure[1], "failed"
+		}
+	}
+	return got, got.Outcome != ""
+}
+
+func parseFTPTransfer(entry ftpTransferJournalEntry, executables []string, sitesDir string) (core.FTPTransferRecord, bool) {
+	message := trustedFTPJournalMessage(entry, executables)
 	parts := ftpTransferMessage.FindStringSubmatch(message)
 	if parts == nil {
 		return core.FTPTransferRecord{}, false
@@ -95,6 +130,20 @@ func ftpTransferRecords(raw []byte, executables []string, sitesDir string, query
 		var entry ftpTransferJournalEntry
 		if err := json.Unmarshal(scanner.Bytes(), &entry); err != nil {
 			return report, errors.New("传输日志记录格式无法核对")
+		}
+		if query.Kind == "login" {
+			record, ok := parseFTPLogin(entry, executables)
+			if !ok || record.Time.Before(from) || record.Time.After(to) ||
+				query.Username != "" && query.Username != record.Username ||
+				query.Outcome != "" && query.Outcome != record.Outcome {
+				continue
+			}
+			if len(report.LoginEvents) < query.Limit {
+				report.LoginEvents = append(report.LoginEvents, record)
+			} else {
+				report.HasMore = true
+			}
+			continue
 		}
 		record, ok := parseFTPTransfer(entry, executables, sitesDir)
 		if !ok || record.Time.Before(from) || record.Time.After(to) ||
@@ -144,7 +193,12 @@ func (s *Service) readFTPTransferHistory(ctx context.Context, query core.FTPTran
 	args := []string{"--no-pager", "--quiet", "--reverse",
 		"--output=json", "--output-fields=__REALTIME_TIMESTAMP,_SYSTEMD_UNIT,_EXE,SYSLOG_IDENTIFIER,_TRANSPORT,MESSAGE",
 		"--lines=" + strconv.Itoa(ftpTransferJournalLimit), "--since=" + asJournalTime(from), "--until=" + asJournalTime(to),
-		"_SYSTEMD_UNIT=" + ftpTransferUnit, "_TRANSPORT=syslog", "SYSLOG_IDENTIFIER=pure-ftpd", "PRIORITY=5"}
+		"_SYSTEMD_UNIT=" + ftpTransferUnit, "_TRANSPORT=syslog", "SYSLOG_IDENTIFIER=pure-ftpd"}
+	if query.Kind == "login" {
+		args = append(args, "PRIORITY=4", "PRIORITY=6")
+	} else {
+		args = append(args, "PRIORITY=5")
+	}
 	for _, version := range ftpSupportedRuntimeVersions {
 		executable := s.ftpRuntimeBinary(version, "pure-ftpd")
 		executables = append(executables, executable)
@@ -177,6 +231,7 @@ func (s *Service) ftpTransferHistoryRoutes(m *http.ServeMux) {
 			respond(w, http.StatusConflict, map[string]string{"error": err.Error()})
 			return
 		}
+		w.Header().Set("Cache-Control", "no-store")
 		respond(w, http.StatusOK, report)
 	})
 }

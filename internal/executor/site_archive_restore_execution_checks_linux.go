@@ -181,7 +181,12 @@ func (s *Service) archiveRestorePHPConfigTest(ctx context.Context, site core.Sit
 	if err = ordinary(filepath.Join(archived, "public"), true); err != nil {
 		return err
 	}
-	if _, err = f.WriteString(phpPoolConfiguration(site, archived)); err != nil {
+	config := phpPoolConfiguration(site, archived)
+	if core.PHPSlowLogSeconds(site.Settings.PHP) > 0 {
+		active := "slowlog = " + filepath.Join(phpSlowLogRoot, site.ID+".log") + "\n"
+		config = strings.Replace(config, active, "slowlog = /dev/null\n", 1)
+	}
+	if _, err = f.WriteString(config); err != nil {
 		return err
 	}
 	if err = errors.Join(f.Sync(), f.Close()); err != nil {

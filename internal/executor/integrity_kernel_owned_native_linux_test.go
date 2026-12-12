@@ -180,7 +180,20 @@ print(json.dumps({'original_held_writer_resumed':True,'legitimate_directory_crea
 					t.Fatal("actual UID33 positive control failed", line, e, childErrors.String())
 				}
 			}
-			if _, err = s.moduleIntegrity(context.Background(), application, "baseline", core.AppModuleInput{SiteID: site, Excludes: []string{"uploads"}}); err != nil {
+			excludes := []string{"uploads"}
+			checkFileException := application == core.IntegrityKernelEnterpriseApplication && scenario == "complete-with-held-writer-and-exclusion"
+			const exception = "editable.txt"
+			if checkFileException {
+				file := filepath.Join(publicPath, exception)
+				if err := os.WriteFile(file, []byte("original"), 0644); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Chown(file, 33, 33); err != nil {
+					t.Fatal(err)
+				}
+				excludes = append(excludes, exception)
+			}
+			if _, err = s.moduleIntegrity(context.Background(), application, "baseline", core.AppModuleInput{SiteID: site, Excludes: excludes}); err != nil {
 				t.Fatal(err)
 			}
 			baseline, err := s.readIntegrityBaseline(application, site)
@@ -239,6 +252,22 @@ print(json.dumps({'original_held_writer_resumed':True,'legitimate_directory_crea
 			err = s.integrityKernelApply(context.Background(), request, plan, journal, &completed, &attempted, authority)
 			if scenario == "complete-with-held-writer-and-exclusion" && err != nil || scenario == "interrupted-needs-fresh-release" && err == nil || !attempted {
 				t.Fatal("actual enable boundary", scenario, completed, attempted, err)
+			}
+			if checkFileException {
+				if len(plan.FileExcludes) != 1 || plan.FileExcludes[0].Path != exception {
+					t.Fatalf("missing explicit exception: %+v", plan.FileExcludes)
+				}
+				file := filepath.Join(publicPath, exception)
+				if err := os.WriteFile(file, []byte("updated in place"), 0644); err != nil {
+					t.Fatalf("excepted file lost its normal writes: %v", err)
+				}
+				if err := os.Rename(file, filepath.Join(publicPath, "unexpected-rename")); !errors.Is(err, unix.EPERM) {
+					t.Fatalf("parent directory allowed replacement: %v", err)
+				}
+				if err := s.integrityKernelVerify(t.Context(), plan, true); err != nil {
+					t.Fatalf("protected collection did not survive the permitted write: %v", err)
+				}
+				t.Log("PASS existing file retains in-place writes and its protected parent prevents renaming")
 			}
 			if scenario == "complete-with-held-writer-and-exclusion" {
 				if _, err = io.WriteString(childInput, "protected\n"); err != nil {

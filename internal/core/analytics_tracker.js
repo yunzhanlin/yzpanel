@@ -84,6 +84,14 @@ const send = (kind, fields={}) => {
   // failed beacons. The host's CSP and privacy policy remain authoritative.
   try { fetch(endpoint.href,{method:"POST",body,headers:{"Content-Type":"application/json"},credentials:"omit",cache:"no-store",keepalive:true,redirect:"error",mode:"same-origin"}).then(r=>{if(r.status===429||r.status===503)stopped=true;}).catch(()=>{});return true; } catch {return false;}
 };
+// Send only fixed bands for the CSS screen's long and short sides.
+const screenBand = () => {
+  const width = window.screen?.width, height = window.screen?.height;
+  if (![width, height].every(side => Number.isInteger(side) && side >= 1 && side <= 32768)) return "";
+  const thresholds = [480, 768, 1024, 1440, 1920];
+  const band = side => thresholds.filter(threshold => side >= threshold).length;
+  return String(band(Math.max(width, height))) + String(band(Math.min(width, height)));
+};
 const pageview=() => {
   routeMeasurement=null;
   path=location.pathname;title=(document.title || "").slice(0,128);
@@ -93,6 +101,8 @@ const pageview=() => {
   const parameters = new URLSearchParams(location.search);
   campaign = (parameters.get("utm_campaign") || "").replace(/[\r\n\x00]/g, "").slice(0, 64);
   const fields = {referer, campaign};
+  const screen = screenBand();
+  if (screen) fields.screen_band = screen;
   if (config.advertisingUTM === true) {
     const label = name => {
       const input = (parameters.get("utm_" + name) || "").replace(/[\u0000-\u001f\u007f-\u009f]/g, "").trim();

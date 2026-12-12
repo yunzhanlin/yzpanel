@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import { hostDiskAllowed, hostDiskBase as base, hostDiskSupportedVersion, hostSelection, validHostState, validHostJob, validHostReply,
-  sameHostSelection, hostTerminal, hostReport, hostBytes, hostCount, hostFileAgeLabels, hostCapacityValue, hostDrillDirectory, hostStateLabel, hostReasonLabels, hostID, hostComparableJobs, compareHostReports, formatHostChange,
+  sameHostSelection, hostTerminal, hostReport, hostBytes, hostCount, hostFileAgeLabels, hostCapacityValue, hostDrillDirectory, hostFileManagerDirectory, hostStateLabel, hostReasonLabels, hostID, hostComparableJobs, compareHostReports, formatHostChange,
   type HostDiskAPI, type HostDiskState, type HostJob, type HostReply, type HostRecovery, type HostSelection, type HostUsageRow } from './hostDisk';
 import type { AccessPlan } from './menuPermissions';
-const props = defineProps<{ api: HostDiskAPI; access?: AccessPlan | null; active: boolean; installed: boolean; installationId: string; installedVersion: string }>();
+const props = defineProps<{ api: HostDiskAPI; access?: AccessPlan | null; active: boolean; installed: boolean; installationId: string; installedVersion: string; canOpenFiles?: boolean }>();
+const emit = defineEmits<{ openFiles: [path: string] }>();
 const allowed = computed(() => props.active && hostDiskAllowed(props.access));
 const state = ref<HostDiskState>(), jobs = ref<HostJob[]>([]), recovery = ref<HostRecovery[]>([]), reply = ref<HostReply>();
 const mountID = ref(''), directory = ref(''), selectedID = ref(''), tab = ref('scan'), filter = ref(''), mountFilter = ref('');
@@ -156,6 +157,19 @@ function chooseDirectory(row: HostUsageRow, isDirectory: boolean) {
   mountID.value = originalMount.value.mount_id; directory.value = path; tab.value = 'scan';
   message.value = '已选择目录，尚未开始新扫描。确认范围后点击“开始扫描”。';
 }
+function fileManagerPath(row: HostUsageRow, isDirectory: boolean): string | undefined {
+  const mount = originalMount.value;
+  if (!props.canOpenFiles || !allowed.value || !readKnown.value || !reply.value?.terminal_verified || !mount) return;
+  const relative = hostDrillDirectory(mount, row, isDirectory);
+  if (relative === undefined) return;
+  const path = relative ? mount.mount_point.replace(/\/$/, "") + "/" + relative : mount.mount_point;
+  return hostFileManagerDirectory(path);
+}
+function openFileManager(row: HostUsageRow, isDirectory: boolean) {
+  if (busy.value || pending.value) return;
+  const path = fileManagerPath(row, isDirectory);
+  if (path !== undefined) emit("openFiles", path);
+}
 function downloadJSON(filename: string, value: unknown) {
   const blob = new Blob([JSON.stringify(value, null, 2) + '\n'], { type: 'application/json;charset=utf-8' });
   const url = URL.createObjectURL(blob);
@@ -292,16 +306,40 @@ onBeforeUnmount(clear);
               </div>
             </section>
             <div class="disk-table-title"><h4>目录与大文件排行（各最多 100 项）</h4><el-input v-model="filter" aria-label="筛选扫描排行" placeholder="筛选完整路径" clearable/></div>
-            <div v-for="group in [{name:'目录排行',rows:directoryRows,directory:true},{name:'大文件排行',rows:fileRows,directory:false}]" :key="group.name"><h4>{{group.name}}</h4><div class="disk-table" role="region" :aria-label="group.name+'，可横向滚动'" tabindex="0"><table><thead><tr><th>路径</th><th>逻辑大小</th><th>已分配块</th><th>操作</th></tr></thead><tbody><tr v-for="(row,i) in group.rows" :key="i"><td>{{row.path}}<small v-if="!row.path_actionable">转义或截断路径，仅展示</small></td><td>{{hostBytes(row.logical_bytes)}}</td><td>{{hostBytes(row.allocated_bytes)}}</td><td><button v-if="hostDrillDirectory(originalMount,row,group.directory)!==undefined" class="disk-link" :disabled="busy || !!pending" @click="chooseDirectory(row,group.directory)">{{group.directory?'选择此目录':'选择所在目录'}}</button><span v-else>仅统计</span></td></tr></tbody></table></div></div>
+            <div v-for="group in [{name:'目录排行',rows:directoryRows,directory:true},{name:'大文件排行',rows:fileRows,directory:false}]" :key="group.name">
+              <h4>{{ group.name }}</h4>
+              <div class="disk-table" role="region" :aria-label="group.name+'，可横向滚动'" tabindex="0">
+                <table>
+                  <thead><tr><th>路径</th><th>逻辑大小</th><th>已分配块</th><th>操作</th></tr></thead>
+                  <tbody>
+                    <tr v-for="(row,i) in group.rows" :key="i">
+                      <td>{{ row.path }}<small v-if="!row.path_actionable">转义或截断路径，仅展示</small></td>
+                      <td>{{ hostBytes(row.logical_bytes) }}</td>
+                      <td>{{ hostBytes(row.allocated_bytes) }}</td>
+                      <td>
+                        <button v-if="hostDrillDirectory(originalMount,row,group.directory)!==undefined" class="disk-link"
+                          :disabled="busy || !!pending" @click="chooseDirectory(row,group.directory)">
+                          {{ group.directory ? '选择此目录' : '选择所在目录' }}
+                        </button>
+                        <span v-else>仅统计</span>
+                        <button v-if="fileManagerPath(row,group.directory)!==undefined" class="disk-link disk-open-files"
+                          :disabled="busy || !!pending" @click="openFileManager(row,group.directory)">在文件管理器中查看</button>
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
             <el-button :disabled="!reply.terminal_verified || !result" @click="exportResult">导出已核对结果 JSON</el-button>
           </template>
         </template>
       </article>
-      <p v-if="checkedAt" class="disk-notice">最近只读核对：{{checkedAt}}。历史只属于原账户；全盘页面不提供删除文件功能。</p>
+      <p v-if="checkedAt" class="disk-notice">最近只读核对：{{checkedAt}} · 历史属于原账户</p>
     </template>
   </section>
 </template>
 
 <style scoped>
 .host-disk{min-width:0;color:var(--el-text-color-primary)}.disk-heading,.disk-table-title{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}.disk-heading h3{margin:8px 0}.disk-heading p{margin:6px 0;color:var(--el-text-color-secondary)}.disk-heading>.el-button{margin-left:0}.host-disk .el-alert{margin:12px 0}.host-disk p{line-height:1.65;overflow-wrap:anywhere}.disk-notice{color:var(--el-text-color-secondary);font-size:13px}.disk-warning{color:var(--el-color-warning-dark-2);margin:8px}.disk-path{overflow-wrap:anywhere;font-family:ui-monospace,monospace;font-size:13px}.disk-controls{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px;margin:18px 0}.disk-controls label{display:flex;flex-direction:column;gap:8px;min-width:0}.disk-controls select{padding:10px;border:1px solid var(--el-border-color);border-radius:5px;background:var(--el-bg-color);color:var(--el-text-color-regular);width:100%;min-width:0}.disk-pending{border:1px solid var(--el-color-warning-light-5);background:var(--el-color-warning-light-9);padding:14px;border-radius:8px;margin:12px 0;overflow-wrap:anywhere}.disk-table-title .el-input{max-width:280px}.disk-table{overflow:auto;max-height:380px;border:1px solid var(--el-border-color-lighter);border-radius:6px;margin:12px 0;max-width:100%}.disk-table table{width:100%;min-width:620px;border-collapse:collapse;table-layout:fixed;font-size:13px}.disk-age-table table{min-width:280px}.disk-table td,.disk-table th{text-align:left;padding:11px;border-bottom:1px solid var(--el-border-color-lighter);overflow-wrap:anywhere;vertical-align:top}.disk-table th{background:var(--el-fill-color-light);position:sticky;top:0}.disk-table small{display:block;color:var(--el-text-color-secondary);margin-top:5px}.disk-table th:first-child{width:42%}.disk-result{border-top:1px solid var(--el-border-color);margin-top:20px;padding-top:12px}.disk-metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:15px 0}.disk-metrics>div{border:1px solid var(--el-border-color-lighter);border-radius:8px;padding:14px;overflow-wrap:anywhere;background:var(--el-fill-color-extra-light)}.disk-metrics small{display:block;color:var(--el-text-color-secondary);line-height:1.5}.disk-metrics strong{display:block;font-size:20px;margin-top:8px}.disk-link{border:0;background:none;color:var(--el-color-primary);padding:3px;cursor:pointer;text-align:left}.disk-link:disabled{opacity:.5;cursor:not-allowed}.disk-link:focus-visible,.disk-table:focus-visible{outline:2px solid var(--el-color-primary);outline-offset:2px}@media(max-width:620px){.disk-controls{grid-template-columns:1fr}.disk-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.disk-heading>div{min-width:0}.disk-heading .el-button{margin:4px 4px 4px 0}.disk-table-title .el-input{max-width:none}.disk-metrics strong{font-size:17px}}
+.disk-open-files { margin-inline-start: 12px; }
 </style>

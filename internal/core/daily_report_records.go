@@ -109,6 +109,15 @@ func outboundDailyReportSummary(day string, record map[string]any) (OutboundDail
 			*field.target = int(value.(float64))
 		}
 	}
+	for _, field := range []struct {
+		key    string
+		target **int
+	}{{dailyReportRejectedLoginKey, &summary.RejectedLogins}, {dailyReportRegisteredBackupsKey, &summary.RegisteredBackups}} {
+		if value, ok := validated[field.key].(float64); ok {
+			count := int(value)
+			*field.target = &count
+		}
+	}
 	// Decode only canonical allowlisted names; JSON's case-insensitive struct
 	// matching must not promote an unrelated legacy field to a verified metric.
 	if resources, ok := validated["resources"].(map[string]any); ok {
@@ -150,6 +159,12 @@ func (r OutboundDailySummary) MarshalJSON() ([]byte, error) {
 		if r.CountAvailable != nil && r.CountAvailable[item.key] || r.CountAvailable == nil && item.value != 0 {
 			value[item.key] = item.value
 		}
+	}
+	if r.RejectedLogins != nil {
+		value[dailyReportRejectedLoginKey] = *r.RejectedLogins
+	}
+	if r.RegisteredBackups != nil {
+		value[dailyReportRegisteredBackupsKey] = *r.RegisteredBackups
 	}
 	if r.CountAvailable != nil {
 		value["count_available"] = r.CountAvailable
@@ -229,7 +244,7 @@ func decodeDailyReportRecord(raw []byte) (map[string]any, error) {
 			return nil, errors.New("日报单位抬头无法核对")
 		}
 	}
-	for _, key := range []string{"sites", "running_sites", "failed_site_jobs", "failed_runtime_jobs", "audit_events_24h", "certificates_due_14_days"} {
+	for _, key := range []string{"sites", "running_sites", "failed_site_jobs", "failed_runtime_jobs", "audit_events_24h", "certificates_due_14_days", dailyReportRejectedLoginKey, dailyReportRegisteredBackupsKey} {
 		if value, exists := report[key]; exists {
 			n, ok := value.(float64)
 			if !ok || math.IsNaN(n) || math.IsInf(n, 0) || n < 0 || n > 1000000000 || n != math.Trunc(n) {

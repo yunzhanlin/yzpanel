@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, ref, watch } from "vue";
 import {remoteConnectionRow} from "./remoteSync";
 import ThreatIDSReport from "./ThreatIDSReport.vue";
 import AnalyticsLatencyReport from "./AnalyticsLatencyReport.vue";
@@ -8,22 +8,43 @@ import DailyReportSummary from "./DailyReportSummary.vue";
 import PlatformHealthReport from "./PlatformHealthReport.vue";
 import {dailySnapshot} from "./dailyReportView";
 import { loadBalanceEntryRow, loadBalanceNodeSummary, loadBalanceTransitions } from "./loadBalanceReport";
-import {taskProcessColumns,taskProcessRows,taskSnapshotExport} from './taskManager';
+import {taskProcessColumns,taskProcessRows,taskSampleTime,taskSnapshotExport} from './taskManager';
 import {statisticsHistoryNotice} from './statisticsHistory';
 import StatisticsHistoryCoverage from './StatisticsHistoryCoverage.vue';
 import StatisticsArchiveInventory from './StatisticsArchiveInventory.vue';
 import {diskDirectorySelection,diskFileSelection,diskValueNotice} from './diskUsage';
 import {mobileArtifactURL} from './mobileDelivery';
+import PHPFindingsReport from "./PHPFindingsReport.vue";
+import type { PHPScanFindingIdentity } from "./phpSecurity";
 import SiteDiagnosisBatch from './SiteDiagnosisBatch.vue';
 import SiteDiagnosisFileScan from "./SiteDiagnosisFileScan.vue";
 import {siteDiagnosisCheckLabels} from "./siteDiagnosisReport";
+import {formatPanelDateTime} from "./panelTime";
 const props = defineProps<{
   id: string;
   report: Record<string, any>;
-  sites?: { id: string; name: string; domain: string }[];
+  sites?: { id: string; name: string; domain: string; settings?: { load_balance_domain?: string } }[];
   policyControls?: boolean;
+  phpExceptionControls?: boolean;
+  busy?: boolean;
 }>();
 const monitorSiteNames = computed(() => new Map(props.sites?.map(site => [site.id, `${site.name} · ${site.domain}`])));
+const ftpAccountQuery = ref("");
+const ftpAccountPage = ref(1);
+const ftpAccountsPerPage = 25;
+const matchingFTPAccounts = computed(() => {
+  if (props.id !== "pure-ftpd" || !Array.isArray(props.report.users)) return [];
+  const query = ftpAccountQuery.value.trim().toLocaleLowerCase();
+  return props.report.users.filter((row: Record<string, unknown>) => {
+    if (!row || typeof row.username !== "string") return false;
+    const site = typeof row.site_id === "string" ? monitorSiteNames.value.get(row.site_id) : undefined;
+    return [row.username, site].some(value => value?.toLocaleLowerCase().includes(query));
+  });
+});
+watch(ftpAccountQuery, () => { ftpAccountPage.value = 1; });
+watch(() => matchingFTPAccounts.value.length, count => {
+  ftpAccountPage.value = Math.min(ftpAccountPage.value, Math.max(1, Math.ceil(count / ftpAccountsPerPage)));
+});
 const checks = computed(() => {
   const entries = Object.entries((props.report.checks || {}) as Record<string, Record<string, any>>);
   const order: unknown = props.report.check_order;
@@ -35,7 +56,29 @@ const diagnosticVerdicts = {
   warn: { label: "需核对", type: "warning" },
   fail: { label: "失败", type: "danger" },
 } as const;
+const loadBalanceEntryQuery = ref("");
+const loadBalanceSites = computed(() => {
+  const bindings = new Map<string, string[]>();
+  if (props.id !== "load-balance") return bindings;
+  for (const site of props.sites ?? []) {
+    const entryDomain = site.settings?.load_balance_domain;
+    if (!entryDomain) continue;
+    const sites = bindings.get(entryDomain) ?? [];
+    sites.push(site.name === site.domain ? site.domain : `${site.name} · ${site.domain}`);
+    bindings.set(entryDomain, sites);
+  }
+  return bindings;
+});
+const matchingLoadBalanceEntries = computed(() => {
+  const entries = props.report.entries;
+  if (props.id !== "load-balance" || !Array.isArray(entries)) return [];
+  const query = loadBalanceEntryQuery.value.trim().toLowerCase();
+  return query ? entries.filter(entry => typeof entry?.domain === "string" &&
+    (entry.domain.toLowerCase().includes(query) || String(entry.port ?? "").includes(query) ||
+      loadBalanceSites.value.get(entry.domain)?.some(site => site.toLowerCase().includes(query)))) : entries;
+});
 const taskQuery=ref(''),taskManagedOnly=ref(false);
+const taskSample = computed(() => props.id === 'task-manager' ? taskSampleTime(props.report) : undefined);
 const taskExport = computed(() => props.id === "task-manager"
   ? taskSnapshotExport(props.report, taskQuery.value, taskManagedOnly.value)
   : undefined);
@@ -54,6 +97,7 @@ function downloadTaskSnapshot() {
 const emit = defineEmits<{
   select: [row: Record<string, any>];
   changePolicy: [row: Record<string, any>];
+  phpException: [finding: PHPScanFindingIdentity];
 }>();
 const names: Record<string, string> = {
   version: "应用版本",
@@ -356,6 +400,7 @@ const names: Record<string, string> = {
   telemetry_complete: "CPU / 内存 / 磁盘指标均可用",
   nodes: "上游节点",
   entries: "负载均衡入口",
+  configured_sites: "已保存关联站点",
   http_health: "持续 HTTP 检查",
   http_health_enabled: "持续 HTTP 检查已启用",
   backend_protocol: "后端转发协议",
@@ -398,6 +443,8 @@ const names: Record<string, string> = {
   methods: "HTTP 方法",
   spiders: "爬虫",
   visitors: "访客 IP",
+  access_requests: "访问请求明细（最近 100 条）",
+  unit_usage: "服务负载",
   error_requests: "错误请求明细",
   slow_requests: "慢请求明细",
   alerts: "网络变化",
@@ -440,6 +487,8 @@ const names: Record<string, string> = {
   pending_sequence: "原预留任务捕获的变化序号",
   plan_revision: "计划修订号",
   excludes: "排除路径前缀",
+  exclude_suffixes: "排除扩展名",
+  suffix_matched_files: "扩展名匹配文件数",
   remote_target_revision: "绑定连接修订号",
   remote_plan_id: "定时计划标识",
   remote_plan_revision: "提交时计划修订号",
@@ -471,6 +520,7 @@ const names: Record<string, string> = {
   revision: "配置版本",
   realtime: "实时模式",
   watcher_state: "内核监听状态",
+  monitor_php_changes: "PHP 变更检测",
   watch_directories: "监听目录数",
   watch_overflows: "事件溢出次数",
   watch_error: "监听降级原因",
@@ -520,6 +570,9 @@ const names: Record<string, string> = {
   trigger: "触发方式",
   listener_details: "监听服务明细",
   addresses: "解析地址",
+  addresses_truncated: "只显示前 32 个解析地址",
+  dns_ms: "解析耗时（毫秒）",
+  tls_peer: "证书校验使用的地址",
   diagnosis_symptom: "所选故障现象",
   listener_count: "监听服务数",
   public_listener_count: "公网监听数",
@@ -610,6 +663,7 @@ const info = computed(() =>
       value !== null &&
       value !== undefined &&
       !["scope", "site_id", "filters", "token"].includes(key) &&
+      !(props.id === "task-manager" && ["sampled_at", "sample_interval_ms"].includes(key)) &&
       !(props.id === "site-diagnosis" && key === "diagnosis_symptom" && value === "") &&
       !(props.id === "website-statistics-v2" && props.report.history_persistent === true && ["history_first_request", "history_last_request", "history_checked_at", "history_worker_checked_at", "history_backlog_bytes", "history_evicted_rows"].includes(key)) &&
       (props.id !== "mobile-pwa" || ["version", "delivery_model", "session_model"].includes(key)) &&
@@ -649,6 +703,21 @@ function format(key: string, value: unknown, row?:Record<string,unknown>): strin
   if (props.id==="load-balance" && key==="nodes" && Array.isArray(value)) return loadBalanceNodeSummary(value);
   if (props.id==="load-balance" && key==="reason") return ({ok:"状态与内容匹配",request_failed:"请求失败",timeout:"请求超时",status_mismatch:"状态码不匹配（不跟随跳转）",body_incomplete:"响应不完整",body_too_large:"响应超过 16 KiB",content_missing:"响应缺少指定内容",tls_validation_failed:"TLS 证书链、域名或有效期验证失败"} as Record<string,string>)[String(value)] || String(value ?? "—");
   if (props.id === "php-code-security" && key === "state") return ({prepared:"隔离准备中（待核对）",quarantined:"已隔离",conflict:"并发冲突（未覆盖）",restoring:"恢复中断（待核对）",restored:"已恢复",cancelled:"已取消（备份保留）"} as Record<string,string>)[String(value)] || String(value || "—");
+  if (props.id === "file-monitor") {
+    if (key === "watcher_state" && value === "disabled" && row?.enabled === true && row.realtime === false) {
+      return "仅定时补查";
+    }
+    if (key === "last_state") {
+      const states: Record<string, string> = {
+        pending: "等待检查",
+        succeeded: "检查完成",
+        failed: "检查失败",
+        paused: "已暂停",
+        "paused-error": "异常暂停",
+      };
+      return value ? states[String(value)] || "未知" : "—";
+    }
+  }
   if (key === "watcher_state") return ({ active: "运行中", pending: "准备中", disabled: "未启用", stopped: "已停止", degraded: "已降级（保留补查）", unavailable: "不可用（保留补查）" } as Record<string, string>)[String(value)] || String(value || "—");
   if (typeof value === "boolean") return value ? "是" : "否";
   if (typeof value === "number") {
@@ -668,7 +737,13 @@ function format(key: string, value: unknown, row?:Record<string,unknown>): strin
   return String(value ?? "—");
 }
 function rows(values: any[],key=''): Record<string, any>[] {
-  const selected=props.id==='task-manager'&&key==='processes'?taskProcessRows(values,taskQuery.value,taskManagedOnly.value):values;
+  let selected = values;
+  if (props.id === "pure-ftpd" && key === "users") {
+    const start = (ftpAccountPage.value - 1) * ftpAccountsPerPage;
+    selected = matchingFTPAccounts.value.slice(start, start + ftpAccountsPerPage);
+  }
+  if (props.id === "load-balance" && key === "entries") selected = matchingLoadBalanceEntries.value;
+  if (props.id === "task-manager" && key === "processes") selected = taskProcessRows(values, taskQuery.value, taskManagedOnly.value);
   return selected.slice(0, props.id==='task-manager' ? 500 : 200).map((v) => {
     if (v === null || typeof v !== "object") return { path: String(v) };
     return {
@@ -680,16 +755,21 @@ function rows(values: any[],key=''): Record<string, any>[] {
         ),
       ),
       ...(props.id==="load-balance" && Array.isArray(v.nodes) ? loadBalanceEntryRow(v) : {}),
+      ...(props.id === "load-balance" && key === "entries" ? { configured_sites: loadBalanceSites.value.get(v.domain)?.join('、') } : {}),
       ...(props.id==="files-sync" ? remoteConnectionRow(v) : {}),
       ...(props.id==="files-sync" && v.remote_target_revision ? {plan_revision:v.revision} : {}),
+      ...(props.id === "pm2-manager" && key === "apps" ? {unit_usage: v.unit_usage} : {}),
+      ...(props.id === "nfs-manager" && key === "mounts" && v.mount_error ? { can_drill: false } : {}),
     };
   });
 }
 function columns(values: any[], key: string) {
+  if (props.id === "nfs-manager" && key === "mounts")
+    return ["id", "source", "port", "path", "read_only", "actual_mounted", "state", "mount_error"];
   if (props.id === 'file-monitor' && key === 'policies' && props.policyControls !== undefined)
-    return ['site_id', 'enabled', 'watcher_state', 'interval', 'last_check_at', 'last_error'];
+    return ['site_id', 'enabled', 'watcher_state', ...(values.some(row => typeof row?.monitor_php_changes === 'boolean') ? ['monitor_php_changes'] : []), 'interval', 'next_run_at', 'last_check_at', 'last_state', 'last_error'];
 	if(props.id==='pm2-manager'&&values.some(value=>value&&typeof value==='object'&&value.pm2_operation_id))return ['resource_id','pm2_operation_id','state','previous_revision','next_revision','created_at','previous_running','previous_boot_enabled'];
-	if(props.id==='pm2-manager'&&values.some(value=>value&&typeof value==='object'&&(value.app||'instances' in value)))return ['id','site_id','state','configuration_state','boot_enabled','state_known','entry','port','instances','memory_mb','revision','environment_keys','error'];
+	if(props.id==='pm2-manager'&&values.some(value=>value&&typeof value==='object'&&(value.app||'instances' in value)))return ['id','site_id','state','configuration_state','boot_enabled','state_known','entry','port','instances', ...(key==='apps' && props.report.projects_readonly===true ? ['unit_usage'] : []),'memory_mb','revision','environment_keys','error'];
   if(props.id==='task-manager'&&values.some(value=>value&&typeof value==='object'&&'pid' in value))return taskProcessColumns(values);
   if(props.id==="files-sync" && values.some(value=>value && value.backup_archive_state))return ["backup_transaction_id","remote_target_id","revision","backup_bytes","backup_archive_state","backup_snapshot_sha256","pending_recovery","content_verified"];
   if(props.id==="files-sync" && values.some(value=>value && value.backup_transaction_id))return ["backup_transaction_id","remote_target_id","revision","backup_bytes","backup_files","pending_recovery"];
@@ -697,7 +777,7 @@ function columns(values: any[], key: string) {
   if(props.id==="files-sync" && values.some(value=>value && value.remote_target))return ["remote_target_id","remote_target","auth_kind","enabled","revision","host_key_fingerprint"];
   if(props.id==="files-sync" && values.some(value=>value && value.remote_request_id))return ["remote_request_id","remote_target_id","remote_plan_id","remote_plan_revision","site_id","state","job_archived","copied_count","skipped_count","conflicts_count","created_at","started_at","finished_at","error"];
   if (props.id==="load-balance" && values.some(value=>value && Array.isArray(value.nodes)))
-    return ["domain","port","revision","nodes","backend_protocol","sticky","http_health_enabled","automatic_traffic_changes","routing_sequence","excluded_nodes"];
+    return ["domain", ...(key === "entries" ? ["configured_sites"] : []), "port","revision","nodes","backend_protocol","sticky","http_health_enabled","automatic_traffic_changes","routing_sequence","excluded_nodes"];
   if (props.id==="load-balance" && values.some(value=>value && typeof value==="object" && "checked_at" in value && "last_success" in value))
     return ["domain","revision","address","scheme","check_address","state","stale","traffic_excluded","routing_sequence","last_success","http_status","reason","latency_ms","failures","successes","checked_at","tls_verification","worker_error"];
 	if (props.id === "php-code-security" && values.some(value=>value && typeof value==='object' && 'state' in value)) return ["id","site_id","path","state","sha256","bytes","mode","source_present","backup_verified","backup_error","revision","created_at","updated_at"];
@@ -726,6 +806,7 @@ function columns(values: any[], key: string) {
 function choose(row: Record<string, any>) {
   if(!row||typeof row!=='object'||Array.isArray(row))return;
   if ("can_terminate" in row && !row.can_terminate) return;
+  if (props.id === "nfs-manager" && row.mount_error) return;
   if (props.id === "disk-analysis") {
     const selected=diskFileSelection(row);if(selected)emit("select",selected);
     return;
@@ -758,6 +839,9 @@ function mobileDownloadURL(item: unknown): string | undefined {
   <ThreatIDSReport v-if="id === 'network-threat-detection' && report.capture_state" :report="report" />
   <DailyReportSummary v-else-if="id==='daily-report' && dailySnapshot(report)" :report="report" />
   <PlatformHealthReport v-else-if="id==='platform-ops' && report.hosts !== undefined" :report="report" @select="choose" />
+  <PHPFindingsReport v-else-if="id === 'php-code-security' && report.findings !== undefined"
+    :report="report" :sites="sites" :busy="busy" :exception-controls="phpExceptionControls"
+    @review="choose" @exception="emit('phpException', $event)" />
   <div v-else class="functional-report">
     <el-alert v-if="id==='daily-report' && report.report_contents_verified===false" type="info" :closable="false" title="目录只核对日期、记录时间和字节数；未据此宣称报告内容完整。选择日期后再严格读取原报告。" />
     <el-alert
@@ -885,15 +969,24 @@ function mobileDownloadURL(item: unknown): string | undefined {
         {{ reportLabel(key) }}
         <small
           >{{ values.length }} 项{{
-            values.length > (id==='task-manager'?500:200) ? `，只展示前 ${id==='task-manager'?500:200} 项` : ""
+            !(id === 'pure-ftpd' && key === 'users') && values.length > (id==='task-manager'?500:200) ? `，只展示前 ${id==='task-manager'?500:200} 项` : ""
           }}</small
         >
       </h4>
       <div v-if="id==='task-manager'&&key==='processes'" class="task-snapshot-filter" role="region" aria-label="筛选当前进程快照">
         <el-input v-model="taskQuery" aria-label="筛选当前快照的进程名称或 PID" placeholder="进程名称或 PID（当前快照）" maxlength="128" clearable />
         <el-checkbox v-model="taskManagedOnly">仅云栈受管进程（包括不可终止项）</el-checkbox>
+        <p v-if="taskSample" aria-label="进程采样时间">采样时间 {{ formatPanelDateTime(taskSample.sampled_at) }} · 采样窗口 {{ taskSample.sample_interval_ms }} 毫秒</p>
         <el-button :disabled="!taskExport?.exported_processes" @click="downloadTaskSnapshot">下载筛选结果（JSON）</el-button>
         <p role="status">当前筛选 {{taskProcessRows(values,taskQuery,taskManagedOnly).length}} / {{Math.min(values.length,500)}} 条；仅筛选已返回快照，不重新采样，不代表全部进程。点击“刷新报告”核对最新状态。</p>
+      </div>
+      <div v-if="id === 'load-balance' && key === 'entries' && values.length" class="load-balance-entry-filter">
+        <el-input v-model="loadBalanceEntryQuery" aria-label="筛选负载均衡入口" placeholder="按入口域名、端口或关联站点筛选" maxlength="253" clearable />
+        <span v-if="loadBalanceEntryQuery.trim()" role="status">{{ matchingLoadBalanceEntries.length }} / {{ values.length }} 个入口</span>
+      </div>
+      <div v-if="id === 'pure-ftpd' && key === 'users' && values.length" class="load-balance-entry-filter">
+        <el-input v-model="ftpAccountQuery" aria-label="筛选 FTP 账户" placeholder="按用户名、站点名称或域名搜索" maxlength="253" clearable />
+        <span role="status">{{ matchingFTPAccounts.length }} / {{ values.length }} 个账户</span>
       </div>
       <p v-if="!values.length">暂无记录。</p>
       <template
@@ -929,6 +1022,8 @@ function mobileDownloadURL(item: unknown): string | undefined {
       <el-table
         v-else
         :data="rows(values,key)"
+        :empty-text="id === 'pure-ftpd' && key === 'users' ? '当前筛选没有匹配的 FTP 账户' :
+          id === 'load-balance' && key === 'entries' ? '当前筛选没有匹配的入口' : undefined"
         stripe
         max-height="370"
         @row-click="choose"
@@ -950,15 +1045,27 @@ function mobileDownloadURL(item: unknown): string | undefined {
             ].includes(column)
           "
           :min-width="
-            id==='task-manager'&&column==='name' ? 160 : ['path', 'evidence', 'url', 'source'].includes(column) ? 220 : 100
+            id==='task-manager'&&column==='name' ? 160 : ['path', 'evidence', 'url', 'source', 'unit_usage', 'configured_sites'].includes(column) ? 220 : 100
           "
           show-overflow-tooltip
-          ><template #default="{ row }">{{
-            id === 'file-monitor' && key === 'policies' && column === 'site_id'
+          ><template v-if="id === 'nfs-manager' && key === 'mounts' && column === 'state'" #header>服务单元</template>
+          <template #default="{ row }">{{
+            id === 'nfs-manager' && key === 'mounts' && column === 'actual_mounted'
+              ? row.actual_mounted === true ? '已验证' : row.mount_error ? '需核对' : '未挂载'
+              : id === 'nfs-manager' && key === 'mounts' && column === 'port'
+                ? row.port || 2049
+                : ((id === 'file-monitor' && key === 'policies') || (id === 'pure-ftpd' && key === 'users')) && column === 'site_id'
               ? monitorSiteNames.get(row.site_id) || row.site_id
               : id === 'file-monitor' && key === 'policies' && column === 'enabled'
                 ? row.enabled === true ? '启用' : row.enabled === false ? '暂停' : '待核对'
-                : format(column, row[column], row)
+                : column === 'unit_usage' && row.unit_usage
+                  ? [
+                      'PID ' + row.unit_usage.main_pid,
+                      row.unit_usage.tasks === undefined ? '' : row.unit_usage.tasks + ' 个任务',
+                      row.unit_usage.memory_bytes === undefined ? '' : format('bytes', row.unit_usage.memory_bytes) + ' 内存',
+                      row.unit_usage.cpu_seconds === undefined ? '' : format('seconds', row.unit_usage.cpu_seconds) + ' 秒 CPU 累计',
+                    ].filter(Boolean).join(' · ')
+                  : format(column, row[column], row)
           }}</template></el-table-column
         >
         <el-table-column
@@ -994,6 +1101,8 @@ function mobileDownloadURL(item: unknown): string | undefined {
               >{{
                 key === "processes"
                   ? "选择终止"
+                  : id === "nfs-manager" && key === "mounts"
+                    ? "选择卸载"
                   : id === "disk-analysis"
                     ? "查看目录"
                     : id === "file-monitor" && key === "policies" ? "编辑设置" : "填入表单"
@@ -1008,6 +1117,9 @@ function mobileDownloadURL(item: unknown): string | undefined {
           ></el-table-column
         >
       </el-table>
+      <el-pagination v-if="id === 'pure-ftpd' && key === 'users' && matchingFTPAccounts.length > ftpAccountsPerPage"
+        v-model:current-page="ftpAccountPage" :page-size="ftpAccountsPerPage" :total="matchingFTPAccounts.length"
+        layout="prev, pager, next" aria-label="FTP 账户分页" />
     </section>
     <dl v-if="info.length" class="report-info">
       <template v-for="[key, value] in info" :key="key"
@@ -1092,6 +1204,14 @@ function mobileDownloadURL(item: unknown): string | undefined {
 .diagnosis-check {
   margin-top: 18px;
 }
+.load-balance-entry-filter {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-bottom: 12px;
+}
+.load-balance-entry-filter .el-input { width: min(100%, 300px); }
 .report-group small {
   font-weight: normal;
   color: #758094;

@@ -54,6 +54,9 @@ func validateFileMonitorHistoryDetail(d fileMonitorHistoryDetail, event moduleEv
 			return errors.New("文件监控历史文件身份无效")
 		}
 		seen[row.SiteID+"/"+row.Path] = true
+		if !validFileMonitorPHPScan(row.moduleChange) {
+			return errors.New("PHP 变更检测记录无效")
+		}
 		before, after := fileMonitorHistoryDigest(row.Before), fileMonitorHistoryDigest(row.After)
 		switch row.Kind {
 		case "created":

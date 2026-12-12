@@ -130,7 +130,7 @@ func (own *memcachedUnixOriginalRun) otherTransactions(ctx context.Context) erro
 	if err := (memcachedUpdateJournalStore{base: memcachedUpdateJobsRoot}).checkProgramUpgrade(ctx); err != nil {
 		return err
 	}
-	if err := (memcachedUnixJournalStore{base: memcachedUnixInstallJobsRoot}).checkOriginalTransactions(ctx, own); err != nil {
+	if err := (memcachedUnixJournalStore{base: memcachedUnixInstallJobsRoot}).checkOriginalTransactions(ctx, own, 0); err != nil {
 		return err
 	}
 	head, err := own.j.read()

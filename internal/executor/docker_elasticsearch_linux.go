@@ -88,17 +88,33 @@ func (c elasticsearchSnapshotHTTP) call(ctx context.Context, method, path string
 		}
 		config.WriteString("header = \"Content-Type: application/json\"\ndata-binary = " + strconv.Quote(string(b)) + "\n")
 	}
-	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	// A cold container must start curl and finish its first authenticated
+	// request. Repository registration also waits for Elasticsearch to verify
+	// the volume. The enclosing executor request still has its 58-second limit.
+	querySeconds := 12
+	if method == http.MethodPut && path == elasticSnapshotRepoAPI+"?verify=true" {
+		querySeconds = 24
+	}
+	if method == http.MethodGet && strings.HasPrefix(path, "/_resolve/index/") {
+		// The separate index overview allows a cold cluster metadata read
+		// without lengthening the limits of the mutating snapshot requests.
+		querySeconds = 24
+	}
+	ctx, cancel := context.WithTimeout(ctx, time.Duration(querySeconds+3)*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "/usr/bin/docker", "--host", "unix:///run/docker.sock", "exec", "-i", c.id,
 		"/usr/bin/curl", "--disable", "--config", "-", "--silent", "--show-error", "--noproxy", "*",
-		"--connect-timeout", "3", "--max-time", "6", "--max-filesize", "262144", "--request", method,
+		"--connect-timeout", "3", "--max-time", strconv.Itoa(querySeconds), "--max-filesize", "262144", "--request", method,
 		"--write-out", "\n%{http_code}", "http://127.0.0.1:9200"+path)
 	cmd.Env = []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LANG=C.UTF-8"}
 	cmd.Stdin = strings.NewReader(config.String())
 	stdout, stderr := &boundedBuffer{max: 264 << 10}, &boundedBuffer{max: 1024}
 	cmd.Stdout, cmd.Stderr, cmd.WaitDelay = stdout, stderr, time.Second
 	if err := cmd.Run(); err != nil || ctx.Err() != nil || stdout.truncated {
+		var exit *exec.ExitError
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.As(err, &exit) && exit.ExitCode() == 28 {
+			return 0, errors.New("等待 Elasticsearch 原请求状态超时，请核对后再提交")
+		}
 		return 0, errors.New("无法核对 Elasticsearch 原请求状态")
 	}
 	// Elasticsearch JSON may include newlines. The last line is curl's status.
@@ -142,7 +158,10 @@ func (c elasticsearchSnapshotHTTP) verifyRepository(ctx context.Context, create 
 		}
 		status, err = c.call(ctx, http.MethodPut, elasticSnapshotRepoAPI+"?verify=true",
 			map[string]any{"type": "fs", "settings": map[string]any{"location": core.ElasticsearchSnapshotRepositoryPath}}, &ack)
-		if err != nil || status != http.StatusOK || !ack.Acknowledged {
+		if err != nil {
+			return err
+		}
+		if status != http.StatusOK || !ack.Acknowledged {
 			return errors.New("Elasticsearch 未确认独立快照仓库")
 		}
 		return nil
@@ -407,7 +426,10 @@ func withElasticsearchSnapshotProject(ctx context.Context, id, submittedPassword
 		return err
 	}
 	after, err := inspectElasticsearchSnapshotContainer(ctx, p, image)
-	if err != nil || before.ID != after.ID || before.State != after.State {
+	if err != nil {
+		return errors.New("未能复核 Elasticsearch 实例，请查询原快照操作状态")
+	}
+	if before.ID != after.ID || before.State != after.State {
 		return errors.New("快照操作期间实例状态已变化，请核对原操作")
 	}
 	return nil

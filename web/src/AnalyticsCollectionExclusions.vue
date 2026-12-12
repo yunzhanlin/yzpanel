@@ -3,8 +3,8 @@ import { onMounted, ref } from "vue";
 
 type Policy = { revision: number; paths: string[]; hosts: string[]; cidrs: string[] };
 type API = <T>(path: string, method?: string, body?: unknown) => Promise<T>;
-const props = defineProps<{ api: API }>();
-const endpoint = "/analytics/exclusions";
+const props = defineProps<{ api: API; site?: string; domain?: string }>();
+const endpoint = props.site ? `/analytics/sites/${props.site}/exclusions` : "/analytics/exclusions";
 const policy = ref<Policy>();
 const paths = ref("");
 const hosts = ref("");
@@ -45,7 +45,7 @@ async function save() {
     const expected = policy.value.revision;
     const applied = await props.api<Policy>(endpoint, "PUT", {
       revision: expected,
-      paths: lines(paths.value), hosts: lines(hosts.value), cidrs: lines(cidrs.value),
+      paths: lines(paths.value), hosts: lines(hosts.value), cidrs: lines(cidrs.value.replaceAll(",", "\n").replaceAll("，", "\n")),
     });
     if (applied.revision !== expected + 1) throw new Error("未能确认保存结果");
     show(applied);
@@ -63,7 +63,8 @@ onMounted(load);
 
 <template>
   <section class="collection-exclusions" aria-label="采集排除规则">
-    <p>规则应用于所有已开启浏览器采集的网站。命中任一规则的后续事件和会话画面不进入统计，已保存的数据继续保留。</p>
+    <p v-if="site">适用网站 <strong>{{ domain || site }}</strong>。本站继续应用全局规则，命中任一规则的后续事件和会话画面会被过滤。</p>
+    <p v-else>规则应用于所有已开启浏览器采集的网站。命中任一规则的后续事件和会话画面会被过滤。</p>
     <el-alert v-if="error" :title="error" type="error" :closable="false" />
     <div v-if="policy" class="collection-rule-fields">
       <label>
@@ -78,7 +79,7 @@ onMounted(load);
       </label>
       <label>
         <strong>排除 IP</strong>
-        <span>每行一个 IPv4、IPv6 或 CIDR。按面板已核实的客户端连接地址匹配。</span>
+        <span>IPv4、IPv6 或 CIDR 可换行或用逗号分隔。仅匹配已核实的客户端地址。</span>
         <textarea v-model="cidrs" rows="6" maxlength="5000" :disabled="busy" aria-label="排除 IP" />
       </label>
     </div>

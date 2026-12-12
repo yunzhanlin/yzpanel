@@ -209,6 +209,12 @@ func smtpNotificationMessage(d outboundDelivery, v *SMTPNotificationInput) ([]by
 			return strconv.Itoa(n)
 		}
 		body += fmt.Sprintf("日期：%s\n网站：%s（运行 %s）\n失败网站任务：%s\n失败环境任务：%s\n24 小时审计事件：%s\n14 天内到期证书：%s\n", r.Day, count("sites", r.Sites), count("running_sites", r.RunningSites), count("failed_site_jobs", r.FailedSiteJobs), count("failed_runtime_jobs", r.FailedRuntimeJobs), count("audit_events_24h", r.AuditEvents), count("certificates_due_14_days", r.CertificatesDue))
+		if r.RejectedLogins != nil {
+			body += fmt.Sprintf("24 小时内已记录的面板登录拒绝及限速：%d\n", *r.RejectedLogins)
+		}
+		if r.RegisteredBackups != nil {
+			body += fmt.Sprintf("24 小时内已登记且仍保留的备份：%d\n", *r.RegisteredBackups)
+		}
 		for _, resource := range []struct {
 			name  string
 			value *float64

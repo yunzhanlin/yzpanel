@@ -55,6 +55,12 @@ func TestIntegrityKernelEnterpriseOnlyUsesOnePrivateJournalWithoutWebsiteInstall
 	if err = os.RemoveAll(s.moduleDir(core.IntegrityKernelWebsiteApplication)); err != nil {
 		t.Fatal(err)
 	}
+	if err := s.integrityKernelCapacity(nil, "enable"); err != nil {
+		t.Fatal("first enterprise enable could not check space before the journal exists", err)
+	}
+	if _, err := os.Lstat(s.moduleDir(core.IntegrityKernelWebsiteApplication)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("read-only capacity check created a journal or installation directory", err)
+	}
 	d, err := s.integrityKernelStore(true)
 	if err != nil {
 		t.Fatal("enterprise-only installation cannot create its shared private journal", err)

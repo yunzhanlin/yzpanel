@@ -113,9 +113,20 @@ func phpWakeReadConfig(dir *os.File) ([]byte, error) {
 }
 
 func phpWakeReadSite(dir *os.File, instance string) (core.Site, []byte, error) {
+	site, raw, err := readPHPPoolBinding(dir, instance)
+	if err != nil {
+		return site, nil, err
+	}
+	if site.Settings.PHP != nil && site.Settings.PHP.ProcessManager == "dynamic" {
+		return site, nil, errors.New("PHP socket has no matching ondemand binding")
+	}
+	return site, raw, nil
+}
+
+func readPHPPoolBinding(dir *os.File, instance string) (core.Site, []byte, error) {
 	var site core.Site
 	if len(instance) < 34 || !core.ValidID(instance[:32]) {
-		return site, nil, errors.New("invalid PHP wake instance")
+		return site, nil, errors.New("invalid PHP pool instance")
 	}
 	b, err := phpWakeReadPrivate(dir, instance[:32]+".json", 131072)
 	if err != nil {
@@ -124,11 +135,11 @@ func phpWakeReadSite(dir *os.File, instance string) (core.Site, []byte, error) {
 	dec := json.NewDecoder(bytes.NewReader(b))
 	dec.DisallowUnknownFields()
 	if err = dec.Decode(&site); err != nil {
-		return site, nil, errors.New("invalid PHP wake binding")
+		return site, nil, errors.New("invalid PHP pool binding")
 	}
 	var extra any
-	if dec.Decode(&extra) != io.EOF || !validPoolSite(site) || site.ID != instance[:32] || core.PHPInstanceID(site) != instance || site.Settings.PHP != nil && site.Settings.PHP.ProcessManager == "dynamic" {
-		return site, nil, errors.New("PHP socket has no matching ondemand binding")
+	if dec.Decode(&extra) != io.EOF || !validPoolSite(site) || site.ID != instance[:32] || core.PHPInstanceID(site) != instance {
+		return site, nil, errors.New("PHP pool has no matching binding")
 	}
 	return site, b, nil
 }

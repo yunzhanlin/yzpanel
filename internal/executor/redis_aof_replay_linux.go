@@ -126,24 +126,11 @@ func migrateRedisAOFConfig(directory string, legacy, next []byte) error {
 		!bytes.Equal([]byte(redisLegacyAOFConfig(string(next))), legacy) || bytes.Count(next, []byte("user default reset off ~* &* +@all\n")) != 1 {
 		return errors.New("Redis AOF 兼容修复范围无效")
 	}
-	// Open each namespace component separately; never follow an ancestor link.
-	fd, err := unix.Open("/", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	fd, err := openRedisConfigDirectory(directory)
 	if err != nil {
 		return err
 	}
-	defer func() { unix.Close(fd) }()
-	for _, part := range strings.Split(strings.TrimPrefix(directory, "/"), "/") {
-		n, e := unix.Openat(fd, part, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
-		if e != nil {
-			return e
-		}
-		unix.Close(fd)
-		fd = n
-		var st unix.Stat_t
-		if unix.Fstat(fd, &st) != nil || st.Uid != 0 || st.Mode&0022 != 0 || st.Mode&07000 != 0 {
-			return errors.New("Redis AOF 兼容修复目录不可信")
-		}
-	}
+	defer unix.Close(fd)
 	if err = unix.Flock(fd, unix.LOCK_EX); err != nil {
 		return err
 	}
@@ -193,12 +180,40 @@ func migrateRedisAOFConfig(directory string, legacy, next []byte) error {
 	if err = redisAOFWriteOnce(bfd, "transition.json", append(proof, '\n')); err != nil {
 		return err
 	}
-	// Publish from a newly created inode, retaining the old config independently.
-	temp := ".redis-aof-" + core.ID() + ".tmp"
-	candidate, err := unix.Openat(fd, temp, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0640)
+	return replaceRedisConfig(fd, before, legacy, next)
+}
+
+func openRedisConfigDirectory(directory string) (int, error) {
+	if os.Geteuid() != 0 || !filepath.IsAbs(directory) || filepath.Clean(directory) != directory || directory == "/" {
+		return -1, errors.New("Redis 配置目录不可信")
+	}
+	fd, err := unix.Open("/", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return -1, err
+	}
+	for _, part := range strings.Split(strings.TrimPrefix(directory, "/"), "/") {
+		next, err := unix.Openat(fd, part, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+		unix.Close(fd)
+		if err != nil {
+			return -1, err
+		}
+		fd = next
+		var metadata unix.Stat_t
+		if unix.Fstat(fd, &metadata) != nil || metadata.Uid != 0 || metadata.Mode&0022 != 0 || metadata.Mode&07000 != 0 {
+			unix.Close(fd)
+			return -1, errors.New("Redis 配置目录不可信")
+		}
+	}
+	return fd, nil
+}
+
+func replaceRedisConfig(dir int, before unix.Stat_t, original, next []byte) error {
+	temp := ".redis-config-" + core.ID() + ".tmp"
+	candidate, err := unix.Openat(dir, temp, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0640)
 	if err != nil {
 		return err
 	}
+	defer unix.Unlinkat(dir, temp, 0)
 	file := os.NewFile(uintptr(candidate), temp)
 	if err = file.Chown(0, int(before.Gid)); err == nil {
 		err = file.Chmod(0640)
@@ -216,12 +231,12 @@ func migrateRedisAOFConfig(directory string, legacy, next []byte) error {
 	if err != nil {
 		return err
 	}
-	current, identity, err := redisAOFReadAt(fd, "redis.conf", 0640, &before.Gid)
-	if err != nil || !redisAOFStatEqual(identity, before) || !bytes.Equal(current, legacy) {
-		return errors.New("Redis AOF 兼容修复发布前原配置已变化，保留证据并停止")
+	current, identity, err := redisAOFReadAt(dir, "redis.conf", 0640, &before.Gid)
+	if err != nil || !redisAOFStatEqual(identity, before) || !bytes.Equal(current, original) {
+		return errors.New("Redis 发布前原配置已变化")
 	}
-	if err = unix.Renameat(fd, temp, fd, "redis.conf"); err != nil {
+	if err = unix.Renameat(dir, temp, dir, "redis.conf"); err != nil {
 		return err
 	}
-	return unix.Fsync(fd)
+	return unix.Fsync(dir)
 }

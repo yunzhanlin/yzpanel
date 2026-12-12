@@ -138,8 +138,8 @@ func TestThreatIDSOperationsInterruptedExecutionAndDispatchedRecoveryAreNotSucce
 	}
 }
 
-func TestThreatIDSOperationsOnlyTypedPreMutationLegacyDeclineIsTerminal(t *testing.T) {
-	for _, scenario := range []string{"start", "boot-enable", "boot-disable", "recover", "same-text", "unknown-typed", "unknown-error"} {
+func TestThreatIDSOperationsOnlyTypedPreMutationDeclineIsTerminal(t *testing.T) {
+	for _, scenario := range []string{"start", "boot-enable", "boot-disable", "recover", "same-text", "unknown-typed", "unknown-error", "missing-preparation", "copied-preparation-text", "preparation-wrong-action"} {
 		t.Run(scenario, func(t *testing.T) {
 			s := threatIDSOperationsFixture(t)
 			input := core.NetworkIDSOperationRequest{Action: "ids-start", Input: core.NetworkIDSOperationInput{ExpectedRevision: 1}}
@@ -151,12 +151,21 @@ func TestThreatIDSOperationsOnlyTypedPreMutationLegacyDeclineIsTerminal(t *testi
 				enabled := scenario == "boot-enable"
 				input.Input.Enabled = &enabled
 			}
+			if scenario == "missing-preparation" || scenario == "copied-preparation-text" {
+				input.Action = "ids-config"
+				input.Input.Interface = "lo"
+				input.Input.HomeNetworks = []string{"127.0.0.0/8"}
+			}
 			id := core.ID()
 			if _, err := s.enqueueThreatIDSOperation(id, input); err != nil {
 				t.Fatal(err)
 			}
 			s.drainThreatIDSOperations(func(context.Context, string, core.AppModuleInput) (any, error) {
 				switch scenario {
+				case "missing-preparation", "preparation-wrong-action":
+					return nil, threatIDSPreMutationDecline{errThreatIDSPreparationIncomplete}
+				case "copied-preparation-text":
+					return nil, errors.New(errThreatIDSPreparationIncomplete.Error())
 				case "same-text":
 					return nil, errors.New(errThreatIDSLegacyCapture.Error())
 				case "unknown-typed":
@@ -169,7 +178,7 @@ func TestThreatIDSOperationsOnlyTypedPreMutationLegacyDeclineIsTerminal(t *testi
 			})
 			out, err := s.threatIDSOperation(id)
 			want := "needs-attention"
-			if scenario == "start" || scenario == "boot-enable" {
+			if scenario == "start" || scenario == "boot-enable" || scenario == "missing-preparation" {
 				want = "failed"
 			}
 			if err != nil || out.State != want || out.Error == "" {

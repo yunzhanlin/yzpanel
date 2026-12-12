@@ -332,16 +332,19 @@ func TestLoadBalanceRoutingSaveRequiresCurrentVersionExactAuthorityAndPreservesD
 	in.HealthCheck = lbRoutingFixtureEntry().HealthCheck
 	in.Confirm = "ENABLE HEALTH ROUTING " + in.Domain
 	before := lbFiles(t, s, in.Domain)
-	if _, err := s.moduleLoadBalance(context.Background(), "save", in); err == nil {
-		t.Fatal("old version implicitly upgraded active authority")
+	for _, version := range []string{"1.6.0", "1.9.0"} {
+		lbRoutingInstalled(t, s, version)
+		if _, err := s.moduleLoadBalance(context.Background(), "save", in); err == nil || !strings.Contains(err.Error(), "安装记录") {
+			t.Fatal("unsupported or unverified installation did not return the exact failure class", version, err)
+		}
+		lbAssertFiles(t, s, in.Domain, before)
 	}
-	lbAssertFiles(t, s, in.Domain, before)
 	lbRoutingInstalled(t, s, "1.7.0")
 	for _, confirm := range []string{"", "ENABLE HEALTH ROUTING other.example.test", in.Confirm + " "} {
 		bad := in
 		bad.Confirm = confirm
-		if _, err := s.moduleLoadBalance(context.Background(), "save", bad); err == nil {
-			t.Fatal("inexact active authority accepted", confirm)
+		if _, err := s.moduleLoadBalance(context.Background(), "save", bad); err == nil || !strings.Contains(err.Error(), "精确确认短语") {
+			t.Fatal("inexact active authority did not return a confirmation error", confirm, err)
 		}
 		lbAssertFiles(t, s, in.Domain, before)
 	}

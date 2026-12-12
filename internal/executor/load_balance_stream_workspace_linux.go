@@ -36,7 +36,12 @@ func observeLoadBalanceStreamWorkspace(ctx context.Context) (loadBalanceStreamWo
 		return out, nil
 	}
 	defer installed.close()
-	out.Available, out.State = true, "unknown"
+	return observeInstalledLoadBalanceStreamWorkspace(ctx, installed)
+}
+
+func observeInstalledLoadBalanceStreamWorkspace(ctx context.Context, installed *loadBalanceStreamInstalledContext) (loadBalanceStreamWorkspace, error) {
+	out := loadBalanceStreamWorkspace{Format: 1, Version: loadbalancestream.AppVersion, State: "unknown",
+		Available: true, BindAddress: "127.0.0.1", Entries: []loadbalancestream.Entry{}}
 	source, err := openLoadBalanceStreamCoreAuthority(ctx)
 	if err != nil {
 		return out, err

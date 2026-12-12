@@ -13,6 +13,15 @@ const bytes=(n:number)=>{let v=n,i=0;const units=['B','KiB','MiB','GiB','TiB'];w
   <div class="report-metrics daily-counts">
    <article v-for="item in summary.counts" :key="item.key" :class="{attention:item.value!==null&&item.value>0&&['failed_site_jobs','failed_runtime_jobs','certificates_due_14_days'].includes(item.key)}"><span>{{item.label}}</span><strong>{{item.value===null?'未记录':item.value}}</strong></article>
   </div>
+  <section v-if="summary.operations.length" aria-label="近 24 小时登录与备份">
+   <h4>近 24 小时登录与备份</h4>
+   <div class="daily-counts">
+    <article v-for="item in summary.operations" :key="item.key"
+      :class="{ attention: item.key === 'panel_login_denied_24h' && (item.value ?? 0) > 0 }">
+     <span>{{ item.label }}</span><strong>{{ item.value ?? '未核对' }}</strong>
+    </article>
+   </div>
+  </section>
   <section aria-label="保存时的资源使用率"><h4>资源使用率</h4>
    <div class="daily-resources"><article v-for="item in summary.metrics" :key="item.key"><span>{{item.label}}</span><strong>{{item.value===null?'待核对':`${item.value.toFixed(1)}%`}}</strong><el-progress v-if="item.value!==null" :percentage="item.value" :show-text="false" :status="item.value>=90?'exception':undefined" /><p v-else>未取得有效采样，不按 0% 展示</p></article></div>
   </section>

@@ -43,6 +43,8 @@ type DatabaseBackup struct {
 	Provenance *DatabaseBackupProvenance `json:"provenance,omitempty"`
 }
 type DatabaseOperation struct {
+	StorageMove       *MySQLStorageSelection       `json:"storage_move,omitempty"`
+	NewPort           int                          `json:"new_port,omitempty"`
 	RestoreRuntime    *DatabaseRestoreRuntime      `json:"restore_runtime,omitempty"`
 	Restore           *DatabaseRestoreConfirmation `json:"restore_confirmation,omitempty"`
 	BackupConsistency string                       `json:"backup_consistency,omitempty"`
@@ -65,6 +67,7 @@ type MariaDBMigrationSource struct {
 	Database MariaDBDatabase `json:"database"`
 }
 type DatabaseResult struct {
+	ServerPort     int                     `json:"server_port,omitempty"`
 	RestoreNoWork  *DatabaseRestoreNoWork  `json:"restore_no_work,omitempty"`
 	RestoreCleanup *DatabaseRestoreCleanup `json:"restore_cleanup,omitempty"`
 	DatabaseStatus string                  `json:"database_status,omitempty"`
@@ -80,7 +83,7 @@ var databaseName = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
 func ValidDatabaseName(s string) bool { return databaseName.MatchString(s) }
 func ValidDatabaseServer(s DatabaseServer) bool {
 	r, ok := runtimecatalog.Find(s.ReleaseID)
-	return ValidID(s.ID) && len([]rune(s.Name)) >= 1 && len([]rune(s.Name)) <= 40 && ok && r.Family == "mysql" && s.Port >= 13306 && s.Port <= 13999
+	return ValidID(s.ID) && len([]rune(s.Name)) >= 1 && len([]rune(s.Name)) <= 40 && ok && r.Family == "mysql" && ValidMySQLInstancePort(s.Port)
 }
 func (s *Store) migrateDatabases() error {
 	_, e := s.DB.Exec(`CREATE TABLE IF NOT EXISTS mysql_servers(id TEXT PRIMARY KEY,name TEXT NOT NULL UNIQUE,release_id TEXT NOT NULL REFERENCES runtime_installations(id),port INTEGER NOT NULL UNIQUE,status TEXT NOT NULL,created_at TEXT NOT NULL);
@@ -201,6 +204,12 @@ func validateMySQLMigrationAvailability(tx *sql.Tx, op DatabaseOperation) error 
 }
 
 func (s *Store) QueueDatabase(op DatabaseOperation, key, actor string) (string, error) {
+	if !op.ValidStorageMove() {
+		return "", errors.New("MySQL 数据迁移参数无效")
+	}
+	if !op.ValidPortChange() {
+		return "", errors.New("MySQL 端口修改参数无效")
+	}
 	if op.RestoreRuntime != nil && (!WholeInstanceDatabaseRestore(op.Restore) || !ValidDatabaseRestoreRuntime(op.RestoreRuntime) || op.Action != "restore_database") {
 		return "", errors.New("恢复运行协议与操作不匹配")
 	}
@@ -237,6 +246,12 @@ func (s *Store) QueueDatabase(op DatabaseOperation, key, actor string) (string, 
 		if databaseLifecycleAction(op.Action) {
 			same = same && old.PreviousDatabase != nil && old.PreviousDatabase.Revision == op.Database.Revision
 		}
+		if op.Action == MySQLStorageMoveAction {
+			same = same && old.Server == op.Server && old.StorageMove != nil && *old.StorageMove == *op.StorageMove
+		}
+		if op.Action == MySQLPortChangeAction {
+			same = same && old.Server.Port == op.Server.Port && old.Server.ReleaseID == op.Server.ReleaseID && old.NewPort == op.NewPort
+		}
 		if op.Action == "create_instance" {
 			same = old.Action == op.Action && old.Server.Name == op.Server.Name && old.Server.ReleaseID == op.Server.ReleaseID && old.Server.Port == op.Server.Port
 		}
@@ -271,6 +286,9 @@ func (s *Store) QueueDatabase(op DatabaseOperation, key, actor string) (string, 
 		if !ValidDatabaseServer(op.Server) {
 			return "", errors.New("请选择已安装 MySQL，实例名称 1–40 字，端口 13306–13999")
 		}
+		if e = checkMySQLPortAvailability(tx, op.Server.Port, ""); e != nil {
+			return "", e
+		}
 		_, e = tx.Exec(`INSERT INTO mysql_servers VALUES(?,?,?,?,?,?)`, op.Server.ID, op.Server.Name, op.Server.ReleaseID, op.Server.Port, op.Server.Status, op.Server.CreatedAt)
 		if e != nil {
 			return "", errors.New("实例名称或端口已占用，或目标版本未安装")
@@ -290,7 +308,7 @@ func (s *Store) QueueDatabase(op DatabaseOperation, key, actor string) (string, 
 		if n != 0 {
 			return "", errors.New("原实例有待交付的恢复控制请求，请先核对原任务")
 		}
-		if e = tx.QueryRow(`SELECT count(*) FROM mysql_jobs j WHERE (j.state IN ('queued','running','cleanup_pending') OR (j.kind='restore_database' AND j.state IN ('failed','needs_attention') AND json_extract(j.payload,'$.restore_confirmation.format')=2 AND EXISTS(SELECT 1 FROM mysql_databases d WHERE d.id=json_extract(j.payload,'$.database.id') AND d.status='needs_attention'))) AND (j.target_id=? OR json_extract(j.payload,'$.target_server.id')=?)`, lockID, lockID).Scan(&n); e != nil {
+		if e = tx.QueryRow(`SELECT count(*) FROM mysql_jobs j WHERE (j.state IN ('queued','running','cleanup_pending') OR (j.kind='change_instance_port' AND j.state='needs_attention') OR (j.kind='restore_database' AND j.state IN ('failed','needs_attention') AND json_extract(j.payload,'$.restore_confirmation.format')=2 AND EXISTS(SELECT 1 FROM mysql_databases d WHERE d.id=json_extract(j.payload,'$.database.id') AND d.status='needs_attention'))) AND (j.target_id=? OR json_extract(j.payload,'$.target_server.id')=?)`, lockID, lockID).Scan(&n); e != nil {
 			return "", e
 		}
 		if n > 0 {
@@ -332,6 +350,14 @@ func (s *Store) QueueDatabase(op DatabaseOperation, key, actor string) (string, 
 		_, e = tx.Exec(`INSERT INTO mysql_databases VALUES(?,?,?,?,?,?)`, op.Database.ID, op.Database.ServerID, op.Database.Name, op.Database.Username, op.Database.Status, op.Database.CreatedAt)
 		if e != nil {
 			return "", errors.New("MySQL 目标实例已有同名数据库，请选择空目标")
+		}
+	case MySQLStorageMoveAction:
+		if e = checkMySQLStorageMove(tx, op); e != nil {
+			return "", e
+		}
+	case MySQLPortChangeAction:
+		if e = checkMySQLPortChange(tx, op, ""); e != nil {
+			return "", e
 		}
 	case "create_instance", "start_instance", "stop_instance", "restart_instance":
 	case "create_database", "import_database":
@@ -404,6 +430,35 @@ func (s *Store) FinishDatabase(op DatabaseOperation, result DatabaseResult) erro
 		return e
 	}
 	defer tx.Rollback()
+	if op.Action == MySQLPortChangeAction {
+		// A failed transport or incomplete executor receipt cannot release
+		// either port until the original operation has been reconciled.
+		var state string
+		if e = tx.QueryRow(`SELECT state FROM mysql_jobs WHERE id=? AND kind=?`, op.JobID, MySQLPortChangeAction).Scan(&state); e != nil {
+			return e
+		}
+		if state != "running" {
+			return nil
+		}
+		switch {
+		case result.State == "succeeded" && result.ServerPort == op.NewPort && result.ServerStatus == "stopped":
+			update, err := tx.Exec(`UPDATE mysql_servers SET port=? WHERE id=? AND port=? AND release_id=? AND status='stopped'`,
+				op.NewPort, op.Server.ID, op.Server.Port, op.Server.ReleaseID)
+			if err != nil {
+				return err
+			}
+			if changed, err := update.RowsAffected(); err != nil || changed != 1 {
+				return errors.New("未能将端口回执绑定到原 MySQL 实例")
+			}
+		case result.State == "failed" && result.ServerPort == op.Server.Port:
+			// The native manifest verified that the original port remains configured.
+		default:
+			result.State = "needs_attention"
+			if result.Error == "" {
+				result.Error = "新端口未获确认，请核对原任务后重试"
+			}
+		}
+	}
 	if result.RestoreNoWork != nil {
 		if e = finishDatabaseRestoreNoWork(tx, op, result); e != nil {
 			return e
@@ -572,6 +627,12 @@ func RunDatabaseWorker(ctx context.Context, s *Store, ex *ExecutorClient) {
 		} else {
 			e = ex.Call(ctx, "POST", "/v1/databases/jobs", op, &result)
 		}
+		if e != nil && op.Action == MySQLPortChangeAction {
+			var observed DatabaseResult
+			if observeErr := ex.Call(ctx, "GET", "/v1/databases/jobs/"+id, nil, &observed); observeErr == nil {
+				result, e = observed, nil
+			}
+		}
 		for e == nil && result.State != "succeeded" && result.State != "failed" && result.State != DatabaseRestoreCleanupPending {
 			select {
 			case <-ctx.Done():
@@ -588,6 +649,13 @@ func RunDatabaseWorker(ctx context.Context, s *Store, ex *ExecutorClient) {
 		if ctx.Err() != nil {
 			return
 		}
+		if op.Action == MySQLPortChangeAction && (e != nil || result.State == "failed" && result.ServerPort == 0) {
+			var observed DatabaseResult
+			if observeErr := ex.Call(ctx, "GET", "/v1/databases/jobs/"+id, nil, &observed); observeErr == nil &&
+				(observed.State == "succeeded" || observed.State == "failed") {
+				result, e = observed, nil
+			}
+		}
 		if e != nil {
 			result.State = "failed"
 			result.Error = e.Error()
@@ -598,6 +666,8 @@ func RunDatabaseWorker(ctx context.Context, s *Store, ex *ExecutorClient) {
 	}
 }
 func (a *Server) databaseRoutes(m *http.ServeMux) {
+	a.mysqlDiagnosticsRoutes(m)
+	m.HandleFunc("POST /api/databases/instances/{id}/port", a.authorize(a.changeMySQLPort))
 	a.databaseRestoreRecoveryRoutes(m)
 	m.HandleFunc("GET /api/databases/restore-capabilities", a.authorize(func(w http.ResponseWriter, r *http.Request, u identity) {
 		_, e := a.installedDatabaseRestoreRuntime(r.Context())
@@ -825,11 +895,21 @@ func (s *Store) RetryDatabase(id, actor string) error {
 	}
 	for _, server := range ids {
 		var n int
-		if e = tx.QueryRow(`SELECT count(*) FROM mysql_jobs WHERE state IN ('queued','running') AND (target_id=? OR json_extract(payload,'$.target_server.id')=?)`, server, server).Scan(&n); e != nil {
+		if e = tx.QueryRow(`SELECT count(*) FROM mysql_jobs WHERE id<>? AND (state IN ('queued','running') OR (kind='change_instance_port' AND state='needs_attention')) AND (target_id=? OR json_extract(payload,'$.target_server.id')=?)`, id, server, server).Scan(&n); e != nil {
 			return e
 		}
 		if n > 0 {
 			return errors.New("源或目标实例已有进行中的任务")
+		}
+	}
+	if op.Action == MySQLStorageMoveAction {
+		if e = checkMySQLStorageMove(tx, op); e != nil {
+			return e
+		}
+	}
+	if op.Action == MySQLPortChangeAction {
+		if e = checkMySQLPortChange(tx, op, id); e != nil {
+			return e
 		}
 	}
 	if op.Action == "migrate_database" {

@@ -22,10 +22,11 @@ type moduleIntegrityPolicy struct {
 	LastError    string `json:"last_error,omitempty"`
 	FailureCount int    `json:"failure_count"`
 
-	Revision    int64  `json:"revision"`
-	Realtime    bool   `json:"realtime"`
-	LastTrigger string `json:"last_trigger,omitempty"`
-	LastCheckAt string `json:"last_check_at,omitempty"`
+	Revision          int64  `json:"revision"`
+	Realtime          bool   `json:"realtime"`
+	MonitorPHPChanges bool   `json:"monitor_php_changes,omitempty"`
+	LastTrigger       string `json:"last_trigger,omitempty"`
+	LastCheckAt       string `json:"last_check_at,omitempty"`
 }
 
 func (s *Service) blockModuleAutomation(key string) {
@@ -67,7 +68,7 @@ func (s *Service) resetIntegrityControl(id, site string, interval int, realtime 
 	if err != nil {
 		return err
 	}
-	return moduleWrite(s.integrityControlPath(id, site), moduleIntegrityPolicy{SiteID: site, Revision: old.Revision + 1, Enabled: true, Realtime: realtime, Interval: interval, LastState: "pending", NextRunAt: time.Now().UTC().Add(time.Duration(interval) * time.Second).Format(time.RFC3339)})
+	return moduleWrite(s.integrityControlPath(id, site), moduleIntegrityPolicy{SiteID: site, Revision: old.Revision + 1, Enabled: true, Realtime: realtime, MonitorPHPChanges: old.MonitorPHPChanges, Interval: interval, LastState: "pending", NextRunAt: time.Now().UTC().Add(time.Duration(interval) * time.Second).Format(time.RFC3339)})
 }
 func (s *Service) readIntegrityBaseline(id, site string) (moduleBaseline, error) {
 	var baseline moduleBaseline
@@ -97,6 +98,9 @@ func (s *Service) integrityPolicyRows(id string, paths []string) []map[string]an
 		baseline, err := s.readIntegrityBaseline(id, site)
 		policy, controlErr := s.readIntegrityPolicy(id, site)
 		row := map[string]any{"site_id": site, "revision": policy.Revision, "enabled": policy.Enabled, "realtime": policy.Realtime, "interval": policy.Interval, "next_run_at": policy.NextRunAt, "last_state": policy.LastState, "last_error": policy.LastError, "last_trigger": policy.LastTrigger, "last_check_at": policy.LastCheckAt, "signature_verified": err == nil, "excludes": baseline.Excludes, "auto_restore": baseline.AutoRestore, "files": len(baseline.Files), "created_at": baseline.CreatedAt}
+		if id == "file-monitor" {
+			row["monitor_php_changes"] = policy.MonitorPHPChanges
+		}
 		status := s.moduleWatchStatus[id+"/"+site]
 		if !policy.Enabled || !policy.Realtime {
 			status.State = "disabled"
@@ -158,7 +162,13 @@ func (s *Service) moduleIntegrityControl(id, action string, in core.AppModuleInp
 	if _, err := os.Lstat(filepath.Join(s.moduleDir(id), "baselines", in.SiteID, "baseline.json")); err != nil {
 		return nil, errors.New("基线不存在")
 	}
+	if in.MonitorPHPChanges != nil && (id != "file-monitor" || action != "watch-mode") {
+		return nil, errors.New("自动检测必须在文件监控的检测设置中保存")
+	}
 	if action == "watch-mode" {
+		if in.MonitorPHPChanges != nil {
+			policy.MonitorPHPChanges = *in.MonitorPHPChanges
+		}
 		if in.Interval != 0 && (in.Interval < 60 || in.Interval > 86400) {
 			return nil, errors.New("补查间隔应为 60–86400 秒")
 		}
@@ -189,7 +199,11 @@ func (s *Service) moduleIntegrityControl(id, action string, in core.AppModuleInp
 		delete(s.moduleAutoBlocked, id+"/"+in.SiteID)
 	}
 	s.wakeIntegrityWatcher()
-	return map[string]any{"site_id": in.SiteID, "revision": policy.Revision, "enabled": policy.Enabled, "realtime": policy.Realtime, "interval": policy.Interval, "next_run_at": policy.NextRunAt}, nil
+	result := map[string]any{"site_id": in.SiteID, "revision": policy.Revision, "enabled": policy.Enabled, "realtime": policy.Realtime, "interval": policy.Interval, "next_run_at": policy.NextRunAt}
+	if id == "file-monitor" {
+		result["monitor_php_changes"] = policy.MonitorPHPChanges
+	}
+	return result, nil
 }
 func (s *Service) runDueIntegrity(now time.Time) {
 	for _, id := range []string{"file-monitor", "website-tamper-proof", "enterprise-tamper-proof"} {

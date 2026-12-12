@@ -316,7 +316,11 @@ func dualTemplatePort(config composeConfig, id string) (int, error) {
 }
 
 func composeLock(ctx context.Context) (context.Context, func(), error) {
-	lease, err := productionDockerMutationStore().begin(ctx)
+	return composeLockWithAdmission(ctx, ctx)
+}
+
+func composeLockWithAdmission(ctx, admission context.Context) (context.Context, func(), error) {
+	lease, err := productionDockerMutationStore().begin(admission)
 	if err != nil {
 		return ctx, nil, err
 	}
@@ -377,18 +381,38 @@ func RunComposeJob(id string) (ret error) {
 	if e = os.Remove(filepath.Join(dockerJobs, id+".compose.request.json")); e != nil {
 		return e
 	}
+	resultPath := filepath.Join(dockerJobs, id+".result.json")
 	result := core.DockerJobResult{JobID: id, Kind: "compose", State: "running", ProjectID: op.ProjectID}
-	_ = writeJSON(filepath.Join(dockerJobs, id+".result.json"), result)
+	report := func(message string) {
+		result.Message = message
+		_ = writeJSON(resultPath, result)
+	}
+	report("核对本次作业与 Docker 变更条件")
+	var unlock func()
 	defer func() {
+		if unlock != nil {
+			defer unlock()
+		}
 		if ret != nil {
 			result.State, result.Error = "failed", dockerJobStatusText(ret.Error())
 		} else {
 			result.State, result.Message = "succeeded", "Compose 作业完成"
 		}
-		if writeErr := writeJSON(filepath.Join(dockerJobs, id+".result.json"), result); ret == nil {
+		if writeErr := writeJSON(resultPath, result); ret == nil {
 			ret = writeErr
 		}
 	}()
+
+	// Dispatch uses a separate, short-lived lease. Allow its service activation
+	// to settle, then keep one authority across pulling, starting and receipt
+	// publication. Nested Compose commands reuse this lease.
+	admission, stopAdmission := context.WithTimeout(ctx, 20*time.Second)
+	ctx, unlock, e = composeLockWithAdmission(ctx, admission)
+	stopAdmission()
+	if e != nil {
+		return fmt.Errorf("核对 Compose 作业权限与未结事务: %w", e)
+	}
+
 	if op.Action == "create" && core.IsMongoDBTemplate(op.TemplateID) {
 		if err := core.MongoDBKernelCompatibility(op.TemplateID); err != nil {
 			return err
@@ -492,6 +516,7 @@ func RunComposeJob(id string) (ret error) {
 		if e = atomicWrite(filepath.Join(tmpDir, "metadata.json"), b, 0600); e != nil {
 			return e
 		}
+		report("核对并拉取固定镜像")
 		if _, e = composePull(ctx, composeArgs(metadata, tmpDir, "pull")...); e != nil {
 			return e
 		}
@@ -511,6 +536,7 @@ func RunComposeJob(id string) (ret error) {
 				return err
 			}
 		}
+		report("启动容器并登记项目")
 		if _, e = composeCommand(ctx, composeArgs(metadata, tmpDir, "up", "-d", "--remove-orphans")...); e != nil {
 			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
 			_, cleanupErr := composeCommand(cleanup, composeArgs(metadata, tmpDir, "down", "--remove-orphans")...)
@@ -560,6 +586,7 @@ func RunComposeJob(id string) (ret error) {
 			return err
 		}
 	}
+	report("对原 Compose 项目执行操作")
 	var args []string
 	switch op.Action {
 	case "start":
@@ -678,6 +705,18 @@ func listComposeProjects(ctx context.Context) ([]map[string]any, error) {
 		if readErr != nil {
 			return nil, readErr
 		}
+		if metadata.TemplateID == "memcached-cache" && metadata.HostPort == 0 {
+			project, err := listMemcachedUnixProject(ctx, metadata.ID)
+			if err != nil {
+				project = map[string]any{
+					"id": metadata.ID, "name": metadata.Name, "engine_name": metadata.Engine, "created_at": metadata.CreatedAt,
+					"template_id": metadata.TemplateID, "template_profile": core.MemcachedUnixProfile, "host_port": 0,
+					"services": metadata.Services, "state": "needs_attention", "state_known": false,
+				}
+			}
+			out = append(out, project)
+			continue
+		}
 		filters, _ := json.Marshal(map[string][]string{"label": {"com.docker.compose.project=" + metadata.Engine}})
 		var containers []struct {
 			ID     string `json:"Id"`
@@ -734,6 +773,8 @@ func (s *Service) dockerComposeRoutes(m *http.ServeMux) {
 	dockerRabbitMQRoutes(m)
 	dockerMongoDBRoutes(m)
 	dockerOpenLiteSpeedRoutes(m)
+	s.dockerPhpMyAdminRoutes(m)
+	m.HandleFunc("GET /v1/docker/projects/{id}/legacy-php-runtime", serveLegacyPHP8Runtime)
 	dockerElasticsearchRoutes(m)
 	m.HandleFunc("GET /v1/docker/project-requests/{id}", func(w http.ResponseWriter, r *http.Request) {
 		out, err := composeCreateStatus(dockerJobs, r.PathValue("id"), readDockerJobResult)

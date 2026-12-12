@@ -174,6 +174,39 @@ func diagnosisSiteHTTP(ctx context.Context, client *http.Client, site core.Site,
 	return result
 }
 
+func diagnosisDNS(ctx context.Context, domain string) map[string]any {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	start := time.Now()
+	addresses, err := net.DefaultResolver.LookupHost(ctx, domain)
+	return diagnosisDNSResult(addresses, time.Since(start), err)
+}
+
+func diagnosisDNSResult(addresses []string, elapsed time.Duration, err error) map[string]any {
+	result := map[string]any{"ok": false, "verdict": "fail", "dns_ms": elapsed.Milliseconds()}
+	var dns *net.DNSError
+	switch {
+	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &dns) && dns.IsTimeout:
+		result["reason_code"] = "timeout"
+		result["detail"] = "域名解析超时。请核对本机 DNS 解析器和网络。"
+	case dns != nil && dns.IsNotFound, err == nil && len(addresses) == 0:
+		result["reason_code"] = "no-address"
+		result["detail"] = "本机解析器未返回地址。请核对站点的 A 和 AAAA 记录。"
+	case err != nil:
+		result["reason_code"] = "resolver-error"
+		result["detail"] = "本机解析器未能完成查询。请核对解析器配置。"
+	default:
+		result["ok"], result["verdict"] = true, "pass"
+		result["detail"] = "本机解析器返回了域名地址。"
+		if len(addresses) > 32 {
+			addresses = addresses[:32]
+			result["addresses_truncated"] = true
+		}
+		result["addresses"] = addresses
+	}
+	return result
+}
+
 func diagnosisTLS(ctx context.Context, domain string) map[string]any {
 	// Production always uses the registered site name for both SNI and peer
 	// verification. Keep the default root store and never retry unverified.
@@ -203,7 +236,8 @@ func diagnosisTLSProbe(ctx context.Context, address string, configuration *tls.C
 	return map[string]any{"valid": true, "verdict": verdict, "detail": detail,
 		"not_before": certificate.NotBefore.UTC().Format(time.RFC3339),
 		"not_after":  certificate.NotAfter.UTC().Format(time.RFC3339),
-		"issuer":     certificate.Issuer.String(), "tls_version": tls.VersionName(state.Version)}
+		"issuer":     certificate.Issuer.String(), "tls_version": tls.VersionName(state.Version),
+		"tls_peer": conn.RemoteAddr().String()}
 }
 
 func diagnosisTLSFailure(err error, now time.Time) map[string]any {
@@ -301,17 +335,7 @@ func (s *Service) diagnoseSite(ctx context.Context, input core.AppModuleInput, n
 	ctx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
 	checks := make(map[string]map[string]any, len(order))
-	dnsCtx, dnsCancel := context.WithTimeout(ctx, 3*time.Second)
-	addresses, dnsErr := net.DefaultResolver.LookupHost(dnsCtx, marker.Domain)
-	dnsCancel()
-	dnsVerdict, dnsDetail := "pass", "本机解析器返回了域名地址。"
-	if dnsErr != nil || len(addresses) == 0 {
-		dnsVerdict, dnsDetail = "fail", "本机无法解析站点域名。检查 DNS 记录和解析器。"
-	}
-	if len(addresses) > 32 {
-		addresses = addresses[:32]
-	}
-	checks["dns"] = map[string]any{"ok": dnsVerdict == "pass", "verdict": dnsVerdict, "detail": dnsDetail, "addresses": addresses}
+	checks["dns"] = diagnosisDNS(ctx, marker.Domain)
 
 	client := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}

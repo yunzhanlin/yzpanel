@@ -111,7 +111,7 @@ test('store and security dialog expose unknown separately and keep destructive c
 });
 test('firewall paging and export stay within the actual returned time and filter receipt',async()=>{
  const {wafDraft,wafReportScope,wafReportSearch}=await import('../web/src/wafReportScope.ts');
- const filters={site_id:'a'.repeat(32),ip:' 192.0.2.2 ',rule:'cc',action:'observe'};
+ const filters={site_id:'a'.repeat(32),ip:' 192.0.2.2 ',rule:'cc',action:'observe',keyword:' /foo '};
  const draft=wafDraft(filters);
  assert.equal(draft.ip,'192.0.2.2');
  const from='2026-11-12T15:04:09Z',to='2026-11-13T15:04:09Z';
@@ -119,10 +119,10 @@ test('firewall paging and export stay within the actual returned time and filter
  const window=wafReportScope(response,draft,1,50);
  assert.deepEqual(window,{from,to});
  const query=new URLSearchParams(wafReportSearch(draft,2,50,window));
- assert.equal(query.get('from'),from);assert.equal(query.get('to'),to);assert.equal(query.get('ip'),draft.ip);
+ assert.equal(query.get('from'),from);assert.equal(query.get('to'),to);assert.equal(query.get('ip'),draft.ip);assert.equal(query.get('keyword'),'/foo');
  assert.deepEqual(wafReportScope({...response,page:2,events:Array(10).fill({})},draft,2,50,window),window);
  assert.deepEqual(wafReportScope({...response,limit:5000,events:Array(60).fill({})},draft,1,5000,window),window);
- for(const reply of [{...response,filters:{...draft,site_id:'b'.repeat(32)}},{...response,to:'2026-11-13T15:04:10Z'},{...response,observed:0},{...response,limit:5000},{...response,events:[]}]){
+ for(const reply of [{...response,filters:{...draft,keyword:'/changed'}},{...response,filters:{...draft,keyword:undefined}},{...response,filters:{...draft,site_id:'b'.repeat(32)}},{...response,to:'2026-11-13T15:04:10Z'},{...response,observed:0},{...response,limit:5000},{...response,events:[]}]){
   assert.equal(wafReportScope(reply,draft,1,50,window),undefined);
  }
  const explicit=wafDraft(filters,[new Date('2026-11-12T15:04:09.120Z'),new Date('2026-11-13T15:04:09.123Z')]);
@@ -163,4 +163,22 @@ test('actual unknown WAF original-task recheck reads once and retains exact tick
  assert(wafSource.includes("<template v-if=\"cfg && installState !== 'unknown'\">"));
  assert(wafSource.includes('只读核对原任务'));
  assert(wafSource.includes("v-if=\"installState === 'installed' && status && !status.healthy\""));
+});
+
+test('WAF event shortcuts use the panel calendar and keep the exact query range', async () => {
+ const {wafDraft,wafReportSearch,wafReportPeriod}=await import('../web/src/wafReportScope.ts');
+ const filters={site_id:'a'.repeat(32),ip:'',rule:'',action:'block',keyword:'qa-pinned-path'};
+ const now=new Date('2026-11-12T17:04:09.120Z');
+ const today=wafDraft(filters,wafReportPeriod('today','Asia/Shanghai',now));
+ assert.equal(today.from,'2026-11-12T16:00:00Z');
+ assert.equal(today.to,'2026-11-12T17:04:09Z');
+ const yesterday=wafDraft(filters,wafReportPeriod('yesterday','America/New_York',new Date('2026-03-09T11:30:00Z')));
+ assert.equal(yesterday.from,'2026-03-08T05:00:00Z');
+ assert.equal(yesterday.to,'2026-03-09T03:59:59Z');
+ const recent=wafDraft(filters,wafReportPeriod('last-24-hours','Asia/Shanghai',now));
+ assert.equal(Date.parse(recent.to)-Date.parse(recent.from),86400000);
+ const midnight=wafDraft(filters,wafReportPeriod('today','Asia/Shanghai',new Date('2026-11-12T16:00:00Z')));
+ assert.equal(midnight.to,'2026-11-12T16:00:01Z');
+ const query=new URLSearchParams(wafReportSearch(yesterday,1,50));
+ for (const key of ['from','to','site_id','keyword','action']) assert.equal(query.get(key),yesterday[key]);
 });

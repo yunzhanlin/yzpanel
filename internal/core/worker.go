@@ -69,7 +69,13 @@ func (e *ExecutorClient) Call(ctx context.Context, method, path string, in, out 
 	streamInstallRPC := method == http.MethodPost && path == "/v1/load-balance-stream/install-jobs"
 	streamControlRPC := method == http.MethodPost && path == "/v1/load-balance-stream/controls"
 	composeDispatchRPC := method == http.MethodPost && path == "/v1/docker/projects/jobs"
-	if countryRPC || streamInstallRPC || streamControlRPC || composeDispatchRPC {
+	nginxReloadRPC := method == http.MethodPost && path == "/v1/runtimes/nginx/reload"
+	nginxServiceRPC := method == http.MethodPost && path == "/v1/runtimes/nginx/service"
+	phpRestartRPC := method == http.MethodPost && strings.HasPrefix(path, "/v1/php/pools/") && strings.HasSuffix(path, "/restart")
+	mysqlTuningRPC := method == http.MethodPost && strings.HasPrefix(path, "/v1/databases/instances/") && strings.HasSuffix(path, "/tuning")
+	nginxTuningRPC := method == http.MethodPost && (path == "/v1/runtimes/nginx/tuning" || path == "/v1/runtimes/nginx/tuning/recover")
+	filesSyncReceiverRPC := (method == http.MethodPost || method == http.MethodPut) && strings.HasPrefix(path, "/v1/app-modules/files-sync/receivers")
+	if countryRPC || streamInstallRPC || streamControlRPC || composeDispatchRPC || nginxReloadRPC || nginxServiceRPC || phpRestartRPC || mysqlTuningRPC || nginxTuningRPC || filesSyncReceiverRPC {
 		guarded := *e.Client
 		if guarded.Timeout == 90*time.Second {
 			switch {
@@ -77,6 +83,10 @@ func (e *ExecutorClient) Call(ctx context.Context, method, path string, in, out 
 				guarded.Timeout = LoadBalanceStreamInstallRPCTimeout
 			case streamControlRPC:
 				guarded.Timeout = LoadBalanceStreamControlRPCTimeout
+			case nginxTuningRPC:
+				guarded.Timeout = 190 * time.Second
+			case nginxServiceRPC:
+				guarded.Timeout = nginxcontrol.ServiceResponse + 5*time.Second
 			}
 		}
 		guarded.Jar = nil
@@ -88,6 +98,16 @@ func (e *ExecutorClient) Call(ctx context.Context, method, path string, in, out 
 		return fmt.Errorf("执行服务连接失败: %w", err)
 	}
 	defer resp.Body.Close()
+	if (nginxReloadRPC || nginxServiceRPC || nginxTuningRPC) && resp.StatusCode < 400 && resp.StatusCode != http.StatusOK {
+		return errors.New("Nginx 原生服务操作未返回完整成功回执")
+	}
+	if phpRestartRPC && resp.StatusCode < 400 && resp.StatusCode != http.StatusOK {
+		return errors.New("PHP-FPM 重启未返回完整回执")
+	}
+	if mysqlTuningRPC && resp.StatusCode < 400 && resp.StatusCode != http.StatusOK {
+		return errors.New("MySQL 调参未返回完整回执")
+	}
+
 	if composeDispatchRPC && resp.StatusCode >= 300 && resp.StatusCode < 400 {
 		return errors.New("Compose 原提交返回重定向；未转发原请求")
 	}
@@ -96,6 +116,9 @@ func (e *ExecutorClient) Call(ctx context.Context, method, path string, in, out 
 	}
 	if countryRPC && (resp.StatusCode < 200 || resp.StatusCode >= 300) && resp.StatusCode < 400 {
 		return errors.New("国家数据原控制请求返回重定向或非完整状态；未跟随、改址或重新 POST")
+	}
+	if filesSyncReceiverRPC && resp.StatusCode < 400 && resp.StatusCode != http.StatusOK {
+		return errors.New("文件同步接收端未返回完整回执")
 	}
 	limit := int64(1024 * 1024)
 	if path == "/v1/waf/country" {
@@ -166,6 +189,7 @@ type ApplyRequest struct {
 	PreviousSite         *Site                 `json:"previous_site,omitempty"`
 	PreviousBindingSite  *Site                 `json:"previous_binding_site,omitempty"`
 	ExpectedCandidateSHA string                `json:"expected_candidate_sha,omitempty"`
+	PhpMyAdminMove       *PhpMyAdminPortalMove `json:"phpmyadmin_move,omitempty"`
 }
 type ApplyResult struct {
 	Receipt  *SiteApplyOperation `json:"-"`
@@ -321,6 +345,7 @@ func RunWorker(ctx context.Context, s *Store, e *ExecutorClient) {
 				}
 			}
 			var expectedConfigSHA, expectedCandidateSHA string
+			var phpMyAdminMove *PhpMyAdminPortalMove
 			if j.Kind == "switch_php" {
 				var p JobPayload
 				_ = json.Unmarshal([]byte(j.Payload), &p)
@@ -333,7 +358,12 @@ func RunWorker(ctx context.Context, s *Store, e *ExecutorClient) {
 					_ = s.Finish(j, site.Status, "网站设置版本冲突，请重新预览", nil)
 					continue
 				}
+				if p.PhpMyAdminMove != nil && (!p.PhpMyAdminMove.matches(site, *p.Settings) || p.PreviousStatus != "running") {
+					_ = s.Finish(j, site.Status, "原 phpMyAdmin 授权入口已变化，请重新核对", nil)
+					continue
+				}
 				site.Settings = *p.Settings
+				phpMyAdminMove = p.PhpMyAdminMove
 				previousStatus = p.PreviousStatus
 				enabled = p.PreviousStatus != "stopped"
 				expectedConfigSHA, expectedCandidateSHA = p.ExpectedConfigSHA, p.ExpectedCandidateSHA
@@ -372,7 +402,8 @@ func RunWorker(ctx context.Context, s *Store, e *ExecutorClient) {
 					}
 				}
 			}
-			request := ApplyRequest{Site: site, Sites: allSites, Enabled: enabled, JobID: j.ID, ExpectedConfigSHA: expectedConfigSHA}
+			request := ApplyRequest{Site: site, Sites: allSites, Enabled: enabled, JobID: j.ID,
+				ExpectedConfigSHA: expectedConfigSHA, PhpMyAdminMove: phpMyAdminMove}
 			if j.Kind == "configure_site" && previousSite.Settings.LoadBalanceDomain != site.Settings.LoadBalanceDomain {
 				request.PreviousBindingSite = &previousSite
 				request.ExpectedCandidateSHA = expectedCandidateSHA
@@ -627,6 +658,11 @@ func runRuntimeJob(ctx context.Context, s *Store, e *ExecutorClient, j Job) {
 		_ = s.finishRuntime(j, detail, result.Steps, !certain)
 		return
 	}
+	if j.Kind == nginxControlJobKind {
+		runNginxControlJob(ctx, s, e, j)
+		return
+	}
+
 	if j.Kind == "switch_nginx" {
 		sites, err := s.Sites()
 		if err != nil {

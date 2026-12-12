@@ -5,6 +5,10 @@ test('copy and open retain only the same origin and the real safety entry, witho
  assert.equal(web.mobileWebURL('https://panel.example:28888/?tmp_token=private#secret'),'https://panel.example:28888/');
  assert.equal(web.mobileWebURL('https://panel.example/0123456789abcdef0123456789abcdef/?tmp_token=private'),'https://panel.example/0123456789abcdef0123456789abcdef/');
  assert.equal(web.mobileWebURL('http://127.0.0.1:19100/'),'http://127.0.0.1:19100/');
+ assert.equal(web.mobileWebURL('https://panel.example/TestEntry?tmp_token=private#session'),'https://panel.example/TestEntry/');
+ assert.equal(web.mobileWebURL('https://panel.example/0123456789abcdef0123456789abcdef'),'https://panel.example/0123456789abcdef0123456789abcdef/');
+ assert.equal(web.mobileWebURL('https://panel.example/login?tmp_token=private'),'https://panel.example/');
+
  for(const url of['javascript:alert(1)','file:///private/data','https://user:password@panel.example/','not a URL'])assert.equal(web.mobileWebURL(url),undefined);
  for(const url of['http://127.0.0.1:19100/','http://127.9.8.7/','http://[::1]/','https://test.localhost/'])assert(web.mobileWebIsLoopback(url));assert(!web.mobileWebIsLoopback('https://localhost.example/'));
 });

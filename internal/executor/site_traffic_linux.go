@@ -56,18 +56,19 @@ func (s *Service) siteTrafficRoutes(m *http.ServeMux) {
 }
 
 func summarizeSiteTraffic(base string, ids []string, now time.Time) (core.SiteTrafficSummary, error) {
-	result := core.SiteTrafficSummary{Days: []core.SiteTrafficDay{}, Sites: []core.SiteTrafficSite{}, UpdatedAt: now.UTC().Format(time.RFC3339)}
+	result := core.SiteTrafficSummary{Days: make([]core.SiteTrafficDay, 7), Sites: []core.SiteTrafficSite{}, UpdatedAt: now.UTC().Format(time.RFC3339)}
 	start := now.In(trafficZone).AddDate(0, 0, -6)
 	start = time.Date(start.Year(), start.Month(), start.Day(), 0, 0, 0, 0, trafficZone)
 	today := now.In(trafficZone).Format("2006-01-02")
 	byDate := map[string]*core.SiteTrafficDay{}
 	for offset := 0; offset < 7; offset++ {
 		date := start.AddDate(0, 0, offset).Format("2006-01-02")
-		result.Days = append(result.Days, core.SiteTrafficDay{Date: date})
-		byDate[date] = &result.Days[len(result.Days)-1]
+		result.Days[offset].Date = date
+		byDate[date] = &result.Days[offset]
 	}
 	root, err := os.OpenRoot(base)
 	if errors.Is(err, os.ErrNotExist) {
+		result.Partial = len(ids) != 0
 		for _, id := range ids {
 			result.Sites = append(result.Sites, core.SiteTrafficSite{ID: id})
 		}
@@ -83,7 +84,7 @@ func summarizeSiteTraffic(base string, ids []string, now time.Time) (core.SiteTr
 	}
 	entries, err := dir.ReadDir(10001)
 	dir.Close()
-	if err != nil {
+	if err != nil && !errors.Is(err, io.EOF) {
 		return result, err
 	}
 	if len(entries) == 10001 {
@@ -100,7 +101,8 @@ func summarizeSiteTraffic(base string, ids []string, now time.Time) (core.SiteTr
 			return result, errors.New("站点标识无效")
 		}
 		site := core.SiteTrafficSite{ID: id}
-		pattern := regexp.MustCompile(`^panel-` + regexp.QuoteMeta(id) + `\.access\.log(?:\.[0-9]{8}-[0-9]{6}(?:\.gz)?)?$`)
+		activeLog := "panel-" + id + ".access.log"
+		pattern := regexp.MustCompile(`^` + regexp.QuoteMeta(activeLog) + `(?:\.[0-9]{8}-[0-9]{6}(?:\.gz)?)?$`)
 		for _, name := range names {
 			if !pattern.MatchString(name) {
 				continue
@@ -119,7 +121,7 @@ func summarizeSiteTraffic(base string, ids []string, now time.Time) (core.SiteTr
 			if openErr != nil {
 				return result, openErr
 			}
-			if name != "panel-"+id+".access.log" && info.ModTime().Before(start) {
+			if name != activeLog && info.ModTime().Before(start) {
 				file.Close()
 				continue
 			}
@@ -167,6 +169,8 @@ func summarizeSiteTraffic(base string, ids []string, now time.Time) (core.SiteTr
 					aggregate.Requests++
 					if day == today {
 						site.TodayBytes += line.Bytes
+						site.TodayRequests++
+						site.LogAvailable = true
 					}
 				}
 			}
@@ -177,6 +181,9 @@ func summarizeSiteTraffic(base string, ids []string, now time.Time) (core.SiteTr
 				file.Close()
 				return result, scanErr
 			}
+			if name == activeLog {
+				site.LogAvailable = true
+			}
 			if decompressed != nil && decompressed.N == 0 {
 				result.Partial = true
 			}
@@ -185,6 +192,7 @@ func summarizeSiteTraffic(base string, ids []string, now time.Time) (core.SiteTr
 			}
 			file.Close()
 		}
+		result.Partial = result.Partial || !site.LogAvailable
 		result.Sites = append(result.Sites, site)
 	}
 	return result, nil

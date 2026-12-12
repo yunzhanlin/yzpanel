@@ -375,9 +375,11 @@ class DevelopmentUpgrade(production.Upgrade):
             self.run_command('/usr/bin/python3', str(self.release/helper), 'check', '--root', str(self.root))
         self.run_command(str(self.release/'bin/panel-executor'), '--check-apache-body-cache-upgrade', timeout=10)
         code_size = sum(value[2] for tree in self.old_trees.values() for value in tree.values() if value[0] == 'file')
-        for path, required in ((self.base, size+code_size), (self.backup_path.parent, size+code_size+database_info.st_size*2), (self.database.parent, database_info.st_size)):
-            if shutil.disk_usage(path).free < required+32*1024*1024:
-                raise ValueError('insufficient development stage, backup or rollback space')
+        self.check_upgrade_space((
+            (self.base, size + code_size),
+            (self.backup_path.parent, size + code_size + database_info.st_size * 2),
+            (self.database.parent, database_info.st_size),
+        ), 'insufficient development stage, backup or rollback space')
         self.start_guard()
 
     def journal(self, phase):

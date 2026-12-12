@@ -30,6 +30,20 @@ func TestRabbitMQQueueVHostAcceptsOneLiteralName(t *testing.T) {
 	}
 }
 
+func TestRabbitMQQueueScopeKeepsSeparateQueryLiteralAndUnambiguous(t *testing.T) {
+	name := "隔离 space/--literal"
+	raw := url.Values{"queues_only": {"1"}, "vhost": {name}}.Encode()
+	if got, only, err := RabbitMQQueueScope(raw); err != nil || !only || got != name {
+		t.Fatalf("unexpected queue scope: %q, %t, %v", got, only, err)
+	}
+	for _, rejected := range []string{"queues_only=1", "queues_only=0&vhost=/", "queues_only=1&vhost=/&vhost=x",
+		"queues_only=1&vhost=/&vhosts_only=1", "queues_only=1&queues_only=1&vhost=/"} {
+		if _, _, err := RabbitMQQueueScope(rejected); err == nil {
+			t.Fatalf("accepted ambiguous request %s", rejected)
+		}
+	}
+}
+
 func TestRabbitMQQueueHTTPRejectsUnauthorizedAndForeignReports(t *testing.T) {
 	store := testStore(t)
 	admin := accessUser(t, store, "rabbitmq-workspace-admin", "admin", nil)
@@ -78,6 +92,16 @@ func TestRabbitMQQueueHTTPRejectsUnauthorizedAndForeignReports(t *testing.T) {
 	if w := request("GET", inventoryRoute, "", cookie, csrf); w.Code != 502 {
 		t.Fatal("inventory response contained queues", w.Code, w.Body.String())
 	}
+	expectedQuery = "queues_only=1&vhost=%2F"
+	report.VHost = "/"
+	report.Queues = []RabbitMQQueueRow{}
+	if w := request("GET", route+"?"+expectedQuery, "", cookie, csrf); w.Code != 502 {
+		t.Fatal("queue-only response claimed unrelated virtual hosts", w.Code, w.Body.String())
+	}
+	report.VHosts = []string{"/"}
+	if w := request("GET", route+"?"+expectedQuery, "", cookie, csrf); w.Code != 200 {
+		t.Fatal("isolated queue result refused", w.Code, w.Body.String())
+	}
 	expectedQuery = "vhost=%2F"
 	report.VHost = "/"
 	report.Queues = []RabbitMQQueueRow{}
@@ -85,7 +109,7 @@ func TestRabbitMQQueueHTTPRejectsUnauthorizedAndForeignReports(t *testing.T) {
 	if w := request("GET", route, "", cookie, csrf); w.Code != 502 {
 		t.Fatal("foreign report accepted", w.Code, w.Body.String())
 	}
-	if reads != 4 {
+	if reads != 6 {
 		t.Fatal("unexpected native reads", reads)
 	}
 }
@@ -172,5 +196,51 @@ func TestRabbitMQMigrationComposeBindsOriginalEndpointAndExistingVolume(t *testi
 	}
 	if _, err := RabbitMQMigratedCompose(original, 25672, "../different-volume"); err == nil {
 		t.Fatal("accepted an external volume override")
+	}
+}
+
+func TestRabbitMQQueueDeclarationRequiresOriginalVirtualHostAndType(t *testing.T) {
+	store := testStore(t)
+	admin := accessUser(t, store, "rabbit-declare-admin", "admin", nil)
+	viewer := accessUser(t, store, "rabbit-declare-viewer", "viewer", []string{"overview"})
+	server, request, login := diskHostHTTPServer(t, store)
+	cookie, csrf := login(admin.Username)
+	viewerCookie, viewerCSRF := login(viewer.Username)
+	project := ID()
+	route := "/api/docker/projects/" + project + "/rabbitmq-queues"
+	input := RabbitMQQueueDeclaration{VHost: "运营/消息", Name: "订单.events", Type: "quorum"}
+	raw, _ := json.Marshal(input)
+	report := RabbitMQQueueDeclarationReport{RabbitMQQueueDeclaration: input, ProjectID: project, ObservedAt: Now()}
+	count := 0
+	server.Executor = registryTestExecutor(t, func(w http.ResponseWriter, r *http.Request) {
+		var actual RabbitMQQueueDeclaration
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/docker/projects/"+project+"/rabbitmq-queues" ||
+			r.URL.RawQuery != "" || json.NewDecoder(r.Body).Decode(&actual) != nil || actual != input {
+			t.Errorf("unsafe RabbitMQ declaration target: %s %s", r.Method, r.URL)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		count++
+		_ = json.NewEncoder(w).Encode(report)
+	})
+	if got := request(http.MethodPost, route, string(raw), viewerCookie, viewerCSRF); got.Code != http.StatusForbidden {
+		t.Fatalf("viewer declared a queue: %d", got.Code)
+	}
+	for _, invalid := range []string{
+		`{"virtual_host":"..","name":"events","type":"classic"}`,
+		`{"virtual_host":"/","name":"amq.forbidden","type":"classic"}`,
+		`{"virtual_host":"/","name":"events","type":"arbitrary"}`,
+		`{"virtual_host":"/","name":"events","type":"classic","auto_delete":true}`,
+	} {
+		if got := request(http.MethodPost, route, invalid, cookie, csrf); got.Code != http.StatusBadRequest {
+			t.Fatalf("unsafe declaration returned %d: %s", got.Code, invalid)
+		}
+	}
+	if got := request(http.MethodPost, route, string(raw), cookie, csrf); got.Code != http.StatusOK || got.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("valid declaration returned %d: %s", got.Code, got.Body.String())
+	}
+	report.VHost = "different"
+	if got := request(http.MethodPost, route, string(raw), cookie, csrf); got.Code != http.StatusBadGateway || count != 2 {
+		t.Fatalf("foreign queue receipt returned %d after %d declarations", got.Code, count)
 	}
 }

@@ -31,6 +31,10 @@ func (s *Service) moduleActionInstalled(ctx context.Context, id string) bool {
 
 // Native status uses the fixed host readers for the complete installation.
 func (s *Service) loadBalanceStreamAppStatus(ctx context.Context) (core.SoftwareAppStatus, bool) {
+	return s.readLoadBalanceStreamAppStatus(ctx, true)
+}
+
+func (s *Service) readLoadBalanceStreamAppStatus(ctx context.Context, observeWorkspace bool) (core.SoftwareAppStatus, bool) {
 	if s.Config.SystemRoot != "/" || s.Config.SecurityDir != "/etc/panel/security-apps" {
 		return core.SoftwareAppStatus{}, false
 	}
@@ -61,17 +65,25 @@ func (s *Service) loadBalanceStreamAppStatus(ctx context.Context) (core.Software
 		return out, true
 	}
 	defer installed.close()
-	if !bytes.Equal(record.raw, installed.installed.raw) {
+	if !bytes.Equal(record.raw, installed.installed.raw) || !record.current() || ctx.Err() != nil {
 		return out, true
 	}
-	workspace, err := observeLoadBalanceStreamWorkspace(ctx)
+	verified := out
+	verified.StateUnknown, verified.Installed = false, true
+	verified.Version, verified.InstallationID = loadbalancestream.AppVersion, installed.receipt.InstallationID
+	verified.Settings, _ = manifest["settings"].(map[string]any)
+	if !observeWorkspace {
+		verified.HealthPending = true
+		verified.Detail = "原生安装回执已核对。运行状态请在负载均衡管理页查看。"
+		return verified, true
+	}
+	workspace, err := observeInstalledLoadBalanceStreamWorkspace(ctx, installed)
 	if err != nil || core.ValidateLoadBalanceStreamWorkspace(workspace) != nil || !workspace.Available ||
 		installed.current(ctx) != nil || !record.current() {
 		return out, true
 	}
-	out.StateUnknown, out.Installed, out.Enabled = false, true, true
-	out.Version, out.InstallationID = loadbalancestream.AppVersion, installed.receipt.InstallationID
-	out.Settings, _ = manifest["settings"].(map[string]any)
+	out = verified
+	out.Enabled = true
 	out.Detail = workspace.Detail
 	out.Healthy = streamWorkspaceAppHealthy(workspace)
 	if _, err := os.Lstat(s.loadBalancePendingPath()); !errors.Is(err, os.ErrNotExist) {

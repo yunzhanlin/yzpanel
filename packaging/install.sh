@@ -235,7 +235,7 @@ PREVIOUS="";[[ -L "$CURRENT" ]]&&PREVIOUS="$(readlink "$CURRENT")"
 OLD_MARKER="";[[ -f "$MARKER" ]]&&OLD_MARKER="$(cat "$MARKER")"
 if [[ "$PREVIOUS" == "$RELEASE_DIR" ]];then
   if ((NO_SERVICES));then echo "panel $PANEL_VERSION is already staged";exit 0;fi
-  curl -fsS --max-time 3 http://127.0.0.1:19100/api/ready >/dev/null || { echo 'same version is installed but unhealthy; use a newer repair release' >&2;exit 1; }
+  curl -q --noproxy 127.0.0.1 -fsS --max-time 3 http://127.0.0.1:19100/api/ready >/dev/null || { echo 'same version is installed but unhealthy; use a newer repair release' >&2;exit 1; }
   echo "panel $PANEL_VERSION is already installed and healthy"
   exit 0
 fi
@@ -352,8 +352,8 @@ if ((FRESH));then
     /usr/bin/python3 -I -B "$HERE/fresh-ssh-policy.py" activate "$FRESH_SSH_PORTS" || FAILED=1
   fi
 fi
-for _ in {1..30};do curl -fsS --max-time 2 http://127.0.0.1:19100/api/ready >/dev/null 2>&1&&break;sleep 1;done
-curl -fsS --max-time 3 http://127.0.0.1:19100/api/ready >/dev/null||FAILED=1
+for _ in {1..30};do curl -q --noproxy 127.0.0.1 -fsS --max-time 2 http://127.0.0.1:19100/api/ready >/dev/null 2>&1&&break;sleep 1;done
+curl -q --noproxy 127.0.0.1 -fsS --max-time 3 http://127.0.0.1:19100/api/ready >/dev/null||FAILED=1
 # Compose recovery uses the initialized core database to admit mutations.
 # A fresh host with Docker already installed must first start the API and
 # finish its migrations. Keep the recovery and health failures fatal; never

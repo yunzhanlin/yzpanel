@@ -483,6 +483,10 @@ func (own *memcachedUnixControlRun) current(ctx context.Context) error {
 	return nil
 }
 func (s memcachedUnixControlJournalStore) checkTransactions(ctx context.Context, own *memcachedUnixControlRun) error {
+	return s.checkTransactionsWithLockWait(ctx, own, 0)
+}
+
+func (s memcachedUnixControlJournalStore) checkTransactionsWithLockWait(ctx context.Context, own *memcachedUnixControlRun, wait time.Duration) error {
 	if ctx == nil || ctx.Err() != nil {
 		return core.ErrMemcachedUnixControl
 	}
@@ -537,7 +541,7 @@ func (s memcachedUnixControlJournalStore) checkTransactions(ctx context.Context,
 		if err != nil {
 			return err
 		}
-		lease, err := holdMemcachedReadOnlyRun(j.d.root, j.current, func(info os.FileInfo) bool {
+		lease, err := holdMemcachedReadOnlyRunFor(ctx, wait, j.d.root, j.current, func(info os.FileInfo) bool {
 			return memcachedUnixJournalFileInfo(info, 0, true)
 		})
 		if err != nil {

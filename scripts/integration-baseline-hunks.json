@@ -687,7 +687,7 @@
     },
     "internal/executor/program_upgrade_queues_linux.go": {
       "historical_sha256": "9ec1c94c04f5bbee5c0034e8de128924d1a953cc3e0456c68dbb3524fff03b1b",
-      "combined_sha256": "b2efb338dbe267660e572e63683b1a77668d082150d94dd887bcaff145ab9988",
+      "combined_sha256": "02dcbb68fcf7260dc2168f9681e2d455958a725ce892bcf9a2f37744605fd117",
       "hunks": [
         {
           "historical": "var programQueueRecoveryUnits =",
@@ -700,6 +700,10 @@
         {
           "historical": "\targs = append(args, programQueueRecoveryUnits...)",
           "combined": "\targs = append(args, programQueueRecoveryUnits...)\n\targs = append(args, programQueueCompilerUnits...)"
+        },
+        {
+          "historical": "\"panel-rabbitmq-migration@\",",
+          "combined": "\"panel-openlitespeed-rewrite-\", \"panel-rabbitmq-migration@\","
         }
       ]
     },

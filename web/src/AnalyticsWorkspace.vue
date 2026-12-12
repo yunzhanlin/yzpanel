@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from "vue";
+import AnalyticsTrend from "./AnalyticsTrend.vue";
+import AnalyticsRetention from "./AnalyticsRetention.vue";
 import AnalyticsHTMLEngine from "./AnalyticsHTMLEngine.vue";
 import AnalyticsPerformanceReport from "./AnalyticsPerformanceReport.vue";
 import AnalyticsPeriodComparison from "./AnalyticsPeriodComparison.vue";
@@ -16,12 +18,14 @@ import type { CampaignAttribution } from "./AnalyticsCampaignAttribution.vue";
 import type {AnalyticsPerformancePages} from "./analyticsPerformance";
 import { analyticsCollectorEnabled } from "./analyticsHTMLState";
 import { randomId } from "./randomId";
+import { formatPanelDateTime } from "./panelTime";
+import { csvRecords } from "./csvRecords";
 import { browserAnalyticsQuery, browserAnalyticsQueryParams, browserAnalyticsReportMatches, browserAnalyticsQueryFence } from "./browserAnalyticsQuery";
 import type { BrowserAnalyticsQueryTicket } from "./browserAnalyticsQuery";
 type API = <T>(path:string,method?:string,body?:unknown,idempotencyKey?:string)=>Promise<T>;
 interface Settings {site_id:string;key:string;enabled:boolean;clicks:boolean;retention_days:number;revision:number;proxy_endpoint?:string;auto_inject_html?:boolean;geography?:boolean;client_address_mode?:string}
 interface Dimension {name:string;count:number}
-interface Session {id:string;visitor:string;entry:string;exit:string;source:string;first:number;last:number;pages:number;duration:number;journey:string[];page_order_source?:string;page_order_uncertain?:boolean}
+interface Session {id:string;visitor:string;entry:string;exit:string;source:string;first:number;last:number;pages:number;duration:number;journey:string[];page_order_source?:string;page_order_uncertain?:boolean;browser?:string;device?:string;operating_system?:string;screen_size?:string;visitor_type?:string;entry_title?:string;country_code?:string}
 interface Funnel {source:string;from:string;to:string;ordering_uncertain_sessions?:number;window_minutes:number;sampled_pageviews:number;unique_pageviews:number;partial:boolean;completed_sessions:number;duration_seconds:Record<string,number>;steps:{path:string;sessions:number;overall_rate:number;previous_rate:number;drop_off:number}[];limitations:string[]}
 interface HeatPoint {path:string;x:number;y:number;count:number}
 const heatViewports = [
@@ -31,7 +35,19 @@ const heatViewports = [
   {value:"unknown",label:"未知屏宽"},
 ] as const;
 type HeatViewport = (typeof heatViewports)[number]["value"];
+interface PageSummary {
+  path: string; title?: string; pv: number; uv: number; entries: number; exits: number;
+  avg_engagement_seconds?: number; entry_bounce_rate?: number; engagement_navigation_count: number;
+}
+interface TrafficSource { name: string; channel: string; pv: number; uv?: number; avg_engagement_seconds?: number }
 interface Report {
+  source_breakdown?: TrafficSource[];
+  source_channels?: Dimension[];
+  operating_systems?: Dimension[];
+  screen_sizes?: Dimension[];
+  page_breakdown?: PageSummary[];
+  new_visitors?: number; trend_granularity?: "hour" | "day";
+  trend?: {at: string; pv: number; uv: number; addresses: number; new_visitors: number}[];
   source:string;from:string;to:string;partial:boolean;sampled_events:number;ordering_uncertain_sessions?:number;
   overview:{pv:number;uv:number;sessions:number;active_visitors:number;clicks:number;bounce_rate:number;avg_engagement_seconds:number;unique_network_peers:number};
   pages:Dimension[];sources:Dimension[];browsers:Dimension[];devices:Dimension[];entry_pages:Dimension[];exit_pages:Dimension[];hours:Dimension[];campaigns:Dimension[];
@@ -42,9 +58,9 @@ interface Report {
   geography?:{countries:Dimension[];statuses:Dimension[];data_releases:Dimension[];partial:boolean;attribution?:string;attribution_url?:string;license_url?:string};
 }
 const props=defineProps<{api:API;installed:boolean;installedVersion?:string;sites:{id:string;name:string;domain:string}[]}>();
-const selected=ref(""),tab=ref("overview"),busy=ref(false),error=ref(""),saved=ref("");
+const selected=ref(""),tab=ref("sites"),busy=ref(false),error=ref(""),saved=ref("");
 const settings=ref<Settings>(),reportValue=ref<Report>();
-interface SiteInventoryRow { id: string; name: string; domain: string; mode: string }
+interface SiteInventoryRow { id: string; name: string; domain: string; mode: string; pv_24h?: number; uv_24h?: number; latest_pageview_at?: number }
 const inventory = ref<SiteInventoryRow[]>([]);
 const inventoryLoading = ref(false);
 const inventoryError = ref("");
@@ -78,12 +94,90 @@ function openSite(row: SiteInventoryRow, destination: "overview" | "settings") {
   selected.value = row.id;
   tab.value = destination;
 }
-watch(tab, destination => { if (destination === "sites") void loadInventory(); });
+function chooseAnalyticsSite(id: string) {
+  selected.value = id;
+  tab.value = id ? "overview" : "sites";
+}
+const latestPageview = computed(() => inventory.value.find(row => row.id === selected.value)?.latest_pageview_at);
+const probe = computed(() => {
+  if (!settings.value?.enabled) return {label: settings.value ? "未接入探针" : "探针状态待核对", state: "unknown"};
+  if (!latestPageview.value) return {label: "尚未收到浏览上报", state: "update"};
+  if (Date.now() / 1000 - latestPageview.value > 300) return {label: "近 5 分钟无浏览上报", state: "update"};
+  return {label: "JS 上报正常", state: "running"};
+});
+const visitSearch = ref("");
+const visitPath = ref("");
+const countryFilter = ref("");
+const deviceFilter = ref("");
+const browserFilter = ref("");
+const systemFilter = ref("");
+const visitorTypeFilter = ref("");
+const visitDetail = ref<Session>();
+const pageView = ref<"pages" | "entry_pages" | "exit_pages">("pages");
+const sourceViews = [
+  ["sources", "来源域名"], ["devices", "设备类型"], ["browsers", "浏览器"], ["operating_systems", "操作系统"],
+  ["screen_sizes", "屏幕尺寸"], ["campaigns", "推广活动"],
+] as const;
+const sourceView = ref<(typeof sourceViews)[number][0]>("sources");
+const customDates = ref(false);
+const selectedPeriod = ref<number>();
+const codeStyle = ref<"script" | "module">("script");
+const copied = ref(false);
+const trackerDialog = ref(false);
+const exclusionScope = ref<"site" | "global">("site");
+const exclusionSite = computed(() => exclusionScope.value === "site" ? selected.value : "");
+watch(selected, () => { visitDetail.value = undefined; resetVisitFilters(); copied.value = false; trackerDialog.value = false; });
+function resetVisitFilters() {
+  visitSearch.value = visitPath.value = countryFilter.value = deviceFilter.value = browserFilter.value = systemFilter.value = visitorTypeFilter.value = "";
+}
+const visitDevices = computed(() => [...new Set(report.value?.sessions.map(row => row.device).filter(Boolean))].sort());
+const visitBrowsers = computed(() => [...new Set(report.value?.sessions.map(row => row.browser).filter(Boolean))].sort());
+const visitSystems = computed(() => [...new Set(report.value?.sessions.map(row => row.operating_system || "Unknown"))].sort());
+const visitCountries = computed(() => [...new Set(report.value?.sessions.flatMap(row => row.country_code ? [row.country_code] : []))].sort());
+const visits = computed(() => {
+  const term = visitSearch.value.toLocaleLowerCase().trim();
+  return (report.value?.sessions || []).filter(row =>
+    (!visitPath.value || row.journey.includes(visitPath.value) || row.entry === visitPath.value || row.exit === visitPath.value) &&
+    (!countryFilter.value || row.country_code === countryFilter.value) &&
+    (!deviceFilter.value || row.device === deviceFilter.value) &&
+    (!browserFilter.value || row.browser === browserFilter.value) &&
+    (!systemFilter.value || (row.operating_system || "Unknown") === systemFilter.value) &&
+    (!visitorTypeFilter.value || row.visitor_type === visitorTypeFilter.value) &&
+    (!term || [row.visitor, row.id, row.entry, row.exit, row.entry_title || "", row.source, ...row.journey]
+      .some(field => field.toLocaleLowerCase().includes(term))));
+});
+function viewPage(path: string) {
+  resetVisitFilters();
+  visitPath.value = path;
+  tab.value = "sessions";
+}
+async function copyAnalyticsCode() {
+  if (!settings.value?.key) return;
+  try { await navigator.clipboard.writeText(snippet.value); copied.value = true; }
+  catch { error.value = "无法读取剪贴板，请选中代码后手动复制。"; }
+}
+function terminalLabel(value?: string) { return !value || value === "Unknown" ? "未知" : value; }
+function dimensionLabel(key: string, value: string) {
+  return key === "operating_systems" || key === "screen_sizes" ? terminalLabel(value) : value === "Direct" ? "直接访问" : value;
+}
+function exportVisits() {
+  const current = report.value;
+  if (!current) return;
+  const data = csvRecords(["时间", "访客", "会话", "入口", "离开", "来源", "前台停留（秒）", "浏览器", "设备", "操作系统", "屏幕尺寸（CSS 像素）", "页面标题", "国家或地区"], visits.value.map(row => [
+    new Date(row.first * 1000).toISOString(), row.visitor, row.id, row.entry, row.exit, row.source, String(row.duration), row.browser || "", row.device || "", terminalLabel(row.operating_system), terminalLabel(row.screen_size), row.entry_title || "", row.country_code ? regionName(row.country_code) : "",
+  ]));
+  const url = URL.createObjectURL(new Blob([data], { type: "text/csv;charset=utf-8" }));
+  const link = document.createElement("a");
+  link.href = url; link.download = "website-analytics-visits.csv"; link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
 
 const htmlEngineReady=ref(false);
 const htmlSupported=computed(()=>props.installed && ["2.3.0","2.3.1","2.3.2","2.4.0","2.4.1","2.4.2","2.4.3","2.4.4","2.4.5","2.4.6","2.4.7","2.4.8","2.4.9","2.4.10","2.4.11"].includes(props.installedVersion||""));
 const rangeStart=ref<Date|null>(),rangeEnd=ref<Date|null>(),heatPath=ref(""),heatPage=ref(1),heatViewport=ref<HeatViewport>();
 function applyDateRange(days: number) {
+  customDates.value = false;
+  selectedPeriod.value = days;
   const now = new Date();
   const startOfToday = new Date(now);
   startOfToday.setHours(0, 0, 0, 0);
@@ -91,9 +185,68 @@ function applyDateRange(days: number) {
   start.setDate(start.getDate() - (days === 0 ? 1 : days - 1));
   rangeStart.value = start;
   rangeEnd.value = days === 0 ? startOfToday : now;
-  void refresh();
+  void refreshScope();
 }
 const query=computed(()=>browserAnalyticsQuery(selected.value,rangeStart.value,rangeEnd.value));
+interface FleetRow { site_id: string; pv: number; uv: number }
+interface FleetSummary {
+  from: string; to: string; granularity: "hour" | "day";
+  pv: number; uv: number; sites: FleetRow[]; trend: { at: string; pv: number; uv: number }[];
+}
+const fleetQuery = computed(() => browserAnalyticsQuery("", rangeStart.value, rangeEnd.value, true));
+const fleetFence = browserAnalyticsQueryFence();
+const fleet = ref<FleetSummary>();
+const fleetLoading = ref(false);
+const fleetError = ref("");
+watch([selected, () => fleetQuery.value.key], () => {
+  fleetFence.invalidate();
+  fleet.value = undefined;
+  fleetLoading.value = false;
+  fleetError.value = "";
+}, { flush: "sync" });
+const trafficBySite = computed(() => new Map(fleet.value?.sites.map(row => [row.site_id, row])));
+const rangeInventory = computed(() => filteredInventory.value.map(row => {
+  const traffic = trafficBySite.value.get(row.id);
+  return { ...row, range_pv: traffic?.pv, range_uv: traffic?.uv };
+}));
+async function loadFleet() {
+  const query = fleetQuery.value;
+  if (selected.value || query.problem) return;
+  const ticket = fleetFence.capture(query.key);
+  fleet.value = undefined;
+  fleetLoading.value = true;
+  fleetError.value = "";
+  try {
+    const reply = await props.api<FleetSummary>(`/analytics/sites/summary?${browserAnalyticsQueryParams(query)}`);
+    if (!fleetFence.current(ticket, fleetQuery.value.key)) return;
+    if (!browserAnalyticsReportMatches(query, reply)) throw new Error("返回的全站统计时间范围与查询不一致。");
+    fleet.value = reply;
+  } catch (cause) {
+    if (fleetFence.current(ticket, fleetQuery.value.key)) fleetError.value = (cause as Error).message;
+  } finally {
+    if (fleetFence.current(ticket, fleetQuery.value.key)) fleetLoading.value = false;
+  }
+}
+function exportFleetCSV() {
+  const snapshot = fleet.value;
+  if (!snapshot || fleetLoading.value) return;
+  const rows = snapshot.sites.map(row => [snapshot.from, snapshot.to, "网站", row.site_id, String(row.pv), String(row.uv)]);
+  rows.push(...snapshot.trend.map(point => [snapshot.from, snapshot.to, "UTC 趋势", point.at, String(point.pv), String(point.uv)]));
+  const csv = csvRecords(["开始（UTC）", "结束（UTC）", "维度", "网站 ID 或时间", "PV", "各站 UV 合计"], rows);
+  const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
+  const link = document.createElement("a");
+  link.href = url; link.download = "website-analytics-all-sites.csv"; link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+function refreshScope() {
+  return selected.value ? refresh() : loadFleet();
+}
+watch([tab, selected], ([destination, id]) => {
+  if (destination !== "sites") return;
+  void loadInventory();
+  if (!id) void loadFleet();
+}, { immediate: true });
+onBeforeUnmount(() => fleetFence.invalidate());
 const reportFence=browserAnalyticsQueryFence(),reportTicket=ref<BrowserAnalyticsQueryTicket>();
 const report=computed(()=>reportTicket.value && reportFence.current(reportTicket.value,query.value.key) && !query.value.problem ? reportValue.value : undefined);
 const funnelSteps=ref("/\n/checkout\n/success"),funnelWindow=ref(30),funnelBusy=ref(false),funnelError=ref(""),funnelValue=ref<Funnel>(),funnelKey=ref("");
@@ -142,19 +295,48 @@ watch(viewportOptions,options=>{
 const heatClicks=computed(()=>heat.value.reduce((total,p)=>total+p.count,0));
 const heatRows=computed(()=>heat.value.slice((heatPage.value-1)*20,heatPage.value*20));
 watch([heatPath,heatViewport,report],()=>{heatPage.value=1;},{flush:"sync"});
-const snippet=computed(()=>settings.value?.key ? `<script defer src="/__yunzhan/analytics/tracker.js?site=${settings.value.site_id}&amp;key=${settings.value.key}"><\/script>` : "先保存采集配置，再生成代码。");
+const snippet = computed(() => {
+  const config = settings.value;
+  if (!config?.key) return "先保存采集配置，再生成代码。";
+  const parameters = new URLSearchParams({site: config.site_id, key: config.key});
+  const endpoint = "/__yunzhan/analytics/tracker.js?" + parameters.toString();
+  if (codeStyle.value === "module") return [
+    "const tracker = document.createElement('script');",
+    "tracker.src = " + JSON.stringify(endpoint) + ";",
+    "tracker.async = true;",
+    "document.head.appendChild(tracker);",
+  ].join("\n");
+  return '<script async src="' + endpoint.replaceAll("&", "&amp;") + '"><\/script>';
+});
 async function load(){
   const current=++sequence,selection=query.value,id=selected.value;
   reportTicket.value=undefined;reportValue.value=undefined;settings.value=undefined;saved.value="";error.value="";
-  if(!selected.value)return;busy.value=true;
+  if(!id){busy.value=false;return;}
+  busy.value=true;
   const ticket=selection.problem ? undefined : reportFence.capture(selection.key);
   try {
-    const [cfg,out]=await Promise.all([props.api<Settings>(`/analytics/sites/${id}/config`),ticket ? props.api<Report>(reportURL(selection)) : Promise.resolve(undefined)]);
-    if(disposed||current!==sequence)return;
-    settings.value=cfg;
-    if(ticket && out && reportFence.current(ticket,query.value.key)){
-      if(!browserAnalyticsReportMatches(selection,out))throw new Error("统计返回的时间范围与查询不一致，未显示或导出。");
-      reportValue.value=out;reportTicket.value=ticket;heatPath.value=out.heatmap[0]?.path||"";
+    const [configResult, reportResult] = await Promise.allSettled([
+      props.api<Settings>(`/analytics/sites/${id}/config`),
+      ticket ? props.api<Report>(reportURL(selection)) : Promise.resolve(undefined),
+    ]);
+    if (disposed || current !== sequence) return;
+    if (configResult.status === "fulfilled" && configResult.value.site_id === id) {
+      settings.value = configResult.value;
+    } else {
+      error.value = configResult.status === "rejected"
+        ? (configResult.reason as Error).message
+        : "采集设置与所选网站不一致。";
+    }
+    if (ticket && reportFence.current(ticket, query.value.key)) {
+      if (reportResult.status === "rejected") {
+        if (!error.value) error.value = (reportResult.reason as Error).message;
+      } else if (reportResult.value && browserAnalyticsReportMatches(selection, reportResult.value)) {
+        reportValue.value = reportResult.value;
+        reportTicket.value = ticket;
+        heatPath.value = reportResult.value.heatmap[0]?.path || "";
+      } else if (!error.value) {
+        error.value = "统计返回的时间范围与查询不一致，未显示或导出。";
+      }
     }
   }
   catch(e){if(!disposed&&current===sequence&&(!ticket||reportFence.current(ticket,query.value.key)))error.value=(e as Error).message;}
@@ -174,13 +356,18 @@ async function refresh(){
   }catch(e){if(!disposed&&current===sequence&&reportFence.current(ticket,query.value.key))error.value=(e as Error).message;}
   finally{if(current===sequence)busy.value=false;}
 }
-function setEnabled(value:string|number|boolean){if(!settings.value)return;settings.value=analyticsCollectorEnabled(settings.value,value===true);void save();}
-async function save(){
-  if(!settings.value||busy.value||!props.installed)return;
-  busy.value=true;error.value="";saved.value="";
+function setEnabled(value: string | number | boolean) {
+  if (settings.value) void save(analyticsCollectorEnabled(settings.value, value === true));
+}
+function setAutoInject(value: string | number | boolean) {
+  if (settings.value) void save({ ...settings.value, auto_inject_html: value === true });
+}
+async function save(next = settings.value) {
   const id=selected.value,current=sequence;
+  if (!next || next.site_id !== id || busy.value || !props.installed) return;
+  busy.value=true;error.value="";saved.value="";
   try{
-    const payload=analyticsCollectorEnabled(settings.value,settings.value.enabled);
+    const payload=analyticsCollectorEnabled(next,next.enabled);
     if (geographySupported.value && !payload.enabled) payload.geography = false;
     if (!geographySupported.value) delete payload.geography;
     const queued=await props.api<{job_id:string}>(`/analytics/sites/${id}/config`,"POST",payload,randomId());
@@ -195,13 +382,53 @@ async function save(){
     if(!completed)throw new Error("配置任务仍在执行，请到任务列表核对；此处不会提前报告成功。");
     const applied=await props.api<Settings>(`/analytics/sites/${id}/config`);
     if(disposed||current!==sequence)return;
-    if(applied.enabled!==payload.enabled || !!applied.auto_inject_html!==!!payload.auto_inject_html || (payload.geography !== undefined && applied.geography !== payload.geography))throw new Error("任务完成后的采集设置与提交值不匹配，请核对配置。");
+    if(applied.site_id!==id || applied.enabled!==payload.enabled || !!applied.auto_inject_html!==!!payload.auto_inject_html || (payload.geography !== undefined && applied.geography !== payload.geography))throw new Error("任务完成后的采集设置与提交值不匹配，请核对配置。");
     settings.value=applied;
     saved.value=applied.enabled ? applied.auto_inject_html ? "已启用：采集代理与 HTML 自动接入已写入对应网站，Nginx 校验和应用成功。" : "采集代理已启用，HTML 自动接入关闭。请使用网站模板中的手动采集标签。" : "已停用：对应网站的采集代理和 HTML 自动接入均已移除，Nginx 校验和应用成功；历史报告保留。";
-  }catch(e){if(disposed||current!==sequence)return;error.value=(e as Error).message;try{const actual=await props.api<Settings>(`/analytics/sites/${id}/config`);if(!disposed&&current===sequence)settings.value=actual;}catch{/* Keep the failure visible; never claim an unverified configuration was saved. */}}
+  } catch (cause) {
+    if (disposed || current !== sequence) return;
+    error.value = (cause as Error).message;
+    settings.value = undefined;
+    try {
+      const actual = await props.api<Settings>(`/analytics/sites/${id}/config`);
+      if (!disposed && current === sequence && actual.site_id === id) settings.value = actual;
+    } catch {
+      // No controls can present an unverified state or start a second write.
+    }
+  }
   finally{if(current===sequence)busy.value=false;}
 }
-function exportJSON(){if(!report.value)return;const url=URL.createObjectURL(new Blob([JSON.stringify(report.value,null,2)],{type:"application/json"}));const link=document.createElement("a");link.href=url;link.download=`website-analytics-${selected.value}.json`;link.click();URL.revokeObjectURL(url);}
+function exportJSON(){if(!report.value || busy.value)return;const url=URL.createObjectURL(new Blob([JSON.stringify(report.value,null,2)],{type:"application/json"}));const link=document.createElement("a");link.href=url;link.download=`website-analytics-${selected.value}.json`;link.click();window.setTimeout(()=>URL.revokeObjectURL(url),1000);}
+
+function exportReportCSV() {
+  const snapshot = report.value, id = selected.value;
+  if (!snapshot || busy.value) return;
+  const utc = (value: string) => new Date(value).toISOString().replace(/\.000Z$/, "Z");
+  const from = utc(snapshot.from), to = utc(snapshot.to);
+  const scope = [id, from, to, snapshot.partial ? "是" : "否"];
+  const rows = metrics.value.map(metric => [...scope, "概览", metric.label, String(metric.value)]);
+  rows.push(
+    [...scope, "概览", "平均前台停留（秒）", snapshot.overview.avg_engagement_seconds.toFixed(1)],
+    [...scope, "概览", "跳出率（%）", snapshot.overview.bounce_rate.toFixed(1)],
+    [...scope, "概览", "实际采样事件", String(snapshot.sampled_events)],
+  );
+  for (const hour of [...snapshot.hours].sort((a, b) => a.name.localeCompare(b.name))) {
+    rows.push([...scope, "UTC 小时趋势", hour.name, String(hour.count)]);
+  }
+  for (const [key, label] of [...pageViews, ...sourceViews]) {
+    for (const row of snapshot[key] || []) {
+      rows.push([...scope, label, dimensionLabel(key, row.name), String(row.count)]);
+    }
+  }
+  const csv = csvRecords(["网站 ID", "开始（UTC）", "结束（UTC）", "部分结果", "统计维度", "项目", "统计值"], rows);
+  const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = `website-analytics-${id}-${to.slice(0, 10)}.csv`;
+  link.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 async function computeFunnel(){
   if(!selected.value || funnelBusy.value || query.value.problem)return;
   const steps=funnelSteps.value.split(/\r?\n/).map(s=>s.trim()).filter(Boolean);
@@ -224,23 +451,71 @@ watch([selected,rangeStart,rangeEnd,funnelSteps,funnelWindow],()=>{++funnelSeque
 watch(selected,()=>void load());
 watch([()=>props.installed,htmlSupported],()=>{if(!props.installed||!htmlSupported.value)htmlEngineReady.value=false;});
 onBeforeUnmount(()=>{disposed=true;++sequence;++funnelSequence;++inventoryRequest;reportFence.invalidate();});
-const metrics=[{key:"pv",label:"浏览量 PV"},{key:"uv",label:"浏览器访客 UV"},{key:"sessions",label:"访问会话"},{key:"active_visitors",label:"5 分钟活跃访客"}] as const;
-const dimensions=[{key:"pages",label:"访问页面"},{key:"entry_pages",label:"入口页面"},{key:"exit_pages",label:"离开页面"},{key:"sources",label:"来源域名"},{key:"campaigns",label:"推广活动"},{key:"browsers",label:"浏览器"},{key:"devices",label:"设备"}] as const;
+interface ComparisonSummary {
+  current: {pv: number; uv: number};
+  previous: {pv: number; uv: number};
+  within_retention: boolean;
+}
+const comparison = ref<ComparisonSummary>();
+watch(report, () => { comparison.value = undefined; }, { flush: "sync" });
+const growthFormat = new Intl.NumberFormat("zh-CN", {
+  style: "percent", maximumFractionDigits: 1, signDisplay: "exceptZero",
+});
+function metricGrowth(key: "pv" | "uv") {
+  const data = comparison.value;
+  const current = report.value;
+  if (!current || current.partial || !data?.within_retention || !data.previous[key] || current.overview[key] !== data.current[key]) return undefined;
+  return (data.current[key] - data.previous[key]) / data.previous[key];
+}
+const metrics = computed(() => {
+  const current = report.value;
+  if (!current) return [];
+  const summary = current.overview;
+  return [
+    {label: "浏览量 PV", value: summary.pv, growth: metricGrowth("pv"), hint: "已接收到的页面浏览事件"},
+    {label: "独立访客 UV", value: summary.uv, growth: metricGrowth("uv"), hint: "按本站浏览器伪匿名标识去重"},
+    {label: "IP 数", value: current.client_addresses?.unique_addresses ?? "—", hint: "可核对的站点隔离匿名地址摘要"},
+    {label: "新访客", value: current.new_visitors ?? "—", detail: current.new_visitors !== undefined && summary.uv ? growthFormat.format(current.new_visitors / summary.uv).replace(/^\+/, "") + " 占比" : undefined, hint: "保留期记录中首次出现的访客"},
+    {label: "平均访问时长", value: summary.avg_engagement_seconds.toFixed(1) + " 秒", hint: "会话的平均前台停留"},
+    {label: "跳出率", value: summary.bounce_rate.toFixed(1) + "%", hint: "单页且前台停留不足 10 秒的会话占比"},
+  ];
+});
+const pageViews = [["pages", "全部受访页面"], ["entry_pages", "入口页"], ["exit_pages", "退出页"]] as const;
+const sourceLabels: Record<string, string> = {direct: "直接访问", internal: "站内跳转", search: "搜索引擎", external: "外部链接"};
+const trafficSources = computed<TrafficSource[]>(() => report.value?.source_breakdown ??
+  (report.value?.sources ?? []).map(row => ({ name: row.name, channel: "", pv: row.count })));
+const pageRows = computed(() => {
+  const value = report.value;
+  if (!value) return [];
+  if (!value.page_breakdown) return (value[pageView.value] || []).map(row => ({
+    path: row.name, count: row.count, title: undefined, uv: undefined, avg_engagement_seconds: undefined, entry_bounce_rate: undefined,
+  }));
+  const selected = pageView.value;
+  return value.page_breakdown.map(row => ({ ...row, count: selected === "pages" ? row.pv : selected === "entry_pages" ? row.entries : row.exits }))
+    .filter(row => row.count > 0).sort((a, b) => b.count - a.count || a.path.localeCompare(b.path)).slice(0, 100);
+});
+
 </script>
 <template>
-  <section class="analytics-workspace" data-testid="analytics-workspace" v-loading="busy">
-    <div v-if="tab !== 'sites'" class="analytics-toolbar">
-      <el-select v-model="selected" placeholder="选择需要分析的网站" filterable :disabled="busy" aria-label="统计网站"><el-option v-for="s in sites" :key="s.id" :value="s.id" :label="`${s.name} · ${s.domain}`" /></el-select>
-      <div class="analytics-date-field"><label for="analytics-report-from">开始时间（本地）</label><el-date-picker id="analytics-report-from" v-model="rangeStart" type="datetime" placeholder="未指定" :disabled="busy" aria-label="统计开始时间" /></div>
-      <div class="analytics-date-field"><label for="analytics-report-to">结束时间（本地）</label><el-date-picker id="analytics-report-to" v-model="rangeEnd" type="datetime" placeholder="未指定" :disabled="busy" aria-label="统计结束时间" /></div>
-      <el-button :disabled="!selected || busy || !!query.problem" @click="refresh">刷新统计</el-button>
-      <el-button :disabled="!report || busy" @click="exportJSON">导出统计</el-button>
+  <section class="analytics-workspace software-module" data-testid="analytics-workspace" v-loading="busy">
+    <div class="analytics-toolbar analytics-main-toolbar">
+      <el-select :model-value="selected" filterable :disabled="busy" aria-label="统计网站" @update:model-value="chooseAnalyticsSite">
+        <el-option value="" label="全部站点" />
+        <el-option v-for="s in sites" :key="s.id" :value="s.id" :label="`${s.name} · ${s.domain}`" />
+      </el-select>
+      <el-button-group v-if="selected || tab === 'sites'" aria-label="快捷统计日期">
+        <el-button v-for="[days, text] in [[1, '今日'], [0, '昨日'], [7, '近 7 天'], [30, '近 30 天']] as const" :key="days"
+          :disabled="busy" :type="selectedPeriod === days && !customDates ? 'primary' : 'default'" @click="applyDateRange(days)">{{ text }}</el-button>
+        <el-button :disabled="busy" :type="customDates ? 'primary' : 'default'" @click="customDates = !customDates">自定义日期</el-button>
+      </el-button-group>
+      <el-button :disabled="busy || (selected ? !!query.problem : !!fleetQuery.problem)" @click="refreshScope(); loadInventory()">刷新</el-button>
+      <span v-if="selected" class="software-state" :class="`is-${probe.state}`">{{ probe.label }}</span>
+      <el-button v-if="selected" :disabled="busy || !settings" @click="trackerDialog = true">统计代码与探针配置</el-button>
     </div>
-    <div v-if="selected && !['sites', 'settings', 'version'].includes(tab)" class="analytics-range-presets" aria-label="快捷统计日期">
-      <el-button :disabled="busy" @click="applyDateRange(1)">今天</el-button>
-      <el-button :disabled="busy" @click="applyDateRange(0)">昨天</el-button>
-      <el-button :disabled="busy" @click="applyDateRange(7)">近 7 天</el-button>
-      <el-button :disabled="busy" @click="applyDateRange(30)">近 30 天</el-button>
+    <div v-if="(selected || tab === 'sites') && customDates" class="analytics-toolbar analytics-custom-dates">
+      <div class="analytics-date-field"><label for="analytics-report-from">开始时间</label><el-date-picker id="analytics-report-from" v-model="rangeStart" type="datetime" :disabled="busy" aria-label="统计开始时间" /></div>
+      <div class="analytics-date-field"><label for="analytics-report-to">结束时间</label><el-date-picker id="analytics-report-to" v-model="rangeEnd" type="datetime" :disabled="busy" aria-label="统计结束时间" /></div>
+      <el-button type="primary" :disabled="busy || (selected ? !!query.problem : !!fleetQuery.problem)" @click="refreshScope">应用日期</el-button>
     </div>
     <el-alert v-if="error" :title="error" type="error" :closable="false" />
     <el-alert v-if="selected && query.problem" :title="query.problem" type="error" :closable="false" />
@@ -248,16 +523,45 @@ const dimensions=[{key:"pages",label:"访问页面"},{key:"entry_pages",label:"�
     <p v-if="report" class="analytics-query-status" role="status">已查询范围（UTC）：{{report.from}} → {{report.to}}</p>
     <el-alert v-if="saved" :title="saved" type="success" :closable="false" />
     <el-alert v-if="report?.partial" title="报告达到 20000 条事件或 8 MiB 原始数据上限，仅包含部分结果；请缩短时间范围。" type="warning" :closable="false" />
-    <el-tabs v-model="tab" tab-position="left">
+    <el-tabs v-model="tab" class="analytics-tabs">
       <el-tab-pane label="网站列表" name="sites" lazy>
+        <section v-if="!selected" class="analytics-fleet" aria-label="全部站点汇总" v-loading="fleetLoading">
+          <el-alert v-if="fleetError || fleetQuery.problem" :title="fleetError || fleetQuery.problem" type="error" :closable="false" />
+          <template v-if="fleet">
+            <div class="analytics-metrics">
+              <article><span>浏览量 PV</span><strong>{{ fleet.pv.toLocaleString() }}</strong></article>
+              <article><span>各站 UV 合计</span><strong>{{ fleet.uv.toLocaleString() }}</strong></article>
+              <article><span>统计站点</span><strong>{{ fleet.sites.length }}</strong></article>
+            </div>
+            <p class="analytics-query-status">已查询范围（UTC）：{{ fleet.from }} → {{ fleet.to }}。访客按各站分别去重。</p>
+            <AnalyticsTrend :points="fleet.trend" :granularity="fleet.granularity" :from="fleet.from" :to="fleet.to" traffic-only />
+          </template>
+          <p v-else-if="!fleetError && !fleetQuery.problem && !fleetLoading" class="analytics-query-status">应用所选日期后查看全部站点汇总。</p>
+        </section>
         <div class="analytics-site-list-actions">
           <el-input v-model="inventoryFilter" clearable placeholder="搜索网站名称或域名" aria-label="搜索统计网站" />
           <el-button :loading="inventoryLoading" @click="loadInventory">刷新网站列表</el-button>
+          <el-button v-if="!selected" :disabled="!fleet || fleetLoading" @click="exportFleetCSV">导出全站统计 CSV</el-button>
         </div>
         <el-alert v-if="inventoryError" :title="inventoryError" type="error" :closable="false" />
-        <el-table v-else v-loading="inventoryLoading" :data="filteredInventory" row-key="id" max-height="500" empty-text="没有匹配的网站">
+        <el-table v-else v-loading="inventoryLoading" :data="rangeInventory" row-key="id" max-height="500" empty-text="没有匹配的网站">
           <el-table-column label="网站" min-width="180">
             <template #default="{row}"><strong>{{ row.name }}</strong><small class="analytics-site-domain">{{ row.domain }}</small></template>
+          </el-table-column>
+          <el-table-column v-if="selected" key="pv24" prop="pv_24h" label="近 24 小时 PV" min-width="122" sortable>
+            <template #default="{row}">{{ row.pv_24h ?? '—' }}</template>
+          </el-table-column>
+          <el-table-column v-else key="pvRange" prop="range_pv" label="所选时段 PV" min-width="122" sortable>
+            <template #default="{row}">{{ row.range_pv ?? '—' }}</template>
+          </el-table-column>
+          <el-table-column v-if="selected" key="uv24" prop="uv_24h" label="近 24 小时 UV" min-width="122" sortable>
+            <template #default="{row}">{{ row.uv_24h ?? '—' }}</template>
+          </el-table-column>
+          <el-table-column v-else key="uvRange" prop="range_uv" label="所选时段 UV" min-width="122" sortable>
+            <template #default="{row}">{{ row.range_uv ?? '—' }}</template>
+          </el-table-column>
+          <el-table-column label="最近一次浏览" min-width="148">
+            <template #default="{row}">{{ row.latest_pageview_at ? formatPanelDateTime(row.latest_pageview_at * 1000) : row.pv_24h === 0 ? '近 24 小时无记录' : '—' }}</template>
           </el-table-column>
           <el-table-column label="采集状态" min-width="105">
             <template #default="{row}"><span class="analytics-mode" :class="['automatic', 'manual'].includes(row.mode) ? 'is-enabled' : row.mode === 'off' ? '' : 'is-uncertain'">{{ modes[row.mode] || '未知' }}</span></template>
@@ -271,12 +575,44 @@ const dimensions=[{key:"pages",label:"访问页面"},{key:"entry_pages",label:"�
         </el-table>
       </el-tab-pane>
 
-      <el-tab-pane label="网站概览" name="overview">
-        <p class="analytics-intro">真实浏览器采集，与服务器日志请求统计分开；未接入时保持空数据，不生成演示指标。</p>
+      <el-tab-pane label="数据概览" name="overview">
+        <div v-if="selected" class="analytics-toolbar">
+          <el-button :disabled="!report || busy" @click="exportJSON">导出统计</el-button>
+          <el-button :disabled="!report || busy" @click="exportReportCSV">导出统计 CSV</el-button>
+        </div>
         <template v-if="report">
-          <div class="analytics-metrics"><article v-for="m in metrics" :key="m.key"><span>{{m.label}}</span><strong>{{report.overview[m.key]}}</strong></article></div>
-          <el-descriptions :column="2" border><el-descriptions-item label="平均前台停留">{{report.overview.avg_engagement_seconds.toFixed(1)}} 秒</el-descriptions-item><el-descriptions-item label="跳出率">{{report.overview.bounce_rate.toFixed(1)}}%</el-descriptions-item><el-descriptions-item label="实际采样事件">{{report.sampled_events}}</el-descriptions-item><el-descriptions-item label="采集状态">{{settings?.enabled ? '已开启，等待/接收浏览器事件' : '未开启'}}</el-descriptions-item></el-descriptions>
-          <AnalyticsPeriodComparison v-if="installedVersion === '2.4.3' || installedVersion === '2.4.4' || geographySupported" :api="api" :site="selected" :from="report.from" :to="report.to" />
+          <div class="analytics-metrics"><article v-for="metric in metrics" :key="metric.label" :title="metric.hint">
+            <span>{{ metric.label }}</span><strong>{{ metric.value }}</strong>
+            <small v-if="metric.growth !== undefined" :class="{ 'growth-up': metric.growth > 0, 'growth-down': metric.growth < 0 }">{{ growthFormat.format(metric.growth) }} 较上一周期</small>
+            <small v-else-if="metric.detail">{{ metric.detail }}</small>
+          </article></div>
+          <AnalyticsTrend v-if="report.trend" :points="report.trend" :granularity="report.trend_granularity" :from="report.from" :to="report.to" />
+          <div class="analytics-rankings">
+            <section class="software-manager-panel"><h3>受访页面 Top 10</h3>
+              <el-table :data="report.pages.slice(0, 10)" empty-text="暂无受访页面">
+                <el-table-column label="页面" min-width="165" show-overflow-tooltip><template #default="{row}">
+                  <el-button link type="primary" @click="viewPage(row.name)">{{ row.name }}</el-button>
+                </template></el-table-column>
+                <el-table-column prop="count" label="PV" width="66" />
+                <el-table-column label="占比" width="118"><template #default="{row}">
+                  <el-progress :percentage="Math.round(100 * row.count / Math.max(1, report.overview.pv))" />
+                </template></el-table-column>
+              </el-table>
+            </section>
+            <section class="software-manager-panel"><h3>来源域名 Top 10</h3>
+              <el-table :data="trafficSources.slice(0, 10)" empty-text="暂无来源">
+                <el-table-column label="来源" min-width="150" show-overflow-tooltip><template #default="{row}">
+                  {{ row.name === 'Direct' ? '直接访问' : row.name }}
+                </template></el-table-column>
+                <el-table-column prop="pv" label="PV" width="68" />
+                <el-table-column prop="uv" label="UV" width="68"><template #default="{row}">{{ row.uv ?? '—' }}</template></el-table-column>
+                <el-table-column label="PV 占比" width="120"><template #default="{row}">
+                  <el-progress :percentage="Math.round(100 * row.pv / Math.max(1, report.overview.pv))" />
+                </template></el-table-column>
+              </el-table>
+            </section>
+          </div>
+          <AnalyticsPeriodComparison v-if="installedVersion === '2.4.3' || installedVersion === '2.4.4' || geographySupported" :api="api" :site="selected" :from="report.from" :to="report.to" :active="tab === 'overview'" @summary="comparison = $event" />
           <section v-if="report.client_addresses" class="analytics-client-addresses" aria-label="客户端连接地址统计">
             <h4>客户端连接地址</h4>
             <p>从直接连接或受保护的本机采集代理取得，只保存按网站隔离的地址摘要。连接地址可能属于 NAT、CDN 或其它代理，不能用来认定真实人数；旧记录和未核实来源单独列出。</p>
@@ -287,13 +623,58 @@ const dimensions=[{key:"pages",label:"访问页面"},{key:"entry_pages",label:"�
               <el-descriptions-item label="其中旧版本记录">{{report.client_addresses.legacy_pageviews}}</el-descriptions-item>
             </el-descriptions>
           </section>
-          <h4>UTC 小时趋势</h4><el-table :data="[...report.hours].sort((a,b)=>a.name.localeCompare(b.name))" empty-text="尚无浏览器浏览数据"><el-table-column prop="name" label="小时" /><el-table-column prop="count" label="浏览量" /></el-table>
+          <el-table v-if="!report.trend" :data="[...report.hours].sort((a,b)=>a.name.localeCompare(b.name))" empty-text="尚无浏览器浏览数据"><el-table-column prop="name" label="小时" /><el-table-column prop="count" label="浏览量" /></el-table>
         </template>
         <el-empty v-else :description="selected ? '刷新统计后查看当前范围的真实指标。' : '请选择网站；接入采集后查看真实指标'" />
       </el-tab-pane>
-      <el-tab-pane label="页面与来源" name="dimensions">
-        <template v-if="report"><section v-for="d in dimensions" :key="d.key" class="analytics-dimension"><h4>{{d.label}}</h4><el-table :data="report[d.key]" empty-text="尚无数据" max-height="230"><el-table-column prop="name" label="项目" show-overflow-tooltip /><el-table-column prop="count" label="浏览量" width="100" /></el-table></section></template>
-        <el-empty v-else :description="selected ? '刷新统计后查看当前范围的分布。' : '选择网站后查看分布'" />
+      <el-tab-pane label="页面分析" name="dimensions">
+        <el-radio-group v-model="pageView" aria-label="页面分析范围">
+          <el-radio-button v-for="[key, text] in pageViews" :key="key" :value="key">{{ text }}</el-radio-button>
+        </el-radio-group>
+        <el-table :data="pageRows" empty-text="当前范围没有数据">
+          <el-table-column label="页面路径 / 标题" min-width="182" show-overflow-tooltip>
+            <template #default="{row}"><strong v-if="row.title">{{ row.title }}</strong><span class="analytics-site-domain">{{ row.path }}</span></template>
+          </el-table-column>
+          <el-table-column prop="count" :label="pageView === 'pages' ? 'PV' : '会话数'" width="92" sortable />
+          <el-table-column prop="uv" label="UV" width="77" sortable><template #default="{row}">{{ row.uv ?? '—' }}</template></el-table-column>
+          <el-table-column prop="avg_engagement_seconds" label="平均停留" width="108" sortable>
+            <template #default="{row}">{{ row.avg_engagement_seconds === undefined ? '—' : row.avg_engagement_seconds.toFixed(1) + ' 秒' }}</template>
+          </el-table-column>
+          <el-table-column prop="entry_bounce_rate" label="入口跳出率" width="115" sortable>
+            <template #default="{row}">{{ row.entry_bounce_rate === undefined ? '—' : row.entry_bounce_rate.toFixed(1) + '%' }}</template>
+          </el-table-column>
+          <el-table-column v-if="report && pageView === 'pages'" label="占比" width="110">
+            <template #default="{row}"><el-progress :percentage="Math.round(100 * row.count / Math.max(1, report.overview.pv))" /></template>
+          </el-table-column>
+          <el-table-column label="操作" width="105"><template #default="{row}"><el-button link type="primary" @click="viewPage(row.path)">访问明细</el-button></template></el-table-column>
+        </el-table>
+      </el-tab-pane>
+      <el-tab-pane label="来源与设备" name="sources">
+        <el-radio-group v-model="sourceView" aria-label="来源与设备维度">
+          <el-radio-button v-for="[key, text] in sourceViews" :key="key" :value="key">{{ text }}</el-radio-button>
+        </el-radio-group>
+        <template v-if="sourceView === 'sources'">
+          <div v-if="report?.source_channels?.length" class="analytics-metrics" aria-label="来源渠道">
+            <article v-for="row in report.source_channels" :key="row.name"><span>{{ sourceLabels[row.name] }}</span><strong>{{ row.count }}</strong></article>
+          </div>
+          <el-table :data="trafficSources" empty-text="当前范围没有数据">
+            <el-table-column label="来源域名" min-width="170" show-overflow-tooltip><template #default="{row}">{{ row.name === 'Direct' ? '直接访问' : row.name }}</template></el-table-column>
+            <el-table-column label="渠道" min-width="105"><template #default="{row}">{{ sourceLabels[row.channel] || '—' }}</template></el-table-column>
+            <el-table-column prop="pv" label="PV" width="86" sortable />
+            <el-table-column prop="uv" label="UV" width="86" sortable><template #default="{row}">{{ row.uv ?? '—' }}</template></el-table-column>
+            <el-table-column prop="avg_engagement_seconds" label="入口会话平均停留" min-width="160" sortable>
+              <template #default="{row}">{{ row.avg_engagement_seconds === undefined ? '—' : row.avg_engagement_seconds.toFixed(1) + ' 秒' }}</template>
+            </el-table-column>
+          </el-table>
+        </template>
+        <template v-else>
+          <p v-if="sourceView === 'screen_sizes'" class="analytics-query-status">屏幕按长边 × 短边的 CSS 像素区间统计。</p>
+          <p v-if="sourceView === 'operating_systems'" class="analytics-query-status">操作系统根据浏览器上报的类型识别。无法识别和历史缺失记录归入「未知」。</p>
+          <el-table :data="report?.[sourceView] ?? []" empty-text="当前范围没有数据">
+            <el-table-column label="项目" min-width="165"><template #default="{row}">{{ dimensionLabel(sourceView, row.name) }}</template></el-table-column>
+            <el-table-column prop="count" label="浏览量" width="100" sortable />
+          </el-table>
+        </template>
       </el-tab-pane>
       <el-tab-pane v-if="dashboardSupported" label="访问大屏" name="dashboard" lazy>
         <AnalyticsDashboard v-if="site" :key="site.id" :api="api" :site-id="site.id" :site-name="site.name || site.domain" :active="tab === 'dashboard'" />
@@ -303,17 +684,63 @@ const dimensions=[{key:"pages",label:"访问页面"},{key:"entry_pages",label:"�
         <AnalyticsAdvertising v-if="!query.problem" :key="query.key" :api="api" :query="query" />
         <el-empty v-else :description="query.problem" />
       </el-tab-pane>
-      <el-tab-pane v-if="exclusionsSupported" label="采集排除" name="exclusions" lazy>
-        <AnalyticsCollectionExclusions :api="api" />
+      <el-tab-pane v-if="exclusionsSupported" label="采集过滤" name="exclusions" lazy>
+        <el-radio-group v-if="selected" v-model="exclusionScope" aria-label="排除规则范围">
+          <el-radio-button value="site">当前网站</el-radio-button>
+          <el-radio-button value="global">所有网站</el-radio-button>
+        </el-radio-group>
+        <AnalyticsCollectionExclusions :key="exclusionSite || 'global'" :api="api" :site="exclusionSite" :domain="site?.domain" />
       </el-tab-pane>
       <el-tab-pane v-if="campaignSupported" label="推广归因" name="campaigns">
         <AnalyticsCampaignAttribution v-if="report?.campaign_attribution" :key="query.key" :report="report.campaign_attribution" />
         <el-empty v-else description="选择网站和时间范围后刷新统计。" />
       </el-tab-pane>
-      <el-tab-pane label="访客与会话" name="sessions">
-        <el-alert v-if="(report?.ordering_uncertain_sessions||0)>0" title="部分会话缺少访问序号或序号存在冲突，这些旅程按服务端接收顺序估计；旧记录保留原样。" type="warning" :closable="false" />
-        <p>标识经服务端按网站隔离后哈希。浏览器标识不等于真实人数，原始 IP 不保留。</p>
-        <el-table :data="report?.sessions || []" empty-text="尚无会话数据" max-height="480"><el-table-column type="expand"><template #default="{row}"><p>访问旅程：{{row.journey.join(' → ')}}</p><p>旅程顺序：{{row.page_order_source==='browser-navigation-sequence' && row.page_order_uncertain===false ? '浏览器报告顺序' : '接收顺序（待核对）'}}。接收时间不等于页面发生时间。</p><p>会话标识：{{row.id}}</p><AnalyticsSessionActivity v-if="activitySupported && report" :load="api" :site="selected" :session="row.id" :visitor="row.visitor" :from="report.from" :to="report.to" /><AnalyticsVisualReplay v-if="activitySupported && report" :load="api" :site="selected" :session="row.id" :visitor="row.visitor" :from="report.from" :to="report.to" /></template></el-table-column><el-table-column prop="entry" label="入口" show-overflow-tooltip /><el-table-column prop="exit" label="离开" show-overflow-tooltip /><el-table-column prop="source" label="来源" /><el-table-column prop="pages" label="浏览页数" width="100" /><el-table-column label="前台停留（秒）" width="150"><template #default="{row}">{{row.duration.toFixed(1)}}</template></el-table-column></el-table>
+      <el-tab-pane label="访问明细" name="sessions">
+        <div class="analytics-toolbar">
+          <el-input v-model="visitSearch" clearable aria-label="访问明细关键词" placeholder="搜索访客、会话、标题、来源或路径" />
+          <el-tag v-if="visitPath" closable @close="visitPath = ''">{{ visitPath }}</el-tag>
+          <el-select v-model="visitorTypeFilter" aria-label="访客类型" class="analytics-visit-filter"><el-option value="" label="全部访客" />
+            <el-option value="first_seen" label="新访客" /><el-option value="returning" label="回访访客" />
+          </el-select>
+          <el-select v-model="deviceFilter" aria-label="访问设备" class="analytics-visit-filter"><el-option value="" label="全部设备" />
+            <el-option v-for="device in visitDevices" :key="device" :value="device" :label="device" />
+          </el-select>
+          <el-select v-model="browserFilter" aria-label="访问浏览器" class="analytics-visit-filter"><el-option value="" label="全部浏览器" />
+            <el-option v-for="browser in visitBrowsers" :key="browser" :value="browser" :label="browser" />
+          </el-select>
+          <el-select v-if="visitSystems.length" v-model="systemFilter" aria-label="访问操作系统" class="analytics-visit-filter">
+            <el-option value="" label="全部系统" />
+            <el-option v-for="system in visitSystems" :key="system" :value="system" :label="terminalLabel(system)" />
+          </el-select>
+          <el-select v-if="visitCountries.length" v-model="countryFilter" aria-label="国家或地区" class="analytics-visit-filter"><el-option value="" label="所有地区" />
+            <el-option v-for="code in visitCountries" :key="code" :value="code" :label="regionName(code)" />
+          </el-select>
+          <el-button :disabled="!report" @click="exportVisits">导出 CSV</el-button>
+          <el-button :disabled="!(visitSearch || visitPath || countryFilter || visitorTypeFilter || deviceFilter || browserFilter || systemFilter)" @click="resetVisitFilters">重置筛选</el-button>
+        </div>
+        <el-table :data="visits" empty-text="当前范围没有匹配的会话" max-height="560">
+          <el-table-column label="访问时间" min-width="155"><template #default="{row}">{{ formatPanelDateTime(row.first * 1000) }}</template></el-table-column>
+          <el-table-column label="访客标识" width="124"><template #default="{row}">
+            <el-button link type="primary" :title="row.visitor" @click="visitDetail = row">{{ row.visitor.slice(0, 10) }}</el-button>
+            <span v-if="row.visitor_type" class="software-state" :class="{ 'is-installed': row.visitor_type === 'first_seen' }">{{ row.visitor_type === 'first_seen' ? '新访客' : '回访' }}</span>
+          </template></el-table-column>
+          <el-table-column label="入口页面" min-width="145" show-overflow-tooltip><template #default="{row}">
+            <strong v-if="row.entry_title">{{ row.entry_title }}</strong><span class="analytics-site-domain">{{ row.entry }}</span>
+          </template></el-table-column>
+          <el-table-column prop="exit" label="退出页面" min-width="124" show-overflow-tooltip />
+          <el-table-column label="来源" min-width="115" show-overflow-tooltip><template #default="{row}">{{ row.source === 'Direct' ? '直接访问' : row.source }}</template></el-table-column>
+          <el-table-column v-if="visitCountries.length" label="国家或地区" min-width="112">
+            <template #default="{row}">{{ row.country_code ? regionName(row.country_code) : '—' }}</template>
+          </el-table-column>
+          <el-table-column label="前台停留" width="104"><template #default="{row}">{{ row.duration.toFixed(1) }} 秒</template></el-table-column>
+          <el-table-column label="设备 / 浏览器" min-width="140"><template #default="{row}">
+            {{ [row.device, row.browser].filter(Boolean).join(' / ') || '—' }}
+            <small class="analytics-site-domain">{{ terminalLabel(row.operating_system) }}</small>
+          </template></el-table-column>
+          <el-table-column label="屏幕尺寸" min-width="150" show-overflow-tooltip><template #default="{row}">{{ terminalLabel(row.screen_size) }}</template></el-table-column>
+          <el-table-column label="操作" width="100"><template #default="{row}"><el-button link type="primary" @click="visitDetail = row">行为轨迹</el-button></template></el-table-column>
+        </el-table>
+        <p v-if="report" class="analytics-query-status">显示最近 {{ report.sessions.length }} 条可查询会话。访客标识采用站点隔离的伪匿名标识。</p>
       </el-tab-pane>
       <el-tab-pane label="点击热图" name="heatmap">
         <p>需在采集设置单独开启。使用文档百分比坐标，支持按采集时的屏宽查看。</p>
@@ -383,24 +810,73 @@ const dimensions=[{key:"pages",label:"访问页面"},{key:"entry_pages",label:"�
       <el-tab-pane label="页面性能" name="performance">
         <AnalyticsPerformanceReport v-if="report" :document-metrics="report.performance" :pages="report.performance_pages" />
       </el-tab-pane>
-      <el-tab-pane label="采集设置" name="settings">
+      <el-tab-pane label="探针接入" name="settings" lazy>
         <el-alert v-if="settings?.enabled && settings.client_address_mode==='legacy_proxy'" title="当前网站仍使用旧采集代理。保存采集配置后启用受保护的客户端地址传递；历史记录保持原样。" type="info" :closable="false" />
         <AnalyticsHTMLEngine :api="api" :installed="installed" :supported="htmlSupported" @ready="htmlEngineReady=$event" />
         <template v-if="settings"><el-alert title="采集默认关闭。开启前请按你的网站隐私政策设置访客告知或同意机制；采集器尊重 DNT/GPC，且不采集输入内容。" type="info" :closable="false" />
-          <el-form label-position="top" class="analytics-settings"><el-form-item label="启用浏览器采集（立即应用）"><el-switch v-model="settings.enabled" aria-label="启用浏览器采集" :disabled="!installed || busy" @change="setEnabled" /></el-form-item><el-form-item label="HTML 自动接入（立即应用）"><el-switch v-model="settings.auto_inject_html" aria-label="HTML 自动接入" :disabled="!installed || busy || (!settings.auto_inject_html && (!settings.enabled || !htmlSupported || !htmlEngineReady))" @change="save" /></el-form-item><el-form-item label="启用点击坐标（可选）"><el-switch v-model="settings.clicks" :disabled="!installed || busy" /></el-form-item><el-form-item v-if="geographySupported" label="统计访客国家或地区"><el-switch v-model="settings.geography" aria-label="统计访客国家或地区" :disabled="!installed || !settings.enabled || busy" /><p>保存后从网站统计 v2 已验签的地理库读取。旧记录保持原样。</p></el-form-item><el-form-item label="事件保留天数（1–90）"><el-input-number v-model="settings.retention_days" :min="1" :max="90" :disabled="!installed || busy" /></el-form-item><el-button type="primary" :disabled="!installed || busy" @click="save">保存采集设置</el-button></el-form>
+          <el-form label-position="top" class="analytics-settings"><el-form-item label="启用浏览器采集（立即应用）"><el-switch :model-value="settings.enabled" aria-label="启用浏览器采集" :disabled="!installed || busy" @change="setEnabled" /></el-form-item><el-form-item label="HTML 自动接入（立即应用）"><el-switch :model-value="!!settings.auto_inject_html" aria-label="HTML 自动接入" :disabled="!installed || busy || (!settings.auto_inject_html && (!settings.enabled || !htmlSupported || !htmlEngineReady))" @change="setAutoInject" /></el-form-item><el-form-item label="启用点击坐标（可选）"><el-switch v-model="settings.clicks" :disabled="!installed || busy" /></el-form-item><el-form-item v-if="geographySupported" label="统计访客国家或地区"><el-switch v-model="settings.geography" aria-label="统计访客国家或地区" :disabled="!installed || !settings.enabled || busy" /><p>保存后从网站统计 v2 已验签的地理库读取。旧记录保持原样。</p></el-form-item><el-form-item label="事件保留天数（1–90）"><el-input-number v-model="settings.retention_days" :min="1" :max="90" :disabled="!installed || busy" /></el-form-item><el-button type="primary" :disabled="!installed || busy" @click="save()">保存采集设置</el-button></el-form>
           <AnalyticsReplaySettings v-if="activitySupported" :api="api" :site="selected" :collecting="settings.enabled" />
-          <p>缩短保留天数会在后续采集时清理过期事件，不能恢复；导出统计只包含聚合结果，不是原始事件备份。</p>
+          <AnalyticsRetention :key="settings.site_id" :api="api" :site="settings.site_id" :domain="site?.domain || settings.site_id"
+            :revision="settings.revision" @cleaned="refresh" />
           <h4>同源采集代理（自动管理）</h4><p>开启立即自动添加到对应网站配置，关闭立即移除；执行器先备份，再校验 Nginx 并应用，失败恢复旧配置。仅允许 tracker.js、auto.js 和 event，不代理面板管理接口。</p><p>访客入口：{{site?.domain}}/__yunzhan/analytics/ → 本机采集服务。{{settings.proxy_endpoint ? `已应用的内部上游：http://${settings.proxy_endpoint}/collect/analytics/` : '当前没有已应用的受管采集代理。'}}</p>
-          <h4>{{settings.auto_inject_html ? '已选择 HTML 自动接入' : '手动添加 JS 采集标签'}}</h4><p v-if="settings.auto_inject_html">无需修改模板。仅本网站启用，关闭自动接入会从 Nginx 配置撤掉响应过滤器，模板文件始终保持原样。已经手动加入的同一采集器会去重，不重复计数。</p><p v-else>将下列代码加入 {{site?.domain}} 的 HTML 模板；或先加载可选引擎，再开启本网站的 HTML 自动接入。</p><p>浏览器始终使用当前网站的域名与协议；内部上游不应换成网站域名，否则可能循环代理。严格 CSP、压缩上游或缺少明确 head 的页面可能需要手动接入；自动接入不改写这些页面。</p><pre v-if="!settings.auto_inject_html">{{snippet}}</pre>
+          <h4>{{settings.auto_inject_html ? '已选择 HTML 自动接入' : '手动添加 JS 采集标签'}}</h4><p v-if="settings.auto_inject_html">无需修改模板。仅本网站启用，关闭自动接入会从 Nginx 配置撤掉响应过滤器，模板文件始终保持原样。已经手动加入的同一采集器会去重，不重复计数。</p><p v-else>将下列代码加入 {{site?.domain}} 的 HTML 模板；或先加载可选引擎，再开启本网站的 HTML 自动接入。</p><p>浏览器始终使用当前网站的域名与协议；内部上游不应换成网站域名，否则可能循环代理。严格 CSP、压缩上游或缺少明确 head 的页面可能需要手动接入；自动接入不改写这些页面。</p><div class="analytics-toolbar">
+            <el-button v-if="settings.key" @click="trackerDialog = true">查看统计代码</el-button>
+            <el-button v-if="exclusionsSupported" @click="tab = 'exclusions'">配置采集过滤</el-button>
+          </div>
           <h4>能力与边界</h4><ul><li v-for="note in report?.limitations || []" :key="note">{{note}}</li><li>全机最多保留 200000 条事件；每个面板进程每秒最多接收 100 个请求。已核实的客户端地址在每个网站每分钟最多接收 1200 个通过格式校验的采集请求；未核实地址的旧代理采集按网站和浏览器访客标识分别计数，每个面板进程每分钟最多核准 6000 次采集处理，独立限额表最多保留 6000 个当分钟计数项；跨分钟的延迟请求会重新核对当前总限额。达到上限会拒绝新采集，不伪造统计。</li></ul>
-        </template><el-empty v-else description="先选择网站" />
+        </template>
+        <el-empty v-else :description="selected ? '当前网站采集设置待核对' : '先选择网站'">
+          <el-button v-if="selected" :loading="busy" @click="load">重新读取采集设置</el-button>
+        </el-empty>
       </el-tab-pane>
       <el-tab-pane label="版本与更新" name="version"><slot name="version" /></el-tab-pane>
     </el-tabs>
+    <el-dialog v-model="trackerDialog" title="统计代码与探针配置" width="min(700px, calc(100vw - 32px))"
+      append-to-body @closed="copied = false">
+      <template v-if="settings">
+        <el-descriptions :column="1" border>
+          <el-descriptions-item label="网站">{{ site?.domain }}</el-descriptions-item>
+          <el-descriptions-item label="站点 ID"><code class="analytics-code-value">{{ settings.site_id }}</code></el-descriptions-item>
+          <el-descriptions-item label="采集路径"><code>/__yunzhan/analytics/event</code></el-descriptions-item>
+        </el-descriptions>
+        <div v-if="settings.key" class="analytics-toolbar">
+          <el-radio-group v-model="codeStyle" aria-label="探针代码类型" @change="copied = false">
+            <el-radio-button value="script">异步 Script 标签</el-radio-button>
+            <el-radio-button value="module">ESM 接入</el-radio-button>
+          </el-radio-group>
+          <el-button @click="copyAnalyticsCode">{{ copied ? '已复制' : '复制代码' }}</el-button>
+        </div>
+        <pre>{{ snippet }}</pre>
+        <p>在该网站的浏览器 Network 面板查看上报请求。状态 204 后，刷新统计核对浏览量。若没有请求，检查 CSP、HTTPS 和广告拦截规则。</p>
+      </template>
+      <template #footer>
+        <el-button @click="trackerDialog = false; tab = 'settings'">采集设置</el-button>
+        <el-button @click="trackerDialog = false">关闭</el-button>
+      </template>
+    </el-dialog>
+    <el-drawer v-if="visitDetail && report" :model-value="true" title="访客行为轨迹" size="min(640px, 100vw)"
+      append-to-body class="software-manager-drawer" @close="visitDetail = undefined">
+      <dl><dt>访客标识</dt><dd><code>{{ visitDetail.visitor }}</code></dd><dt>会话标识</dt><dd><code>{{ visitDetail.id }}</code></dd></dl>
+      <p>{{ formatPanelDateTime(visitDetail.first * 1000) }} → {{ formatPanelDateTime(visitDetail.last * 1000) }} · {{ visitDetail.duration.toFixed(1) }} 秒</p>
+      <ol><li v-for="(path, index) in visitDetail.journey" :key="index"><code>{{ path }}</code></li></ol>
+      <p>{{ visitDetail.page_order_uncertain ? '按服务端接收顺序显示' : '按浏览器报告顺序显示' }}</p>
+      <AnalyticsSessionActivity v-if="activitySupported" :load="api" :site="selected" :session="visitDetail.id" :visitor="visitDetail.visitor" :from="report.from" :to="report.to" />
+      <AnalyticsVisualReplay v-if="activitySupported" :load="api" :site="selected" :session="visitDetail.id" :visitor="visitDetail.visitor" :from="report.from" :to="report.to" />
+    </el-drawer>
   </section>
 </template>
 <style scoped>
 .analytics-toolbar{display:flex;gap:12px;flex-wrap:wrap;margin:10px 0 20px}.analytics-toolbar .el-select{width:280px}.analytics-metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin:18px 0}.analytics-metrics article{border:1px solid var(--el-border-color);border-radius:8px;padding:16px}.analytics-metrics span{display:block;color:var(--el-text-color-secondary);font-size:12px}.analytics-metrics strong{display:block;font-size:28px;margin-top:8px}.analytics-dimension{margin-bottom:24px}.analytics-heatmap{display:block;width:100%;max-width:450px;height:auto;aspect-ratio:1;margin:20px auto}.analytics-settings{display:flex;gap:20px;align-items:end;flex-wrap:wrap;margin-top:16px}pre{padding:16px;background:var(--el-fill-color-light);overflow-x:auto;white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px}li{margin-bottom:8px}.analytics-intro{color:var(--el-text-color-secondary)}@media(max-width:650px){.analytics-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.analytics-workspace :deep(.el-tabs--left){display:block}.analytics-workspace :deep(.el-tabs__header){float:none}}
+.analytics-main-toolbar{align-items:center;background:var(--store-subtle);border:1px solid var(--store-border);border-radius:8px;padding:10px;margin:0 0 12px}
+.analytics-toolbar .analytics-visit-filter{width:120px}.analytics-main-toolbar .el-select{width:220px}.analytics-toolbar .el-input{width:min(320px,100%)}
+.analytics-metrics{grid-template-columns:repeat(auto-fit,minmax(125px,1fr))}
+.analytics-metrics small{color:var(--el-text-color-secondary)}
+.analytics-metrics .growth-up{color:var(--el-color-success-dark-2)}
+.analytics-metrics .growth-down{color:var(--el-color-danger)}
+.analytics-code-value{overflow-wrap:anywhere}
+.analytics-rankings{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:12px 0}
+.analytics-custom-dates{align-items:end}.analytics-tabs :deep(.el-tabs__item){font-size:13px}
+@media(max-width:650px){.analytics-rankings{grid-template-columns:1fr}.analytics-main-toolbar .el-select{width:100%}}
 </style>
 <style scoped>
 .analytics-workspace :deep(.el-tabs__content){min-width:0}

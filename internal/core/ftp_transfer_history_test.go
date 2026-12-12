@@ -28,3 +28,24 @@ func TestFTPTransferHistoryQueryChecksDatesAndFilterIdentity(t *testing.T) {
 		}
 	}
 }
+
+func TestFTPLoginHistoryOnlyAcceptsLoginFilters(t *testing.T) {
+	values, err := url.ParseQuery("kind=login&minutes=15&outcome=failed&username=qa-user")
+	if err != nil {
+		t.Fatal(err)
+	}
+	query, err := ParseFTPTransferQuery(values)
+	if err != nil || query.Kind != "login" || query.Outcome != "failed" || query.Username != "qa-user" {
+		t.Fatalf("valid login filter rejected: %+v %v", query, err)
+	}
+	for _, raw := range []string{"kind=login&site_id=11111111111111112222222222222222", "kind=login&direction=upload",
+		"outcome=failed", "kind=unknown", "kind=login&outcome=other"} {
+		values, err := url.ParseQuery(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ParseFTPTransferQuery(values); err == nil {
+			t.Fatalf("invalid log scope accepted: %s", raw)
+		}
+	}
+}

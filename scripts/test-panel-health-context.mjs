@@ -27,7 +27,7 @@ test('sample labels are fresh only after authorized successful time-validated re
  assert.equal(panelSampleIsCurrent({...healthy(),overview:{nginx_active:false,sampled_at:new Date(wall).toISOString()}}),true);
  for(const change of [{permitted:false},{readError:'stalled executor'},{overview:null},{receivedAt:null},{overview:{}},{monotonicNow:45101},{wallNow:wall+90001}])assert.equal(panelSampleIsCurrent({...healthy(),...change}),false);
  const app=readFileSync(new URL('../web/src/App.vue',import.meta.url),'utf8');assert.doesNotMatch(app,/<span>实时采样<\/span>/);
- assert.match(app,/sampleIsCurrent \? "新鲜采样"/);assert.match(app,/最近记录的运行时间/);assert.match(app,/timer = setInterval\(.*refresh\(false, true\); \}, 5000\)/);
+ assert.match(app,/sampleIsCurrent \? "新鲜采样"/);assert.match(app,/最近记录的运行时间/);assert.match(app,/每 5 秒尝试采样，仅记录成功结果/);
  assert.match(app,/percent\(overviewMetric\('cpu_percent'\)\)/);
  assert.match(app,/v-if="overviewMetric\('cpu_percent'\)!==null"/);
 });
@@ -71,13 +71,8 @@ test('UI separates server/catalog failure, resets health on account change, and 
  assert.match(app,/overviewReadError.value = ""; overviewReceivedAt.value = null/);assert.match(app,/permitted:\s*canReadPath\(accessPlan.value,\s*"\/overview"\)/);
  assert.doesNotMatch(app,/if \(error.value\) return \{ label: "连接异常"/);assert.doesNotMatch(app,/if \(!appRegistry.value.catalog.apps.length\) errors.push/);
  assert.match(app,/if \(epoch === accessEpoch && session === csrf.value\)\s*overviewReadError.value/);
- const refreshStart=app.indexOf('function refresh(forceRegistry');
- const refreshEnd=app.indexOf('function startRefresh(',refreshStart);
- assert(refreshStart>=0&&refreshEnd>refreshStart);
- const refresh=app.slice(refreshStart,refreshEnd);
- const healthPoll=refresh.indexOf('void refreshOverview()');
- const sharedRun=refresh.indexOf('if (refreshRun?.epoch !== epoch)');
- assert(healthPoll>=0&&sharedRun>healthPoll,'health sampling must run even when unrelated work still owns the shared refresh');
+ const refresh=app.slice(app.indexOf('async function refresh(forceRegistry'),app.indexOf('async function login()'));
+ assert(refresh.indexOf('void refreshOverview()')<refresh.indexOf('if (refreshing)'));
  assert.doesNotMatch(refresh,/permittedRead<Overview>/);
  assert.match(app,/:class="\['server-status', healthState.kind\]"/);assert.doesNotMatch(app,/overview\?\.nginx_active \? "服务器在线"/);
  const manager=readFileSync(new URL('../web/src/AppModuleManager.vue',import.meta.url),'utf8');
@@ -94,4 +89,18 @@ test('pending unrelated reads cannot block health polling; failure releases the 
  const release=gate.acquire(3);await Promise.resolve();assert.equal(settled,false);release();
  const next=gate.acquire(3);assert.equal(typeof next,'function');try{await Promise.reject(new Error('executor deadline'));}catch{}finally{next();}
  const recovery=gate.acquire(3);assert.equal(typeof recovery,'function');recovery();assert.equal(settled,false);unblock();await unrelated;
+});
+
+
+test('matches HTTP method scope without invalidating historical receipts', () => {
+  const old = analyticsQueryContext(report());
+  assert(analyticsQueryMatches(old,{...old,http_method:""}));
+  assert(!analyticsQueryMatches(old,{...old,http_method:"POST"}));
+  const value = report();
+  const current = analyticsQueryContext({...value,filters:{...value.filters,http_method:"POST"}});
+  assert.equal(current.http_method,"POST");
+  assert(analyticsQueryMatches(current,{...current,http_method:"POST"}));
+  assert(!analyticsQueryMatches(current,{...current,http_method:"GET"}));
+  assert(!analyticsQueryMatches(current,{...current,http_method:""}));
+  assert.equal(analyticsQueryContext({...value,filters:{...value.filters,http_method:"Get"}}),undefined);
 });

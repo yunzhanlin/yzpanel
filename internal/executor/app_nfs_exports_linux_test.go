@@ -108,14 +108,19 @@ func TestNFSClientSourceIPv6AndInjectionBounds(t *testing.T) {
 
 func TestNFSKernelMountActualIdentityNotUnitState(t *testing.T) {
 	m := nfsMount{ID: "owned-one", Source: "127.0.0.1:/website-one", ReadOnly: true}
-	good := "71 45 0:40 / /srv/panel/nfs/owned-one ro,nosuid,nodev,noexec,relatime - nfs4 127.0.0.1:/website-one ro,vers=4.2,proto=tcp\n"
+	good := "71 45 0:40 / /srv/panel/nfs/owned-one ro,nosuid,nodev,noexec,relatime - nfs4 127.0.0.1:/website-one ro,vers=4.2,hard,proto=tcp\n"
 	if found, err := nfsKernelMount(good, "/srv/panel/nfs/owned-one", m); !found || err != nil {
 		t.Fatal("actual safe mount rejected", found, err)
 	}
 	if found, err := nfsKernelMount("", "/srv/panel/nfs/owned-one", m); found || err != nil {
 		t.Fatal("nonexistent mount manufactured", found, err)
 	}
-	for _, data := range []string{good + good, strings.Replace(good, "- nfs4", "- ext4", 1), strings.Replace(good, "127.0.0.1:/website-one", "127.0.0.2:/foreign", 1), strings.Replace(good, ",noexec", "", 1), strings.ReplaceAll(good, "ro", "rw")} {
+	for _, data := range []string{good + good, strings.Replace(good, "- nfs4", "- ext4", 1), strings.Replace(good, "127.0.0.1:/website-one", "127.0.0.2:/foreign", 1), strings.Replace(good, ",noexec", "", 1), strings.ReplaceAll(good, "ro", "rw"),
+		strings.Replace(good, "vers=4.2", "vers=3", 1),
+		strings.Replace(good, "hard", "soft", 1),
+		strings.Replace(good, "proto=tcp", "proto=udp", 1),
+		strings.Replace(good, ",vers=4.2", "", 1),
+		strings.Replace(good, "proto=tcp", "proto=tcp,proto=udp", 1)} {
 		if found, err := nfsKernelMount(data, "/srv/panel/nfs/owned-one", m); !found || err == nil {
 			t.Fatal("foreign/unsafe mount accepted", found, err, data)
 		}
@@ -289,7 +294,7 @@ func TestNFSKernelMountKeepsVFSAndSuperblockModesSeparate(t *testing.T) {
 		{"superblock-safety-flags-dont-substitute-vfs", "ro", "rw,nosuid,nodev,noexec", true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			record := "71 45 0:40 / " + mountPath + " " + tc.vfs + " - nfs4 " + source + " " + tc.super + ",vers=4.2,port=3059"
+			record := "71 45 0:40 / " + mountPath + " " + tc.vfs + " - nfs4 " + source + " " + tc.super + ",vers=4.2,hard,proto=tcp,port=3059"
 			found, err := nfsKernelMount(record, mountPath, nfsMount{Source: source, ReadOnly: tc.readOnly, Port: 3059})
 			if !found || (err == nil) != tc.valid {
 				t.Fatal("wrong mount presence or effective mode", found, err)

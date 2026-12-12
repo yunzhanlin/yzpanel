@@ -96,6 +96,8 @@ type AnalyticsEvent struct {
 	IPHash              string                `json:"-"`
 	Browser             string                `json:"browser"`
 	Device              string                `json:"device"`
+	OperatingSystem     string                `json:"operating_system,omitempty"`
+	ScreenBand          string                `json:"screen_band,omitempty"`
 	ClientAddressHash   string                `json:"client_address_hash,omitempty"`
 	ClientAddressSource string                `json:"client_address_source,omitempty"`
 	Geography           *AnalyticsGeography   `json:"geography,omitempty"`
@@ -359,8 +361,11 @@ func (a *Server) analyticsRoutes(m *http.ServeMux) {
 	a.analyticsSavedFunnelRoutes(m)
 	a.analyticsDashboardRoutes(m)
 	m.HandleFunc("GET /api/analytics/sites", a.authorize(a.analyticsSiteInventory))
+	m.HandleFunc("GET /api/analytics/sites/summary", a.authorize(a.analyticsSiteSummary))
 	m.HandleFunc("GET /api/analytics/sites/{id}/advertising", a.authorize(a.analyticsAdvertisingReport))
 	m.HandleFunc("GET /api/analytics/sites/{id}/compare", a.authorize(a.analyticsComparePeriods))
+	m.HandleFunc("GET /api/analytics/sites/{id}/retention", a.authorize(a.analyticsRetention))
+	m.HandleFunc("POST /api/analytics/sites/{id}/retention", a.authorize(a.analyticsRetention))
 	m.HandleFunc("GET /api/analytics/sites/{id}/config", a.authorize(func(w http.ResponseWriter, r *http.Request, u identity) {
 		site, e := a.Store.Site(r.PathValue("id"))
 		if e != nil {
@@ -476,9 +481,11 @@ func analyticsClient(agent string) (string, string) {
 	switch {
 	case strings.Contains(s, "bot") || strings.Contains(s, "spider") || strings.Contains(s, "crawler"):
 		return "Bot", "Bot"
-	case strings.Contains(s, "edg/"):
+	case strings.Contains(s, "micromessenger/"):
+		browser = "WeChat"
+	case strings.Contains(s, "edg/") || strings.Contains(s, "edga/") || strings.Contains(s, "edgios/"):
 		browser = "Edge"
-	case strings.Contains(s, "firefox/"):
+	case strings.Contains(s, "firefox/") || strings.Contains(s, "fxios/"):
 		browser = "Firefox"
 	case strings.Contains(s, "chrome/") || strings.Contains(s, "crios/"):
 		browser = "Chrome"
@@ -568,6 +575,13 @@ func (a *Server) collectAnalytics(w http.ResponseWriter, r *http.Request) {
 	}
 	v.Received = time.Now().Unix()
 	v.Browser, v.Device = analyticsClient(r.UserAgent())
+	v.OperatingSystem = ""
+	if v.Kind == "pageview" {
+		v.OperatingSystem = analyticsOperatingSystem(r.UserAgent())
+	}
+	if v.Kind != "pageview" || analyticsScreenLabel(v.ScreenBand) == "" {
+		v.ScreenBand = ""
+	}
 	if v.Device == "Bot" {
 		w.WriteHeader(204)
 		return
@@ -626,7 +640,7 @@ func (s *Store) storeAnalyticsEvent(ctx context.Context, id string, retention in
 		return e
 	}
 	defer tx.Rollback()
-	policy, e := readAnalyticsExclusions(ctx, tx)
+	policy, e := readAnalyticsCollectionExclusions(ctx, tx, id)
 	if e != nil || policy.excludesIngress(v.ingress) {
 		return e
 	}
@@ -754,6 +768,13 @@ type analyticsSession struct {
 	Journey            []string `json:"journey"`
 	PageOrderSource    string   `json:"page_order_source"`
 	PageOrderUncertain bool     `json:"page_order_uncertain"`
+	Browser            string   `json:"browser,omitempty"`
+	Device             string   `json:"device,omitempty"`
+	OperatingSystem    string   `json:"operating_system,omitempty"`
+	ScreenSize         string   `json:"screen_size,omitempty"`
+	VisitorType        string   `json:"visitor_type,omitempty"`
+	EntryTitle         string   `json:"entry_title,omitempty"`
+	Country            string   `json:"country_code,omitempty"`
 }
 
 type analyticsHeatPoint struct {
@@ -812,7 +833,13 @@ func (s *Store) analyticsReport(ctx context.Context, id, rawFrom, rawTo string, 
 	if e != nil {
 		return nil, e
 	}
+	firstVisits, e := s.analyticsFirstVisits(ctx, id, from, to)
+	if e != nil {
+		return nil, e
+	}
+	trend, newVisitors, trendGranularity := buildAnalyticsTrend(events, firstVisits, from, to)
 	pages, sources, browsers, devices, entries, exits, hours, campaigns := map[string]int{}, map[string]int{}, map[string]int{}, map[string]int{}, map[string]int{}, map[string]int{}, map[string]int{}, map[string]int{}
+	operatingSystems, screenSizes := map[string]int{}, map[string]int{}
 	visitors, ips, active := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	clientAddresses := newAnalyticsClientAddresses()
 	sessions := map[string]*analyticsSession{}
@@ -877,6 +904,16 @@ func (s *Store) analyticsReport(ctx context.Context, id, rawFrom, rawTo string, 
 			pages[v.Path]++
 			browsers[v.Browser]++
 			devices[v.Device]++
+			operatingSystem := v.OperatingSystem
+			if operatingSystem == "" {
+				operatingSystem = "Unknown"
+			}
+			operatingSystems[operatingSystem]++
+			screenSize := analyticsScreenLabel(v.ScreenBand)
+			if screenSize == "" {
+				screenSize = "Unknown"
+			}
+			screenSizes[screenSize]++
 			hours[time.Unix(v.Received, 0).UTC().Format("2006-01-02T15:00Z")]++
 			source := v.Referer
 			if source == "" {
@@ -927,6 +964,22 @@ func (s *Store) analyticsReport(ctx context.Context, id, rawFrom, rawTo string, 
 		}
 		ss.Entry, ss.Exit = ordered.Events[0].Path, ordered.Events[len(ordered.Events)-1].Path
 		ss.Source = ordered.Events[0].Referer
+		ss.Browser = ordered.Events[0].Browser
+		ss.Device = ordered.Events[0].Device
+		ss.OperatingSystem = ordered.Events[0].OperatingSystem
+		ss.ScreenSize = analyticsScreenLabel(ordered.Events[0].ScreenBand)
+		ss.EntryTitle = ordered.Events[0].Title
+		if location := ordered.Events[0].Geography; geographyEnabled && location != nil && location.Valid() {
+			ss.Country = location.Country
+		}
+		firstPageview := ordered.Events[0].Received
+		for _, event := range ordered.Events[1:] {
+			firstPageview = min(firstPageview, event.Received)
+		}
+		ss.VisitorType = "returning"
+		if firstVisits[ss.Visitor] == firstPageview {
+			ss.VisitorType = "first_seen"
+		}
 		if ss.Source == "" {
 			ss.Source = "Direct"
 		}
@@ -990,6 +1043,17 @@ func (s *Store) analyticsReport(ctx context.Context, id, rawFrom, rawTo string, 
 		avgDuration = duration / float64(sessionCount)
 	}
 	report := map[string]any{"ordering_uncertain_sessions": orderingUncertainSessions, "source": "browser-telemetry", "from": from.Format(time.RFC3339), "to": to.Format(time.RFC3339), "sampled_events": len(events), "partial": partial, "capacity_events": analyticsCapacity, "overview": map[string]any{"pv": pv, "uv": len(visitors), "unique_network_peers": len(ips), "sessions": sessionCount, "active_visitors": len(active), "clicks": clicks, "bounce_rate": bounceRate, "avg_engagement_seconds": avgDuration}, "pages": analyticsDimensions(pages), "sources": analyticsDimensions(sources), "browsers": analyticsDimensions(browsers), "devices": analyticsDimensions(devices), "entry_pages": analyticsDimensions(entries), "exit_pages": analyticsDimensions(exits), "hours": analyticsDimensions(hours), "campaigns": analyticsDimensions(campaigns), "sessions": ssRows, "heatmap": heatRows, "client_addresses": clientAddresses.Report(), "performance_pages": analyticsPerformanceByPage(performance, partial || performancePartial), "performance": map[string]any{"ttfb": metric(func(v AnalyticsEvent) float64 { return v.TTFB }, nil), "fcp": metric(func(v AnalyticsEvent) float64 { return v.FCP }, nil), "lcp": metric(func(v AnalyticsEvent) float64 { return v.LCP }, nil), "cls": metric(func(v AnalyticsEvent) float64 { return v.CLS }, func(v AnalyticsEvent) bool { return v.CLSAvailable }), "inp": metric(func(v AnalyticsEvent) float64 { return v.INP }, func(v AnalyticsEvent) bool { return v.INPAvailable })}, "limitations": []string{"浏览器标识是伪匿名标识，不等于真实人数；清除存储会成为新访客。", "访问旅程在同一浏览器会话拥有完整且无冲突的访问序号时按浏览器报告顺序显示；缺少或冲突的序号保留服务端接收顺序并标为待核对。时间始终为服务器接收时间，网络延迟可能导致其与浏览顺序不同；不改写旧记录，不作为业务审计。", "报告最多聚合最近 20000 条窗口内事件，截断时明确标记；会话跨窗口或截断会影响跳出和旅程。", "原始 IP 不保留；网络对端数量在反向代理后可能是代理数。客户端地址单独统计直接连接或受保护采集代理传递的站点隔离摘要；未核实和旧数据单列，不补造地址或人数。", "点击热图记录归一化文档坐标和粗粒度屏宽分组。旧点击保留为未知屏宽。采集器不读取表单、页面内容或截图。漏斗在独立页按页面路径计算，不作为支付或业务审计。", "性能按导航去重，最多采样最近 5000 次导航；INP 来自本地打包 web-vitals 6.2.3 标准库，只发送数值；不支持或未测量交互时保持无样本。逐页性能按文档或 SPA 分开，最多展示 100 个路径/类型组，达到采样或分组上限明确标记部分结果。SPA 路由就绪耗时仅在网站显式接入后，从路径变更到该网站确认就绪，未接入不生成数值；不冒充 SPA 的 LCP/INP，也不能替代实验室性能测试。"}}
+	report["operating_systems"] = analyticsDimensions(operatingSystems)
+	report["screen_sizes"] = analyticsDimensions(screenSizes)
+	report["trend"] = trend
+	report["trend_granularity"] = trendGranularity
+	report["new_visitors"] = newVisitors
+	report["page_breakdown"] = analyticsPageBreakdown(events, sessions)
+	sourceBreakdown, sourceChannels, err := s.analyticsSourceBreakdown(ctx, id, events, sessions)
+	if err != nil {
+		return nil, err
+	}
+	report["source_breakdown"], report["source_channels"] = sourceBreakdown, sourceChannels
 	if layoutEnabled {
 		report["heatmap_layouts"] = layouts.report(partial)
 	}

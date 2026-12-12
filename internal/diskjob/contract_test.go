@@ -66,12 +66,12 @@ func TestHostLaunchIsFixedNoShellOrSandboxSubstitution(t *testing.T) {
 	id := strings.Repeat("1", 32)
 	for _, exe := range []string{"/opt/panel/bin/panel-executor", "/opt/panel/current/bin/panel-executor", "/opt/panel/releases/0.1.0-dev.proapps24diskhost/bin/panel-executor"} {
 		for _, inventory := range []bool{false, true} {
-			args, err := LaunchArguments(id, exe, inventory)
+			args, err := LaunchArguments(id, exe, inventory, true)
 			if err != nil {
 				t.Fatal(err)
 			}
 			joined := strings.Join(args, " ")
-			for _, required := range []string{"--scope", "MemoryMax=512M", "CPUQuota=20%", "TasksMax=32", "IOWeight=10", "/usr/bin/nsenter --mount=/proc/1/ns/mnt --root=/proc/1/root --wdns=/ -- /usr/bin/setpriv", "--bounding-set=-all,+dac_read_search", "--no-new-privs"} {
+			for _, required := range []string{"--scope", "MemoryMax=512M", "CPUQuota=20%", "TasksMax=32", "IOWeight=10", "/usr/bin/nsenter --mount=/proc/1/ns/mnt --root=/proc/1/root --wd=/proc/1/root -- /usr/bin/setpriv", "--bounding-set=-all,+dac_read_search", "--no-new-privs"} {
 				if !strings.Contains(joined, required) {
 					t.Fatal("missing exact launch guard", required)
 				}
@@ -85,11 +85,11 @@ func TestHostLaunchIsFixedNoShellOrSandboxSubstitution(t *testing.T) {
 		}
 	}
 	for _, exe := range []string{"/tmp/worker", "/opt/panel/bin/../bin/panel-executor", "/opt/panel/releases/../../tmp/bin/panel-executor", "/bin/sh", "/opt/panel/current/bin/panel-executor --root=/"} {
-		if _, err := LaunchArguments(id, exe, false); !errors.Is(err, ErrLaunch) {
+		if _, err := LaunchArguments(id, exe, false, true); !errors.Is(err, ErrLaunch) {
 			t.Fatal("arbitrary binary/argument accepted")
 		}
 	}
-	if _, err := LaunchArguments(id+";id", "/opt/panel/bin/panel-executor", false); !errors.Is(err, ErrLaunch) {
+	if _, err := LaunchArguments(id+";id", "/opt/panel/bin/panel-executor", false, true); !errors.Is(err, ErrLaunch) {
 		t.Fatal("unit command injection accepted")
 	}
 }
@@ -116,6 +116,36 @@ func TestHostVersionPairRetainsOriginalRequestBytes(t *testing.T) {
 		in.AppVersion = version
 		if ValidateSelection(in) == nil {
 			t.Fatal("unsupported host version acquired authority", version)
+		}
+	}
+}
+
+func TestHostScopeUsesCompatibleOOMProperties(t *testing.T) {
+	for _, scenario := range []struct {
+		version   string
+		supported bool
+		refused   bool
+	}{
+		{"249.11-0ubuntu3.22", false, false},
+		{"252.36-1~deb12u1", false, false},
+		{"253", true, false},
+		{"257.8-1~deb13u2", true, false},
+		{"248", false, true},
+		{"249.11-0ubuntu3.22\n257", false, true},
+		{"", false, true},
+	} {
+		supported, err := ScopeOOMPolicySupported(scenario.version)
+		if supported != scenario.supported || (err != nil) != scenario.refused {
+			t.Fatalf("manager version %q: %v, %v", scenario.version, supported, err)
+		}
+		if scenario.refused {
+			continue
+		}
+		args, err := LaunchArguments(strings.Repeat("b", 32), "/opt/panel/bin/panel-executor", true, supported)
+		joined := strings.Join(args, " ")
+		if err != nil || strings.Contains(joined, "--property=OOMPolicy=kill") != supported ||
+			!strings.Contains(joined, "--property=MemoryMax=512M") || !strings.Contains(joined, "--root=/proc/1/root --wd=/proc/1/root") {
+			t.Fatalf("incorrect bounds for manager version %q: %v", scenario.version, args)
 		}
 	}
 }

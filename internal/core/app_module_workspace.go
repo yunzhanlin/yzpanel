@@ -37,7 +37,7 @@ func ModuleWorkspace(id string) (out []AppModuleSection) {
 	case "network-threat-detection":
 		return []AppModuleSection{section("network", "监听与连接", "对比 TCP / UDP 监听基线，区分公网和回环暴露；不把端口变化直接判定为入侵。", nil, []string{"run"}), section("baseline", "可信端口基线", "确认当前监听服务可信后保存；新基线替换旧基线，不修改防火墙和监听服务。", nil, []string{"baseline"}), section("ids-events", "被动 IDS 采集与告警", "只读取已显式准备、配置的独立采集引擎；打开页面不安装、不启用抓包。核对真实程序、账户、启动参数、已提交的规则选择与新鲜计数；旧计数、丢包和处理异常不宣称正常。不自动封禁；加密正文不能解密。", []string{"from_time", "to_time", "search", "severity", "limit", "offset"}, []string{"ids-report"}), section("ids-service", "IDS 采集服务", "显式准备或升级不启用采集；升级旧引擎前须停止采集并关闭开机采集。维护审核到期、版本不受支持或迁移待恢复时拒绝启动。引擎迁移恢复须先核对当前修订；提交任务不代表已完成，恢复后仍须单独启动。每个本机网段须包含接口真实地址。保存使用修订锁和独立两文件恢复；启停与开机选择分离，停用保留日志，不改变网卡、防火墙或网站。手动轮转仅重开已核对引擎的日志；最多保留 4 份、每份 8 MiB，超过窗口只退役完整摘要匹配的旧归档，保留近期退役摘要；不是永久审计存储。", []string{"network_interface", "home_networks", "prepare_ids", "expected_revision", "enabled"}, []string{"ids-prepare", "ids-config", "ids-start", "ids-stop", "ids-boot", "ids-recover", "ids-rotate"}), section("ids-rules", "规则数据与选择", "下载存放、原生校验、启用选择分开。先刷新实际报表，再选择完整验签且授权仍有效的数据。独立后台事务保留原配置、规则身份和运行选择；失败可显式恢复。网卡配置保留已选规则，不自动切换；重启核对所有原始签名和文件，过期的已提交数据保留并警告，不当成新的启用授权。", []string{"expected_revision"}, []string{"ids-rules"})}
 	case "website-statistics-v2":
-		return []AppModuleSection{section("statistics", "持久化访问历史", "查询增量保存的实际访问日志、请求总耗时分位数与分布。先核对历史范围、积压、退役与异常来源；后台采集不依赖页面打开，查询参数和原始 User-Agent 不进入历史数据库。慢请求阈值只改变慢请求明细，不筛除其他有效请求。", []string{"site_id", "from_time", "to_time", "search", "status_code", "min_seconds", "only_bots"}, []string{"run"})}
+		return []AppModuleSection{section("statistics", "持久化访问历史", "查询增量保存的实际访问日志、请求总耗时分位数与分布。可按时间、路径、IP、HTTP 方法与状态码组合筛选。先核对历史范围、积压、退役与异常来源；后台采集不依赖页面打开，查询参数和原始 User-Agent 不进入历史数据库。慢请求阈值只改变慢请求明细，不筛除其他有效请求。", []string{"site_id", "from_time", "to_time", "search", "http_method", "status_code", "min_seconds", "only_bots"}, []string{"run"})}
 	case "website-analytics":
 		return []AppModuleSection{section("statistics", "访问统计", "按网站、时间、路径、状态码和慢请求筛选实际访问日志。", []string{"site_id", "from_time", "to_time", "search", "status_code", "min_seconds", "only_bots"}, []string{"run"})}
 	case "files-sync":
@@ -58,10 +58,22 @@ func ModuleWorkspace(id string) (out []AppModuleSection) {
 		return []AppModuleSection{section("daily", "生成今日报告", "汇总资源、网站、任务、安全与证书到期情况；每日报告和唯一推送来源一同提交，损坏原日报不覆盖。", nil, []string{"run"}), section("schedule", "生成时间", "按所选时区和当地时间自动生成日报，每个当地日期最多自动生成一次。", nil, nil), section("archive", "历史日报", "只读分页实际保存日期。字节数不证明内容完整，选择日期后严格核对；不会重新检查、修复或重写旧日报。", []string{"resource_id", "limit", "offset"}, []string{"archive", "report", "report-detail"})}
 	case "enterprise-tamper-proof", "website-tamper-proof", "file-monitor":
 		fields := append([]string{}, integrity...)
+		baselineHelp := "确认站点文件可信后建立基线，排除缓存与上传目录。扫描超限时会提示基线未保存。"
 		if id == "enterprise-tamper-proof" {
-			fields = append(fields, "auto_restore")
+			fields = append(fields, "auto_restore", "exclude_suffixes")
+			baselineHelp += "文件例外可按相对路径填写。扩展名在建立基线时匹配现存文件，并与路径例外一起保存。"
 		}
-		sections := []AppModuleSection{section("policies", "监控策略", "查看实际监听状态；暂停立即停止后续自动检查与恢复，保留基线、备份和历史。", []string{"site_id", "expected_revision"}, []string{"policies", "pause", "resume"}), section("watch", "实时监控", "先选择策略，再切换实时模式和补查间隔。不重新建立基线；监听超限、失败或队列溢出会显示降级，定时补查仍保留。", []string{"site_id", "realtime", "interval", "expected_revision"}, []string{"watch-mode"}), section("baseline", "基线与检查", "建立基线前确认目录可信。排除缓存和动态目录；扫描超限会明确标记不完整。", fields, []string{"baseline", "check"})}
+		watch := section("watch", "实时监控", "先选择策略，再切换实时模式和补查间隔。不重新建立基线；监听超限、失败或队列溢出会显示降级，定时补查仍保留。", []string{"site_id", "realtime", "interval", "expected_revision"}, []string{"watch-mode"})
+		if id == "file-monitor" {
+			watch.Label = "检测设置"
+			watch.Help = "选择策略后保存实时监听、补查间隔和 PHP 变更检测。检测覆盖新增和内容变化的 PHP 文件，历史保留规则名称和文件摘要。命中仅供复核。"
+			watch.Fields = append(watch.Fields, "monitor_php_changes")
+		}
+		sections := []AppModuleSection{
+			section("policies", "监控策略", "查看实际监听状态；暂停立即停止后续自动检查与恢复，保留基线、备份和历史。", []string{"site_id", "expected_revision"}, []string{"policies", "pause", "resume"}),
+			watch,
+			section("baseline", "基线与检查", baselineHelp, fields, []string{"baseline", "check"}),
+		}
 		if id != "file-monitor" {
 			sections = append(sections, section("restore", "受控文件恢复", "从变更报告选择文件，校验当前摘要后恢复已备份内容。不会自动删除新增文件。", []string{"site_id", "path", "expected_sha"}, []string{"restore"}))
 		}
@@ -75,6 +87,7 @@ func ModuleWorkspace(id string) (out []AppModuleSection) {
 	case "php-code-security":
 		return []AppModuleSection{
 			section("scan", "PHP 风险扫描", "静态扫描不会执行或修改 PHP。支持排除路径、规则和风险级别筛选；命中不等于已确认后门。选择命中项进入受控隔离。", []string{"site_id", "excludes", "search", "severity"}, []string{"run"}),
+			section("php-exceptions", "扫描例外", "从扫描结果确认误报，按站点、路径、文件摘要和规则记录例外。文件变化后重新报告，可从例外清单撤销。", []string{"site_id"}, []string{"scan-exceptions", "save-scan-exception", "remove-scan-exception"}),
 			section("quarantine", "受控代码隔离", "人工审查后填写 QUARANTINE 相对文件路径。再次核对摘要，普通单链接 PHP/PHTML/INC 文件原子移出公开目录，独立私有备份保留。拒绝链接、特殊权限、跨文件系统和超过 8 MiB 文件；不自动终止已有请求或清除 OPcache，其他程序仍能重新创建路径。", []string{"site_id", "path", "expected_sha", "confirm"}, []string{"quarantine"}),
 			section("quarantine-list", "隔离箱与备份验证", "分页查看实际事务、备份摘要与原位置存在状态。最多 512 条记录、256 MiB 原始备份预算；不自动删除隔离内容。选择记录进入无覆盖恢复。", []string{"site_id", "search", "limit", "offset"}, []string{"quarantine-list"}),
 			section("quarantine-restore", "无覆盖恢复与事务修复", "恢复填写 RESTORE PHP 记录标识；中断事务填写 RECOVER PHP 记录标识。核对网站、父目录、原摘要和修订号，恢复原内容、权限、所有者及扩展属性。原位置已有新文件或备份损坏时拒绝覆盖；备份和执行历史保留。仍有隔离或中断事务时不允许卸载应用或归档网站。", []string{"site_id", "resource_id", "path", "expected_sha", "expected_revision", "confirm"}, []string{"restore-quarantine", "recover-quarantine"}),
@@ -109,7 +122,7 @@ func ModuleWorkspace(id string) (out []AppModuleSection) {
 	case "pure-ftpd":
 		return []AppModuleSection{
 			section("ftp", "服务与账户", "读取真实服务、证书、配置与账户；启停不删除文件。账户与配置提交均有 root 私有恢复记录。", nil, []string{"run", "probe", "start", "stop", "recover-service"}),
-			section("transfers", "传输日志", "查询当前系统日志保留的受管 FTP 上传和下载，支持时间、站点、账户和方向筛选。", nil, nil),
+			section("transfers", "FTP 日志", "查询受管 FTP 的账号登录记录和文件传输记录。", nil, nil),
 			section("listener", "监听与域名证书", "保存使用当前修订号；活跃服务先切换再探测真实 TLS，失败恢复原配置与证书。非回环地址须填写 EXPOSE FTPS IP:端口，并选择系统信任且覆盖 FTP 域名的证书。不会修改防火墙、安全组或路由。配置切换会中断现有连接。", []string{"bind_address", "port", "passive_start", "passive_end", "passive_address", "certificate_id", "domain", "max_clients", "max_per_ip", "idle_minutes", "expected_revision", "confirm"}, []string{"service-config"}),
 			section("account", "网站 FTP 账户", "用户 chroot 到网站目录，控制和数据通道强制 TLS；密码仅写入、不回显、不进入命令参数或历史。变更权限仅用于后续新连接，不强行终止既有会话。", []string{"site_id", "username", "password"}, []string{"create", "password"}),
 			section("account-limits", "账户限制", "从服务与账户列表选择账户后保存。带宽、客户端 IPv4/CIDR 和会话限制由 Pure-FTPd 对新连接执行。容量及文件数量是 FTP 软配额，不是内核硬配额：同网站账户共享目录计数，网站程序或其他通道写入后应停止 FTP 并重新统计。首次启用配额前必须先统计。0 为不限；空允许清单为全部，拒绝优先。", []string{"username", "quota_mb", "quota_files", "upload_kb", "download_kb", "max_sessions", "client_allow", "client_deny", "expected_sha"}, []string{"account-limits"}),

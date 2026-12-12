@@ -5,6 +5,7 @@ package executor
 import (
 	"errors"
 	"io"
+	"os"
 
 	"golang.org/x/sys/unix"
 	"local/panel/internal/core"
@@ -81,17 +82,29 @@ func (s *Service) integrityKernelCapacity(rows []core.IntegrityKernelOperation, 
 	// This is a logical reservation and a fresh free-space check, not a disk
 	// quota against unrelated writers. External exhaustion remains unknown.
 	d, err := s.moduleRecordDirectory(integrityKernelModule)
+	var spaceRoot *os.Root
+	if errors.Is(err, os.ErrNotExist) && action == "enable" {
+		// The first enterprise enable creates the shared journal below this
+		// already verified parent. Measure that filesystem before creating it.
+		d, err = s.moduleRecordDirectory(core.IntegrityKernelEnterpriseApplication)
+		if err == nil {
+			spaceRoot = d.sharedContainer
+		}
+	}
 	if err != nil {
 		return err
 	}
 	defer d.Close()
-	f, err := d.Open(".")
+	if spaceRoot == nil {
+		spaceRoot = d.Root
+	}
+	f, err := spaceRoot.Open(".")
 	if err != nil {
 		return err
 	}
 	defer f.Close()
 	var st unix.Statfs_t
-	if unix.Fstatfs(int(f.Fd()), &st) != nil || st.Bsize < 1 {
+	if unix.Fstatfs(int(f.Fd()), &st) != nil || st.Bsize < 1 || !d.current() {
 		return errors.New("内核保护存储可用空间不能核对")
 	}
 	reserve := uint64(integrityKernelOperationReserve)

@@ -200,3 +200,43 @@ func TestTaskInventoryUsesCurrentSystemToolsPermission(t *testing.T) {
 	}
 	check("services", cookie, http.StatusForbidden, 1)
 }
+
+func TestTaskServiceDetailsRequireFullHostAccess(t *testing.T) {
+	s, a, login := wafTaskTestServer(t)
+	accessUser(t, s, "task-details-admin", "admin", []string{"system-tools"})
+	accessUser(t, s, "task-details-full", "admin", nil)
+	calls := 0
+	a.Executor = &ExecutorClient{Client: &http.Client{Transport: scheduleRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.Method != http.MethodGet || r.URL.Path != "/v1/app-modules/task-manager/services/example.service" {
+			t.Fatal("unexpected executor request", r.Method, r.URL.Path)
+		}
+		calls++
+		body := `{"name":"example.service","load_state":"loaded","active_state":"active","checked_at":"2026-12-10T10:00:00Z","journal_state":"ready","journal":"fixture journal"}`
+		return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})}}
+	const path = "/api/app-modules/task-manager/services/example.service"
+
+	for _, tc := range []struct {
+		name string
+		code int
+	}{
+		{"", http.StatusUnauthorized},
+		{"task-details-admin", http.StatusForbidden},
+		{"task-details-full", http.StatusOK},
+	} {
+		var cookie *http.Cookie
+		if tc.name != "" {
+			cookie = login(tc.name)
+		}
+		result := wafTaskTestRead(a, path, cookie)
+		if result.Code != tc.code {
+			t.Fatalf("account %q: expected HTTP %d, got %d", tc.name, tc.code, result.Code)
+		}
+		if tc.code == http.StatusOK && (result.Header().Get("Cache-Control") != "no-store" || !strings.Contains(result.Body.String(), "fixture journal")) {
+			t.Fatal("authorized service journal or cache policy is missing")
+		}
+	}
+	if calls != 1 {
+		t.Fatalf("expected one call to executor, got %d", calls)
+	}
+}

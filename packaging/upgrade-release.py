@@ -44,7 +44,7 @@ RECOVERY_SERVICE = 'panel-mysql-overwrite-recovery.service'
 RUNTIME_RECOVERY_WAIT_SECONDS = 15
 QUEUES = ('jobs', 'runtime_jobs', 'mysql_jobs', 'acme_orders')
 # Legacy + Apache each retain 5 s; ordinary L4 gets 90 s plus child exit margin.
-ORDINARY_QUEUE_TIMEOUT_SECONDS = 105
+ORDINARY_QUEUE_TIMEOUT_SECONDS = 125
 NATIVE_PREREQUISITES = ('waf-state-directory.py', 'native-build-directories.py')
 # Shared by production, development and crash recovery; a release now ships
 # more than 64 independently checked units. Keep a finite inventory budget.
@@ -149,6 +149,7 @@ def public_queue_refusal_diagnostic(error):
         return None
     fixed = {
         'context deadline exceeded': 'reader-deadline',
+        '原生任务预检在限定时间内未完成，保留原记录并拒绝升级': 'reader-deadline',
         'native program unit inventory cannot be verified': 'native-unit-inventory-unavailable',
         'native program pending jobs cannot be verified': 'native-job-inventory-unavailable',
         'native upgrade queue inventory unavailable or exceeds budget': 'native-inventory-budget-or-unavailable',
@@ -160,6 +161,8 @@ def public_queue_refusal_diagnostic(error):
         'program queue contains unknown or unfinished record': 'queue-record-not-closed',
         'program queue exceeds complete inventory budget': 'queue-inventory-budget',
         'program queue directory is not private': 'queue-directory-not-private',
+        'Memcached Socket 原安装事务、独占锁或完整事件不可核对；保留原证据，不重发': 'memcached-unix-install-journal-unavailable',
+        'Memcached 原运行锁无法以只读独占方式核对；保留原事务，不重放': 'memcached-original-run-lock-unavailable',
     }
     stderr = error.output['stderr']
     reason = 'unclassified-original-refusal'
@@ -1146,6 +1149,20 @@ class Upgrade:
         spec.loader.exec_module(recovery)
         recovery.check(self.root)
 
+    def check_upgrade_space(self, allocations, error):
+        required_by_device = {}
+        available_by_device = {}
+        for directory, required in allocations:
+            device = directory.stat().st_dev
+            available = shutil.disk_usage(directory).free
+            required_by_device[device] = required_by_device.get(device, 0) + required
+            available_by_device[device] = min(available_by_device.get(device, available), available)
+
+        reserve = 32 * 1024 * 1024
+        for device, required in required_by_device.items():
+            if available_by_device[device] < required + reserve:
+                raise ValueError(error)
+
     def preflight(self):
         self.recovery_quiescent()
         self.parents(self.release)
@@ -1197,9 +1214,11 @@ class Upgrade:
             raise ValueError('upgrade requires a private panel-owned ordinary database')
         if database_info.st_size > 16*1024*1024*1024:
             raise ValueError('panel database exceeds the bounded upgrade backup budget')
-        for directory, required in ((self.releases, payload_size), (self.path('/var/backups/panel/system'), payload_size+database_info.st_size*2), (self.database.parent, database_info.st_size)):
-            if shutil.disk_usage(directory).free < required+32*1024*1024:
-                raise ValueError('insufficient free space for candidate, private backup and rollback')
+        self.check_upgrade_space((
+            (self.releases, payload_size),
+            (self.path('/var/backups/panel/system'), payload_size + database_info.st_size * 2),
+            (self.database.parent, database_info.st_size),
+        ), 'insufficient free space for candidate, private backup and rollback')
         self.preflight_queue_check()
         self.backup_path = self.path('/var/backups/panel/system')/('production-'+self.version)
         if self.exists(self.backup_path):
@@ -1641,7 +1660,7 @@ class Upgrade:
         # Only transient command failures/timeouts retry, at most 30 attempts.
         for attempt in range(30):
             try:
-                self.run_command('/usr/bin/curl', '-fsS', '--max-time', '2',
+                self.run_command('/usr/bin/curl', '-q', '--noproxy', '127.0.0.1', '-fsS', '--max-time', '2',
                                  'http://127.0.0.1:19100/api/ready', timeout=3)
                 return
             except (RuntimeError, subprocess.TimeoutExpired):

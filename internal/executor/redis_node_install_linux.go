@@ -73,19 +73,15 @@ func installRedis(ctx context.Context, r runtimecatalog.Release, id string, add 
 		return e
 	}
 	source := filepath.Join(work, "redis-"+r.Version)
+	stage := filepath.Join(work, "stage")
 	logPath := filepath.Join(base, "build.log")
 	jobs := runtimeBuildJobs()
-	if e = add(fmt.Sprintf("以独立构建用户编译 Redis（%d 个并行任务，启用 TLS）", jobs)); e != nil {
+	if e = add(fmt.Sprintf("以独立构建用户编译启用 TLS 的 Redis 并安装到隔离暂存目录（%d 个并行任务）", jobs)); e != nil {
 		return e
 	}
-	if e = buildCommand(ctx, source, logPath, "/usr/bin/make", "-j"+strconv.Itoa(jobs), "BUILD_TLS=yes"); e != nil {
-		return e
-	}
-	stage := filepath.Join(work, "stage")
-	if e = add("编译完成，安装到隔离暂存目录"); e != nil {
-		return e
-	}
-	if e = buildCommand(ctx, source, logPath, "/usr/bin/make", "install", "BUILD_TLS=yes", "PREFIX="+stage); e != nil {
+	// Redis's install target already depends on all; a second invocation can
+	// relink the binaries from the original build in the same workspace.
+	if e = buildCommand(ctx, source, logPath, "/usr/bin/make", "-j"+strconv.Itoa(jobs), "install", "BUILD_TLS=yes", "PREFIX="+stage); e != nil {
 		return e
 	}
 	candidate := filepath.Join(stage, "bin/redis-server")

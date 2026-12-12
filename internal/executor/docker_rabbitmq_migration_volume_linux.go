@@ -80,24 +80,24 @@ func openRabbitMQMigrationVolume(dataRoot string, volume rabbitMQMigrationVolume
 	}
 	root := os.NewFile(uintptr(fd), parent)
 	defer root.Close()
-	st, err := rabbitMQCopyStat(root)
+	st, err := coldStorageStat(root)
 	if err != nil || st.Uid != 0 || st.Mode&0022 != 0 {
 		return nil, errors.New("Docker 数据卷父目录不由 Root 独占写入")
 	}
-	dir, err := rabbitMQCopyOpen(root, volume.Name, unix.O_RDONLY|unix.O_DIRECTORY, 0)
+	dir, err := coldStorageOpen(root, volume.Name, unix.O_RDONLY|unix.O_DIRECTORY, 0)
 	if err != nil {
 		return nil, err
 	}
 	defer dir.Close()
-	st, err = rabbitMQCopyStat(dir)
+	st, err = coldStorageStat(dir)
 	if err != nil || st.Uid != 0 || st.Mode&0022 != 0 {
 		return nil, errors.New("Docker 命名卷目录不由 Root 独占写入")
 	}
-	data, err := rabbitMQCopyOpen(dir, "_data", unix.O_RDONLY|unix.O_DIRECTORY, 0)
+	data, err := coldStorageOpen(dir, "_data", unix.O_RDONLY|unix.O_DIRECTORY, 0)
 	if err != nil {
 		return nil, err
 	}
-	volumeStat, err := rabbitMQCopyStat(data)
+	volumeStat, err := coldStorageStat(data)
 	if err == nil && rabbitMQLegacyVolumeRootMode(volumeStat, true) {
 		err = verifyRabbitMQLegacyVolumeParent(root)
 	}
@@ -118,7 +118,7 @@ func verifyRabbitMQLegacyVolumeParent(volumes *os.File) error {
 	}
 	parent := os.NewFile(uintptr(fd), "Docker data root")
 	defer parent.Close()
-	info, err := rabbitMQCopyStat(parent)
+	info, err := coldStorageStat(parent)
 	if err == nil && info.Uid == 0 && info.Gid == 0 && info.Mode&0027 == 0 {
 		// An ACL could grant traversal to a named account despite the
 		// directory's Root ownership and ordinary mode bits.
@@ -288,11 +288,11 @@ func prepareRabbitMQMigrationVolume(ctx context.Context, lease *dockerMutationLe
 			if err != nil {
 				return err
 			}
-			a, aErr := rabbitMQCopyStat(item.fd)
-			b, bErr := rabbitMQCopyStat(again)
+			a, aErr := coldStorageStat(item.fd)
+			b, bErr := coldStorageStat(again)
 			again.Close()
 			if aErr != nil || bErr != nil || a.Dev != b.Dev || a.Ino != b.Ino {
-				return errRabbitMQCopyDrift
+				return errColdStorageDrift
 			}
 		}
 		attachments, err = rabbitMQMigrationVolumeAttachments(bound, target.Name)

@@ -3,6 +3,7 @@ export interface AnalyticsQueryContext {
   from_time: string;
   to_time: string;
   search: string;
+  http_method?: string;
   status_code: number;
   min_seconds: number;
   only_bots: boolean;
@@ -24,20 +25,23 @@ function fields(site: unknown, filters: Record<string, unknown>): AnalyticsQuery
   const from = time(filters.from_time), to = time(filters.to_time);
   if (from === undefined || to === undefined || from && to && to <= from) return undefined;
   const search = filters.search ?? "", status = filters.status_code, seconds = filters.min_seconds, bots = filters.only_bots;
-  if (typeof search !== "string" || new TextEncoder().encode(search).length > 256 ||
+  const method = filters.http_method ?? "";
+  if (typeof method !== "string" || method !== "" && !/^[A-Z-]{1,32}$/.test(method) || typeof search !== "string" || new TextEncoder().encode(search).length > 256 ||
     typeof status !== "number" || !Number.isInteger(status) || status !== 0 && (status < 100 || status > 599) ||
     typeof seconds !== "number" || !Number.isFinite(seconds) || seconds < 0 || seconds > 3600 || typeof bots !== "boolean") return undefined;
-  return {site_id:site,from_time:from,to_time:to,search,status_code:status,min_seconds:seconds,only_bots:bots};
+  return {site_id:site,from_time:from,to_time:to,search,status_code:status,min_seconds:seconds,only_bots:bots,...(method ? {http_method:method} : {})};
 }
 export function analyticsQueryContext(report: unknown): AnalyticsQueryContext | undefined {
   if (!report || typeof report !== "object" || Array.isArray(report)) return undefined;
   const value = report as Record<string,unknown>, filters = value.filters;
-  if (!filters || typeof filters !== "object" || Array.isArray(filters) || Object.keys(filters).length !== keys.length || !keys.every(key=>Object.hasOwn(filters,key))) return undefined;
+  if (!filters || typeof filters !== "object" || Array.isArray(filters) || !keys.every(key=>Object.hasOwn(filters,key))) return undefined;
+  if (Object.keys(filters).some(key=>key!=="http_method" && !keys.includes(key))) return undefined;
+  if (Object.hasOwn(filters, "http_method") && typeof (filters as Record<string,unknown>).http_method !== "string") return undefined;
   return fields(value.site_id,filters as Record<string,unknown>);
 }
 export function analyticsQueryMatches(context: AnalyticsQueryContext, draft: Record<string,unknown>): boolean {
   const value = fields(draft.site_id,draft);
-  return !!value && Object.keys(context).every(key=>context[key as keyof AnalyticsQueryContext]===value[key as keyof AnalyticsQueryContext]);
+  return !!value && value.http_method === context.http_method && Object.keys(context).every(key=>context[key as keyof AnalyticsQueryContext]===value[key as keyof AnalyticsQueryContext]);
 }
 export function restoreAnalyticsQuery(context: AnalyticsQueryContext | undefined, sites: {id:string}[]): AnalyticsQueryContext | undefined {
   // No secrets, confirmations, actions, revisions or unrelated application fields

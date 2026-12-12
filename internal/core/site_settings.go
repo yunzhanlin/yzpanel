@@ -21,33 +21,35 @@ type RewriteRule struct {
 	Flag        string `json:"flag"`
 }
 type SiteSettings struct {
-	PublicIngress     bool               `json:"public_ingress,omitempty"`
-	AnalyticsEndpoint string             `json:"analytics_endpoint,omitempty"`
-	WAFEnabled        *bool              `json:"waf_enabled,omitempty"`
-	ACME              bool               `json:"acme,omitempty"`
-	TLS               *SiteTLS           `json:"tls,omitempty"`
-	PHP               *PHPSettings       `json:"php,omitempty"`
-	Domains           []string           `json:"domains"`
-	DocumentRoot      string             `json:"document_root"`
-	IndexFiles        []string           `json:"index_files"`
-	Mode              string             `json:"mode"`
-	Rewrite           string             `json:"rewrite"`
-	Rules             []RewriteRule      `json:"rules"`
-	ProxyURL          string             `json:"proxy_url"`
-	ProxyPreserveHost bool               `json:"proxy_preserve_host,omitempty"`
-	RedirectURL       string             `json:"redirect_url"`
-	RedirectCode      int                `json:"redirect_code"`
-	PreserveURI       bool               `json:"preserve_uri"`
-	WebServer         string             `json:"web_server,omitempty"`
-	TrafficLimits     *SiteTrafficLimits `json:"traffic_limits,omitempty"`
-	Hotlink           *SiteHotlink       `json:"hotlink,omitempty"`
-	DeniedPaths       []string           `json:"denied_paths,omitempty"`
-	Compression       *SiteCompression   `json:"compression,omitempty"`
-	StaticCache       *SiteStaticCache   `json:"static_cache,omitempty"`
-	AnalyticsGeography     bool          `json:"analytics_geography,omitempty"`
-	AnalyticsInjectHTML    bool          `json:"analytics_inject_html,omitempty"`
-	AnalyticsProxyIdentity string        `json:"analytics_proxy_identity,omitempty"`
-	LoadBalanceDomain      string        `json:"load_balance_domain,omitempty"`
+	PublicIngress          bool               `json:"public_ingress,omitempty"`
+	AnalyticsEndpoint      string             `json:"analytics_endpoint,omitempty"`
+	WAFEnabled             *bool              `json:"waf_enabled,omitempty"`
+	ACME                   bool               `json:"acme,omitempty"`
+	TLS                    *SiteTLS           `json:"tls,omitempty"`
+	PHP                    *PHPSettings       `json:"php,omitempty"`
+	Domains                []string           `json:"domains"`
+	DocumentRoot           string             `json:"document_root"`
+	IndexFiles             []string           `json:"index_files"`
+	Mode                   string             `json:"mode"`
+	Rewrite                string             `json:"rewrite"`
+	Rules                  []RewriteRule      `json:"rules"`
+	ProxyURL               string             `json:"proxy_url"`
+	ProxyPreserveHost      bool               `json:"proxy_preserve_host,omitempty"`
+	RedirectURL            string             `json:"redirect_url"`
+	RedirectCode           int                `json:"redirect_code"`
+	PreserveURI            bool               `json:"preserve_uri"`
+	WebServer              string             `json:"web_server,omitempty"`
+	TrafficLimits          *SiteTrafficLimits `json:"traffic_limits,omitempty"`
+	Hotlink                *SiteHotlink       `json:"hotlink,omitempty"`
+	DeniedPaths            []string           `json:"denied_paths,omitempty"`
+	Compression            *SiteCompression   `json:"compression,omitempty"`
+	StaticCache            *SiteStaticCache   `json:"static_cache,omitempty"`
+	AnalyticsGeography     bool               `json:"analytics_geography,omitempty"`
+	AnalyticsInjectHTML    bool               `json:"analytics_inject_html,omitempty"`
+	AnalyticsProxyIdentity string             `json:"analytics_proxy_identity,omitempty"`
+	LoadBalanceDomain      string             `json:"load_balance_domain,omitempty"`
+
+	PhpMyAdminPanelProject string `json:"phpmyadmin_panel_project,omitempty"`
 }
 
 // A missing value preserves the historical behavior for existing sites.
@@ -75,11 +77,23 @@ func DefaultSiteSettings(in SiteSettings) SiteSettings {
 	if in.Rules == nil {
 		in.Rules = []RewriteRule{}
 	}
-	if in.PHP != nil && len(in.PHP.Extensions) > 1 {
-		copy := *in.PHP
-		copy.Extensions = append([]string{}, in.PHP.Extensions...)
-		sort.Strings(copy.Extensions)
-		in.PHP = &copy
+	if php := in.PHP; php != nil {
+		defaultCookies := php.SessionCookies != nil && *php.SessionCookies == (PHPSessionCookies{})
+		defaultSession := php.RedisSessionInstance != nil && *php.RedisSessionInstance == ""
+		if defaultCookies || defaultSession || len(php.Extensions) > 1 {
+			canonical := *php
+			if defaultCookies {
+				canonical.SessionCookies = nil
+			}
+			if defaultSession {
+				canonical.RedisSessionInstance = nil
+			}
+			if len(php.Extensions) > 1 {
+				canonical.Extensions = append([]string(nil), php.Extensions...)
+				sort.Strings(canonical.Extensions)
+			}
+			in.PHP = &canonical
+		}
 	}
 	return in
 }
@@ -127,6 +141,9 @@ func ValidateSiteSettings(in SiteSettings, primary, php string) error {
 	}
 	if in.TLS != nil && !ValidID(in.TLS.CertificateID) {
 		return errors.New("请选择有效证书")
+	}
+	if PHPSessionRedisInstance(in.PHP) != "" && (php == "" || in.Mode != "files") {
+		return errors.New("Redis 会话存储仅用于 PHP-FPM 文件站点")
 	}
 	if e := ValidatePHPSettings(in.PHP); e != nil {
 		return e
@@ -198,6 +215,13 @@ func ValidateSiteSettings(in SiteSettings, primary, php string) error {
 		}
 		if r.Flag != "last" && r.Flag != "break" {
 			return errors.New("伪静态规则动作只允许 last 或 break")
+		}
+	}
+	if in.PhpMyAdminPanelProject != "" {
+		port, ok := PhpMyAdminProxyPort(in.ProxyURL)
+		if !ok || php != "" || !ValidDomain(primary) || !ValidID(in.PhpMyAdminPanelProject) ||
+			len(in.Domains) != 0 || !phpMyAdminProxySettingsMatch(in, port) {
+			return errors.New("phpMyAdmin 面板授权入口需要专用 HTTPS 反代站点")
 		}
 	}
 	if in.Mode == "proxy" {
@@ -309,13 +333,21 @@ func (s *Store) QueueSiteSettings(id string, in SiteSettings, revision int64, co
 	return s.queueSiteSettings(id, in, revision, configSHA, key, actor, nil)
 }
 func (s *Store) queueSiteSettings(id string, in SiteSettings, revision int64, configSHA, key, actor string, analytics *AnalyticsConfig) (string, error) {
-	return s.queueSiteSettingsCandidate(id, in, revision, configSHA, "", key, actor, "", analytics)
+	return s.queueSiteSettingsCandidate(id, in, revision, configSHA, "", key, actor, "", analytics, "", nil)
 }
 
-func (s *Store) queueSiteSettingsCandidate(id string, in SiteSettings, revision int64, configSHA, candidateSHA, key, actor, actorID string, analytics *AnalyticsConfig) (string, error) {
+func (s *Store) queueSiteSettingsCandidate(id string, in SiteSettings, revision int64, configSHA, candidateSHA, key, actor, actorID string, analytics *AnalyticsConfig, portalProject string, move *PhpMyAdminPortalMove) (string, error) {
 	site, e := s.Site(id)
 	if e != nil {
 		return "", errors.New("站点不存在")
+	}
+	if portalProject == "" {
+		in.PhpMyAdminPanelProject = site.Settings.PhpMyAdminPanelProject
+		if in.PhpMyAdminPanelProject != "" && in.ProxyURL != site.Settings.ProxyURL {
+			return "", errors.New("请在 phpMyAdmin 访问设置中变更受管代理")
+		}
+	} else if !ValidID(portalProject) || in.PhpMyAdminPanelProject != "" && in.PhpMyAdminPanelProject != portalProject {
+		return "", errors.New("phpMyAdmin 入口项目无法核对")
 	}
 	// Ordinary site editors (including older clients) cannot change this
 	// internal upstream; preserve it through PHP, TLS and website changes.
@@ -328,6 +360,7 @@ func (s *Store) queueSiteSettingsCandidate(id string, in SiteSettings, revision 
 		(analytics.Geography != nil && in.AnalyticsGeography != *analytics.Geography) {
 		return "", errors.New("采集任务的网站或自动接入意图与候选配置不一致，未入队")
 	}
+	in.PHP = keepOptionalPHPSitePolicies(site.Settings.PHP, in.PHP)
 	in = DefaultSiteSettings(in)
 	sort.Strings(in.Domains)
 	if e = ValidateSiteSettings(in, site.Domain, site.PHPVersionID); e != nil {
@@ -366,7 +399,8 @@ func (s *Store) queueSiteSettingsCandidate(id string, in SiteSettings, revision 
 		b, _ := json.Marshal(in)
 		other, _ := json.Marshal(p.Settings)
 		analyticsSame := analytics == nil && p.Analytics == nil || analytics != nil && p.Analytics != nil && sameAnalyticsRequest(*analytics, *p.Analytics)
-		if oldSite != id || oldKind != "configure_site" || p.ExpectedRevision != revision || p.ExpectedConfigSHA != configSHA || p.ExpectedCandidateSHA != candidateSHA || string(b) != string(other) || !analyticsSame {
+		moveSame := move == nil && p.PhpMyAdminMove == nil || move != nil && p.PhpMyAdminMove != nil && *move == *p.PhpMyAdminMove
+		if oldSite != id || oldKind != "configure_site" || p.ExpectedRevision != revision || p.ExpectedConfigSHA != configSHA || p.ExpectedCandidateSHA != candidateSHA || string(b) != string(other) || !analyticsSame || !moveSame {
 			return "", errors.New("幂等键已被不同请求使用")
 		}
 		return oldID, nil
@@ -394,6 +428,32 @@ func (s *Store) queueSiteSettingsCandidate(id string, in SiteSettings, revision 
 			analytics.Key = ID()
 		}
 	}
+	if move != nil {
+		if portalProject != move.NextProject || !move.matches(site, in) {
+			return "", errors.New("phpMyAdmin 原入口或候选配置无法核对")
+		}
+		if e = reservePhpMyAdminPortalMove(tx, id, *move); e != nil {
+			return "", e
+		}
+	} else if portalProject != "" {
+		port, ok := PhpMyAdminProxyPort(in.ProxyURL)
+		if !ok {
+			return "", errors.New("phpMyAdmin 入口端口无法核对")
+		}
+		if name, err := reservedPhpMyAdminProject(tx, portalProject, ""); err != nil || name != "" {
+			return "", errors.New("此应用项目在另一个入口切换任务中")
+		}
+		if _, e = tx.Exec(`INSERT OR IGNORE INTO app_site_bindings(site_id,project_id,host_port,created_at) VALUES(?,?,?,?)`,
+			site.ID, portalProject, port, Now()); e != nil {
+			return "", e
+		}
+		var boundProject string
+		var boundPort int
+		if e = tx.QueryRow(`SELECT project_id,host_port FROM app_site_bindings WHERE site_id=?`, site.ID).
+			Scan(&boundProject, &boundPort); e != nil || boundProject != portalProject || boundPort != port {
+			return "", errors.New("网站或应用已绑定不同的入口")
+		}
+	}
 	var current int64
 	var status string
 	if e = tx.QueryRow(`SELECT settings_revision,status FROM sites WHERE id=?`, id).Scan(&current, &status); e != nil {
@@ -406,6 +466,9 @@ func (s *Store) queueSiteSettingsCandidate(id string, in SiteSettings, revision 
 		if e = authorizeSiteProxyChange(tx, actorID, site, in); e != nil {
 			return "", e
 		}
+	}
+	if move != nil && status != "running" {
+		return "", errors.New("入口必须处于运行中")
 	}
 	if status != "running" && status != "stopped" {
 		if bindingChanged {
@@ -427,7 +490,7 @@ func (s *Store) queueSiteSettingsCandidate(id string, in SiteSettings, revision 
 		}
 	}
 	job := ID()
-	p := JobPayload{Settings: &in, ExpectedRevision: revision, ExpectedConfigSHA: configSHA, ExpectedCandidateSHA: candidateSHA, PreviousStatus: status, Analytics: analytics}
+	p := JobPayload{Settings: &in, ExpectedRevision: revision, ExpectedConfigSHA: configSHA, ExpectedCandidateSHA: candidateSHA, PreviousStatus: status, Analytics: analytics, PhpMyAdminMove: move}
 	payload, _ := json.Marshal(p)
 	if _, e = tx.Exec(`INSERT INTO jobs(id,site_id,payload,kind,state,idempotency_key,created_at,updated_at) VALUES(?,?,?,'configure_site','queued',?,?,?)`, job, id, string(payload), key, Now(), Now()); e != nil {
 		return "", errors.New("站点已有执行中的任务")
@@ -503,6 +566,9 @@ func finishSiteSettings(tx *sql.Tx, j Job) error {
 			return e
 		}
 	}
+	if p.PhpMyAdminMove != nil {
+		return finishPhpMyAdminPortalMove(tx, j.SiteID, *p.Settings, *p.PhpMyAdminMove)
+	}
 	return finishAppSiteBinding(tx, j.SiteID, *p.Settings)
 }
 func (a *Server) siteSettingsRoutes(m *http.ServeMux) {
@@ -544,9 +610,17 @@ func (a *Server) siteSettingsRoutes(m *http.ServeMux) {
 			fail(w, 404, "站点不存在")
 			return
 		}
+		if !a.checkPHPSlowLogChange(w, u, site.Settings.PHP, in.Settings.PHP) ||
+			!a.checkPHPSessionRedisChange(w, u, site.Settings.PHP, in.Settings.PHP) {
+			return
+		}
+		if !keepPhpMyAdminPanelPortal(w, site, &in.Settings) {
+			return
+		}
 		if !a.checkSiteLoadBalanceChange(w, u, site, in.Settings) {
 			return
 		}
+		in.Settings.PHP = keepOptionalPHPSitePolicies(site.Settings.PHP, in.Settings.PHP)
 		in.Settings = DefaultSiteSettings(in.Settings)
 		in.Settings.AnalyticsEndpoint = site.Settings.AnalyticsEndpoint
 		in.Settings.AnalyticsInjectHTML = site.Settings.AnalyticsInjectHTML
@@ -616,6 +690,13 @@ func (a *Server) siteSettingsRoutes(m *http.ServeMux) {
 			fail(w, 404, "站点不存在")
 			return
 		}
+		if !a.checkPHPSlowLogChange(w, u, site.Settings.PHP, in.Settings.PHP) ||
+			!a.checkPHPSessionRedisChange(w, u, site.Settings.PHP, in.Settings.PHP) {
+			return
+		}
+		if !keepPhpMyAdminPanelPortal(w, site, &in.Settings) {
+			return
+		}
 		if !a.checkSiteLoadBalanceChange(w, u, site, in.Settings) {
 			return
 		}
@@ -623,7 +704,7 @@ func (a *Server) siteSettingsRoutes(m *http.ServeMux) {
 			fail(w, http.StatusForbidden, err.Error())
 			return
 		}
-		job, e := a.Store.queueSiteSettingsCandidate(site.ID, in.Settings, in.ExpectedRevision, in.ExpectedConfigSHA, in.ExpectedCandidateSHA, r.Header.Get("Idempotency-Key"), u.Username, u.ID, nil)
+		job, e := a.Store.queueSiteSettingsCandidate(site.ID, in.Settings, in.ExpectedRevision, in.ExpectedConfigSHA, in.ExpectedCandidateSHA, r.Header.Get("Idempotency-Key"), u.Username, u.ID, nil, "", nil)
 		if errors.Is(e, errSiteProxyAdminRequired) {
 			fail(w, http.StatusForbidden, e.Error())
 			return

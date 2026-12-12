@@ -36,7 +36,7 @@ test('UI has no automatic create, activation, or retry and preserves opt-out whe
   assert.doesNotMatch(engine,/watch\([^;]*?void (?:build|activate)\(/);
   assert.match(engine,/onBeforeUnmount\(\(\)=>\{disposed=true;\+\+sequence;stopTimer\(\)/);
   assert.match(engine,/active\.value=undefined;publishReady\(\);/);
-  assert.match(workspace,/settings\.value=analyticsCollectorEnabled\(settings\.value,value===true\)/);
+  assert.match(workspace,/void save\(analyticsCollectorEnabled\(settings\.value, value === true\)\)/);
   assert.match(workspace,/!settings\.auto_inject_html && \(!settings\.enabled \|\| !htmlSupported \|\| !htmlEngineReady\)/);
   assert.match(workspace,/applied\.enabled!==payload\.enabled \|\| !!applied\.auto_inject_html!==!!payload\.auto_inject_html/);
   assert.doesNotMatch(engine,/crypto\.randomUUID/);

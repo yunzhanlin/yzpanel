@@ -7,8 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"local/panel/internal/core"
-	"local/panel/internal/runtimecatalog"
 	"os"
 	"os/exec"
 	"os/user"
@@ -16,8 +14,12 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-
 	"syscall"
+
+	"golang.org/x/sys/unix"
+
+	"local/panel/internal/core"
+	"local/panel/internal/runtimecatalog"
 )
 
 const phpConfigRoot = "/etc/panel/php-sites"
@@ -68,11 +70,52 @@ func ServePHP(instance string) error {
 	if e != nil {
 		return e
 	}
+	if e := validatePHPSessionRedis(instance[:32], settings); e != nil {
+		return e
+	}
+	if core.PHPSlowLogSeconds(settings) > 0 {
+		if e := preparePHPSlowLog(phpSlowLogRoot, instance[:32]); e != nil {
+			return e
+		}
+	}
 	extensionArgs, e := phpExtensionArgs(context.Background(), r, settings)
 	if e != nil {
 		return e
 	}
+	sessionArgs, e := phpSessionPolicyArgs(r)
+	if e != nil {
+		return e
+	}
 	args := append([]string{r.FPM()}, extensionArgs...)
+	args = append(args, sessionArgs...)
+	if core.PHP8Release(r) {
+		defaults, err := phpRequestDefaults(r)
+		if err != nil {
+			return err
+		}
+		args = append(args, defaults.Limits.IniArgs()...)
+		ini, err := phpRuntimeINISettings(r)
+		if err != nil {
+			return err
+		}
+		args = append(args, ini.Options.IniArgs()...)
+		if settings == nil && ini.Options.DisplayErrors == "on" {
+			effective, err := phpDisplayOverridePool(instance, r)
+			if err != nil {
+				return err
+			}
+			defer effective.Close()
+			cfg = fmt.Sprintf("/proc/self/fd/%d", effective.Fd())
+			if _, err := unix.FcntlInt(effective.Fd(), unix.F_SETFD, 0); err != nil {
+				return err
+			}
+		}
+		functionArgs, err := phpVersionFunctionArgs(context.Background(), r, defaults.Limits.DisabledFunctions)
+		if err != nil {
+			return err
+		}
+		args = append(args, functionArgs...)
+	}
 	args = append(args, "--nodaemonize", "--fpm-config", cfg)
 	return syscall.Exec(r.FPM(), args, []string{"PATH=/usr/bin:/bin", "LANG=C"})
 }
@@ -161,6 +204,9 @@ func (s *Service) preparePHP(ctx context.Context, site core.Site, dir string, ad
 		if _, e := LoadRuntime(r.ID); e != nil {
 			return noop, "", errors.New("PHP 精确版本尚未完整安装")
 		}
+		if e := validatePHPSessionRedis(site.ID, site.Settings.PHP); e != nil {
+			return noop, "", e
+		}
 		extensionArgs, e := phpExtensionArgs(ctx, r, site.Settings.PHP)
 		if e != nil {
 			return noop, "", e
@@ -214,6 +260,11 @@ func (s *Service) preparePHP(ctx context.Context, site core.Site, dir string, ad
 		}
 		if e = savePHPPoolManifest(site); e != nil {
 			return noop, "", e
+		}
+		if core.PHPSlowLogSeconds(site.Settings.PHP) > 0 {
+			if e = preparePHPSlowLog(phpSlowLogRoot, site.ID); e != nil {
+				return noop, "", e
+			}
 		}
 		if _, e = s.Config.Run(ctx, r.FPM(), append(extensionArgs, "-t", "--fpm-config", filepath.Join(cfgdir, "fpm.conf"))...); e != nil {
 			return noop, "", e

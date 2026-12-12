@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"local/panel/internal/core"
+	"net/http"
 )
 
 func (s *Service) preparePHP(ctx context.Context, site core.Site, dir string, add func(string)) (func(bool) error, string, error) {
@@ -22,3 +23,5 @@ func phpVersion(id string) string { return "" }
 func phpProbeConfig(site core.Site) string { return "" }
 
 func (s *Service) phpSettingsPreview(site core.Site) (string, string, error) { return "", "", nil }
+
+func phpRuntimeInfoRoutes(m *http.ServeMux) {}

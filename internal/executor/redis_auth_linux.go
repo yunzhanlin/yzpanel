@@ -17,6 +17,8 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+
+	"golang.org/x/sys/unix"
 )
 
 const redisAuthLeaf = "auth.json"
@@ -24,13 +26,14 @@ const redisAuthLeaf = "auth.json"
 // Kept Root0600, never marshalled into instance/status/audit/command arguments.
 // Redis itself receives only SHA256 ACL hashes in its read-only config.
 type redisAuthSecret struct {
-	Format        int    `json:"format"`
-	ID            string `json:"id"`
-	ReleaseID     string `json:"release_id"`
-	Port          int    `json:"port"`
-	CreatedAt     string `json:"created_at"`
-	AdminPassword string `json:"admin_password"`
-	AppPassword   string `json:"app_password"`
+	Format           int    `json:"format"`
+	ID               string `json:"id"`
+	ReleaseID        string `json:"release_id"`
+	Port             int    `json:"port"`
+	CreatedAt        string `json:"created_at"`
+	AdminPassword    string `json:"admin_password"`
+	PHPSessionSiteID string `json:"php_session_site_id,omitempty"`
+	AppPassword      string `json:"app_password"`
 }
 
 func validRedisPassword(value string) bool {
@@ -44,12 +47,12 @@ func validRedisPassword(value string) bool {
 func (s redisAuthSecret) valid(instance core.RedisInstance) bool {
 	return instance.AuthMode == core.RedisACLAuthMode && s.Format == 1 &&
 		s.ID == instance.ID && s.ReleaseID == instance.ReleaseID && s.Port == instance.Port &&
-		s.CreatedAt == instance.CreatedAt && validRedisPassword(s.AdminPassword) &&
+		s.CreatedAt == instance.CreatedAt && s.PHPSessionSiteID == instance.PHPSessionSiteID && validRedisPassword(s.AdminPassword) &&
 		validRedisPassword(s.AppPassword) && s.AdminPassword != s.AppPassword
 }
 
 func newRedisAuthSecret(instance core.RedisInstance) (redisAuthSecret, error) {
-	s := redisAuthSecret{Format: 1, ID: instance.ID, ReleaseID: instance.ReleaseID, Port: instance.Port, CreatedAt: instance.CreatedAt}
+	s := redisAuthSecret{Format: 1, ID: instance.ID, ReleaseID: instance.ReleaseID, Port: instance.Port, CreatedAt: instance.CreatedAt, PHPSessionSiteID: instance.PHPSessionSiteID}
 	for _, target := range []*string{&s.AdminPassword, &s.AppPassword} {
 		var raw [32]byte
 		if _, err := rand.Read(raw[:]); err != nil {
@@ -67,6 +70,11 @@ func newRedisAuthSecret(instance core.RedisInstance) (redisAuthSecret, error) {
 func redisAuthConfig(s redisAuthSecret) string {
 	admin := sha256.Sum256([]byte(s.AdminPassword))
 	app := sha256.Sum256([]byte(s.AppPassword))
+	if core.ValidID(s.PHPSessionSiteID) {
+		// The core manifest enforces port 0. The socket directory grants
+		// traversal to only that website identity and the trusted Redis user.
+		return fmt.Sprintf("user default reset on nopass ~* &* +@read +@write +@connection +@transaction +@scripting -@admin -@dangerous\nuser panel-admin reset on #%x ~* &* +@all\n", admin)
+	}
 	// https://redis.io/docs/latest/operate/oss_and_stack/management/security/acl/
 	// Application credentials cannot perform administration/dangerous operations.
 	// Logical DBs are NOT tenant boundaries; the app owns this complete instance.
@@ -78,56 +86,30 @@ func redisAuthConfig(s redisAuthSecret) string {
 }
 
 func redisInstanceConfig(instance core.RedisInstance, secret redisAuthSecret) string {
-	return fmt.Sprintf("bind 127.0.0.1\nprotected-mode yes\nport %d\ntcp-backlog 128\ntimeout 0\ntcp-keepalive 300\ndaemonize no\nsupervised no\nset-proc-title no\npidfile /run/panel-redis-%s/redis.pid\nunixsocket /run/panel-redis-%s/admin.sock\nunixsocketperm 666\nloglevel notice\nlogfile \"\"\ndatabases 16\nalways-show-logo no\ndir %s\ndbfilename dump.rdb\nappendonly yes\nappenddirname appendonlydir\nmaxmemory %dmb\nmaxmemory-policy allkeys-lru\nrename-command CONFIG \"\"\n", instance.Port, instance.ID, instance.ID, redisData(instance.ID), instance.MaxMemoryMB) + redisAuthConfig(secret)
+	return redisInstanceConfigWithCache(instance, secret, redisConfiguredCache(instance), false)
+}
+
+func redisInstanceConfigWithCache(instance core.RedisInstance, secret redisAuthSecret, cache core.RedisCacheConfiguration, tuned bool) string {
+	marker := ""
+	if tuned {
+		marker = redisCacheSettingsMarker
+	}
+	return fmt.Sprintf("bind 127.0.0.1\nprotected-mode yes\nport %d\ntcp-backlog 128\ntimeout 0\ntcp-keepalive 300\ndaemonize no\nsupervised no\nset-proc-title no\npidfile /run/panel-redis-%s/redis.pid\nunixsocket /run/panel-redis-%s/admin.sock\nunixsocketperm 666\nloglevel notice\nlogfile \"\"\ndatabases 16\nalways-show-logo no\ndir %s\ndbfilename dump.rdb\nappendonly %s\nappenddirname appendonlydir\n%smaxmemory %dmb\nmaxmemory-policy %s\nrename-command CONFIG \"\"\n", instance.Port, instance.ID, instance.ID, redisData(instance.ID), redisStartupAppendOnly, marker, cache.MaxMemoryBytes>>20, cache.EvictionPolicy) + redisAuthConfig(secret)
 }
 
 func validateRedisServingAuth(instance core.RedisInstance) error {
-	if err := validateRedisAuthMode(instance); err != nil {
-		return err
+	if instance.AuthMode != core.RedisACLAuthMode {
+		return validateRedisAuthMode(instance)
 	}
-	if instance.AuthMode == "" {
-		return nil
-	}
-	secret, err := readRedisAuth(instance)
+	dir, err := openRedisConfigDirectory(redisConfig(instance.ID))
 	if err != nil {
 		return err
 	}
-	defer func() { secret.AdminPassword = ""; secret.AppPassword = "" }()
-	file := filepath.Join(redisConfig(instance.ID), "redis.conf")
-	fd, err := syscall.Open(file, syscall.O_RDONLY|syscall.O_CLOEXEC|syscall.O_NOFOLLOW, 0)
-	if err != nil {
-		return errors.New("Redis 配置无法安全读取")
-	}
-	f := os.NewFile(uintptr(fd), file)
-	defer f.Close()
-	before, err := f.Stat()
-	if err != nil || !before.Mode().IsRegular() || before.Mode().Perm() != 0640 || before.Size() <= 0 || before.Size() > 65536 {
-		return errors.New("Redis ACL 配置权限或容量无效")
-	}
-	meta, ok := before.Sys().(*syscall.Stat_t)
-	if !ok || meta.Uid != 0 || meta.Nlink != 1 {
-		return errors.New("Redis ACL 配置所有权无效")
-	}
-	raw, err := io.ReadAll(io.LimitReader(f, 65537))
-	after, e := f.Stat()
-	current, pathErr := os.Lstat(file)
-	if err != nil || e != nil || pathErr != nil || !os.SameFile(before, after) || !os.SameFile(before, current) {
-		return errors.New("Redis ACL 配置并发变化")
-	}
-	next, nOK := after.Sys().(*syscall.Stat_t)
-	last, lOK := current.Sys().(*syscall.Stat_t)
-	if !nOK || !lOK || meta.Uid != next.Uid || meta.Gid != next.Gid || meta.Mode != next.Mode || meta.Ctim != next.Ctim || next.Nlink != 1 || *next != *last {
-		return errors.New("Redis ACL 配置元数据变化")
-	}
-	currentConfig := redisInstanceConfig(instance, secret)
-	if !bytes.Equal(raw, []byte(currentConfig)) {
-		if bytes.Equal(raw, []byte(redisLegacyAOFConfig(currentConfig))) {
-			return errRedisAOFReplayUpgrade
-		}
-		return errors.New("Redis ACL 配置与实例凭据不一致，拒绝免密启动")
-	}
-	return nil
+	defer unix.Close(dir)
+	_, _, _, err = verifiedRedisCacheConfig(dir, instance)
+	return err
 }
+
 func writeRedisAuthSecret(dir string, s redisAuthSecret) error {
 	raw, err := json.Marshal(s)
 	if err != nil {
@@ -252,6 +234,10 @@ func (s *Service) redisAuthRoutes(m *http.ServeMux) {
 		instance, err := readRedis(r.PathValue("id"))
 		if err != nil {
 			respond(w, 404, map[string]string{"error": "Redis 实例不存在"})
+			return
+		}
+		if instance.PHPSessionSiteID != "" {
+			respond(w, http.StatusConflict, map[string]string{"error": "PHP 会话专用实例只开放本站 Unix 套接字"})
 			return
 		}
 		secret, err := readRedisAuth(instance)

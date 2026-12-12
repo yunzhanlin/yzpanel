@@ -47,6 +47,13 @@ func runIntrusionRecoveryJob(ctx context.Context, s *Store, e *ExecutorClient, j
 		finish("恢复任务原请求不可核对", nil, true)
 		return
 	}
+	if state, bound, err := s.intrusionBoundDispatchState(j); bound {
+		if err != nil {
+			finish(err.Error(), nil, true)
+			return
+		}
+		payload.IntrusionDispatch = state
+	}
 	original := payload.Settings["transaction_id"].(string)
 	digest := payload.Settings["plan_sha256"].(string)
 	observe := func(readCtx context.Context) IntrusionJobReceipt {

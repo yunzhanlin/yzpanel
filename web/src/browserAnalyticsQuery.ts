@@ -14,11 +14,11 @@ function date(value: unknown): string | undefined {
   return new Date(Math.floor(value.getTime() / 1000) * 1000).toISOString();
 }
 
-export function browserAnalyticsQuery(site: string, start: unknown, end: unknown): BrowserAnalyticsQuery {
+export function browserAnalyticsQuery(site: string, start: unknown, end: unknown, allowAll = false): BrowserAnalyticsQuery {
   const from = date(start), to = date(end);
   const key = JSON.stringify([site, from ?? "invalid-start", to ?? "invalid-end"]);
   let problem = "";
-  if (!/^[a-f0-9]{32}$/.test(site)) problem = "请选择统计网站。";
+  if (!(allowAll && site === "") && !/^[a-f0-9]{32}$/.test(site)) problem = "请选择统计网站。";
   else if (from === undefined || to === undefined) problem = "统计时间无效，请重新选择。";
   else if (!!from !== !!to) problem = "请同时选择开始和结束时间，或清空两项使用默认时间范围。";
   else if (from && to && from >= to) problem = "结束时间必须晚于开始时间。";

@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func fileMonitorDetailFixture(t *testing.T) (*Service, string, moduleEvent, fileMonitorHistoryDetail) {
@@ -244,5 +245,92 @@ func TestFileMonitorHistoryDetailRouteRejectsBeforeRead(t *testing.T) {
 	s.Handler().ServeHTTP(w, httptest.NewRequest("GET", "/v1/app-modules/file-monitor/history/"+event.ID, nil))
 	if w.Code != 200 {
 		t.Fatal(w.Code, w.Body.String())
+	}
+}
+
+func TestFileMonitorScheduledPHPDetectionPreservesContentAndHistory(t *testing.T) {
+	s, site, _ := appReliabilityFixture(t)
+	const app = "file-monitor"
+	const fixture = "<?php function example_decode_text() { return base64_decode('QQ=='); }"
+	ctx := context.Background()
+	if _, err := s.moduleIntegrity(ctx, app, "baseline", core.AppModuleInput{SiteID: site}); err != nil {
+		t.Fatal(err)
+	}
+	fixtureWrite(t, s, site, "ordinary.php", fixture)
+	input := core.AppModuleInput{SiteID: site}
+	start, err := s.moduleIntegrity(ctx, app, "check", input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	find := func(value any) moduleChange {
+		t.Helper()
+		for _, raw := range value.(map[string]any)["sites"].([]any) {
+			for _, change := range raw.(map[string]any)["changes"].([]moduleChange) {
+				if change.Path == "ordinary.php" {
+					return change
+				}
+			}
+		}
+		t.Fatal("original fixture change missing")
+		return moduleChange{}
+	}
+	if find(start).PHPScan != nil {
+		t.Fatal("existing policy enabled automatic detection without a save")
+	}
+	policy, err := s.readIntegrityPolicy(app, site)
+	if err != nil {
+		t.Fatal(err)
+	}
+	input.ExpectedRevision = policy.Revision
+	enabled := true
+	input.MonitorPHPChanges = &enabled
+	if _, err := s.moduleIntegrityControl(app, "watch-mode", input); err != nil {
+		t.Fatal(err)
+	}
+	next, err := s.readIntegrityPolicy(app, site)
+	if err != nil || !next.MonitorPHPChanges || next.Revision != policy.Revision+1 {
+		t.Fatal(next, err)
+	}
+	s.runDueIntegrityContext(ctx, time.Now().UTC().Add(2*time.Minute))
+	history, err := s.moduleHistory(app, core.AppModuleInput{SiteID: site})
+	if err != nil {
+		t.Fatal(err)
+	}
+	events := history.(map[string]any)["history"].([]moduleEvent)
+	if len(events) != 1 || events[0].Trigger != "scheduled" || events[0].Outcome != "succeeded" || events[0].Changes != 1 {
+		t.Fatal(events)
+	}
+	stored, err := s.fileMonitorHistoryDetail(events[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	detail := stored.(map[string]any)["detail"].(*fileMonitorHistoryDetail)
+	row := detail.Rows[0]
+	if row.Path != "ordinary.php" || row.After != core.Hash(fixture) || row.PHPScan == nil ||
+		row.PHPScan.State != "checked" || len(row.PHPScan.Rules) != 1 || row.PHPScan.Rules[0] != "encoded-code" {
+		t.Fatalf("unexpected detector receipt: %+v", row)
+	}
+	raw, err := os.ReadFile(filepath.Join(s.Config.SitesDir, site, "public", "ordinary.php"))
+	if err != nil || string(raw) != fixture {
+		t.Fatal("site changed during read-only detection", err)
+	}
+	wire, err := json.Marshal(stored)
+	if err != nil || strings.Contains(string(wire), "QQ==") || strings.Contains(string(wire), "example_decode_text") {
+		t.Fatal("retained PHP detection exposed the original code", err)
+	}
+	f, err := s.openFiles(site)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	change := row.moduleChange
+	remaining := 0
+	if got := inspectFileMonitorPHPChange(ctx, f, change, int64(len(fixture)), &remaining); got.State != "limited" || len(got.Rules) != 0 {
+		t.Fatal("exhausted limit reported a checked result", got)
+	}
+	remaining = 1
+	change.After = core.Hash("different version of file")
+	if got := inspectFileMonitorPHPChange(ctx, f, change, int64(len(fixture)), &remaining); got.State != "unverified" || len(got.Rules) != 0 {
+		t.Fatal("different file version reported a checked result", got)
 	}
 }

@@ -183,7 +183,7 @@ WHERE p.site_id=? AND c.enabled=1`, site).Scan(&enabled, &sample)
 	if err != nil {
 		return err
 	}
-	policy, err := readAnalyticsExclusions(ctx, tx)
+	policy, err := readAnalyticsCollectionExclusions(ctx, tx, site)
 	if err != nil || policy.excludesIngress(v.ingress) {
 		return err
 	}

@@ -1,0 +1,121 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, ref, watch } from "vue";
+import ComposeServiceControls from "./ComposeServiceControls.vue";
+import { formatPanelDateTime } from "./panelTime";
+
+const fields = {
+  memory_limit: "内存上限",
+  upload_max_filesize: "单文件上传上限",
+  post_max_size: "POST 上限",
+  max_execution_time: "脚本执行上限（秒）",
+  max_input_vars: "输入变量上限",
+} as const;
+
+interface RuntimeReport {
+  project_id: string;
+  template_id: string;
+  image: string;
+  observed_at: string;
+  runtime: { version: string; extensions: string[] };
+  limits: Record<keyof typeof fields, string>;
+}
+
+const props = defineProps<{
+  project: { id: string; name: string; template_id?: string; state?: string };
+  api: <T>(path: string, method?: string, body?: unknown) => Promise<T>;
+  busy?: boolean;
+  canReadRuntime: boolean;
+}>();
+const emit = defineEmits<{ close: []; service: [action: "start" | "stop" | "restart"]; logs: [] }>();
+const tab = ref("service");
+const loading = ref(false);
+const error = ref("");
+const query = ref("");
+const report = ref<RuntimeReport>();
+const serviceName = computed(() => props.project.template_id?.startsWith("php-legacy-80") ? "PHP 8.0" : "PHP 8.1");
+const extensions = computed(() => {
+  const needle = query.value.trim().toLocaleLowerCase();
+  return report.value?.runtime.extensions.filter(name => name.toLocaleLowerCase().includes(needle)) || [];
+});
+let generation = 0;
+
+async function refresh() {
+  const ticket = ++generation;
+  report.value = undefined;
+  error.value = "";
+  loading.value = props.project.state === "running" && props.canReadRuntime && tab.value !== "service";
+  if (!loading.value) return;
+  const { id, template_id } = props.project;
+  try {
+    const out = await props.api<RuntimeReport>(`/docker/projects/${id}/legacy-php-runtime`);
+    if (ticket !== generation) return;
+    if (out.project_id !== id || out.template_id !== template_id || !/@sha256:[a-f0-9]{64}$/.test(out.image) ||
+        !Number.isFinite(Date.parse(out.observed_at)) || !out.runtime?.version.startsWith(serviceName.value.slice(4) + ".") ||
+        !Array.isArray(out.runtime.extensions) || !out.runtime.extensions.length || out.runtime.extensions.length > 128 ||
+        out.runtime.extensions.some(name => typeof name !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_ .+-]{0,49}$/.test(name)) ||
+        !out.limits || !Object.keys(fields).every(key => typeof out.limits[key as keyof typeof fields] === "string" &&
+          /^(-1|[0-9]{1,12}[kKmMgG]?)$/.test(out.limits[key as keyof typeof fields]))) {
+      throw new Error("运行详情与当前 PHP 项目不符");
+    }
+    report.value = out;
+  } catch (cause) {
+    if (ticket === generation) error.value = cause instanceof Error ? cause.message : "无法读取隔离 PHP 运行详情";
+  } finally {
+    if (ticket === generation) loading.value = false;
+  }
+}
+
+watch([() => props.project.id, () => props.project.state, () => props.canReadRuntime, tab], refresh, { immediate: true });
+onBeforeUnmount(() => { generation++; });
+</script>
+
+<template>
+  <el-dialog :model-value="true" :title="project.name + ' · ' + serviceName + ' 管理'" width="min(740px, 94vw)"
+    append-to-body @update:model-value="(visible: boolean) => { if (!visible) emit('close'); }">
+    <el-tabs v-model="tab">
+      <el-tab-pane label="服务" name="service">
+        <ComposeServiceControls :service-name="serviceName" impact="会短暂中断此项目的网站请求。"
+          :project="project" :busy="busy" @service="value => emit('service', value)" @logs="emit('logs')" />
+      </el-tab-pane>
+      <el-tab-pane v-if="canReadRuntime" label="PHP 信息" name="runtime">
+        <p v-if="loading" role="status">正在核对当前容器的 PHP 版本和扩展…</p>
+        <el-alert v-if="error" type="error" :title="error" :closable="false" />
+        <p v-if="project.state !== 'running'">启动项目后可读取实际运行详情。</p>
+        <template v-if="report">
+          <dl class="php-values">
+            <dt>实际版本</dt><dd>{{ report.runtime.version }}</dd>
+            <dt>运行镜像</dt><dd><code>{{ report.image }}</code></dd>
+            <dt>检查时间</dt><dd>{{ formatPanelDateTime(report.observed_at) }}</dd>
+          </dl>
+          <el-input v-model="query" clearable aria-label="搜索 PHP 扩展" placeholder="搜索已加载扩展" />
+          <div class="php-extensions" aria-label="已加载的 PHP 扩展">
+            <el-tag v-for="name in extensions" :key="name" type="info" effect="plain">{{ name }}</el-tag>
+            <p v-if="!extensions.length">当前没有匹配的扩展。</p>
+          </div>
+        </template>
+        <el-button v-if="project.state === 'running'" :loading="loading" @click="refresh">刷新详情</el-button>
+      </el-tab-pane>
+      <el-tab-pane v-if="canReadRuntime" label="PHP 配置" name="configuration">
+        <p v-if="loading" role="status">正在读取容器 PHP 配置…</p>
+        <el-alert v-if="error" type="error" :title="error" :closable="false" />
+        <p v-if="project.state !== 'running'">启动项目后可读取实际配置。</p>
+        <template v-if="report">
+          <p>这些值由容器内 PHP 命令读取。网站单独设置可能覆盖此处的值。</p>
+          <dl class="php-values">
+            <template v-for="(label, key) in fields" :key="key">
+              <dt>{{ label }}</dt><dd>{{ report.limits[key] }}</dd>
+            </template>
+          </dl>
+        </template>
+        <el-button v-if="project.state === 'running'" :loading="loading" @click="refresh">刷新配置</el-button>
+      </el-tab-pane>
+    </el-tabs>
+  </el-dialog>
+</template>
+
+<style scoped>
+.php-values { display: grid; grid-template-columns: minmax(0, 11rem) minmax(0, 1fr); gap: 8px 12px; }
+.php-values dd { margin: 0; overflow-wrap: anywhere; }
+.php-extensions { display: flex; flex-wrap: wrap; gap: 6px; margin: 12px 0; }
+@media (max-width: 480px) { .php-values { grid-template-columns: 1fr; gap: 5px; } }
+</style>

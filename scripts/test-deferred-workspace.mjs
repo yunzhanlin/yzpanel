@@ -48,7 +48,7 @@ test('partial reads, wrong identities, unknown modules and malformed definitions
 test('actual manager uses the closed selector only after its complete page and dependent reads succeed',()=>{
  const manager=read('web/src/AppModuleManager.vue');
  assert.match(manager,/import \{ initialModuleInspection \} from "\.\/moduleInitialInspection"/);
- const show=manager.slice(manager.indexOf('async function show('),manager.indexOf('function selected('));
+ const show=manager.slice(manager.indexOf('async function readFTPCertificates('),manager.indexOf('function selected('));
  assert.match(show,/let pageReady = false/);
  assert.equal((show.match(/pageReady = true/g)||[]).length,1);
  assert(show.indexOf('pageReady = true')>show.indexOf('restoreAnalyticsQuery('));
@@ -67,15 +67,15 @@ test('actual manager uses the closed selector only after its complete page and d
  assert.deepEqual([...declared.matchAll(/"([a-z0-9-]+)"/g)].map(match=>match[1]).sort(),ids.sort());
  assert.doesNotMatch(selector,/fetch\(|localStorage|sessionStorage|setTimeout|setInterval|csrf|password|secret|cookie/);
 });
-test('the real compiled show function refuses automatic actions after page, site or certificate read failures',async()=>{
+test('the real compiled show function distinguishes page failures from a missing FTP certificate inventory',async()=>{
  const manager=read('web/src/AppModuleManager.vue');
- const source=manager.slice(manager.indexOf('async function show('),manager.indexOf('function selected('));
+ const source=manager.slice(manager.indexOf('async function readFTPCertificates('),manager.indexOf('function selected('));
  const cancelStart=manager.indexOf('function cancelNFSSectionRead('),cancelEnd=manager.indexOf('\nwatch(busy,',cancelStart);assert(cancelStart>=0&&cancelEnd>cancelStart);
  const activateStart=manager.indexOf('function activateNFSDraft('),activateEnd=manager.indexOf('\nwatch(activeTab,',activateStart);assert(activateStart>=0&&activateEnd>activateStart);
  const projectsStart=manager.indexOf('async function readPM2Projects('),projectsEnd=manager.indexOf('async function cancelUnacceptedPM2Configuration(',projectsStart);assert(projectsStart>=0&&projectsEnd>projectsStart);
  const js=ts.transpileModule(manager.slice(activateStart,activateEnd)+'\n'+manager.slice(cancelStart,cancelEnd)+'\n'+manager.slice(projectsStart,projectsEnd)+'\n'+source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText;
  async function open(id,failedPath,actions=['run'],fields=null,unknown=false,reportUnknown=false,pageChange={}){
-  const refs=Object.fromEntries(['workspaceReady','busy','error','visible','report','reportStateUnknown','fileMonitorPolicyPage','fileMonitorPolicyStateUnknown','fileMonitorRestoreSelection','definition','guidance','dailyWorker','installed','installedVersion','ftpTransferHistoryAvailable','installedInstance','installedUnknown','healthy','form','sites','certificates','selectedPlanID','selectedQuarantineState','workspace','history','historyFilter','historyOffset','activeTab','localVersions','userMutationObservation','userMutationMarkerUnreadable','platformMutationObservation','platformReadNotice','pm2ProjectOffset'].map(key=>[key,{value:undefined}]));
+  const refs=Object.fromEntries(['workspaceReady','busy','error','visible','report','reportStateUnknown','fileMonitorPolicyPage','fileMonitorPolicyStateUnknown','fileMonitorRestoreSelection','definition','guidance','dailyWorker','installed','installedVersion','ftpTransferHistoryAvailable','installedInstance','installedUnknown','healthy','form','sites','certificates','ftpCertificatesUnavailable','selectedPlanID','selectedQuarantineState','workspace','history','historyFilter','historyOffset','activeTab','localVersions','userMutationObservation','userMutationMarkerUnreadable','platformMutationObservation','platformReadNotice','pm2ProjectOffset','pm2ProjectQuery','pm2AppliedProject'].map(key=>[key,{value:undefined}]));
   refs.installedVersion.value='old-version';refs.installedInstance.value='a'.repeat(32);
   refs.fileMonitorPolicyPage.value={offset:100,policies:[{site_id:'old-site'}]};
   refs.fileMonitorPolicyStateUnknown.value=true;
@@ -106,13 +106,21 @@ test('the real compiled show function refuses automatic actions after page, site
   assert.deepEqual(refs.userMutationObservation.value,pageChange.recoveryMarker ? {action:'update',state:'unverified'} : undefined,'only the current actor recovery marker may survive opening');
   assert.equal(refs.platformMutationObservation.value,undefined,'new module view adopted an old platform observation');
   assert.equal(refs.phpProtectionSite.value,'','new module view adopted a previous PHP site selection');
-  return {requests,executed,error:refs.error.value,installed:refs.installed.value,version:refs.installedVersion.value,instance:refs.installedInstance.value,workspace:refs.workspace.value,unknown:refs.installedUnknown.value,reportUnknown:refs.reportStateUnknown.value,report:refs.report.value,nfs:view.nfsState()};
+  return {requests,executed,error:refs.error.value,ready:refs.workspaceReady.value,ftpCertificatesUnavailable:refs.ftpCertificatesUnavailable.value,installed:refs.installed.value,version:refs.installedVersion.value,instance:refs.installedInstance.value,workspace:refs.workspace.value,unknown:refs.installedUnknown.value,reportUnknown:refs.reportStateUnknown.value,report:refs.report.value,nfs:view.nfsState()};
  }
- for(const [id,path] of [['task-manager','/app-modules/task-manager'],['task-manager','/sites'],['pure-ftpd','/certificates']]){
+ for(const [id,path] of [['task-manager','/app-modules/task-manager'],['task-manager','/sites']]){
   const out=await open(id,path);assert.equal(out.requests.at(-1),path);assert.deepEqual(out.executed,[]);assert.match(out.error,/retained read failure/);
   assert.equal(out.version,'');assert.equal(out.instance,'','failed read adopted previous installation authority');
-  if(path==='/sites'||path==='/certificates')assert.equal(out.installed,true,'partial installation state must not authorize an action');
+  if(path==='/sites')assert.equal(out.installed,true,'partial installation state must not authorize an action');
  }
+ const ftp = await open('pure-ftpd', '/certificates', ['run', 'service-config']);
+ assert.equal(ftp.ready, true);
+ assert.equal(ftp.ftpCertificatesUnavailable, true);
+ assert.equal(ftp.error, '');
+ assert.deepEqual(ftp.requests, ['/app-modules/pure-ftpd', '/sites', '/certificates']);
+ assert.deepEqual(ftp.executed, ['run'], 'the original runtime inspection stays available without saving listener config');
+ const ftpReady = await open('pure-ftpd', undefined, ['run', 'service-config']);
+ assert.equal(ftpReady.ftpCertificatesUnavailable, false);
  assert.deepEqual((await open('apache-waf')).executed,[]);
  assert.deepEqual((await open('daily-report')).executed,[],'real show function does not rewrite or regenerate a daily report');
  for(const reportUnknown of [false,true]){

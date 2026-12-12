@@ -113,3 +113,86 @@ func TestPHPConfigurationBindingCommitsOnlyWithSettings(t *testing.T) {
 		t.Fatal("failed candidate changed stored binding")
 	}
 }
+
+func TestPHPDisabledFunctionsMergeWithExistingProcessPolicy(t *testing.T) {
+	settings := DefaultPHPSettings()
+	settings.BlockProcessFunctions = true
+	settings.DisabledFunctions = []string{"phpinfo", "exec", "show_source"}
+	if err := ValidatePHPSettings(&settings); err != nil {
+		t.Fatal(err)
+	}
+	values := PHPIniValues(&settings)
+	if directive := values[len(values)-1]; directive != [2]string{"disable_functions", phpProcessFunctions + ",phpinfo,show_source"} {
+		t.Fatal("explicit functions replaced or duplicated the existing PHP restrictions", directive)
+	}
+	settings.BlockProcessFunctions = false
+	values = PHPIniValues(&settings)
+	if directive := values[len(values)-1]; directive != [2]string{"disable_functions", "phpinfo,exec,show_source"} {
+		t.Fatal("the explicit list was lost when disabling the preset", directive)
+	}
+	for _, names := range [][]string{
+		{"phpinfo", "phpinfo"},
+		{"PHPINFO"},
+		{"phpinfo,exec"},
+		{"phpinfo\ninclude=/etc/passwd"},
+		{"ini_get"},
+		make([]string, 65),
+	} {
+		settings.DisabledFunctions = names
+		if err := ValidatePHPSettings(&settings); err == nil {
+			t.Fatalf("accepted an invalid PHP function list: %#v", names)
+		}
+	}
+}
+
+func TestSitePHPURLStreamsPreserveExplicitPolicyForEarlierClients(t *testing.T) {
+	enabled, disabled := true, false
+	previous := DefaultPHPSettings()
+	previous.BlockURLStreams = &enabled
+	draft := DefaultPHPSettings()
+	draft.MemoryMB = 256
+	merged := keepOptionalPHPSitePolicies(&previous, &draft)
+	if merged.BlockURLStreams == nil || !*merged.BlockURLStreams || merged.MemoryMB != 256 || draft.BlockURLStreams != nil {
+		t.Fatalf("earlier client would remove the original PHP site policy: %+v", merged)
+	}
+	draft.BlockURLStreams = &disabled
+	if result := keepOptionalPHPSitePolicies(&previous, &draft); result.BlockURLStreams == nil || *result.BlockURLStreams {
+		t.Fatal("explicit disable did not restore inherited PHP stream policy")
+	}
+	if result := keepOptionalPHPSitePolicies(&previous, nil); result != nil {
+		t.Fatal("disabling all site overrides should return to original defaults")
+	}
+}
+
+func TestSitePHPSessionCookiesValidateAndPreserveOlderClientSettings(t *testing.T) {
+	previous := DefaultPHPSettings()
+	previous.SessionCookies = &PHPSessionCookies{
+		HTTPOnly: "on", Secure: "on", SameSite: "None", StrictMode: "off",
+	}
+	if err := ValidatePHPSettings(&previous); err != nil {
+		t.Fatal(err)
+	}
+	draft := DefaultPHPSettings()
+	draft.MemoryMB = 256
+	merged := keepOptionalPHPSitePolicies(&previous, &draft)
+	if merged.MemoryMB != 256 || merged.SessionCookies == nil ||
+		*merged.SessionCookies != *previous.SessionCookies || draft.SessionCookies != nil {
+		t.Fatal("an older client changed the stored site cookie policy")
+	}
+	draft.SessionCookies = &PHPSessionCookies{}
+	merged = keepOptionalPHPSitePolicies(&previous, &draft)
+	if merged.SessionCookies == nil || *merged.SessionCookies != (PHPSessionCookies{}) {
+		t.Fatal("an explicit reset cannot inherit the previous override")
+	}
+	for _, policy := range []PHPSessionCookies{
+		{SameSite: "None"},
+		{SameSite: "None", Secure: "off"},
+		{SameSite: "NONE", Secure: "on"},
+		{StrictMode: "enabled"},
+	} {
+		draft.SessionCookies = &policy
+		if ValidatePHPSettings(&draft) == nil {
+			t.Fatalf("invalid PHP cookie policy accepted: %+v", policy)
+		}
+	}
+}

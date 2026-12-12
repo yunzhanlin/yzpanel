@@ -437,7 +437,7 @@ func TestLoadBalanceInteractiveLockWaitsWithoutChangingWriterOwnership(t *testin
 
 	short, cancel := context.WithTimeout(t.Context(), 75*time.Millisecond)
 	defer cancel()
-	if lock, err := s.lockLoadBalanceConfiguration(short); !errors.Is(err, context.DeadlineExceeded) || lock != nil {
+	if lock, err := s.lockWAFConfigurationContext(short); !errors.Is(err, context.DeadlineExceeded) || lock != nil {
 		t.Fatalf("cancelled observation = %v, %v", lock, err)
 	}
 
@@ -447,7 +447,7 @@ func TestLoadBalanceInteractiveLockWaitsWithoutChangingWriterOwnership(t *testin
 	}
 	waiter := make(chan attempt, 1)
 	go func() {
-		lock, err := s.lockLoadBalanceConfiguration(t.Context())
+		lock, err := s.lockWAFConfigurationContext(t.Context())
 		waiter <- attempt{lock, err}
 	}()
 	select {

@@ -18,7 +18,7 @@ func TestAnalyticsSessionReportDoesNotExtendJourneysOrActiveVisitorsFromPassiveP
 		now  time.Time
 	}{
 		{"actual_clock", now},
-		{"UTC_midnight", now.Truncate(24 * time.Hour).Add(30 * time.Second)},
+		{"UTC_midnight", now.Truncate(24 * time.Hour)},
 		{"year_rollover", time.Date(now.Year()+1, 1, 1, 0, 0, 30, 0, time.UTC)},
 	} {
 		t.Run(item.name, func(t *testing.T) { checkAnalyticsSessionPassiveReport(t, item.now) })
@@ -29,7 +29,9 @@ func checkAnalyticsSessionPassiveReport(t *testing.T, now time.Time) {
 	t.Helper()
 	a, _, config := analyticsFixture(t, true)
 	visitor, oldSession, newSession, originalPage := ID(), ID(), ID(), ID()
-	oldAt, currentAt := now.Add(-time.Hour).Unix(), now.Add(-30*time.Second).Unix()
+	dayStart := now.UTC().Truncate(24 * time.Hour).Unix()
+	oldAt := now.Add(-time.Hour).Unix()
+	currentAt := max(dayStart, now.Add(-30*time.Second).Unix())
 	for _, item := range []struct {
 		event AnalyticsEvent
 		at    int64
@@ -81,7 +83,7 @@ func checkAnalyticsSessionPassiveReport(t *testing.T, now time.Time) {
 	if inp["samples"] != 2 || inp["p75"] != float64(120) {
 		t.Fatal("legitimate document performance was dropped instead of separately aggregated", inp)
 	}
-	if oldAt < now.UTC().Truncate(24*time.Hour).Unix() {
+	if oldAt < dayStart {
 		today, err := a.Store.analyticsReport(context.Background(), config.SiteID, "", "", now)
 		if err != nil {
 			t.Fatal(err)

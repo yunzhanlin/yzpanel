@@ -153,7 +153,8 @@ func TestAnalyticsRouteReportGroupAndVisitLimitsAreVisible(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback()
-	stamp := time.Now().Unix()
+	observedAt := time.Now().UTC()
+	stamp := observedAt.Unix()
 	for i := 0; i < 5001; i++ {
 		v := AnalyticsEvent{ID: fmt.Sprintf("%032x", i+1), PageID: fmt.Sprintf("%032x", i+1), Visitor: strings.Repeat("a", 64), Session: strings.Repeat("b", 64), Kind: "route-performance", Path: "/many", RouteReadyMillis: routeMillis(float64(i)), PerformanceSeq: 1, Received: stamp}
 		raw, err := json.Marshal(v)
@@ -167,7 +168,7 @@ func TestAnalyticsRouteReportGroupAndVisitLimitsAreVisible(t *testing.T) {
 	if err := tx.Commit(); err != nil {
 		t.Fatal(err)
 	}
-	report, err := a.Store.analyticsReport(context.Background(), c.SiteID, "", "", time.Now())
+	report, err := a.Store.analyticsReport(context.Background(), c.SiteID, "", "", observedAt)
 	if err != nil {
 		t.Fatal(err)
 	}

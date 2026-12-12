@@ -29,3 +29,36 @@ func TestMongoDBInventoryPreservesNativeSizeAndRejectsIncompleteReports(t *testi
 		}
 	}
 }
+
+func TestMongoDBInventoryAcceptsOnlySingleTaggedResult(t *testing.T) {
+	const notice = "Warning: Could not access file: EACCES\n"
+	const document = `[{"name":"qa","size_on_disk_bytes":"123","empty":false}]`
+	got, err := parseMongoDBInventoryOutput([]byte(notice + mongoDBInventoryPrefix + document + "\n"))
+	if err != nil || len(got) != 1 || got[0].Name != "qa" {
+		t.Fatalf("fixed payload could not be separated from a CLI warning: %+v %v", got, err)
+	}
+	for _, rejected := range []string{
+		notice + document,
+		mongoDBInventoryPrefix + "null",
+		mongoDBInventoryPrefix + document + "\n" + mongoDBInventoryPrefix + "[]",
+		mongoDBInventoryPrefix + document + " trailing text",
+	} {
+		if _, err := parseMongoDBInventoryOutput([]byte(rejected)); err == nil {
+			t.Fatalf("accepted no complete, unique inventory frame: %q", rejected)
+		}
+	}
+}
+
+func TestMongoDBCollectionOutputAllowsOnlyVerifiedCollectionKinds(t *testing.T) {
+	const warning = "Warning: digest-verified test image emitted a startup notice\n"
+	complete := warning + mongoDBInventoryPrefix + `[{"name":"日志","type":"timeseries"},{"name":"events","type":"collection"},{"name":"view","type":"view"}]`
+	rows, err := parseMongoDBCollectionOutput([]byte(complete))
+	if err != nil || len(rows) != 3 || rows[0].Name != "events" || rows[1].Type != "view" || rows[2].Type != "timeseries" {
+		t.Fatalf("native collection result: %+v %v", rows, err)
+	}
+	for _, malformed := range []string{`null`, `[{"name":"qa","type":"document"}]`, `[{"name":"qa","type":"view"},{"name":"qa","type":"collection"}]`} {
+		if _, err := parseMongoDBCollectionOutput([]byte(mongoDBInventoryPrefix + malformed)); err == nil {
+			t.Fatalf("accepted malformed metadata %s", malformed)
+		}
+	}
+}

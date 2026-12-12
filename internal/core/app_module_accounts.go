@@ -56,6 +56,12 @@ func (a *Server) appRoleAllowed(u identity, r *http.Request) bool {
 	}
 	role, sites := access.Role, access.SiteIDs
 	if role == "admin" {
+		if sitePath, ok := strings.CutPrefix(r.URL.Path, "/api/analytics/sites/"); ok && len(sites) > 0 {
+			site, _, scoped := strings.Cut(sitePath, "/")
+			if scoped && ValidID(site) {
+				return containsMenu(sites, site)
+			}
+		}
 		return true
 	}
 	if r.URL.Path == "/api/me" || r.URL.Path == "/api/logout" || r.URL.Path == "/api/account" || strings.HasPrefix(r.URL.Path, "/api/account/") || r.URL.Path == "/api/session/activity" {
@@ -354,13 +360,22 @@ func (a *Server) appDailyReportForDay(ctx context.Context, at time.Time, day str
 	for name, value := range siteRuntimeCounts(a.siteRuntimeViews(ctx, sites)) {
 		out[name] = value
 	}
-	for name, q := range map[string]string{"failed_site_jobs": "SELECT count(*) FROM jobs WHERE state IN ('failed','needs_attention')", "failed_runtime_jobs": "SELECT count(*) FROM runtime_jobs WHERE state IN ('failed','needs_attention')", "audit_events_24h": "SELECT count(*) FROM audit_logs WHERE julianday(created_at)>=julianday('now','-1 day')"} {
+	for name, q := range map[string]string{"failed_site_jobs": "SELECT count(*) FROM jobs WHERE state IN ('failed','needs_attention')", "failed_runtime_jobs": "SELECT count(*) FROM runtime_jobs WHERE state IN ('failed','needs_attention')"} {
 		var n int
 		if e := a.Store.DB.QueryRowContext(ctx, q).Scan(&n); e != nil {
 			return nil, e
 		}
 		out[name] = n
 	}
+	from, to := at.Add(-24*time.Hour).UTC().Format(time.RFC3339), at.UTC().Format(time.RFC3339)
+	var auditCount int
+	if err := a.Store.DB.QueryRowContext(ctx, `SELECT count(*) FROM audit_logs
+		WHERE julianday(created_at)>julianday(?) AND julianday(created_at)<=julianday(?)`,
+		from, to).Scan(&auditCount); err != nil {
+		return nil, err
+	}
+	out["audit_events_24h"] = auditCount
+	a.Store.readDailyReportOperations(ctx, from, to, out)
 	for _, item := range []struct{ name, path string }{{"traffic", "/v1/sites/traffic"}, {"security", "/v1/software"}} {
 		var report any
 		var in any

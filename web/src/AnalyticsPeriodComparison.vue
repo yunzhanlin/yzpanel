@@ -6,7 +6,9 @@ const props = defineProps<{
   site: string;
   from: string;
   to: string;
+  active?: boolean;
 }>();
+const emit = defineEmits<{ summary: [comparison: Comparison | undefined] }>();
 
 const metrics = [
   { key: "pv", label: "浏览量 PV" },
@@ -58,6 +60,7 @@ async function load() {
   const start = Date.parse(from);
   const end = Date.parse(to);
   result.value = undefined;
+  emit("summary", undefined);
   loading.value = true;
   error.value = "";
   try {
@@ -71,6 +74,7 @@ async function load() {
       throw new Error("返回的站点、统计周期或指标无法核对。");
     }
     result.value = response;
+    emit("summary", response);
   } catch (cause) {
     if (current === generation) error.value = cause instanceof Error ? cause.message : String(cause);
   } finally {
@@ -81,9 +85,14 @@ async function load() {
 watch(() => [props.site, props.from, props.to], () => {
   ++generation;
   result.value = undefined;
+  emit("summary", undefined);
   error.value = "";
   loading.value = false;
 }, { flush: "sync" });
+
+watch(() => [props.active, props.site, props.from, props.to], () => {
+  if (props.active && !result.value && !loading.value) void load();
+}, { immediate: true });
 
 onBeforeUnmount(() => { ++generation; });
 </script>

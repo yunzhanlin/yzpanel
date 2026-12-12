@@ -23,7 +23,7 @@ import (
 
 // Download-only, independent Ubuntu archive catalog. No host source, trust,
 // policy, APT hook or installed package is changed by preparing this cohort.
-func (s *Service) stageThreatIDSEventLibraries(ctx context.Context, work string) (*threatIDSLibraryBundle, map[string][]byte, error) {
+func (s *Service) stageThreatIDSEventLibraries(ctx context.Context, work, platform string, abi threatIDSEventABI) (*threatIDSLibraryBundle, map[string][]byte, error) {
 	url, err := threatIDSLibraryURL(runtime.GOARCH)
 	if err != nil {
 		return nil, nil, err
@@ -47,7 +47,7 @@ func (s *Service) stageThreatIDSEventLibraries(ctx context.Context, work string)
 		return nil, nil, err
 	}
 	source := ""
-	for _, suite := range []string{"noble", "noble-updates", "noble-security"} {
+	for _, suite := range abi.suites() {
 		source += fmt.Sprintf("deb [arch=%s signed-by=%s] %s %s main\n", runtime.GOARCH, keyring, url, suite)
 	}
 	if err := atomicWrite(filepath.Join(catalog, "sources.list"), []byte(source), 0600); err != nil {
@@ -70,7 +70,7 @@ func (s *Service) stageThreatIDSEventLibraries(ctx context.Context, work string)
 			continue
 		}
 		found := false
-		for _, suite := range []string{"noble", "noble-updates", "noble-security"} {
+		for _, suite := range abi.suites() {
 			if !strings.HasSuffix(entry.Name(), "_dists_"+suite+"_InRelease") {
 				continue
 			}
@@ -92,7 +92,7 @@ func (s *Service) stageThreatIDSEventLibraries(ctx context.Context, work string)
 	}
 	files := map[string][]byte{}
 	names := []string{}
-	for name := range threatIDSEventLibraries {
+	for name := range abi.libraries {
 		names = append(names, name)
 	}
 	sort.Strings(names)
@@ -141,7 +141,7 @@ func (s *Service) stageThreatIDSEventLibraries(ctx context.Context, work string)
 		if err != nil {
 			return nil, nil, err
 		}
-		spec := threatIDSEventLibraries[name]
+		spec := abi.libraries[name]
 		lib := threatIDSLibrary{Package: p, MetadataSHA: core.Hash(metadata)}
 		for file, data := range selected {
 			if file == "copyright" {
@@ -164,14 +164,14 @@ func (s *Service) stageThreatIDSEventLibraries(ctx context.Context, work string)
 	for name, data := range files {
 		digests[name] = core.Hash(string(data))
 	}
-	if err := validateThreatIDSLibraryBundle("ubuntu-24.04", runtime.GOARCH, bundle, digests); err != nil {
+	if err := validateThreatIDSLibraryBundle(platform, runtime.GOARCH, bundle, digests); err != nil {
 		return nil, nil, err
 	}
 	return bundle, files, nil
 }
 
 func validateThreatIDSEventELF(data []byte, name, arch string) error {
-	spec, ok := threatIDSEventLibraries[name]
+	spec, ok := threatIDSEventLibraryPackage(name)
 	f, err := elf.NewFile(bytes.NewReader(data))
 	if err != nil {
 		return err
@@ -201,12 +201,12 @@ func validateThreatIDSEventELF(data []byte, name, arch string) error {
 	// cohort. Never copy a loader or accept a cross-ABI/name-pattern fallback.
 	loader := map[string]string{"amd64": "ld-linux-x86-64.so.2", "arm64": "ld-linux-aarch64.so.1"}[arch]
 	for _, dependency := range needed {
-		if seen[dependency] || dependency != "libc.so.6" && dependency != loader && !(name == "libevent-pthreads-2.1-7t64" && dependency == "libevent_core-2.1.so.7") {
+		if seen[dependency] || dependency != "libc.so.6" && dependency != loader && !(spec.SONAME == "libevent_pthreads-2.1.so.7" && dependency == "libevent_core-2.1.so.7") {
 			return errors.New("IDS 私有库包含未审核动态依赖")
 		}
 		seen[dependency] = true
 	}
-	if !seen["libc.so.6"] || name == "libevent-pthreads-2.1-7t64" && !seen["libevent_core-2.1.so.7"] {
+	if !seen["libc.so.6"] || spec.SONAME == "libevent_pthreads-2.1.so.7" && !seen["libevent_core-2.1.so.7"] {
 		return errors.New("IDS 私有库动态依赖闭包缺失")
 	}
 	return nil
@@ -288,6 +288,9 @@ func (s *Service) threatIDSCheckPrivateLibraryConstraints(ctx context.Context, r
 	for _, entry := range strings.Split(raw, ",") {
 		fields := strings.Fields(entry)
 		lib, ok := bundle.Packages[fields[0]]
+		if _, eventLibrary := threatIDSEventLibraryPackage(fields[0]); eventLibrary && !ok {
+			return errors.New("IDS 引擎要求的事件库与当前发行版私有 ABI 不符")
+		}
 		if !ok || len(fields) == 1 {
 			continue
 		}

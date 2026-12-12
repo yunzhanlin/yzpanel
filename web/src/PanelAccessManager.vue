@@ -765,7 +765,7 @@ onBeforeUnmount(() => { accountPassword.value = ""; accountNewPassword.value = "
   display: grid;
   place-items: center;
   border-radius: 50%;
-  background: #e7edf5;
+  background: linear-gradient(160deg, #eaf1ff, #d8e3f8);
   color: #6d88bd;
   font-size: 48px;
 }
@@ -875,7 +875,7 @@ onBeforeUnmount(() => { accountPassword.value = ""; accountNewPassword.value = "
   padding: 0 12px;
   border: 1px solid #12af5f;
   border-radius: 5px;
-  background: var(--panel-button, #078348);
+  background: linear-gradient(180deg, #10b862, #05a653);
   color: #fff;
   font-size: 12px;
 }

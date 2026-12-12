@@ -128,10 +128,18 @@ func (p *analyticsExclusions) normalize() error {
 }
 
 func readAnalyticsExclusions(ctx context.Context, db analyticsReceiptReader) (analyticsExclusions, error) {
+	return scanAnalyticsExclusions(db.QueryRowContext(ctx, "SELECT revision,rules_json FROM analytics_exclusions WHERE id=1"))
+}
+
+func readSiteAnalyticsExclusions(ctx context.Context, db analyticsReceiptReader, site string) (analyticsExclusions, error) {
+	return scanAnalyticsExclusions(db.QueryRowContext(ctx, "SELECT revision,rules_json FROM analytics_site_exclusions WHERE site_id=?", site))
+}
+
+func scanAnalyticsExclusions(row *sql.Row) (analyticsExclusions, error) {
 	policy := defaultAnalyticsExclusions()
 	var raw string
 	var revision int64
-	err := db.QueryRowContext(ctx, "SELECT revision,rules_json FROM analytics_exclusions WHERE id=1").Scan(&revision, &raw)
+	err := row.Scan(&revision, &raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return policy, nil
 	}
@@ -146,9 +154,31 @@ func readAnalyticsExclusions(ctx context.Context, db analyticsReceiptReader) (an
 	return policy, err
 }
 
+// Collection checks both policies inside the transaction that stores the event
+// or frame. Neither rule scope can re-enable a match excluded by the other.
+func readAnalyticsCollectionExclusions(ctx context.Context, tx *sql.Tx, site string) (analyticsExclusions, error) {
+	global, err := readAnalyticsExclusions(ctx, tx)
+	if err != nil {
+		return global, err
+	}
+	local, err := readSiteAnalyticsExclusions(ctx, tx, site)
+	if err != nil {
+		return global, err
+	}
+	global.Paths = append(global.Paths, local.Paths...)
+	global.Hosts = append(global.Hosts, local.Hosts...)
+	global.CIDRs = append(global.CIDRs, local.CIDRs...)
+	return global, nil
+}
+
 func (s *Store) migrateAnalyticsExclusions() error {
 	_, err := s.DB.Exec(`CREATE TABLE IF NOT EXISTS analytics_exclusions (
 		id INTEGER PRIMARY KEY CHECK(id=1),
+		revision INTEGER NOT NULL CHECK(revision>0),
+		rules_json TEXT NOT NULL CHECK(json_valid(rules_json) AND length(rules_json)<=65536)
+	);
+	CREATE TABLE IF NOT EXISTS analytics_site_exclusions (
+		site_id TEXT PRIMARY KEY REFERENCES sites(id) ON DELETE CASCADE,
 		revision INTEGER NOT NULL CHECK(revision>0),
 		rules_json TEXT NOT NULL CHECK(json_valid(rules_json) AND length(rules_json)<=65536)
 	)`)
@@ -198,6 +228,8 @@ func (p analyticsExclusions) excludesPath(eventPath string) (bool, error) {
 func (a *Server) analyticsExclusionRoutes(m *http.ServeMux) {
 	m.HandleFunc("GET /api/analytics/exclusions", a.authorize(a.analyticsExclusions))
 	m.HandleFunc("PUT /api/analytics/exclusions", a.authorize(a.analyticsExclusions))
+	m.HandleFunc("GET /api/analytics/sites/{id}/exclusions", a.authorize(a.analyticsExclusions))
+	m.HandleFunc("PUT /api/analytics/sites/{id}/exclusions", a.authorize(a.analyticsExclusions))
 }
 
 func (a *Server) analyticsExclusions(w http.ResponseWriter, r *http.Request, u identity) {
@@ -222,7 +254,25 @@ func (a *Server) analyticsExclusions(w http.ResponseWriter, r *http.Request, u i
 		fail(w, 409, "请先在应用商店更新网站分析")
 		return
 	}
-	current, err := readAnalyticsExclusions(ctx, tx)
+	site := r.PathValue("id")
+	target := "global"
+	var current analyticsExclusions
+	if site == "" {
+		current, err = readAnalyticsExclusions(ctx, tx)
+	} else {
+		var active bool
+		err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sites s
+			WHERE s.id=? AND s.status!='archived'
+			  AND NOT EXISTS(SELECT 1 FROM site_archives a WHERE a.site_id=s.id))`, site).Scan(&active)
+		if err == nil && !active {
+			fail(w, 404, "网站不存在")
+			return
+		}
+		if err == nil {
+			current, err = readSiteAnalyticsExclusions(ctx, tx, site)
+		}
+		target = site
+	}
 	if err != nil {
 		fail(w, 503, "暂时无法读取采集排除规则")
 		return
@@ -245,10 +295,15 @@ func (a *Server) analyticsExclusions(w http.ResponseWriter, r *http.Request, u i
 		fail(w, 400, "采集排除规则超过容量上限")
 		return
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO analytics_exclusions(id,revision,rules_json) VALUES(1,?,?)
-		ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,rules_json=excluded.rules_json`, in.Revision, string(raw))
+	if site == "" {
+		_, err = tx.ExecContext(ctx, `INSERT INTO analytics_exclusions(id,revision,rules_json) VALUES(1,?,?)
+			ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,rules_json=excluded.rules_json`, in.Revision, string(raw))
+	} else {
+		_, err = tx.ExecContext(ctx, `INSERT INTO analytics_site_exclusions(site_id,revision,rules_json) VALUES(?,?,?)
+			ON CONFLICT(site_id) DO UPDATE SET revision=excluded.revision,rules_json=excluded.rules_json`, site, in.Revision, string(raw))
+	}
 	if err == nil {
-		_, err = tx.ExecContext(ctx, "INSERT INTO audit_logs(actor,action,target,result,created_at) VALUES(?,'analytics.exclusions','global','succeeded',?)", u.Username, Now())
+		_, err = tx.ExecContext(ctx, "INSERT INTO audit_logs(actor,action,target,result,created_at) VALUES(?,'analytics.exclusions',?,'succeeded',?)", u.Username, target, Now())
 	}
 	if err == nil {
 		err = tx.Commit()

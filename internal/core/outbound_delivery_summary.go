@@ -38,6 +38,11 @@ func outboundDeliverySummary(payload, eventID string) (OutboundMessage, error) {
 				return OutboundMessage{}, errors.New("原日报摘要统计不可核对")
 			}
 		}
+		for _, count := range []*int{r.RejectedLogins, r.RegisteredBackups} {
+			if count != nil && (*count < 0 || *count > 1000000000) {
+				return OutboundMessage{}, errors.New("原日报近 24 小时统计不可核对")
+			}
+		}
 		for key := range r.CountAvailable {
 			if !containsMenu([]string{"sites", "running_sites", "failed_site_jobs", "failed_runtime_jobs", "audit_events_24h", "certificates_due_14_days"}, key) {
 				return OutboundMessage{}, errors.New("原日报摘要可用性范围不可核对")

@@ -29,7 +29,7 @@ func pm2ProjectHTTPRead(s *Service, query string) (*httptest.ResponseRecorder, m
 }
 
 func TestPM2ProjectsGETIgnoresDamagedRetrospectiveAndDoesNotAcquireMutationMutex(t *testing.T) {
-	s, app, path, calls := pm2StopFixture(t)
+	s, app, path, calls := pm2ProjectServiceFixture(t, pm2StateProperties+pm2UsageProperties)
 	dir := s.moduleDir("pm2-manager")
 	originals := map[string][]byte{}
 	identities := map[string]os.FileInfo{}
@@ -53,13 +53,18 @@ func TestPM2ProjectsGETIgnoresDamagedRetrospectiveAndDoesNotAcquireMutationMutex
 	}
 	done := make(chan result, 1)
 	go func() {
+		defer close(done)
 		r, page := pm2ProjectHTTPRead(s, "")
 		done <- result{r, page}
 	}()
 	var got result
 	select {
-	case got = <-done:
+	case observation, ok := <-done:
 		s.mu.Unlock()
+		if !ok {
+			t.Fatal("read-only project observation did not complete")
+		}
+		got = observation
 	case <-time.After(2 * time.Second):
 		s.mu.Unlock()
 		<-done
@@ -88,7 +93,7 @@ func TestPM2ProjectsGETIgnoresDamagedRetrospectiveAndDoesNotAcquireMutationMutex
 func TestPM2ProjectsGETKeepsBadProjectsAndUnknownServicesDistinct(t *testing.T) {
 	for _, mode := range []string{"symlink", "hardlink", "permissions", "identity", "service-unknown", "foreign-name", "missing-projects", "bad-query"} {
 		t.Run(mode, func(t *testing.T) {
-			s, app, path, calls := pm2StopFixture(t)
+			s, app, path, calls := pm2ProjectServiceFixture(t, pm2StateProperties+pm2UsageProperties)
 			query := ""
 			dir := filepath.Dir(path)
 			switch mode {
@@ -164,14 +169,14 @@ func TestPM2ProjectsGETKeepsBadProjectsAndUnknownServicesDistinct(t *testing.T) 
 }
 
 func TestPM2ProjectsGETDetectsChangedProjectAndHonorsBoundedPages(t *testing.T) {
-	s, app, path, calls := pm2StopFixture(t)
+	s, app, path, calls := pm2ProjectServiceFixture(t, pm2StateProperties+pm2UsageProperties)
 	second := app
 	second.ID = "zz-second-project"
 	if err := moduleWrite(filepath.Join(filepath.Dir(path), second.ID+".json"), second); err != nil {
 		t.Fatal(err)
 	}
 	s.Config.Run = func(_ context.Context, command string, args ...string) (string, error) {
-		if command != "/usr/bin/systemctl" || len(args) != 3 || args[0] != "show" || args[1] != "panel-pm2@"+second.ID+".service" || args[2] != "--property=LoadState,MainPID,InvocationID,ActiveState,SubState,UnitFileState" {
+		if command != "/usr/bin/systemctl" || len(args) != 3 || args[0] != "show" || args[1] != "panel-pm2@"+second.ID+".service" || args[2] != pm2StateProperties+pm2UsageProperties {
 			t.Fatal("bounded second page dispatched a different unit or mutation", command, args)
 		}
 		*calls = append(*calls, strings.Join(args, " "))
@@ -194,5 +199,39 @@ func TestPM2ProjectsGETDetectsChangedProjectAndHonorsBoundedPages(t *testing.T) 
 	r, page = pm2ProjectHTTPRead(s, "?resource_id="+app.ID)
 	if r.Code != 200 || page["project_page_complete"] != false || len(page["apps"].([]any)) != 0 || len(page["unreadable_projects"].([]any)) != 1 {
 		t.Fatal("changed project was attested from stale service observation", r.Code)
+	}
+}
+
+func TestPM2ProjectsGETReturnsUsageOnlyForAnObservedRunningUnit(t *testing.T) {
+	s, app, _, _ := pm2ProjectServiceFixture(t, pm2StateProperties+pm2UsageProperties)
+	active := true
+	s.Config.Run = func(_ context.Context, command string, args ...string) (string, error) {
+		if command != "/usr/bin/systemctl" || len(args) != 3 || args[0] != "show" || args[1] != "panel-pm2@"+app.ID+".service" || args[2] != pm2StateProperties+pm2UsageProperties {
+			t.Fatalf("unexpected call %q %q", command, args)
+		}
+		state := pm2TestState("inactive", "disabled")
+		if active {
+			state = pm2TestState("active", "disabled")
+		}
+		return pm2TestStateText(state) + "TasksCurrent=3\nMemoryCurrent=1048576\nCPUUsageNSec=750000000\n", nil
+	}
+	for _, running := range []bool{true, false} {
+		active = running
+		r, page := pm2ProjectHTTPRead(s, "")
+		if r.Code != 200 || page["project_page_complete"] != true {
+			t.Fatalf("project read returned %d %v", r.Code, page)
+		}
+		row := page["apps"].([]any)[0].(map[string]any)
+		if !running {
+			if row["state"] != "inactive" || row["unit_usage"] != nil {
+				t.Fatalf("stopped project included old usage: %+v", row)
+			}
+			continue
+		}
+		usage := row["unit_usage"].(map[string]any)
+		if row["state"] != "active" || usage["main_pid"].(float64) < 2 || usage["tasks"] != float64(3) ||
+			usage["memory_bytes"] != float64(1048576) || usage["cpu_seconds"] != .75 {
+			t.Fatalf("actual service observation was replaced or lost: %+v", row)
+		}
 	}
 }

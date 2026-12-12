@@ -5,6 +5,7 @@ export type PlatformHostView = {
   source:Record<string,any>; id:string; url:string; passed:boolean;
   error:string; status?:number; complete:boolean; metrics:PlatformMetric[];
   hostname:string; system:string; nginx:string; sampledAt:string; reportAt:string;
+  cores:number|null; load:[number,number,number]|null; swap:PlatformMetric;
 };
 export type PlatformFleetView = {
   checkedAt:string; stale:boolean; hosts:PlatformHostView[];
@@ -21,6 +22,20 @@ export function platformBytes(v:unknown):string {
   while(n>=1024&&i<units.length-1){n/=1024;i++;}
   return `${n.toFixed(i?1:0)} ${units[i]}`;
 }
+function loadAverages(health: Record<string, unknown>): PlatformHostView["load"] {
+  if (typeof health.load !== "string" || typeof health.load_1 !== "number") return null;
+  const parts = health.load.split(" / ");
+  if (parts.length !== 3 || !parts.every(part => /^\d{1,7}(?:\.\d{1,8})?$/.test(part))) return null;
+  const [one, five, fifteen] = parts.map(Number);
+  return one === health.load_1 && Math.max(one, five, fifteen) <= 1e6 ? [one, five, fifteen] : null;
+}
+function swapMetric(health: Record<string, unknown>): PlatformMetric {
+  const {swap_total: total, swap_free: free} = health;
+  if (!count(total) || !count(free) || free > total) return { label: "Swap", percent: null };
+  if (total === 0) return { label: "Swap", percent: null, capacity: "未配置" };
+  return { label: "Swap", percent: (total - free) / total * 100, capacity: `${platformBytes(total - free)} / ${platformBytes(total)}` };
+}
+
 // A view of the exact returned snapshot, never a new sampler or a mutation.
 // Unknown availability cannot become 0%. Identity/ordering/SHA are untouched.
 export function platformFleetView(value:unknown,now=Date.now()):PlatformFleetView|undefined {
@@ -30,6 +45,7 @@ export function platformFleetView(value:unknown,now=Date.now()):PlatformFleetVie
     if(row.status!==undefined&&(!Number.isInteger(row.status)||row.status<100||row.status>599))return;
     let metrics:PlatformMetric[]=['CPU','内存','磁盘'].map(label=>({label,percent:null}));
     let hostname='',system='',nginx='未知',sampledAt='',reportAt='',complete=false;
+    let cores: number | null = null, load: PlatformHostView["load"] = null, swap = swapMetric({});
     if(row.healthy){
       const h=row.report.health;
       if(!stamp(h.sampled_at)||!count(h.cpu_cores)||h.cpu_cores<1||h.cpu_cores>65536||typeof h.nginx_active!=='boolean')return;
@@ -49,8 +65,11 @@ export function platformFleetView(value:unknown,now=Date.now()):PlatformFleetVie
       if(row.telemetry_complete!==complete)return;
       hostname=text(h.hostname);system=[text(h.os),text(h.arch)].filter(Boolean).join(' · ');
       nginx=h.nginx_active?'运行中':'未运行';sampledAt=h.sampled_at;reportAt=row.report.time;
+      cores=h.cpu_cores;
+      load=loadAverages(h);
+      swap=swapMetric(h);
     }
-    hosts.push({source:row,id:row.id,url:row.url,passed:row.healthy,error:row.healthy?'':row.error,status:row.status,complete,metrics,hostname,system,nginx,sampledAt,reportAt});
+    hosts.push({source:row,id:row.id,url:row.url,passed:row.healthy,error:row.healthy?'':row.error,status:row.status,complete,metrics,hostname,system,nginx,sampledAt,reportAt,cores,load,swap});
   }
   const age=now-Date.parse(value.checked_at);
   return {checkedAt:value.checked_at,stale:age>120000||age< -30000,hosts,passed:hosts.filter(h=>h.passed).length,failed:hosts.filter(h=>!h.passed).length,unknownMetrics:hosts.filter(h=>!h.complete).length};

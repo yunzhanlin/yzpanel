@@ -431,6 +431,7 @@ func uniquePorts(values []int) []int {
 }
 
 func (s *Service) securityRoutes(m *http.ServeMux) {
+	m.HandleFunc("GET /v1/security/ssh/auth-events", sshAuthEventsRoute)
 	s.sshConfigurationRoutes(m)
 	m.HandleFunc("GET /v1/security/firewall", func(w http.ResponseWriter, r *http.Request) {
 		status := core.FirewallStatus{Available: true, Detail: "inet panel 表未加载"}

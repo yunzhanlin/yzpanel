@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"time"
 
 	"golang.org/x/sys/unix"
 	"local/panel/internal/core"
@@ -17,10 +18,10 @@ import (
 // chain, independent official envelope, quiescent original run inode and
 // unchanged namespace must all be observable. No mkdir, repair or Docker call.
 func (s memcachedUnixJournalStore) checkProgramUpgrade(ctx context.Context) error {
-	return s.checkOriginalTransactions(ctx, nil)
+	return s.checkOriginalTransactions(ctx, nil, 0)
 }
 
-func (s memcachedUnixJournalStore) checkOriginalTransactions(ctx context.Context, own *memcachedUnixOriginalRun) error {
+func (s memcachedUnixJournalStore) checkOriginalTransactions(ctx context.Context, own *memcachedUnixOriginalRun, wait time.Duration) error {
 	if ctx == nil || ctx.Err() != nil {
 		return errMemcachedUnixJournal
 	}
@@ -90,7 +91,7 @@ func (s memcachedUnixJournalStore) checkOriginalTransactions(ctx context.Context
 		if err != nil {
 			return errMemcachedUnixJournal
 		}
-		lease, err := holdMemcachedReadOnlyRun(j.d.root, j.current, func(info os.FileInfo) bool {
+		lease, err := holdMemcachedReadOnlyRunFor(ctx, wait, j.d.root, j.current, func(info os.FileInfo) bool {
 			return memcachedUnixJournalFileInfo(info, 0, true)
 		})
 		if err != nil {
@@ -130,13 +131,17 @@ func (s memcachedUnixJournalStore) checkOriginalTransactions(ctx context.Context
 }
 
 func checkMemcachedRootTransactions(ctx context.Context) error {
+	return checkMemcachedRootTransactionsWithLockWait(ctx, 0)
+}
+
+func checkMemcachedRootTransactionsWithLockWait(ctx context.Context, wait time.Duration) error {
 	if err := (memcachedUpdateJournalStore{base: memcachedUpdateJobsRoot}).checkProgramUpgrade(ctx); err != nil {
 		return err
 	}
-	if err := (memcachedUnixJournalStore{base: memcachedUnixInstallJobsRoot}).checkProgramUpgrade(ctx); err != nil {
+	if err := (memcachedUnixJournalStore{base: memcachedUnixInstallJobsRoot}).checkOriginalTransactions(ctx, nil, wait); err != nil {
 		return err
 	}
-	return (memcachedUnixControlJournalStore{base: memcachedUnixControlsRoot}).checkTransactions(ctx, nil)
+	return (memcachedUnixControlJournalStore{base: memcachedUnixControlsRoot}).checkTransactionsWithLockWait(ctx, nil, wait)
 }
 
 func checkMemcachedDockerTransactions(ctx context.Context) error {

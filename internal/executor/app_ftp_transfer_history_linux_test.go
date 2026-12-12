@@ -140,3 +140,45 @@ func TestFTPTransferHistoryModulePageUsesInstalledVersion(t *testing.T) {
 		})
 	}
 }
+
+func TestFTPLoginHistoryOnlyReadsVerifiedAccountEvents(t *testing.T) {
+	const binary = "/opt/panel/app-modules/pure-ftpd/runtime/pure-ftpd"
+	base := ftpTransferJournalEntry{Time: "1794441600000000", Unit: ftpTransferUnit, Executable: binary,
+		Identifier: "pure-ftpd", Transport: "syslog"}
+	var journal []byte
+	for _, tc := range []struct{ message, outcome string }{
+		{"(?@127.0.0.1) [INFO] qa-user is now logged in", "success"},
+		{"(?@127.0.0.1) [WARNING] Authentication failed for user [qa-user]", "failed"},
+		{"(qa-user@127.0.0.1) [INFO] Logout.", "logout"},
+		{"(?@127.0.0.1) [INFO] Logout.", ""},
+		{"(other-user@127.0.0.1) [INFO] qa-user is now logged in", ""},
+		{"(?@127.0.0.1) [WARNING] Authentication failed for user [invalid\nusername]", ""},
+	} {
+		entry := base
+		entry.Message = transferMessage(t, tc.message)
+		event, ok := parseFTPLogin(entry, []string{binary})
+		if ok != (tc.outcome != "") || event.Outcome != tc.outcome ||
+			ok && (event.Username != "qa-user" || event.ClientIP != "127.0.0.1") {
+			t.Fatalf("unexpected login event: %+v %v", event, ok)
+		}
+		raw, err := json.Marshal(entry)
+		if err != nil {
+			t.Fatal(err)
+		}
+		journal = append(journal, append(raw, '\n')...)
+	}
+	foreign := base
+	foreign.Unit = "other-ftp.service"
+	foreign.Message = transferMessage(t, "(?@127.0.0.1) [WARNING] Authentication failed for user [qa-user]")
+	raw, err := json.Marshal(foreign)
+	if err != nil {
+		t.Fatal(err)
+	}
+	journal = append(journal, append(raw, '\n')...)
+	at := time.UnixMicro(1794441600000000).UTC()
+	query := core.FTPTransferQuery{Kind: "login", Outcome: "failed", Username: "qa-user", Limit: 10}
+	report, err := ftpTransferRecords(journal, []string{binary}, "/srv/panel/sites", query, at.Add(-time.Hour), at)
+	if err != nil || len(report.LoginEvents) != 1 || report.LoginEvents[0].Outcome != "failed" || len(report.Events) != 0 || report.HasMore {
+		t.Fatalf("login history included an unrelated record: %+v %v", report, err)
+	}
+}

@@ -36,7 +36,17 @@ func CheckProgramUpgradeQueues() error {
 // offline recovery protocol. Ordinary upgrades and all existing controllers
 // always pass nil and retain their complete pending-copy refusal.
 func checkCompleteProgramUpgradeQueues(remoteReader func(*Service) error) error {
-	if err := checkLegacyProgramUpgradeQueuesWithRemoteReader(remoteReader); err != nil {
+	// Ordinary upgrades require two complete observations of each Root queue.
+	// Allow time for signed catalog validation and native inventory on small
+	// hosts. Offline recovery retains its existing admission window.
+	window := 5 * time.Second
+	if remoteReader == nil {
+		window = 20 * time.Second
+	}
+	if err := checkLegacyProgramUpgradeQueuesWithRemoteReader(remoteReader, window); err != nil {
+		if remoteReader == nil && errors.Is(err, context.DeadlineExceeded) {
+			return errors.New("原生任务预检在限定时间内未完成，保留原记录并拒绝升级")
+		}
 		return err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -70,15 +80,29 @@ func checkCompleteProgramUpgradeQueues(remoteReader func(*Service) error) error 
 // private L4 controllers call this PLUS their independently self-bound fence;
 // they never pass a general native-unit prefix or selected-ID exemption here.
 func checkLegacyProgramUpgradeQueues() error {
-	return checkLegacyProgramUpgradeQueuesWithRemoteReader(nil)
+	return checkLegacyProgramUpgradeQueuesWithRemoteReader(nil, 5*time.Second)
 }
 
-func checkLegacyProgramUpgradeQueuesWithRemoteReader(remoteReader func(*Service) error) error {
+func checkLegacyProgramUpgradeQueuesWithRemoteReader(remoteReader func(*Service) error, window time.Duration) (err error) {
 	if os.Geteuid() != 0 {
 		return errors.New("program queue preflight requires root")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), window)
 	defer cancel()
+	// Readers can return a domain-specific refusal after their context has
+	// expired, so carry the deadline independently to the ordinary installer.
+	defer func() {
+		if remoteReader == nil && window > 5*time.Second && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			err = errors.Join(context.DeadlineExceeded, err)
+		}
+	}()
+	// Another read-only executor check can briefly hold this exclusive lock.
+	// Only ordinary upgrades wait; offline recovery and application mutations
+	// retain their existing immediate admission behavior.
+	var memcachedLockWait time.Duration
+	if remoteReader == nil && window > 5*time.Second {
+		memcachedLockWait = 1500 * time.Millisecond
+	}
 	coreQueue := func() error {
 		reader, err := openDiskHostCoreReader()
 		if err != nil {
@@ -117,7 +141,7 @@ func checkLegacyProgramUpgradeQueuesWithRemoteReader(remoteReader func(*Service)
 	if err := diskjob.CheckRootJobs(); err != nil {
 		return err
 	}
-	if err := checkMemcachedRootTransactions(ctx); err != nil {
+	if err := checkMemcachedRootTransactionsWithLockWait(ctx, memcachedLockWait); err != nil {
 		return err
 	}
 	if err := productionRabbitMQMigrationStore().check(ctx); err != nil {
@@ -135,7 +159,7 @@ func checkLegacyProgramUpgradeQueuesWithRemoteReader(remoteReader func(*Service)
 	if err := diskjob.CheckRootJobs(); err != nil {
 		return err
 	}
-	if err := checkMemcachedRootTransactions(ctx); err != nil {
+	if err := checkMemcachedRootTransactionsWithLockWait(ctx, memcachedLockWait); err != nil {
 		return err
 	}
 	if err := productionRabbitMQMigrationStore().check(ctx); err != nil {
@@ -147,7 +171,7 @@ func checkLegacyProgramUpgradeQueuesWithRemoteReader(remoteReader func(*Service)
 	return coreQueue()
 }
 
-var programQueueUnitPrefixes = []string{"panel-install@", "panel-docker-install@", "panel-pm2-deploy@", "panel-app-dependencies@", "panel-network-rulefeed-install@", "panel-statistics-geodata@", "panel-waf-country@", "panel-waf-country-account@", "panel-waf-engine-build@", "panel-apache-body-build@", "panel-analytics-html-build@", "panel-docker-job@", "panel-compose-job@", "panel-rabbitmq-migration@", "panel-rabbitmq-reconcile@", "panel-sftp-job@", "panel-mysql-job@", "panel-mariadb-init@", "panel-site-user@", "panel-mysql-user@", "panel-nginx-rollback@", "panel-firewall-rollback@", "panel-own-runtime", "panel-own-apache-runtime", "panel-own-apache-body-worker", "panel-own-waf-engine-build", "panel-own-analytics-html-build", "panel-own-analytics-html-worker"}
+var programQueueUnitPrefixes = []string{"panel-install@", "panel-docker-install@", "panel-pm2-deploy@", "panel-app-dependencies@", "panel-network-rulefeed-install@", "panel-statistics-geodata@", "panel-waf-country@", "panel-waf-country-account@", "panel-waf-engine-build@", "panel-apache-body-build@", "panel-analytics-html-build@", "panel-docker-job@", "panel-compose-job@", "panel-openlitespeed-rewrite-", "panel-rabbitmq-migration@", "panel-rabbitmq-reconcile@", "panel-sftp-job@", "panel-mysql-job@", "panel-mysql-storage-job-", "panel-mariadb-init@", "panel-site-user@", "panel-mysql-user@", "panel-nginx-rollback@", "panel-firewall-rollback@", "panel-own-runtime", "panel-own-apache-runtime", "panel-own-apache-body-worker", "panel-own-waf-engine-build", "panel-own-analytics-html-build", "panel-own-analytics-html-worker"}
 var programQueueCompilerUnits = []string{"panel-ftp-runtime-build.service"}
 var programQueueRecoveryUnits = []string{"panel-compose-recovery.service", "panel-mysql-overwrite-recovery.service", "panel-firewall-recovery.service", "panel-nginx-recovery.service", "panel-nfs-server-recover.service", "panel-pure-ftpd-recover.service"}
 var programQueueUnitName = regexp.MustCompile(`^panel-[a-z0-9@_-]+\.service$`)

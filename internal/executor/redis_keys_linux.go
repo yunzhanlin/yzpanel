@@ -59,6 +59,9 @@ type redisKeyPreview struct {
 }
 
 func redisCLIJSON(ctx context.Context, instance core.RedisInstance, db int, out any, command ...string) error {
+	if instance.PHPSessionSiteID != "" {
+		return errors.New("PHP 会话专用实例不通过通用键管理公开会话内容")
+	}
 	if db < 0 || db > 15 {
 		return errors.New("Redis 逻辑库无效")
 	}
@@ -273,6 +276,9 @@ func decodeRedisTextHex(raw []string) (string, string) {
 }
 
 func redisCLIJSONInput(ctx context.Context, instance core.RedisInstance, db int, input []byte, out any, command ...string) error {
+	if instance.PHPSessionSiteID != "" {
+		return errors.New("PHP 会话专用实例不通过通用键管理公开会话内容")
+	}
 	if db < 0 || db > 15 {
 		return errors.New("Redis 逻辑库无效")
 	}

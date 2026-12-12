@@ -33,6 +33,7 @@ type JobPayload struct {
 	PreviousStatus       string                `json:"previous_status,omitempty"`
 	AppProjectID         string                `json:"app_project_id,omitempty"`
 	AppHostPort          int                   `json:"app_host_port,omitempty"`
+	PhpMyAdminMove       *PhpMyAdminPortalMove `json:"phpmyadmin_move,omitempty"`
 	ExpectedCandidateSHA string                `json:"expected_candidate_sha,omitempty"`
 }
 
@@ -502,12 +503,34 @@ func (s *Store) RetryRuntime(id, actor string) error {
 		}
 		// This explicit retry permits one send only if Root still reports the
 		// original pending plan. The ordinary restart path never rearms it.
-		original.IntrusionDispatch = "prepared"
-		raw, err := json.Marshal(original)
-		if err != nil {
+		var dispatchDigest sql.NullString
+		var actorBound bool
+		if err = tx.QueryRow(`SELECT (SELECT payload_sha256 FROM intrusion_dispatch_states WHERE job_id=?),
+EXISTS(SELECT 1 FROM intrusion_requests WHERE job_id=?)`, id, id).Scan(&dispatchDigest, &actorBound); err != nil {
 			return err
 		}
-		payload = string(raw)
+		if dispatchDigest.Valid {
+			if dispatchDigest.String != Hash(payload) || original.IntrusionDispatch != "" {
+				return errors.New("防入侵原恢复请求与独立派发记录不一致")
+			}
+			result, err := tx.Exec(`UPDATE intrusion_dispatch_states SET state='prepared' WHERE job_id=? AND state IN ('prepared','sent')`, id)
+			if err != nil {
+				return err
+			}
+			if changed, err := result.RowsAffected(); err != nil || changed != 1 {
+				return errors.New("防入侵独立派发记录无法核对")
+			}
+		} else {
+			if actorBound {
+				return errors.New("防入侵原恢复请求缺少独立派发记录")
+			}
+			original.IntrusionDispatch = "prepared"
+			raw, err := json.Marshal(original)
+			if err != nil {
+				return err
+			}
+			payload = string(raw)
+		}
 	}
 	if kind == "install_runtime" {
 		if e = restoreRuntimeRegistryInstallPending(tx, id); e != nil {
@@ -588,7 +611,7 @@ func (s *Store) QueueNginx(release, key, actor string) (string, error) {
 		return "", e
 	}
 	var n int
-	if e = tx.QueryRow(`SELECT count(*) FROM runtime_jobs WHERE kind='switch_nginx' AND state IN ('queued','running')`).Scan(&n); e != nil {
+	if e = tx.QueryRow(`SELECT count(*) FROM runtime_jobs WHERE kind IN ('switch_nginx','control_nginx') AND state IN ('queued','running')`).Scan(&n); e != nil {
 		return "", e
 	}
 	if n > 0 {

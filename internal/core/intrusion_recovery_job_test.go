@@ -11,10 +11,14 @@ import (
 
 func TestIntrusionRecoveryWorkerBindsDispatchAndClosedReceipt(t *testing.T) {
 	for _, tc := range []struct {
-		name, action, state, result                                                                      string
-		sent, legacy, retry, wrongID, wrongDigest, foreignRecovery, conflict, bareSuccess, targetClosure bool
-		posts                                                                                            int32
+		name, action, state, result                                                                             string
+		sent, legacy, retry, wrongID, wrongDigest, foreignRecovery, conflict, bareSuccess, targetClosure, bound bool
+		posts                                                                                                   int32
 	}{
+		{name: "actor-bound-original-dispatches-once", action: "install", state: "pending", result: "succeeded", bound: true, posts: 1},
+		{name: "actor-bound-sent-restart-does-not-replay", action: "install", state: "pending", result: "needs_attention", bound: true, sent: true},
+		{name: "actor-bound-explicit-retry-keeps-original", action: "install", state: "pending", result: "succeeded", bound: true, retry: true, posts: 1},
+		{name: "actor-bound-wrong-digest-never-dispatches", action: "install", state: "pending", result: "needs_attention", bound: true, wrongDigest: true},
 		{name: "lost-reply-after-rollback", action: "configure", state: "pending", result: "succeeded", posts: 1},
 		{name: "lost-reply-after-backend-close", action: "backend-migration", state: "pending", result: "succeeded", posts: 1},
 		{name: "restart-observes-same-closed-recovery", action: "backend-migration", state: "previous_backend_recovered", result: "succeeded", sent: true},
@@ -41,7 +45,15 @@ func TestIntrusionRecoveryWorkerBindsDispatchAndClosedReceipt(t *testing.T) {
 			digest := Hash(original)
 			const target = "intrusion-prevention"
 			settings := map[string]any{"transaction_id": original, "plan_sha256": digest, "confirm": original}
-			jobID, err := s.QueueSoftwareAction(target, "recover", settings, key, "tester")
+			queue := func() (string, error) {
+				return s.QueueSoftwareAction(target, "recover", settings, key, "tester")
+			}
+			var actor identity
+			if tc.bound {
+				actor = accessUser(t, s, "qa-intrusion-admin", "admin", []string{"runtimes", "security"})
+				queue = func() (string, error) { return s.queueIntrusionRequest("recover", settings, key, actor) }
+			}
+			jobID, err := queue()
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -49,6 +61,7 @@ func TestIntrusionRecoveryWorkerBindsDispatchAndClosedReceipt(t *testing.T) {
 			if err != nil || j.ID != jobID {
 				t.Fatal(j, err)
 			}
+			originalPayload := j.Payload
 			switch {
 			case tc.retry:
 				if err = s.markIntrusionDispatch(&j); err != nil {
@@ -128,7 +141,12 @@ func TestIntrusionRecoveryWorkerBindsDispatchAndClosedReceipt(t *testing.T) {
 					t.Error("wrong request", request, err)
 				}
 				var dispatch string
-				if err := s.DB.QueryRow(`SELECT json_extract(payload,'$.intrusion_dispatch') FROM runtime_jobs WHERE id=?`, j.ID).Scan(&dispatch); err != nil || dispatch != "sent" {
+				if tc.bound {
+					state, bound, err := s.intrusionBoundDispatchState(j)
+					if err != nil || !bound || state != "sent" || j.Payload != originalPayload {
+						t.Error("independent send preceded durable state or replaced the original", state, bound, err)
+					}
+				} else if err := s.DB.QueryRow(`SELECT json_extract(payload,'$.intrusion_dispatch') FROM runtime_jobs WHERE id=?`, j.ID).Scan(&dispatch); err != nil || dispatch != "sent" {
 					t.Error("send preceded durable state", dispatch, err)
 				}
 				switch {
@@ -158,9 +176,16 @@ func TestIntrusionRecoveryWorkerBindsDispatchAndClosedReceipt(t *testing.T) {
 			if err != nil || !lookup.Found || lookup.JobID != j.ID || lookup.State != resolved.State {
 				t.Fatal("lost browser lookup", lookup, err)
 			}
-			again, err := s.QueueSoftwareAction(target, "recover", settings, key, "tester")
+			again, err := queue()
 			if err != nil || again != jobID {
 				t.Fatal("original idempotency changed", again, err)
+			}
+			if tc.bound {
+				page, err := s.readIntrusionRequests(actor.ID, "")
+				if err != nil || len(page.Entries) != 1 || page.Entries[0].ID != j.ID ||
+					page.Entries[0].RequestSHA256 != Hash(originalPayload) || page.Entries[0].State != tc.result {
+					t.Fatal("original actor-bound request history changed", page.Entries, err)
+				}
 			}
 		})
 	}

@@ -241,6 +241,13 @@ func (s *Service) nginxPendingGuard() error {
 	return s.requireSharedWAFForHotMutation()
 }
 func (s *Service) nginxPendingGuardWithoutPanelAccess() error {
+	if err := s.nginxTuningPendingGuard(); err != nil {
+		return err
+	}
+	return s.nginxSwitchPendingGuard()
+}
+
+func (s *Service) nginxSwitchPendingGuard() error {
 	if err := s.gatewayMigrationPendingGuard(); err != nil {
 		return err
 	}

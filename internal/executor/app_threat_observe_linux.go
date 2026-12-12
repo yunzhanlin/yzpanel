@@ -285,6 +285,30 @@ func (s *Service) openThreatIDSLiveFile(account threatIDSAccount) (*os.File, int
 	return file, st.Size(), nil
 }
 
+func (s *Service) lastThreatIDSPreparationFailure() string {
+	var preparation struct {
+		OK         *bool  `json:"ok"`
+		Error      string `json:"error"`
+		Time       string `json:"time"`
+		State      string `json:"state"`
+		LockSHA256 string `json:"lock_sha256"`
+	}
+	raw, err := ftpPrivateRead(filepath.Join(s.moduleDir("network-threat-detection"), "dependency-result.json"), 16<<10)
+	if err != nil || decodeThreatIDSPrivateJSON(raw, &preparation) != nil || preparation.OK == nil || *preparation.OK || preparation.Error == "" {
+		return ""
+	}
+	return "上一次引擎准备失败。请在系统日志查看 panel-app-dependencies@network-threat-detection 并重新准备。"
+}
+
+func (s *Service) threatIDSSavedUnitsPreparationIssue(runtime threatIDSRuntime) string {
+	for _, check := range []func(threatIDSRuntime) error{s.threatIDSRequireCurrentSyntax, s.threatIDSRequireCurrentRecovery} {
+		if err := check(runtime); err != nil {
+			return err.Error()
+		}
+	}
+	return ""
+}
+
 func (s *Service) observeThreatIDS(ctx context.Context, filter threatEVEFilter) threatIDSObservation {
 	out := threatIDSObservation{State: "not-prepared", PassiveOnly: true, Report: threatEVEReport{Alerts: []threatEVEAlert{}, SeverityCounts: map[int]int{}}}
 	valid, err := validateThreatEVEFilter(filter)
@@ -306,6 +330,8 @@ func (s *Service) observeThreatIDS(ctx context.Context, filter threatEVEFilter) 
 		if !os.IsNotExist(err) {
 			out.State = "runtime-error"
 			out.Error = err.Error()
+		} else if out.PreparationError = s.lastThreatIDSPreparationFailure(); out.PreparationError != "" {
+			out.PreparationRequired = true
 		}
 		return out
 	}
@@ -314,10 +340,26 @@ func (s *Service) observeThreatIDS(ctx context.Context, filter threatEVEFilter) 
 	out.EngineSupport = &support
 	configuration, err := s.threatIDSConfig()
 	if err != nil {
-		out.State = "not-configured"
 		if !os.IsNotExist(err) {
-			out.State = "configuration-error"
-			out.Error = err.Error()
+			out.State, out.Error = "configuration-error", err.Error()
+			return out
+		}
+		out.State = "not-configured"
+		// The package installer publishes its private binary before the service
+		// preparation receipt. Preserve this distinction after a restart.
+		_, unitErr := s.threatIDSUnitRecord(runtime)
+		switch {
+		case os.IsNotExist(unitErr):
+			out.State, out.PreparationRequired = "not-prepared", true
+			out.PreparationError = s.lastThreatIDSPreparationFailure()
+			if out.PreparationError == "" {
+				out.PreparationError = "原生程序已安装，采集单元尚未准备完成。请重新准备引擎，再保存接口和本机网段。"
+			}
+		case unitErr != nil:
+			out.State, out.Error = "configuration-error", "IDS 已保存单元与固定权限策略不同；请核对原文件。"
+		default:
+			out.PreparationError = s.threatIDSSavedUnitsPreparationIssue(runtime)
+			out.PreparationRequired = out.PreparationError != ""
 		}
 		return out
 	}
@@ -363,13 +405,8 @@ func (s *Service) observeThreatIDS(ctx context.Context, filter threatEVEFilter) 
 		out.Error = "IDS 实际单元与固定权限策略不同；未启动或修复"
 		return out
 	}
-	for _, check := range []func(threatIDSRuntime) error{s.threatIDSRequireCurrentSyntax, s.threatIDSRequireCurrentRecovery} {
-		if err := check(runtime); err != nil {
-			out.PreparationRequired = true
-			out.PreparationError = err.Error()
-			break
-		}
-	}
+	out.PreparationError = s.threatIDSSavedUnitsPreparationIssue(runtime)
+	out.PreparationRequired = out.PreparationError != ""
 	account, err := s.threatIDSAccount(ctx)
 	if err != nil {
 		out.State = "account-error"

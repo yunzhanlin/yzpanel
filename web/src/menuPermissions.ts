@@ -1,5 +1,5 @@
 export const menuPermissionIDs = ["overview", "sites", "databases", "files", "security", "runtimes", "schedules", "monitor", "terminal", "panel-access", "audit", "system-tools"] as const;
-export interface AccessPlan { role: "admin" | "operator" | "viewer"; menu_ids: string[] }
+export interface AccessPlan { role: "admin" | "operator" | "viewer"; menu_ids: string[]; host_admin?: boolean }
 export function validAccessPlan(value: unknown): value is AccessPlan {
   const v = value as AccessPlan;
   return !!v && ["admin", "operator", "viewer"].includes(v.role) && Array.isArray(v.menu_ids)

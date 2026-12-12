@@ -104,6 +104,9 @@ func TestOutboundLiveExecutorDailyReport(t *testing.T) {
 	}
 	s, a := outboundFixture(t)
 	a.Executor = NewExecutorClient(socket)
+	if err := s.RecordLoginEvent("fixture-operator", "192.0.2.1", "denied"); err != nil {
+		t.Fatal(err)
+	}
 	var delivered *OutboundDailySummary
 	receiver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
@@ -132,7 +135,8 @@ func TestOutboundLiveExecutorDailyReport(t *testing.T) {
 		t.Fatal(err)
 	}
 	history, err := s.NotificationDeliveryHistory(channel.ID)
-	if err != nil || len(history) != 1 || history[0]["state"] != "succeeded" || delivered == nil || delivered.Resources.Memory == nil || delivered.Resources.Disk == nil || *delivered.Resources.Memory < 0 || *delivered.Resources.Disk < 0 {
+	if err != nil || len(history) != 1 || history[0]["state"] != "succeeded" || delivered == nil || delivered.Resources.Memory == nil || delivered.Resources.Disk == nil || *delivered.Resources.Memory < 0 || *delivered.Resources.Disk < 0 ||
+		delivered.RejectedLogins == nil || *delivered.RejectedLogins != 1 || delivered.RegisteredBackups == nil || *delivered.RegisteredBackups != 0 {
 		t.Fatal("actual executor daily payload or dedup failed", history, err, delivered)
 	}
 }

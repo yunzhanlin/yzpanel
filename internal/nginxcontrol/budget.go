@@ -7,6 +7,8 @@ import "time"
 const (
 	Validation       = 45 * time.Second
 	Inspection       = 60 * time.Second
+	ServicePreflight = Validation + 15*time.Second
+	ServiceResponse  = ServicePreflight + Restart + 10*time.Second
 	Restart          = 100 * time.Second // Covers the managed 90s start and 5s stop.
 	Operation        = 5 * time.Minute
 	Recovery         = 4 * time.Minute

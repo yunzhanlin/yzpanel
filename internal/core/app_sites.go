@@ -37,7 +37,7 @@ func (s *Store) ProjectSiteReference(projectID string) (string, error) {
 	var name string
 	e := s.DB.QueryRow(`SELECT s.name FROM app_site_bindings b JOIN sites s ON s.id=b.site_id WHERE b.project_id=?`, projectID).Scan(&name)
 	if errors.Is(e, sql.ErrNoRows) {
-		return "", nil
+		return reservedPhpMyAdminProject(s.DB, projectID, "")
 	}
 	return name, e
 }

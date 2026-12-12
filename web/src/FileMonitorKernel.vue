@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import {ref,watch,onUnmounted} from 'vue';
+import {computed,ref,watch,onUnmounted} from 'vue';
+import {csvRecords} from './csvRecords';
 import {formatPanelDateTime} from './panelTime';
 import {kernelPage,kernelEventLabel,kernelMoves,kernelTimeRange,type KernelBatch,type KernelPage} from './fileMonitorKernel';
 const props=defineProps<{api:<T>(path:string,method?:string,body?:unknown)=>Promise<T>;sites:{id:string;name:string;domain:string}[];active:boolean;enabled:boolean;installed:boolean;snapshots?:boolean}>();
@@ -29,6 +30,34 @@ function next(){
  void load(page.value.next_offset,'next');
 }
 function showLatest(){if(!pending.value){reset();void load(0);}}
+const canExportPage = computed(() => props.active && props.enabled && !pending.value && !error.value && !!page.value?.batches.length);
+function downloadPage() {
+  const snapshot = page.value;
+  if (!snapshot || !canExportPage.value) return;
+  const rows = snapshot.batches.flatMap(batch => {
+    const information = [
+      batch.observed_at, batch.site_id, batch.id, String(batch.policy_revision),
+      String(batch.total), String(batch.events.length),
+      batch.limited ? '是' : '否', batch.kernel_overflow ? '是' : '否',
+      batch.directory_reconcile ? '是' : '否',
+    ];
+    if (!batch.events.length) return [[...information, '', '', '', '']];
+    return batch.events.map(event => [
+      ...information, kernelEventLabel(event.kind), event.path,
+      event.directory ? '目录' : '文件或目录项', event.cookie?.toString() ?? '',
+    ]);
+  });
+  const csv = csvRecords([
+    '观察时间（UTC）', '网站 ID', '批次 ID', '策略修订', '本批次事件总数', '保留事件数',
+    '本批次不完整', '内核溢出', '新目录需补查', '事件', '相对路径', '对象类型', '移动关联号',
+  ], rows);
+  const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = `file-events-page-${offsets.value.length}.csv`;
+  link.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
 function siteName(id:string){const found=props.sites.find(v=>v.id===id);return found?`${found.name} · ${found.domain}`:id;}
 function download(){if(!selected.value)return;const value={source:'linux-inotify',batch:selected.value,scope:'只包含文件事件元数据，不包含文件内容或内容摘要。'};const url=URL.createObjectURL(new Blob([JSON.stringify(value,null,2)+'\n'],{type:'application/json'}));const a=document.createElement('a');a.href=url;a.download='file-events-'+selected.value.id+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
 watch(()=>[props.active,props.enabled,props.snapshots],()=>{reset();if(props.active&&props.enabled)void load(0);},{immediate:true});
@@ -53,7 +82,7 @@ onUnmounted(()=>{clearInterval(timer);reset();});
     <p v-if="!page.available" role="status">尚未保存实时事件。请先为网站启用实时监控；原有基线核查历史仍保留。</p>
     <p v-else-if="!page.total">当前筛选条件下没有实时事件批次。</p>
     <div v-else class="scroll" role="region" aria-label="实时文件事件批次" tabindex="0"><table><thead><tr><th>观察时间</th><th>网站</th><th>事件数</th><th>记录情况</th><th>明细</th></tr></thead><tbody><tr v-for="batch in page.batches" :key="batch.id"><td>{{formatPanelDateTime(batch.observed_at)}}</td><td>{{siteName(batch.site_id)}}</td><td>{{batch.total}}</td><td>{{batch.limited?'记录不完整':'本批次已记录'}}<span v-if="batch.directory_reconcile"> · 新目录需补查</span></td><td><el-button :aria-label="'查看实时事件批次 '+batch.id" @click="selected=batch">查看事件</el-button></td></tr></tbody></table></div>
-    <div class="pager"><el-button :disabled="pending||offsets.length<2" @click="previous">上一页</el-button><el-button :disabled="pending||!page.has_more" @click="next">下一页</el-button><span>{{page.total}} 个批次 · 第 {{offsets.length}} 页</span></div>
+    <div class="pager"><el-button :disabled="pending||offsets.length<2" @click="previous">上一页</el-button><el-button :disabled="pending||!page.has_more" @click="next">下一页</el-button><span>{{page.total}} 个批次 · 第 {{offsets.length}} 页</span><el-button v-if="page.batches.length" :disabled="!canExportPage" @click="downloadPage">导出当前页 CSV</el-button></div>
    </template>
    <section v-if="selected" aria-label="所选实时文件事件">
     <h4>{{formatPanelDateTime(selected.observed_at)}} · {{siteName(selected.site_id)}}</h4>

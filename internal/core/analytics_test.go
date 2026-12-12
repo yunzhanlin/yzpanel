@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -154,6 +155,55 @@ func TestAnalyticsPublicEndpointValidationAndPrivacy(t *testing.T) {
 	}
 }
 
+func TestAnalyticsReportKeepsRareEntryAndExitPages(t *testing.T) {
+	var events []AnalyticsEvent
+	for i := 0; i < 100; i++ {
+		path := fmt.Sprintf("/popular/%03d", i)
+		events = append(events,
+			AnalyticsEvent{Kind: "pageview", Path: path, Visitor: "one"},
+			AnalyticsEvent{Kind: "pageview", Path: path, Visitor: "two"},
+		)
+	}
+	events = append(events,
+		AnalyticsEvent{Kind: "pageview", Path: "/rare-entry", Visitor: "one"},
+		AnalyticsEvent{Kind: "pageview", Path: "/rare-exit", Visitor: "one"},
+	)
+	sessions := map[string]*analyticsSession{"visit": {Entry: "/rare-entry", Exit: "/rare-exit", Pages: 102}}
+	items := analyticsPageBreakdown(events, sessions)
+	if len(items) != 102 || items[100].Path != "/rare-entry" || items[100].Entries != 1 ||
+		items[101].Path != "/rare-exit" || items[101].Exits != 1 {
+		t.Fatalf("rare entry or exit page absent from independent rankings: %d rows", len(items))
+	}
+}
+
+func TestAnalyticsReportFiltersSourceChannelByOwnedDomain(t *testing.T) {
+	a, _, c := analyticsFixture(t, true)
+	visitor, session := ID(), ID()
+	for _, event := range []AnalyticsEvent{
+		{ID: ID(), PageID: ID(), Visitor: visitor, Session: session, Kind: "pageview", Path: "/a", Referer: "https://www.google.com/search"},
+		{ID: ID(), PageID: ID(), Visitor: visitor, Session: session, Kind: "pageview", Path: "/b", Referer: "https://analytics.example/a"},
+		{ID: ID(), PageID: ID(), Visitor: visitor, Session: session, Kind: "pageview", Path: "/c", Referer: "https://notgoogle.com/a"},
+	} {
+		if w := analyticsRequest(a, c, event, "https://analytics.example"); w.Code != http.StatusNoContent {
+			t.Fatal(w.Code)
+		}
+	}
+	out, err := a.Store.analyticsReport(context.Background(), c.SiteID, "", "", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := out["source_breakdown"].([]analyticsSourceSummary)
+	want := map[string]string{"www.google.com": "search", "analytics.example": "internal", "notgoogle.com": "external"}
+	if len(got) != len(want) {
+		t.Fatal(got)
+	}
+	for _, row := range got {
+		if row.PV != 1 || row.UV != 1 || row.Channel != want[row.Name] {
+			t.Fatal(row)
+		}
+	}
+}
+
 func TestAnalyticsReportsCountNavigationsNotLifecycleBeacons(t *testing.T) {
 	a, _, c := analyticsFixture(t, true)
 	visitor, session, page := ID(), ID(), ID()
@@ -181,6 +231,24 @@ func TestAnalyticsReportsCountNavigationsNotLifecycleBeacons(t *testing.T) {
 			t.Fatal(key, o)
 		}
 	}
+	if out["new_visitors"] != 2 || out["trend_granularity"] != "hour" {
+		t.Fatalf("first visit and trend aggregate mismatch: %v / %v", out["new_visitors"], out["trend_granularity"])
+	}
+	trend := out["trend"].([]analyticsTrendPoint)
+	pageviews := 0
+	for _, point := range trend {
+		pageviews += point.PV
+	}
+	if pageviews != 3 {
+		t.Fatalf("passive events inflated the trend: %+v", trend)
+	}
+	pageRows := out["page_breakdown"].([]analyticsPageSummary)
+	if len(pageRows) != 2 || pageRows[0].Path != "/first" || pageRows[0].Pageviews != 2 ||
+		pageRows[0].Visitors != 2 || pageRows[0].AvgEngagementSeconds == nil || *pageRows[0].AvgEngagementSeconds != 15 ||
+		pageRows[0].EntryBounceRate == nil || *pageRows[0].EntryBounceRate != 50 || pageRows[1].AvgEngagementSeconds != nil {
+		t.Fatalf("navigation breakdown does not match the original pageviews: %+v", pageRows)
+	}
+
 	if o["bounce_rate"] != float64(50) || o["avg_engagement_seconds"] != float64(7.5) {
 		t.Fatal(o)
 	}

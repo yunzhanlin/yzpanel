@@ -111,6 +111,13 @@ func TestTaskActualKernelSnapshotHasMeasuredCPUAndIOSelfRates(t *testing.T) {
 	if !ok {
 		t.Fatal("not an actual process snapshot")
 	}
+	rawSampleTime, _ := snapshot["sampled_at"].(string)
+	sampledAt, timestampErr := time.Parse(time.RFC3339, rawSampleTime)
+	interval, intervalOK := snapshot["sample_interval_ms"].(int64)
+	if timestampErr != nil || sampledAt.Location() != time.UTC || sampledAt.Before(time.Now().Add(-5*time.Second)) ||
+		!intervalOK || interval < 250 || interval > 5000 {
+		t.Fatal("snapshot must retain its actual sample time and interval", snapshot["sampled_at"], snapshot["sample_interval_ms"])
+	}
 	rows, ok := snapshot["processes"].([]map[string]any)
 	if !ok || len(rows) == 0 || len(rows) > 500 {
 		t.Fatal("actual bounded process rows absent")

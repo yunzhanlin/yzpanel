@@ -233,12 +233,10 @@ func captureWAFReloadGeneration(ctx context.Context, root, binary string, pid in
 		if !strings.HasPrefix(string(title), "nginx: worker process") {
 			continue
 		}
-		actual, err := os.Readlink(filepath.Join(root, child, "exe"))
-		if errors.Is(err, os.ErrNotExist) {
+		if err := wafReloadWorkerExecutable(ctx, root, binary, p); errors.Is(err, os.ErrNotExist) {
 			continue
-		}
-		if err != nil || actual != binary {
-			return nil, errors.New("Nginx 工作进程程序无法验证")
+		} else if err != nil {
+			return nil, fmt.Errorf("Nginx 工作进程程序无法验证: %w", err)
 		}
 		g.Workers = append(g.Workers, p)
 	}
@@ -286,7 +284,7 @@ func (g *wafReloadGeneration) drained(ctx context.Context) (bool, error) {
 		if current.Parent != g.Master.PID {
 			return false, errors.New("Nginx 旧工作进程父身份变化")
 		}
-		sockets, err := wafProcessSockets(ctx, g.ProcRoot, previous.PID)
+		sockets, err := wafReloadWorkerSockets(ctx, g.ProcRoot, g.Binary, current)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
@@ -382,4 +380,5 @@ func (g *wafReloadGeneration) workerSocketReadError(previous wafReloadProcess, r
 	}
 	return false, nil
 }
+
 const wafReloadHandoffTimeout = 30 * time.Second

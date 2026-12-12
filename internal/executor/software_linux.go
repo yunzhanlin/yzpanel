@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -358,6 +359,15 @@ func (s *Service) softwareStatus(ctx context.Context, id string) core.SoftwareAp
 	return s.softwareStatusWithWAFLock(ctx, id, nil)
 }
 
+func (s *Service) softwareInventoryStatus(ctx context.Context, id string) core.SoftwareAppStatus {
+	if id == "load-balance" {
+		if status, handled := s.readLoadBalanceStreamAppStatus(ctx, false); handled {
+			return status
+		}
+	}
+	return s.softwareStatus(ctx, id)
+}
+
 func wafHealthFailureDetail(stage string, err error) string {
 	text := strings.Join(strings.Fields(err.Error()), " ")
 	runes := []rune(text)
@@ -565,6 +575,12 @@ func (s *Service) softwareRoutes(m *http.ServeMux) {
 		}
 		respond(w, 200, page)
 	})
+	m.HandleFunc("GET "+core.LoadBalanceInventoryPath, func(w http.ResponseWriter, r *http.Request) {
+		// Native installation verification holds its own receipt and journal
+		// readers. It must remain available while WAF parses live configuration.
+		rows := collectSoftwareStatus(r.Context(), []string{"load-balance"}, 15*time.Second, softwareStatusBudget, softwareStatusSlots, s.softwareInventoryStatus)
+		respond(w, 200, rows[0])
+	})
 	m.HandleFunc("GET /v1/software", func(w http.ResponseWriter, r *http.Request) {
 		// WAF status parses the complete native configuration. Share the
 		// workspace's admission mutex: concurrent list/workspace refreshes
@@ -579,7 +595,14 @@ func (s *Service) softwareRoutes(m *http.ServeMux) {
 		for _, d := range core.AppModules() {
 			ids = append(ids, d.ID)
 		}
-		out := collectSoftwareStatus(r.Context(), ids, 15*time.Second, 8*time.Second, softwareStatusSlots, s.softwareStatus)
+		probe := s.softwareStatus
+		if r.URL.Query().Get("inventory") == "1" {
+			probe = s.softwareInventoryStatus
+			if r.URL.Query().Get("exclude_load_balance") == "1" {
+				ids = slices.DeleteFunc(ids, func(id string) bool { return id == "load-balance" })
+			}
+		}
+		out := collectSoftwareStatus(r.Context(), ids, 15*time.Second, softwareStatusBudget, softwareStatusSlots, probe)
 		for i := range out {
 			applySecurityRecoveryStatus(&out[i], recovery)
 		}

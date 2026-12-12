@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from "vue";
+import { idsAlertSeverityCounts } from "./threatIDSPage";
 const props = defineProps<{report: Record<string, any>}>();
 const states: Record<string,string> = {"not-prepared":"未准备原生引擎","not-configured":"尚未配置采集接口","not-running":"采集已停止",observing:"被动采集计数正常",unknown:"尚无新鲜完整计数",stale:"计数已过期","capture-drops":"检测到内核丢包","capture-checksum-errors":"检测到校验处理异常","capture-incomplete":"检测到重组缺口或内存丢弃","alert-overflow":"告警队列溢出","output-incomplete":"日志结果不完整","runtime-error":"原生程序来源异常","configuration-error":"配置或单元身份异常","rules-error":"规则完整性异常","account-error":"采集账户异常","process-error":"采集进程异常","output-error":"日志读取异常","preparation-error":"原生准备核对失败"};
 states["history-error"] = "历史归档核对失败";
@@ -8,6 +9,7 @@ states["runtime-upgrade-pending"] = "引擎迁移中断，等待核对恢复";
 const label=computed(()=>props.report.capture_configuration_upgrade_required===true ? "旧采集缓冲，需明确升级配置" : states[String(props.report.capture_state)] || "未知采集状态");
 const safe=computed(()=>props.report.capture_state==="observing" && props.report.process_verified===true && props.report.engine_support?.supported===true && props.report.preparation_required!==true && props.report.capture_configuration_upgrade_required!==true && props.report.configuration?.capture_format===1);
 const events=computed(()=>props.report.events || {});
+const severityCounts = computed(() => idsAlertSeverityCounts(props.report));
 const stats=computed(()=>events.value.capture_stats || {});
 const retention=computed(()=>props.report.retention);
 const counters:Record<string,string>={kernel_packets:"内核收包",kernel_drops:"内核丢包",decoded_packets:"解码包数",invalid_tcp_checksums:"TCP 校验异常",reassembly_gaps:"重组缺口",stream_memcap_drops:"流内存丢弃",alert_queue_overflow:"告警溢出"};
@@ -30,6 +32,16 @@ function count(value:unknown){return typeof value==="string" && /^\d+$/.test(val
     <dl class="ids-config"><dt>已核对原生程序</dt><dd>{{report.runtime_ready ? '是' : '否'}}</dd><dt>进程身份已核对</dt><dd>{{report.process_verified ? '是' : '否'}}</dd><dt>采集接口</dt><dd>{{report.configuration?.interface || '未配置'}}</dd><dt>本机网段</dt><dd>{{(report.configuration?.home_networks || []).join(', ') || '未配置'}}</dd><dt>配置修订</dt><dd>{{report.configuration?.revision ?? '未配置'}}</dd><dt>真实启动时间</dt><dd>{{report.started_at || '未知 / 未运行'}}</dd><dt>开机启动</dt><dd>{{report.boot_enabled === true ? '已启用' : report.boot_enabled === false ? '未启用' : '未知'}}</dd><dt>统计时间</dt><dd>{{stats.timestamp || '未知'}}</dd></dl>
     <div class="ids-counters"><article v-for="(name,key) in counters" :key="key"><span>{{name}}</span><strong>{{count(stats[key])}}</strong></article></div>
     <p>匹配告警 {{events.matching_alerts ?? '未知'}} · 已扫描记录 {{events.scanned_records ?? '未知'}} · 无效记录 {{events.invalid_records ?? '未知'}} · 每次读取与展示有固定上限</p>
+    <section v-if="severityCounts" class="ids-distribution" aria-label="告警等级分布">
+      <h4>{{ severityCounts.partial ? '本次扫描到的告警' : '查询范围内的告警' }}等级分布</h4>
+      <dl>
+        <div v-for="row in severityCounts.rows" :key="row.severity">
+          <dt>等级 {{ row.severity }}</dt>
+          <dd><meter :min="0" :max="Math.max(1, severityCounts.total)" :value="row.count" :aria-label="'等级 ' + row.severity + ' 告警数'" />
+            <strong>{{ row.count.toLocaleString("zh-CN") }}</strong></dd>
+        </div>
+      </dl>
+    </section>
     <el-table :data="events.alerts || []" border max-height="480" empty-text="当前查询窗口未返回告警；不代表没有风险">
       <el-table-column prop="timestamp" label="时间（UTC）" min-width="205" />
       <el-table-column prop="severity" label="等级" width="65" />
@@ -43,9 +55,14 @@ function count(value:unknown){return typeof value==="string" && /^\d+$/.test(val
       <el-table-column prop="protocol" label="协议" width="80" />
       <el-table-column label="事件动作" min-width="110"><template #default="{row}">{{row.action === 'allowed' ? '记录 / 未阻断' : row.action}}</template></el-table-column>
     </el-table>
-    <p v-if="events.page_limited" class="ids-scope">本页仅显示部分匹配告警；可修改分页起点继续查询。</p>
+    <p v-if="events.page_limited" class="ids-scope">本页仅显示部分匹配告警；翻页会重新读取同一查询范围。</p>
   </section>
 </template>
 <style scoped>
 .ids-report{display:grid;gap:14px;min-width:0}.ids-heading{display:flex;align-items:center;gap:12px;flex-wrap:wrap}.ids-heading h3{margin:0}.ids-scope{color:#62718b;line-height:1.65;overflow-wrap:anywhere}.ids-config{display:grid;grid-template-columns:150px minmax(0,1fr);gap:10px;margin:0}.ids-config dt{color:#62718b}.ids-config dd{margin:0;overflow-wrap:anywhere}.ids-counters{display:grid;grid-template-columns:repeat(auto-fit,minmax(135px,1fr));gap:12px}.ids-counters article{padding:14px;background:#f6f8fb;border-radius:8px;display:grid;gap:8px}.ids-counters span{color:#62718b}.ids-counters strong{overflow-wrap:anywhere}@media(max-width:600px){.ids-config{grid-template-columns:1fr}.ids-config dd{margin-bottom:8px}}
+.ids-distribution h4 { margin: 0 0 12px; }
+.ids-distribution dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(145px, 1fr)); gap: 12px; margin: 0; }
+.ids-distribution dl > div { background: var(--panel-bg, #f6f8fb); border-radius: 8px; padding: 10px 12px; }
+.ids-distribution dd { display: flex; gap: 8px; align-items: center; margin: 6px 0 0; }
+.ids-distribution meter { min-width: 32px; width: 100%; }
 </style>

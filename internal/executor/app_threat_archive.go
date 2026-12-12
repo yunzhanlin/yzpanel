@@ -24,7 +24,7 @@ func readThreatIDSPackageFiles(ctx context.Context, input io.Reader) (map[string
 }
 
 func readThreatIDSLibraryFiles(ctx context.Context, input io.Reader, name, arch string) (map[string][]byte, error) {
-	spec, ok := threatIDSEventLibraries[name]
+	spec, ok := threatIDSEventLibraryPackage(name)
 	if !ok || arch != "amd64" && arch != "arm64" {
 		return nil, errors.New("IDS 私有库选择未审核")
 	}

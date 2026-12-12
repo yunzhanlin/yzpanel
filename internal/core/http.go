@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -41,6 +42,7 @@ type Server struct {
 	terminalSessions   map[string]terminalSessionOwner
 	accountSecretKey   []byte
 	bootstrap          string
+	phpMyAdminPortal   phpMyAdminPortalSessions
 	analyticsRateMu    sync.Mutex
 	analyticsRates     map[string]analyticsRate
 	analyticsGlobal    analyticsRate
@@ -109,6 +111,14 @@ func NewServer(s *Store, c Config) (*Server, error) {
 	a.siteArchiveInventoryRoutes(m)
 	a.runtimeLifecycleRoutes(m)
 	a.phpExtensionRoutes(m)
+	m.HandleFunc("GET /api/php/runtime/{id}/information", a.authorize(a.phpRuntimeInformation))
+	m.HandleFunc("GET /api/php/runtime/{id}/configuration", a.authorize(a.phpRuntimeConfiguration))
+	m.HandleFunc("GET /api/php/runtime/{id}/ini-settings", a.authorize(a.phpRuntimeINISettings))
+	m.HandleFunc("PUT /api/php/runtime/{id}/ini-settings", a.authorize(a.phpRuntimeINISettings))
+	m.HandleFunc("GET /api/php/runtime/{id}/session-policy", a.authorize(a.phpSessionPolicy))
+	m.HandleFunc("PUT /api/php/runtime/{id}/session-policy", a.authorize(a.phpSessionPolicy))
+	m.HandleFunc("GET /api/php/runtime/{id}/request-defaults", a.authorize(a.phpRequestDefaults))
+	m.HandleFunc("PUT /api/php/runtime/{id}/request-defaults", a.authorize(a.phpRequestDefaults))
 	a.accountRoutes(m)
 	a.certificateRoutes(m)
 	a.acmeRoutes(m)
@@ -142,6 +152,7 @@ func NewServer(s *Store, c Config) (*Server, error) {
 	a.softwareAppRoutes(m)
 	a.appRegistryRoutes(m)
 	a.appModuleRoutes(m)
+	a.filesSyncReceiversRoutes(m)
 	a.analyticsRoutes(m)
 	m.HandleFunc("GET /api/platform/agent", a.platformAgent)
 	m.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) {
@@ -158,7 +169,7 @@ func NewServer(s *Store, c Config) (*Server, error) {
 			fail(w, 403, "账户授权不可用")
 			return
 		}
-		send(w, 200, map[string]any{"user_id": u.ID, "username": u.Username, "csrf": u.CSRF, "version": "0.1.0-dev", "role": access.Role, "menu_ids": access.MenuIDs, "menu_catalog": MenuPermissionCatalog(), "permission_revision": access.Revision})
+		send(w, 200, map[string]any{"user_id": u.ID, "username": u.Username, "csrf": u.CSRF, "version": "0.1.0-dev", "role": access.Role, "menu_ids": access.MenuIDs, "menu_catalog": MenuPermissionCatalog(), "permission_revision": access.Revision, "host_admin": fullAdministrator(access) && len(access.SiteIDs) == 0})
 	}))
 	m.HandleFunc("POST /api/logout", a.authorize(func(w http.ResponseWriter, r *http.Request, u identity) {
 		c, _, err := a.sessionCookie(r)
@@ -278,6 +289,18 @@ func NewServer(s *Store, c Config) (*Server, error) {
 		if acmeCount == 1 {
 			retryErr = s.RetryACME(r.PathValue("id"), u.Username)
 		} else if n == 1 {
+			var kind string
+			if err := s.DB.QueryRow(`SELECT kind FROM mysql_jobs WHERE id=?`, r.PathValue("id")).Scan(&kind); err != nil {
+				fail(w, 404, "数据库任务不存在")
+				return
+			}
+			if kind == MySQLPortChangeAction || kind == MySQLStorageMoveAction {
+				access, err := s.UserAccess(u.ID)
+				if err != nil || !fullAdministrator(access) || len(access.SiteIDs) != 0 {
+					fail(w, http.StatusForbidden, "仅完整主机管理员可重试 MySQL 端口修改或数据迁移")
+					return
+				}
+			}
 			retryErr = s.RetryDatabase(r.PathValue("id"), u.Username)
 		} else {
 			var j Job
@@ -312,22 +335,13 @@ func NewServer(s *Store, c Config) (*Server, error) {
 	}))
 	m.HandleFunc("GET /api/audit", a.authorize(a.audit))
 	m.HandleFunc("GET /api/runtimes", a.authorize(a.runtimes))
-	m.HandleFunc("GET /api/runtimes/nginx/inspection", a.authorize(func(w http.ResponseWriter, r *http.Request, u identity) {
-		var out map[string]any
-		if err := a.Executor.Call(r.Context(), "GET", "/v1/runtimes/nginx/inspection", nil, &out); err != nil {
-			fail(w, 503, err.Error())
-			return
-		}
-		send(w, 200, out)
-	}))
-	m.HandleFunc("GET /api/runtimes/nginx/diagnostics", a.authorize(func(w http.ResponseWriter, r *http.Request, u identity) {
-		var out map[string]any
-		if err := a.Executor.Call(r.Context(), "GET", "/v1/runtimes/nginx/diagnostics", nil, &out); err != nil {
-			fail(w, 503, err.Error())
-			return
-		}
-		send(w, 200, out)
-	}))
+	m.HandleFunc("GET /api/runtimes/nginx/inspection", a.authorize(a.nginxRuntimeInspection))
+	m.HandleFunc("POST /api/runtimes/nginx/reload", a.authorize(a.nginxReload))
+	m.HandleFunc("GET /api/runtimes/nginx/tuning", a.authorize(a.nginxTuning))
+	m.HandleFunc("POST /api/runtimes/nginx/tuning", a.authorize(a.nginxTuning))
+	m.HandleFunc("POST /api/runtimes/nginx/tuning/recover", a.authorize(a.nginxTuning))
+	m.HandleFunc("POST /api/runtimes/nginx/service", a.authorize(a.queueNginxControl))
+	m.HandleFunc("GET /api/runtimes/nginx/diagnostics", a.authorize(a.nginxRuntimeDiagnostics))
 	m.HandleFunc("POST /api/runtimes/install", a.authorize(a.installRuntime))
 	a.apacheRuntimeRoutes(m)
 	m.HandleFunc("POST /api/runtimes/install-bundle", a.authorize(a.installRuntimeBundle))
@@ -346,6 +360,8 @@ func NewServer(s *Store, c Config) (*Server, error) {
 		send(w, 202, map[string]string{"job_id": id})
 	}))
 
+	m.HandleFunc("GET /api/sites/{id}/php/diagnostics", a.authorize(a.phpPoolDiagnostics))
+	m.HandleFunc("POST /api/sites/{id}/php/restart", a.authorize(a.phpPoolRestart))
 	m.HandleFunc("POST /api/sites/{id}/php/preview", a.authorize(a.previewPHP))
 	m.HandleFunc("POST /api/sites/{id}/php", a.authorize(a.switchPHP))
 	m.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) { fail(w, 404, "接口不存在") })
@@ -364,6 +380,10 @@ func (a *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Frame-Options", "DENY")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'")
+	if r.Header.Get(PhpMyAdminPanelHeader) != "" {
+		a.servePhpMyAdminPortal(w, r)
+		return
+	}
 	if r.Header.Get("X-Panel-Connection") == "public-http" {
 		w.Header().Set("Cache-Control", "no-store")
 		access, ok := a.publicHTTPAccess(r)
@@ -642,6 +662,9 @@ func (a *Server) createSite(w http.ResponseWriter, r *http.Request, u identity) 
 		return
 	}
 	key := r.Header.Get("Idempotency-Key")
+	if !a.checkPHPSlowLogChange(w, u, nil, v.PHPSettings) {
+		return
+	}
 	if len(key) > 128 {
 		fail(w, 400, "幂等键过长")
 		return
@@ -726,22 +749,72 @@ func (a *Server) overview(w http.ResponseWriter, r *http.Request, u identity) {
 	result["counts"] = counts
 	send(w, 200, result)
 }
+
+var auditActorName = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_.-]{2,31}$`)
+
 func (a *Server) audit(w http.ResponseWriter, r *http.Request, u identity) {
-	rows, err := a.Store.DB.Query(`SELECT id,actor,action,target,result,created_at FROM audit_logs ORDER BY id DESC LIMIT 200`)
+	const pageSize = 50
+	query := `SELECT id,actor,action,target,result,created_at FROM audit_logs`
+	args := []any{}
+	actor := ""
+	if r.URL.RawQuery != "" {
+		filters, err := url.ParseQuery(r.URL.RawQuery)
+		if err != nil || len(filters["actor"]) != 1 || !auditActorName.MatchString(filters.Get("actor")) ||
+			len(filters["before_id"]) > 1 || len(filters) != 1 && !(len(filters) == 2 && filters.Has("before_id")) {
+			fail(w, 400, "审计账户筛选无效")
+			return
+		}
+		actor = filters.Get("actor")
+		query += " WHERE actor=?"
+		args = append(args, actor)
+		if filters.Has("before_id") {
+			value := filters.Get("before_id")
+			before, err := strconv.ParseInt(value, 10, 64)
+			if err != nil || before <= 0 || value != strconv.FormatInt(before, 10) {
+				fail(w, 400, "审计分页位置无效")
+				return
+			}
+			query += " AND id<?"
+			args = append(args, before)
+		}
+	}
+	limit := 200
+	if actor != "" {
+		limit = pageSize + 1
+		w.Header().Set("Cache-Control", "no-store")
+	}
+	rows, err := a.Store.DB.QueryContext(r.Context(), query+" ORDER BY id DESC LIMIT ?", append(args, limit)...)
 	if err != nil {
 		fail(w, 500, "读取审计失败")
 		return
 	}
 	defer rows.Close()
 	out := []map[string]any{}
+	var nextBeforeID int64
 	for rows.Next() {
-		var id int
-		var actor, action, target, result, created string
-		if err = rows.Scan(&id, &actor, &action, &target, &result, &created); err != nil {
+		var id int64
+		var actorName, action, target, result, created string
+		if err = rows.Scan(&id, &actorName, &action, &target, &result, &created); err != nil {
 			fail(w, 500, "读取审计失败")
 			return
 		}
-		out = append(out, map[string]any{"id": id, "actor": actor, "action": action, "target": target, "result": result, "created_at": created})
+		if actor != "" && len(out) == pageSize {
+			nextBeforeID = out[len(out)-1]["id"].(int64)
+			break
+		}
+		out = append(out, map[string]any{"id": id, "actor": actorName, "action": action, "target": target, "result": result, "created_at": created})
+	}
+	if rows.Err() != nil {
+		fail(w, 500, "读取审计失败")
+		return
+	}
+	if actor != "" {
+		var next string
+		if nextBeforeID > 0 {
+			next = strconv.FormatInt(nextBeforeID, 10)
+		}
+		send(w, 200, map[string]any{"actor": actor, "entries": out, "next_before_id": next})
+		return
 	}
 	send(w, 200, out)
 }

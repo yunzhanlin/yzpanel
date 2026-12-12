@@ -12,6 +12,7 @@ const query=computed(()=>analyticsQueryContext(props.report));
       <div><dt>网站 ID</dt><dd>{{ query.site_id }}</dd></div>
       <div><dt>时间范围（UTC）</dt><dd>{{ query.from_time || '保留范围起点' }} → {{ query.to_time || '查询时刻' }}</dd></div>
       <div><dt>路径或 IP</dt><dd>{{ query.search || '未筛选' }}</dd></div>
+      <div v-if="query.http_method"><dt>HTTP 方法</dt><dd>{{ query.http_method }}</dd></div>
       <div><dt>HTTP 状态</dt><dd>{{ query.status_code || '全部' }}</dd></div>
       <div><dt>请求类型</dt><dd>{{ query.only_bots ? '仅爬虫' : '全部有效请求' }}</dd></div>
       <div><dt>慢请求阈值</dt><dd>{{ query.min_seconds || 1 }} 秒（不筛除其他请求）</dd></div>

@@ -45,6 +45,27 @@ func nfsKernelMount(data, target string, expected nfsMount) (bool, error) {
 		if mountRO != expected.ReadOnly || !expected.ReadOnly && superRO {
 			return true, errors.New("NFS 挂载点或文件系统的读写模式与受管清单不符，保留原挂载和记录")
 		}
+		if !slices.Contains(superOptions, "hard") || slices.Contains(superOptions, "soft") || slices.Contains(superOptions, "softerr") {
+			return true, errors.New("NFS 实际挂载不是 hard 模式，保留原挂载和记录")
+		}
+		proto, version := "", ""
+		for _, option := range superOptions {
+			switch name, value, _ := strings.Cut(option, "="); name {
+			case "proto":
+				if proto != "" || (value != "tcp" && value != nfsClientTransport(expected.Source)) {
+					return true, errors.New("NFS 实际传输协议无法核对为 TCP")
+				}
+				proto = value
+			case "vers":
+				if version != "" || value != "4.2" {
+					return true, errors.New("NFS 实际协议版本无法核对为 4.2")
+				}
+				version = value
+			}
+		}
+		if proto == "" || version == "" {
+			return true, errors.New("NFS 实际挂载缺少协议或传输信息")
+		}
 		port := expected.Port
 		if port == 0 {
 			port = 2049

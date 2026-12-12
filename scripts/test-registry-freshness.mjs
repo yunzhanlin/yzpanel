@@ -37,10 +37,11 @@ test('store shows actual checked time and successful resolved commit without unl
  assert.match(view,/!appRegistry\.source\.stale && registryLastCheck\?\.resolved_commit/);
  assert.match(view,/最近成功定位提交/);assert.match(view,/registryLastCheck\.resolved_commit\.slice\(0, 12\)/);
  assert.match(view,/未能确认仓库最新版本，当前显示已验签缓存/);
- assert.match(view,/registryInstalling\.includes\(app\.id\) \|\| appRegistry\.source\.stale/);
+ assert.match(view,/registryInstalling\.value\.includes\(app\.id\) \|\| appRegistry\.value\.source\.stale/);
  assert.match(read('packaging/build-release.sh'),/test-registry-freshness\.mjs/);
- assert.match(view,/registryFreshness\.reset\(\)/);assert.match(view,/applyRegistryRead\(ticket, await api<AppRegistry>/);
- assert.match(view,/if \(value && registryTicket\) applyRegistryRead\(registryTicket, value\)/);
+ assert.match(view,/registryFreshness\.reset\(\)/);
+ assert.match(view,/function checkRegistryUpdates\(\) \{[\s\S]*?void refresh\(true\);/);
+ assert.match(view,/!applyRegistryRead\(registryTicket, d\)/);
  assert.doesNotMatch(view,/appRegistry\.value = await api<AppRegistry>/);
 });
 test('actual receipt survives repeated cache polls without inventing a new check',()=>{

@@ -22,12 +22,15 @@ type SoftwareAppCatalogItem struct {
 	Defaults     map[string]any `json:"defaults"`
 }
 
+const LoadBalanceInventoryPath = "/v1/software/load-balance/install-receipt"
+
 type SoftwareAppStatus struct {
 	ID              string                  `json:"id"`
 	StateUnknown    bool                    `json:"state_unknown,omitempty"`
 	Installed       bool                    `json:"installed"`
 	Enabled         bool                    `json:"enabled"`
 	Healthy         bool                    `json:"healthy"`
+	HealthPending   bool                    `json:"health_pending,omitempty"`
 	Version         string                  `json:"version,omitempty"`
 	Detail          string                  `json:"detail"`
 	Settings        map[string]any          `json:"settings,omitempty"`

@@ -28,6 +28,24 @@ func diskHostEnvironment() []string {
 	return []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LANG=C", "SYSTEMD_COLORS=0", "GOMEMLIMIT=384MiB"}
 }
 
+func diskHostLaunchArguments(ctx context.Context, id, program string, inventory bool) ([]string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "/usr/bin/systemctl", "show", "--property=Version", "--value")
+	cmd.Env = diskHostEnvironment()
+	stdout := &boundedBuffer{max: 256}
+	cmd.Stdout = stdout
+	cmd.WaitDelay = time.Second
+	if err := cmd.Run(); err != nil || stdout.truncated || ctx.Err() != nil {
+		return nil, diskjob.ErrLaunch
+	}
+	oomPolicy, err := diskjob.ScopeOOMPolicySupported(stdout.String())
+	if err != nil {
+		return nil, err
+	}
+	return diskjob.LaunchArguments(id, program, inventory, oomPolicy)
+}
+
 // Same currently installed executable, not an arbitrary retained release or
 // source/test ELF. Normal signed installation remains the program trust anchor.
 func diskHostProgram() (string, string, error) {
@@ -35,7 +53,7 @@ func diskHostProgram() (string, string, error) {
 	if err != nil {
 		return "", "", err
 	}
-	if _, err := diskjob.LaunchArguments(strings.Repeat("1", 32), name, false); err != nil {
+	if _, err := diskjob.LaunchArguments(strings.Repeat("1", 32), name, false, true); err != nil {
 		return "", "", err
 	}
 	if name != "/opt/panel/bin/panel-executor" {
@@ -135,7 +153,7 @@ func (s *Service) diskHostInventory(ctx context.Context, in diskjob.InventoryReq
 	if err != nil {
 		return diskjob.HostState{}, err
 	}
-	args, err := diskjob.LaunchArguments(core.ID(), program, true)
+	args, err := diskHostLaunchArguments(ctx, core.ID(), program, true)
 	if err != nil {
 		return diskjob.HostState{}, err
 	}
@@ -208,7 +226,7 @@ func (s *Service) diskHostDispatch(ctx context.Context, in diskjob.Request) (dis
 	if err != nil {
 		return ack, err
 	}
-	args, err := diskjob.LaunchArguments(in.JobID, program, false)
+	args, err := diskHostLaunchArguments(ctx, in.JobID, program, false)
 	if err != nil {
 		return ack, err
 	}

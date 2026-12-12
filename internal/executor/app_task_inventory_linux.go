@@ -66,12 +66,20 @@ func (out *taskInventory) commandLines(raw string) []string {
 }
 
 func (s *Service) taskSystemdInventory(ctx context.Context, out *taskInventory) error {
-	args := []string{"list-units", "--all", "--type=service", "--no-legend", "--no-pager", "--plain"}
+	args := []string{"list-units", "--all", "--type=service", "--no-legend", "--no-pager", "--full", "--plain"}
+	systemdInventoryTimeout := 12 * time.Second
 	if out.View == "startup" {
-		args = []string{"list-unit-files", "--type=service", "--no-legend", "--no-pager"}
+		args = []string{"list-unit-files", "--type=service", "--no-legend", "--no-pager", "--full"}
+		// Resolving unit-file enablement is slower than reading loaded units.
+		systemdInventoryTimeout = 25 * time.Second
 	}
-	raw, err := s.Config.RunWait(ctx, 5*time.Second, "/usr/bin/systemctl", args...)
+	probe, cancel := context.WithTimeout(ctx, systemdInventoryTimeout)
+	defer cancel()
+	raw, err := s.Config.RunWait(probe, systemdInventoryTimeout, "/usr/bin/systemctl", args...)
 	if err != nil {
+		if errors.Is(probe.Err(), context.DeadlineExceeded) {
+			return errors.New("读取 systemd 清单超时，请刷新重试")
+		}
 		return errors.New("无法读取 systemd 服务清单")
 	}
 	for _, line := range out.commandLines(raw) {
@@ -270,6 +278,18 @@ func (s *Service) taskSSHInventory(ctx context.Context, out *taskInventory) erro
 	return nil
 }
 
+func (s *Service) taskSSHInventoryWithNativeFallback(ctx context.Context, out *taskInventory) error {
+	err := s.taskSSHInventory(ctx, out)
+	for _, row := range out.Rows {
+		row["source"] = "systemd-logind"
+	}
+	if len(out.Rows) > 0 {
+		return err
+	}
+	out.Partial = out.Partial || err != nil
+	return s.taskOpenSSHInventory(ctx, out)
+}
+
 func (s *Service) taskNetworkInventory(ctx context.Context, out *taskInventory) error {
 	raw, err := s.Config.RunWait(ctx, 5*time.Second, "/usr/bin/ss", "-H", "-n", "-t", "-u", "-a")
 	if err != nil {
@@ -291,6 +311,15 @@ func (s *Service) taskNetworkInventory(ctx context.Context, out *taskInventory) 
 }
 
 func (s *Service) taskInventoryRoutes(m *http.ServeMux) {
+	m.HandleFunc("GET /v1/app-modules/task-manager/services/{unit}", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		status := s.appModuleStatus(r.Context(), "task-manager")
+		if status.StateUnknown || !status.Installed || !core.TaskInventoryVersionSupported(status.Version) {
+			respond(w, http.StatusConflict, map[string]string{"error": "请先通过签名应用商店安装或更新任务管理器"})
+			return
+		}
+		s.serveHardeningServiceDetail(w, r)
+	})
 	m.HandleFunc("GET /v1/app-modules/task-manager/inventory/{view}", func(w http.ResponseWriter, r *http.Request) {
 		view := r.PathValue("view")
 		if !core.ValidTaskInventoryView(view) {
@@ -318,15 +347,10 @@ func (s *Service) taskInventoryRoutes(m *http.ServeMux) {
 		case "cron":
 			err = s.taskCronInventory(&out)
 		case "ssh":
-			err = s.taskSSHInventory(r.Context(), &out)
 			if status.Version == core.TaskOpenSSHInventoryAppVersion {
-				for _, row := range out.Rows {
-					row["source"] = "systemd-logind"
-				}
-				if len(out.Rows) == 0 {
-					out.Partial = out.Partial || err != nil
-					err = s.taskOpenSSHInventory(r.Context(), &out)
-				}
+				err = s.taskSSHInventoryWithNativeFallback(r.Context(), &out)
+			} else {
+				err = s.taskSSHInventory(r.Context(), &out)
 			}
 		case "network":
 			err = s.taskNetworkInventory(r.Context(), &out)

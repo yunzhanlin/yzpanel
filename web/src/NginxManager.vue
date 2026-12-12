@@ -1,13 +1,25 @@
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
+import { ElMessageBox } from "element-plus";
 import { formatPanelDateTime } from "./panelTime";
+import NginxTuningManager from "./NginxTuningManager.vue";
 import {boundNginxProgram,verifiedEngine,type EngineStatus} from "./wafEngineTargets";
+type ServiceAction = "start" | "stop" | "restart";
+const serviceActions: Record<ServiceAction, { label: string; impact: string; result: string }> = {
+  start: { label: "启动", impact: "校验配置并启动网站入口。", result: "Nginx 已启动，工作进程正在监听。" },
+  stop: { label: "停止", impact: "停止后，使用此 Nginx 入口的网站暂时无法访问。", result: "Nginx 已停止，原工作进程已退出。" },
+  restart: { label: "重启", impact: "校验配置并重启网站入口，现有连接可能短暂中断。", result: "Nginx 已重启，新工作进程正在监听。" },
+};
 interface Runtime { id: string; family: string; version: string; binary: string; status: string; extensions?: string[] }
 interface Inspection {
 	selection_state?:string;
   selected_id: string; binary: string; version: string; service_state: string; main_pid: number;
   running_binary: string; selection_matches_process: boolean; config_path: string; config_content: string;
   config_sha256: string; config_check_ok: boolean; config_check_output: string; checked_at: string;
+  reload_revision?: string;
+  config_restricted?: boolean;
+  service_revision?: string;
+  service_actions?: ServiceAction[];
 }
 const props = defineProps<{
   api: <T>(path: string, method?: string, body?: unknown) => Promise<T>;
@@ -18,14 +30,23 @@ const props = defineProps<{
 const emit = defineEmits<{ activate: [id: string]; references: [id: string]; sites: []; waf:[id:string] }>();
 const open = ref(false), loading = ref(false), error = ref(""), tab = ref("status"), selected = ref("");
 const info = ref<Inspection | null>(null);
+const reloading = ref(false);
+const serviceAction = ref<ServiceAction>();
+const serviceJob = ref("");
+const changingService = computed(() => serviceAction.value !== undefined);
+const tuningBusy = ref(false);
+const serviceBusy = computed(() => reloading.value || changingService.value || tuningBusy.value);
+const reloadMessage = ref<{ text: string; type: "success" | "warning" }>();
 interface Diagnostics {
   metrics: { tasks?: number; memory_bytes?: number; cpu_nanoseconds?: number };
   checked_at: string;
+  sample_generation?: string;
   metrics_error?: string;
   journal?: string;
   log_error?: string;
   log_truncated?: boolean;
-  error_log_path: string;
+  error_log_path?: string;
+  log_restricted?: boolean;
   error_log?: string;
   error_log_missing?: boolean;
   error_log_error?: string;
@@ -35,28 +56,104 @@ const diagnostics = ref<Diagnostics>();
 const diagnosticsError = ref("");
 const diagnosticsLoading = ref(false);
 let diagnosticsRequest = 0;
+let loadTimer: ReturnType<typeof setTimeout> | undefined;
 const diagnosticsTab = computed(() => tab.value === "load" || tab.value === "logs");
+const loadAutoRefresh = ref(false);
+const loadCPU = ref<number>();
+const logKeyword = ref("");
+const logSources = computed(() => {
+  const snapshot = diagnostics.value;
+  if (!snapshot || snapshot.log_restricted) return { error: "", journal: "" };
+  return {
+    error: snapshot.error_log_error ? "" : snapshot.error_log || "",
+    journal: snapshot.log_error ? "" : snapshot.journal || "",
+  };
+});
+const filteredLogs = computed(() => {
+  const needle = logKeyword.value.trim().toLowerCase();
+  const sources = logSources.value;
+  if (!needle) return sources;
+  const match = (text: string) => text.split("\n").filter(line => line.toLowerCase().includes(needle)).join("\n");
+  return { error: match(sources.error), journal: match(sources.journal) };
+});
 
-async function refreshDiagnostics() {
-  const current = ++diagnosticsRequest;
-  diagnosticsLoading.value = true;
-  diagnosticsError.value = "";
-  diagnostics.value = undefined;
-  try {
-    const result = await props.api<Diagnostics>("/runtimes/nginx/diagnostics");
-    if (current === diagnosticsRequest) diagnostics.value = result;
-  } catch (cause) {
-    if (current === diagnosticsRequest) diagnosticsError.value = (cause as Error).message;
-  } finally {
-    if (current === diagnosticsRequest) diagnosticsLoading.value = false;
+function downloadLog(source: keyof typeof logSources.value) {
+  const text = filteredLogs.value[source];
+  if (!open.value || tab.value !== "logs" || diagnosticsLoading.value || !text) return;
+  const href = URL.createObjectURL(new Blob([text + "\n"], { type: "text/plain;charset=utf-8" }));
+  const link = document.createElement("a");
+  link.href = href;
+  link.download = source === "error" ? "nginx-error.log" : "nginx-service.log";
+  link.click();
+  window.setTimeout(() => URL.revokeObjectURL(href), 1000);
+}
+
+
+function scheduleLoadSample() {
+  clearTimeout(loadTimer);
+  if (open.value && tab.value === "load" && loadAutoRefresh.value && !diagnosticsLoading.value) {
+    loadTimer = setTimeout(() => { void refreshDiagnostics(); }, 5000);
   }
 }
+
+function cpuUsage(previous: Diagnostics | undefined, next: Diagnostics) {
+  const generation = next.sample_generation;
+  if (!generation || generation !== previous?.sample_generation || previous.metrics_error || next.metrics_error) return;
+  const before = previous.metrics.cpu_nanoseconds, after = next.metrics.cpu_nanoseconds;
+  const ms = Date.parse(next.checked_at) - Date.parse(previous.checked_at);
+  if (before === undefined || after === undefined || !Number.isSafeInteger(before) || !Number.isSafeInteger(after) ||
+      before < 0 || after < before || !Number.isFinite(ms) || ms < 1000) return;
+  return (after - before) / (ms * 10_000);
+}
+
+async function refreshDiagnostics() {
+  if (!open.value || !diagnosticsTab.value || diagnosticsLoading.value) return;
+  clearTimeout(loadTimer);
+  const current = ++diagnosticsRequest;
+  const load = tab.value === "load";
+  const previous = diagnostics.value;
+  diagnosticsLoading.value = true;
+  diagnosticsError.value = "";
+  if (!load) diagnostics.value = undefined;
+  try {
+    const result = await props.api<Diagnostics>(load ? "/runtimes/nginx/diagnostics?scope=metrics" : "/runtimes/nginx/diagnostics");
+    if (current === diagnosticsRequest) {
+      loadCPU.value = load ? cpuUsage(previous, result) : undefined;
+      diagnostics.value = result;
+    }
+  } catch (cause) {
+    if (current === diagnosticsRequest) {
+      diagnosticsError.value = (cause as Error).message;
+      diagnostics.value = undefined;
+      loadCPU.value = undefined;
+    }
+  } finally {
+    if (current === diagnosticsRequest) {
+      diagnosticsLoading.value = false;
+      scheduleLoadSample();
+    }
+  }
+}
+
+function resetDiagnostics() {
+  ++diagnosticsRequest;
+  clearTimeout(loadTimer);
+  diagnosticsLoading.value = false;
+  diagnosticsError.value = "";
+  diagnostics.value = undefined;
+  loadCPU.value = undefined;
+}
+
 function metric(value: number | undefined, divisor = 1, suffix = "") {
   return value === undefined ? "未启用计数" : `${(value / divisor).toLocaleString("zh-CN", {maximumFractionDigits: 2})}${suffix}`;
 }
-watch(tab, () => {
+watch([open, tab], () => {
+  resetDiagnostics();
+  logKeyword.value = "";
   if (open.value && diagnosticsTab.value) void refreshDiagnostics();
+  else if (!open.value) loadAutoRefresh.value = false;
 });
+watch(loadAutoRefresh, scheduleLoadSample);
 const wafKnown=ref(false),engineKnown=ref(false),nativeRequired=ref(false),currentEngine=ref(""),engines=ref<EngineStatus[]>([]),wafError=ref("");
 const versions = computed(() => props.installed.filter(item => item.family === "nginx"));
 let request = 0;
@@ -86,18 +183,114 @@ function compatibility(id:string){
 }
 const currentProtectionKnown=computed(()=>!nativeRequired.value||engineKnown.value&&engines.value.some(x=>x.job_id===currentEngine.value&&verifiedEngine(x)&&boundNginxProgram(x)===info.value?.selected_id));
 function prepareWaf(id:string){open.value=false;emit("waf",id);}
-function inspect(id = "") { selected.value = id; tab.value = "status"; open.value = true; void refresh(); }
-function close() { ++request; ++diagnosticsRequest; loading.value = false; diagnosticsLoading.value = false; diagnostics.value = undefined; }
-watch(() => props.activeNginx, () => { if (open.value) void refresh(); });
-defineExpose({ inspect });
+async function reloadService() {
+  const previous = info.value;
+  if (!open.value || loading.value || serviceBusy.value || !previous?.reload_revision) return;
+  const revision = previous.reload_revision;
+  const current = request;
+  reloading.value = true;
+  reloadMessage.value = undefined;
+  try {
+    const confirmed = await ElMessageBox.confirm("重新校验当前配置并平滑重载网站入口。正在处理的连接由旧工作进程继续处理。", "重载 Nginx 配置", {
+      confirmButtonText: "校验并重载",
+      cancelButtonText: "取消",
+      type: "warning",
+    }).catch(() => false);
+    if (!confirmed || !open.value || current !== request) return;
+    const result = await props.api<{ previous_revision: string; revision: string; main_pid: number }>(
+      "/runtimes/nginx/reload", "POST", { expected_revision: revision },
+    );
+    if (!open.value || current !== request) return;
+    if (result.previous_revision !== revision || result.revision === revision || !/^[a-f0-9]{64}$/.test(result.revision) || result.main_pid !== previous.main_pid) {
+      throw new Error("Nginx 重载回执无法核对，请刷新服务状态");
+    }
+    reloadMessage.value = { text: "配置检查通过，新的 Nginx 工作进程已接管监听。", type: "success" };
+    await refresh();
+  } catch (cause) {
+    if (!open.value || current !== request) return;
+    reloadMessage.value = { text: (cause as Error).message, type: "warning" };
+    await refresh();
+  } finally {
+    reloading.value = false;
+  }
+}
+
+async function changeService(action: ServiceAction) {
+  const current = request, previous = info.value, revision = previous?.service_revision;
+  if (!open.value || loading.value || serviceBusy.value || !revision || !previous?.service_actions?.includes(action)) return;
+  if (selected.value && selected.value !== previous.selected_id) return;
+  const operation = serviceActions[action];
+  serviceAction.value = action;
+  serviceJob.value = "";
+  reloadMessage.value = undefined;
+  try {
+    const confirmed = await ElMessageBox.confirm(operation.impact, `${operation.label} Nginx`, {
+      confirmButtonText: operation.label,
+      cancelButtonText: "取消",
+      type: "warning",
+    }).catch(() => false);
+    if (!confirmed || !open.value || current !== request) return;
+    const accepted = await props.api<{ job_id: string }>("/runtimes/nginx/service", "POST", {
+      action,
+      expected_revision: revision,
+    });
+    if (!open.value || current !== request) return;
+    if (!/^[a-f0-9]{32}$/.test(accepted.job_id)) throw new Error("服务任务回执无法核对");
+    serviceJob.value = accepted.job_id;
+    const deadline = Date.now() + 190_000;
+    while (Date.now() < deadline) {
+      const job = await props.api<{ id: string; kind: string; state: string; error?: string }>(`/jobs/${accepted.job_id}`);
+      if (!open.value || current !== request) return;
+      if (job.id !== accepted.job_id || job.kind !== "control_nginx") throw new Error("服务任务身份无法核对");
+      if (job.state === "succeeded") {
+        reloadMessage.value = { text: operation.result, type: "success" };
+        await refresh();
+        return;
+      }
+      if (job.state !== "queued" && job.state !== "running") {
+        throw new Error(job.error || "服务操作待核对，请查看任务中心");
+      }
+      await new Promise(resolve => setTimeout(resolve, 1000));
+      if (!open.value || current !== request) return;
+    }
+    throw new Error("服务任务仍待核对，请查看任务中心");
+  } catch (cause) {
+    if (!open.value || current !== request) return;
+    reloadMessage.value = { text: (cause as Error).message, type: "warning" };
+    await refresh();
+  } finally {
+    serviceAction.value = undefined;
+  }
+}
+
+async function inspect(id = "") {
+  if (serviceBusy.value) return;
+  serviceJob.value = "";
+  reloadMessage.value = undefined;
+  selected.value = id;
+  tab.value = "status";
+  open.value = true;
+  await refresh();
+}
+async function openReload() {
+  if (serviceBusy.value) return;
+  await inspect();
+  await reloadService();
+}
+function close() { ++request; loading.value = false; resetDiagnostics(); }
+watch(() => props.activeNginx, () => { if (open.value && !serviceBusy.value) void refresh(); });
+onBeforeUnmount(() => { open.value = false; close(); });
+defineExpose({ inspect, openReload });
 </script>
 
 <template>
-  <el-dialog v-model="open" title="Nginx · 设置" width="880px" class="nginx-settings-dialog app-management-surface" :close-on-click-modal="false" @closed="close">
-    <div class="nginx-settings-toolbar"><span>管理全机网站入口</span><el-button :loading="diagnosticsTab ? diagnosticsLoading : loading" @click="diagnosticsTab ? refreshDiagnostics() : refresh()">{{ tab === 'config' ? '重新校验配置' : tab === 'logs' ? '刷新日志' : '刷新状态' }}</el-button></div>
+  <el-dialog v-model="open" title="Nginx · 设置" width="880px" class="nginx-settings-dialog app-management-surface" :close-on-click-modal="false" :close-on-press-escape="!serviceBusy || !!serviceJob" :show-close="!serviceBusy || !!serviceJob" @closed="close">
+    <div class="nginx-settings-toolbar"><span>管理全机网站入口</span><el-button :disabled="serviceBusy" :loading="diagnosticsTab ? diagnosticsLoading : loading" @click="diagnosticsTab ? refreshDiagnostics() : refresh()">{{ tab === 'config' ? '重新校验配置' : tab === 'logs' ? '刷新日志' : tab === 'load' ? '刷新负载' : '刷新状态' }}</el-button></div>
     <el-alert v-if="diagnosticsTab ? diagnosticsError : error" :title="diagnosticsTab ? diagnosticsError : error" type="error" :closable="false" />
     <el-tabs v-model="tab">
       <el-tab-pane label="服务状态" name="status">
+        <el-alert v-if="reloadMessage" :title="reloadMessage.text" :type="reloadMessage.type" :closable="false" />
+        <p v-if="serviceJob && (changingService || reloadMessage?.type === 'warning')" role="status" class="nginx-settings-help">任务编号 {{ serviceJob }}</p>
         <div v-loading="loading" class="nginx-status-body">
           <template v-if="info">
             <el-alert :title="stateLabels[info.service_state] || info.service_state" :type="info.service_state === 'active' && info.selection_matches_process ? 'success' : 'warning'" :closable="false" />
@@ -110,13 +303,21 @@ defineExpose({ inspect });
               <dt>入口核对</dt><dd>{{ info.selection_matches_process ? '与当前入口一致' : '未确认一致，请核对任务和服务状态' }}</dd>
               <dt>检查时间</dt><dd>{{ formatPanelDateTime(info.checked_at) }}</dd>
             </dl>
+            <div v-if="!selected || selected === info.selected_id" class="nginx-service-actions">
+              <el-button v-for="action in info.service_actions || []" :key="action"
+                :disabled="loading || serviceBusy" :loading="serviceAction === action"
+                :type="action === 'stop' ? 'danger' : 'primary'" plain
+                @click="changeService(action)">{{ serviceActions[action].label }}</el-button>
+              <el-button v-if="info.reload_revision" :disabled="loading || serviceBusy" :loading="reloading" @click="reloadService">重载配置</el-button>
+            </div>
             <el-alert v-if="selected && selected !== info.selected_id" :title="`卡片选择 ${selected}；全机实际入口为 ${info.selected_id}`" type="info" :closable="false" />
           </template>
         </div>
       </el-tab-pane>
       <el-tab-pane label="配置文件" name="config">
         <div v-loading="loading" class="nginx-status-body">
-          <template v-if="info">
+          <el-alert v-if="info?.config_restricted" title="全机配置文件限完整主机管理员查看" type="info" :closable="false" />
+          <template v-else-if="info">
             <el-alert :title="info.config_check_ok ? '当前配置检查通过' : '当前配置检查失败'" :type="info.config_check_ok ? 'success' : 'error'" :closable="false" />
             <p class="nginx-config-path">{{ info.config_path }}</p>
             <pre class="nginx-config-code">{{ info.config_content }}</pre>
@@ -127,7 +328,7 @@ SHA-256: {{ info.config_sha256 }}</pre></details>
           </template>
         </div>
       </el-tab-pane>
-      <el-tab-pane label="已安装版本" name="versions">
+      <el-tab-pane label="版本切换" name="versions">
         <p class="nginx-settings-help">安装版本可共存，全机网站共用一个入口。切换会先检查全部网站，失败时恢复旧版本。</p>
         <el-alert v-if="wafError" :title="wafError" type="warning" :closable="false"/>
         <el-alert v-if="info && info.selection_state!=='committed'" title="入口存在待恢复记录或提交状态未核对，暂不能切换；仍可为已安装版本预构建引擎。" type="warning" :closable="false"/>
@@ -139,46 +340,65 @@ SHA-256: {{ info.config_sha256 }}</pre></details>
         </div>
       </el-tab-pane>
       <el-tab-pane label="负载状态" name="load" lazy>
-        <section v-loading="diagnosticsLoading" class="nginx-status-body">
+        <el-checkbox v-model="loadAutoRefresh">每 5 秒更新负载</el-checkbox>
+        <section v-loading="diagnosticsLoading && !diagnostics" class="nginx-status-body">
           <template v-if="diagnostics">
             <el-alert v-if="diagnostics.metrics_error" :title="diagnostics.metrics_error" type="warning" :closable="false" />
             <dl v-else class="nginx-status-grid">
               <dt>服务任务数</dt><dd>{{ metric(diagnostics.metrics.tasks) }}</dd>
               <dt>当前内存</dt><dd>{{ metric(diagnostics.metrics.memory_bytes, 1024 * 1024, ' MiB') }}</dd>
+              <dt>CPU 使用率</dt><dd>{{ loadCPU === undefined ? '等待同次启动的两次采样' : metric(loadCPU, 1, '%') + '（单核为 100%）' }}</dd>
               <dt>累计 CPU 时间</dt><dd>{{ metric(diagnostics.metrics.cpu_nanoseconds, 1e9, ' 秒') }}</dd>
               <dt>采样时间</dt><dd>{{ formatPanelDateTime(diagnostics.checked_at) }}</dd>
             </dl>
           </template>
         </section>
       </el-tab-pane>
+      <el-tab-pane v-if="info && !info.config_restricted && (!selected || selected === info.selected_id)" label="性能调整" name="tuning">
+        <NginxTuningManager v-if="open && tab === 'tuning'" :api="api" @busy="tuningBusy = $event" />
+      </el-tab-pane>
       <el-tab-pane label="错误日志" name="logs" lazy>
         <section v-loading="diagnosticsLoading" class="nginx-status-body">
-          <template v-if="diagnostics">
-            <h4>标准错误日志</h4>
+          <el-alert v-if="diagnostics?.log_restricted" title="全机错误日志限完整主机管理员查看" type="info" :closable="false" />
+          <template v-else-if="diagnostics">
+            <div class="nginx-log-toolbar">
+              <el-input v-model="logKeyword" aria-label="筛选 Nginx 日志" placeholder="按关键字筛选已读取的日志" maxlength="160" clearable />
+            </div>
+            <div class="nginx-log-toolbar">
+              <h4>标准错误日志</h4>
+              <el-button v-if="logSources.error" size="small" :disabled="!filteredLogs.error" @click="downloadLog('error')">下载错误日志</el-button>
+            </div>
             <p class="nginx-settings-help"><code>{{ diagnostics.error_log_path }}</code></p>
             <el-alert v-if="diagnostics.error_log_error" :title="diagnostics.error_log_error" type="warning" :closable="false" />
-            <pre v-else-if="diagnostics.error_log" class="nginx-config-code">{{ diagnostics.error_log }}</pre>
-            <el-empty v-else :description="diagnostics.error_log_missing ? '标准错误日志文件不存在' : '当前错误日志为空'" :image-size="52" />
+            <pre v-else-if="filteredLogs.error" class="nginx-config-code">{{ filteredLogs.error }}</pre>
+            <el-empty v-else :description="logSources.error ? '错误日志没有匹配项' : diagnostics.error_log_missing ? '标准错误日志文件不存在' : '当前错误日志为空'" :image-size="52" />
             <p v-if="diagnostics.error_log_truncated" class="nginx-settings-help">已显示文件末尾的日志。</p>
-            <h4>服务日志</h4>
+            <div class="nginx-log-toolbar">
+              <h4>服务日志</h4>
+              <el-button v-if="logSources.journal" size="small" :disabled="!filteredLogs.journal" @click="downloadLog('journal')">下载服务日志</el-button>
+            </div>
             <p class="nginx-settings-help">Nginx systemd 服务最近 200 条警告及更高等级事件。各站请求错误可从「网站」查看。</p>
             <el-alert v-if="diagnostics.log_error" :title="diagnostics.log_error" type="warning" :closable="false" />
             <template v-else>
-              <pre v-if="diagnostics.journal" class="nginx-config-code">{{ diagnostics.journal }}</pre>
-              <el-empty v-else description="服务日志没有可显示的警告或错误" />
+              <pre v-if="filteredLogs.journal" class="nginx-config-code">{{ filteredLogs.journal }}</pre>
+              <el-empty v-else :description="logSources.journal ? '服务日志没有匹配项' : '服务日志没有可显示的警告或错误'" :image-size="52" />
               <p v-if="diagnostics.log_truncated" class="nginx-settings-help">日志超过显示容量，仅显示本次查询读到的部分记录。</p>
             </template>
           </template>
         </section>
       </el-tab-pane>
     </el-tabs>
-    <template #footer><el-button @click="open = false">关闭</el-button></template>
+    <template #footer><el-button :disabled="serviceBusy && !serviceJob" @click="open = false">关闭</el-button></template>
   </el-dialog>
 </template>
 
 <style scoped>
+.nginx-log-toolbar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
+.nginx-log-toolbar :deep(.el-input) { max-width: 24rem; }
 .nginx-settings-toolbar { display: flex; justify-content: space-between; align-items: center; gap: 12px; color: var(--muted); }
 .nginx-status-body { min-height: 180px; }
+.nginx-service-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.nginx-service-actions .el-button { margin: 0; }
 .nginx-status-grid { display: grid; grid-template-columns: 108px minmax(0, 1fr); gap: 12px 16px; margin: 20px 0; font-size: 13px; }
 .nginx-status-grid dt { color: var(--muted); }
 .nginx-status-grid dd { margin: 0; overflow-wrap: anywhere; }

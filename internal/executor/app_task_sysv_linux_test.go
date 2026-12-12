@@ -69,13 +69,7 @@ func TestTaskSysVStartupVerifiesDirectLinks(t *testing.T) {
 }
 
 func TestTaskSysVStartupReadsActualLinuxScripts(t *testing.T) {
-	if os.Getenv("PANEL_TASK_INVENTORY_NATIVE") != "isolated-arm64" {
-		t.Skip("requires the existing isolated Ubuntu ARM64 guest")
-	}
-	hostname, err := os.Hostname()
-	if err != nil || hostname != "lima-panel-openlitespeed-c92r2-arm64-qa" || os.Geteuid() != 0 {
-		t.Fatal("unexpected native test host")
-	}
+	requireNativeTaskInventoryQA(t)
 	if _, err := os.Lstat("/etc/init.d/cron"); err != nil {
 		t.Fatal(err)
 	}

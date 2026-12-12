@@ -83,11 +83,25 @@ test('unknown record presentation is distinct from known uninstalled and disable
 test('actual history refresh clears stale result, preserves readonly query and ignores late account replies',async()=>{
  const start=source.indexOf('async function refreshHistory('),end=source.indexOf('function tabChanged(',start);assert(start>=0&&end>start);
  const js=ts.transpileModule(source.slice(start,end),{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
- const make=(api)=>{const bindings={definition:{value:{id:'file-monitor'}},busy:{value:false},historyOffset:{value:50},historyLimit:{value:50},historyFilter:{value:{search:'literal%_marker',site_id:'a'.repeat(32)}},history:{value:{total:99,stale:true}},error:{value:''},scopedHistory:{value:true},visible:{value:true},idsAccessGeneration:1,props:{api}};return {bindings,run:new Function('bindings','with(bindings){'+js+';return refreshHistory;}')(bindings)};};
+ const make=(api)=>{const bindings={definition:{value:{id:'file-monitor'}},busy:{value:false},historyOffset:{value:50},historyLimit:{value:50},historyFilter:{value:{search:'literal%_marker',site_id:'a'.repeat(32)}},history:{value:{total:99,stale:true}},error:{value:''},scopedHistory:{value:true},visible:{value:true},historyFilterRevision:0,idsAccessGeneration:1,props:{api}};return {bindings,run:new Function('bindings','with(bindings){'+js+';return refreshHistory;}')(bindings)};};
  let resolve;
  const fixture=make((url,...args)=>{assert(url.startsWith('/app-modules/file-monitor/history?'));assert(url.includes('search=literal%25_marker'));assert.equal(args.length,0);return new Promise(r=>resolve=r);});
  const pending=fixture.run(true);assert.equal(fixture.bindings.history.value,undefined);assert.equal(fixture.bindings.historyOffset.value,0);
  fixture.bindings.idsAccessGeneration++;resolve({total:1,read_only:true});await pending;assert.equal(fixture.bindings.history.value,undefined);assert.equal(fixture.bindings.busy.value,false);
+ let resolvePreviousFilter;
+ const editing=make(()=>new Promise(r=>{resolvePreviousFilter=r;}));
+ const previousFilter=editing.run();
+ editing.bindings.historyFilterRevision++;
+ resolvePreviousFilter({total:3,read_only:true});
+ await previousFilter;
+ assert.equal(editing.bindings.history.value,undefined);
+ let rejectPreviousAccount;
+ const switching=make(()=>new Promise((_,reject)=>{rejectPreviousAccount=reject;}));
+ const previousAccount=switching.run();
+ switching.bindings.idsAccessGeneration++;
+ rejectPreviousAccount(new Error('operation from old account'));
+ await previousAccount;
+ assert.equal(switching.bindings.error.value,'');
  const failed=make(async()=>{throw new Error('original evidence cannot be verified');});await failed.run();assert.equal(failed.bindings.history.value,undefined);assert.match(failed.bindings.error.value,/original evidence/);
  const success=make(async()=>({total:2,read_only:true}));await success.run();assert.deepEqual(success.bindings.history.value,{total:2,read_only:true});
 });
@@ -125,6 +139,23 @@ test('file monitor detail distinguishes a genuine zero and a declared bounded sa
  const changed={...event,changes_count:205},row={site_id:'b'.repeat(32),path:'a.txt',kind:'created',after:'1'.repeat(64)};
  assert(monitorView.monitorHistoryReply({event:changed,state:'available',detail:{...detail,total:205,limited:true,rows:[row]},read_only:true},changed));
  assert.equal(monitorView.monitorHistoryReply({event:changed,state:'available',detail:{...detail,total:205,limited:false,rows:[row]},read_only:true},changed),undefined);
+});
+test('file monitor history verifies optional PHP scan state and fixed rule identifiers',()=>{
+ const event={id:'a'.repeat(32),site_id:'b'.repeat(32),time:'2026-11-29T00:10:30Z',action:'check',trigger:'scheduled',outcome:'succeeded',changes_count:1};
+ const row={site_id:event.site_id,path:'app.PHP',kind:'created',after:'2'.repeat(64)};
+ const detail={format:1,event_id:event.id,time:event.time,total:1,limited:false,rows:[row]};
+ const reply={event,state:'available',detail,read_only:true};
+ for(const report of [{state:'checked',rules:['encoded-code']},{state:'checked'},{state:'limited'},{state:'unverified'}]){
+   const result={...reply,detail:{...detail,rows:[{...row,php_scan:report}]}};
+   assert.deepEqual(monitorView.monitorHistoryReply(result,event),result);
+ }
+ for(const report of [{state:'clean'},{state:'checked',rules:['source excerpts']},{state:'checked',rules:['encoded-code','encoded-code']},{state:'limited',rules:['encoded-code']}]){
+   const result={...reply,detail:{...detail,rows:[{...row,php_scan:report}]}};
+   assert.equal(monitorView.monitorHistoryReply(result,event),undefined);
+ }
+ const wrongType={...reply,detail:{...detail,rows:[{...row,path:'app.txt',php_scan:{state:'checked'}}]}};
+ assert.equal(monitorView.monitorHistoryReply(wrongType,event),undefined);
+ assert.equal(monitorView.monitorPHPScanText({state:'checked',rules:['encoded-code']}),'编码解码');
 });
 test('actual file monitor detail handler discards a late response after lifecycle invalidation',async()=>{
  const source=readFileSync(new URL('../web/src/FileMonitorHistory.vue',import.meta.url),'utf8');
@@ -165,7 +196,33 @@ test('actual kernel event loader drops late account replies and a short server p
  const b={props:{active:true,enabled:true,api:async()=>response},pending:{value:false},error:{value:''},generation:1,applied:{site:'',search:''},page:{value:undefined},checkedAt:{value:''},offsets:{value:[0]},limit:20,kernelPage:kernelView.kernelPage};
  const load=new Function('bindings','with(bindings){'+js+';return load;}')(b);await load(0);assert.equal(b.page.value.next_offset,1);
  let resolve;b.props.api=()=>new Promise(r=>resolve=r);const pending=load(0);b.generation++;b.props.active=false;resolve(response);await pending;assert.equal(b.page.value.next_offset,1);
- const next=source.slice(source.indexOf('function next('),source.indexOf('\nfunction siteName('));const nextJS=ts.transpileModule(next,{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;const calls=[];const followingLatest={value:true};new Function('page','load','pending','props','followingLatest',nextJS+';return next;')({value:b.page.value},(...args)=>calls.push(args),{value:false},{snapshots:true},followingLatest)();assert.deepEqual(calls,[[1,'next']]);assert.equal(followingLatest.value,false);
+ const next=source.slice(source.indexOf('function next('),source.indexOf('\nconst canExportPage'));const nextJS=ts.transpileModule(next,{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;const calls=[];const followingLatest={value:true};new Function('page','load','pending','props','followingLatest',nextJS+';return next;')({value:b.page.value},(...args)=>calls.push(args),{value:false},{snapshots:true},followingLatest)();assert.deepEqual(calls,[[1,'next']]);assert.equal(followingLatest.value,false);
+});
+test('kernel file CSV includes only the verified page, marks overflow, and escapes spreadsheet formulas',async()=>{
+ const source=readFileSync(new URL('../web/src/FileMonitorKernel.vue',import.meta.url),'utf8');
+ const start=source.indexOf('function downloadPage()');
+ const js=ts.transpileModule(source.slice(start,source.indexOf('\nfunction siteName(',start)),{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
+ const {csvRecords}=await import('data:text/javascript;base64,'+Buffer.from(compile('csvRecords.ts')).toString('base64'));
+ const fixture=kernelBatchFixture();
+ const batch={...fixture,events:[{path:'=unsafe.txt',kind:'created',directory:false}],limited:true,kernel_overflow:true};
+ const overflow={...fixture,id:'3'.repeat(32),events:[],total:0,limited:true,kernel_overflow:true};
+ const display=kernelView.kernelPage({source:'linux-inotify',read_only:true,available:true,
+  batches:[batch,overflow],total:40,offset:5,requested_limit:20,next_offset:7,has_more:true},5,20,fixture.site_id);
+ assert(display);
+ let download, body;const callbacks=[];
+ const link={click(){download=this.download;}};
+ const allowed={value:true};
+ const run=new Function('page','canExportPage','offsets','kernelEventLabel','csvRecords','URL','Blob','document','window',js+';return downloadPage;')(
+  {value:display},allowed,{value:[0,5]},kernelView.kernelEventLabel,csvRecords,{createObjectURL(blob){body=blob;return 'blob:fixture';},revokeObjectURL(id){callbacks.push(id);}},Blob,
+  {createElement:()=>link},{setTimeout:fn=>fn()});
+ run();
+ assert.equal(download,'file-events-page-2.csv');
+ const csv=await body.text();
+ assert.equal(csv.trimEnd().split('\r\n').length,3);
+ assert(csv.includes(`"'=unsafe.txt"`));assert(csv.includes('"'+overflow.id+'"'));
+ assert(!csv.includes('new.txt'));assert(csv.includes('"2","1","是","是"'));
+ assert.deepEqual(callbacks,['blob:fixture']);
+ allowed.value=false;download=undefined;run();assert.equal(download,undefined);
 });
 test('actual file monitor export handler cannot export cached policy data from its independent event or history panes',()=>{
  const source=readFileSync(new URL('../web/src/AppModuleManager.vue',import.meta.url),'utf8');

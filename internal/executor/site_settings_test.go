@@ -172,3 +172,31 @@ func TestHomepageVerificationRejectsOldGenerationAndWrongBehavior(t *testing.T) 
 		t.Fatal("PHP binding change retained verification token")
 	}
 }
+
+func TestPHPNginxUploadLimitIsOptInAndSiteScoped(t *testing.T) {
+	root := t.TempDir()
+	settings := core.DefaultPHPSettings()
+	settings.PostMB = 12
+	site := core.Site{ID: core.ID(), Domain: "uploads.example.test", PHPVersionID: "php-8.5.10",
+		Settings: core.DefaultSiteSettings(core.SiteSettings{PHP: &settings})}
+	legacy, err := renderSiteConfig(site, root)
+	if err != nil || strings.Contains(legacy, "client_max_body_size") {
+		t.Fatal("legacy PHP site inherited a new ingress directive", err)
+	}
+	settings.SyncNginxUploadLimit = true
+	synced, err := renderSiteConfig(site, root)
+	if err != nil || strings.Count(synced, "client_max_body_size 12m;") != 1 {
+		t.Fatal("Nginx did not receive the explicit PHP POST limit", err)
+	}
+	site.Settings.TLS = &core.SiteTLS{CertificateID: core.ID(), Redirect: true}
+	secure, err := renderSiteConfig(site, root)
+	if err != nil || strings.Count(secure, "client_max_body_size 12m;") != 1 {
+		t.Fatal("TLS redirect duplicated or lost the PHP request limit", err)
+	}
+	site.Settings.TLS = nil
+	site.Settings.WebServer = "apache"
+	apache, err := renderSiteConfig(site, root)
+	if err != nil || strings.Contains(apache, "client_max_body_size") {
+		t.Fatal("Nginx PHP limit was applied to another backend", err)
+	}
+}

@@ -18,6 +18,8 @@ type FTPTransferQuery struct {
 	Direction string
 	Username  string
 	SiteID    string
+	Kind      string
+	Outcome   string
 }
 
 func ParseFTPTransferQuery(values url.Values) (FTPTransferQuery, error) {
@@ -54,6 +56,16 @@ func ParseFTPTransferQuery(values url.Values) (FTPTransferQuery, error) {
 				return query, errors.New("传输方向无效")
 			}
 			query.Direction = value
+		case "kind":
+			if value != "" && value != "login" {
+				return query, errors.New("FTP 日志类型无效")
+			}
+			query.Kind = value
+		case "outcome":
+			if value != "" && value != "success" && value != "failed" && value != "logout" {
+				return query, errors.New("FTP 登录事件无效")
+			}
+			query.Outcome = value
 		case "username":
 			if value != "" && !ftpHistoryUsername.MatchString(value) {
 				return query, errors.New("FTP 用户名格式无效")
@@ -68,7 +80,17 @@ func ParseFTPTransferQuery(values url.Values) (FTPTransferQuery, error) {
 			return query, errors.New("传输日志筛选条件无效")
 		}
 	}
+	if query.Kind == "login" && (query.SiteID != "" || query.Direction != "") || query.Kind == "" && query.Outcome != "" {
+		return query, errors.New("FTP 日志筛选条件与日志类型不符")
+	}
 	return query, nil
+}
+
+type FTPLoginRecord struct {
+	Time     time.Time `json:"time"`
+	Username string    `json:"username"`
+	ClientIP string    `json:"client_ip"`
+	Outcome  string    `json:"outcome"`
 }
 
 type FTPTransferRecord struct {
@@ -86,20 +108,30 @@ type FTPTransferHistory struct {
 	From        time.Time           `json:"from"`
 	To          time.Time           `json:"to"`
 	Events      []FTPTransferRecord `json:"events"`
+	LoginEvents []FTPLoginRecord    `json:"login_events,omitempty"`
 	SourceLimit int                 `json:"source_limit"`
 	HasMore     bool                `json:"has_more"`
 }
 
 func (a *Server) ftpTransferHistoryRoutes(m *http.ServeMux) {
-	m.HandleFunc("GET /api/app-modules/pure-ftpd/transfers", a.authorize(func(w http.ResponseWriter, r *http.Request, _ identity) {
+	m.HandleFunc("GET /api/app-modules/pure-ftpd/transfers", a.authorize(func(w http.ResponseWriter, r *http.Request, actor identity) {
 		values, err := url.ParseQuery(r.URL.RawQuery)
 		if err != nil {
 			fail(w, http.StatusBadRequest, "传输日志筛选条件无效")
 			return
 		}
-		if _, err = ParseFTPTransferQuery(values); err != nil {
+		query, err := ParseFTPTransferQuery(values)
+		if err != nil {
 			fail(w, http.StatusBadRequest, err.Error())
 			return
+		}
+		var access UserAccess
+		if query.Kind == "login" {
+			access, err = a.Store.UserAccess(actor.ID)
+			if err != nil || access.Role != "admin" || len(access.SiteIDs) != 0 {
+				fail(w, http.StatusForbidden, "仅无站点限制的应用管理员可读取 FTP 登录日志")
+				return
+			}
 		}
 		ctx := r.Context()
 		var report FTPTransferHistory
@@ -107,6 +139,14 @@ func (a *Server) ftpTransferHistoryRoutes(m *http.ServeMux) {
 			fail(w, http.StatusConflict, err.Error())
 			return
 		}
+		if query.Kind == "login" {
+			current, err := a.Store.UserAccess(actor.ID)
+			if err != nil || current.Revision != access.Revision {
+				fail(w, http.StatusForbidden, "FTP 登录日志读取权限已变化，请刷新")
+				return
+			}
+		}
+		w.Header().Set("Cache-Control", "no-store")
 		send(w, http.StatusOK, report)
 	}))
 }

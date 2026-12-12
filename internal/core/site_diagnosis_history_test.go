@@ -122,7 +122,7 @@ func TestSiteDiagnosisHistoryOrdersSameSecondBySaveOrder(t *testing.T) {
 		}
 	}
 	sites, err := panel.Store.siteDiagnosisHistorySites(ctx)
-	if err != nil || len(sites) != 1 || sites[0].ID != siteID || sites[0].Domain != "current.example.test" {
+	if err != nil || len(sites) != 1 || sites[0].ID != siteID || sites[0].Domain != "current.example.test" || sites[0].CheckedAt != "2026-12-03T00:00:00Z" {
 		t.Fatalf("history filter did not use the latest saved name: %+v, err=%v", sites, err)
 	}
 }

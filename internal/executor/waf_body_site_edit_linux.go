@@ -3,6 +3,7 @@
 package executor
 
 import (
+	"context"
 	"errors"
 	"local/panel/internal/core"
 	"os"
@@ -13,6 +14,16 @@ import (
 // Stop, TLS and PHP changes must share the same cross-process lock as WAF
 // deployment/recovery. Check before creating files or preparing a PHP worker.
 func (s *Service) lockWAFSiteMutation() (func(), error) {
+	return s.lockWAFSiteMutationWith(s.lockWAFConfiguration)
+}
+
+func (s *Service) lockWAFSiteMutationContext(ctx context.Context) (func(), error) {
+	return s.lockWAFSiteMutationWith(func() (*os.File, error) {
+		return s.lockWAFConfigurationContext(ctx)
+	})
+}
+
+func (s *Service) lockWAFSiteMutationWith(acquire func() (*os.File, error)) (func(), error) {
 	_, pendingErr := os.Lstat(s.wafPendingPath())
 	_, manifestErr := os.Lstat(s.softwareManifestPath("nginx-waf"))
 	_, lbPendingErr := os.Lstat(s.loadBalancePendingPath())
@@ -23,7 +34,7 @@ func (s *Service) lockWAFSiteMutation() (func(), error) {
 	if errors.Is(pendingErr, os.ErrNotExist) && errors.Is(manifestErr, os.ErrNotExist) && errors.Is(lbPendingErr, os.ErrNotExist) && errors.Is(lbManifestErr, os.ErrNotExist) && errors.Is(htmlPendingErr, os.ErrNotExist) && errors.Is(htmlActiveErr, os.ErrNotExist) {
 		return func() {}, nil
 	}
-	lock, err := s.lockWAFConfiguration()
+	lock, err := acquire()
 	if err != nil {
 		return nil, err
 	}

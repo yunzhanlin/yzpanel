@@ -44,12 +44,12 @@ const source=readFileSync(new URL('../web/src/AnalyticsWorkspace.vue',import.met
 const compiled=compileScript(parse(source).descriptor,{id:'qa-browser-analytics-query',inlineTemplate:true});
 let js=ts.transpileModule(compiled.content,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText;
 js=js.replace(/from ['"]vue['"]/g,'from '+JSON.stringify(new URL('../web/node_modules/vue/index.mjs',import.meta.url).href));
-for(const name of['analyticsHTMLState','randomId','browserAnalyticsQuery'])js=js.replace(new RegExp('from [\'"]\\./'+name+'[\'"]','g'),'from '+JSON.stringify(new URL('../web/src/'+name+'.ts',import.meta.url).href));
-for(const name of['AnalyticsHTMLEngine','AnalyticsPerformanceReport','AnalyticsPeriodComparison','AnalyticsHeatmapOverlay','AnalyticsSessionActivity','AnalyticsVisualReplay','AnalyticsReplaySettings','AnalyticsCampaignAttribution','AnalyticsCollectionExclusions','AnalyticsAdvertising','AnalyticsSavedFunnels','AnalyticsDashboard'])js=js.replace(new RegExp('import '+name+' from [\'"]\\./'+name+'\\.vue[\'"];?'),'const '+name+'={render(){return null;}};');
+for(const name of['analyticsHTMLState','randomId','browserAnalyticsQuery','panelTime','csvRecords'])js=js.replace(new RegExp('from [\'"]\\./'+name+'[\'"]','g'),'from '+JSON.stringify(new URL('../web/src/'+name+'.ts',import.meta.url).href));
+for(const name of['AnalyticsTrend','AnalyticsRetention','AnalyticsHTMLEngine','AnalyticsPerformanceReport','AnalyticsPeriodComparison','AnalyticsHeatmapOverlay','AnalyticsSessionActivity','AnalyticsVisualReplay','AnalyticsReplaySettings','AnalyticsCampaignAttribution','AnalyticsCollectionExclusions','AnalyticsAdvertising','AnalyticsSavedFunnels','AnalyticsDashboard'])js=js.replace(new RegExp('import '+name+' from [\'"]\\./'+name+'\\.vue[\'"];?'),'const '+name+'={render(){return null;}};');
 const component=(await import('data:text/javascript;base64,'+Buffer.from(js).toString('base64'))).default;
 const flush=async()=>{await nextTick();await Promise.resolve();await nextTick();};
 function node(type,text=''){return {type,text,props:{},children:[],parent:null};}
-function harness(installedVersion='2.4.1'){
+function harness(installedVersion='2.4.1',overrideAPI){
  const requests=[],warnings=[];
  const insert=(child,parent,anchor=null)=>{if(child.parent){const n=child.parent.children.indexOf(child);if(n>=0)child.parent.children.splice(n,1);}child.parent=parent;const at=anchor?parent.children.indexOf(anchor):-1;parent.children.splice(at<0?parent.children.length:at,0,child);};
  const renderer=createRenderer({
@@ -66,9 +66,9 @@ function harness(installedVersion='2.4.1'){
   if(path.endsWith('/config'))return {site_id:site,key:'c'.repeat(32),enabled:false,clicks:false,retention_days:30,revision:1};
   return new Promise((resolve,reject)=>requests.push({path,resolve,reject}));
  };
- const app=renderer.createApp(component,{api,installed:true,installedVersion,sites:[{id:site,name:'Owned query unit site',domain:'owned.example.test'}]});
+ const app=renderer.createApp(component,{api:(path,method,body,key)=>path==="/analytics/sites"?Promise.resolve({sites:[]}):path.startsWith("/analytics/sites/summary?")?Promise.resolve({from:start.toISOString(),to:end.toISOString(),granularity:"day",pv:0,uv:0,sites:[],trend:[]}):(overrideAPI||api)(path,method,body,key),installed:true,installedVersion,sites:[{id:site,name:'Owned query unit site',domain:'owned.example.test'}]});
  app.config.warnHandler=(msg)=>warnings.push(msg);
- for(const name of['el-select','el-option','el-date-picker','el-button','el-tabs','el-tab-pane','el-descriptions','el-descriptions-item','el-table','el-form','el-form-item','el-input','el-input-number','el-switch','el-empty','el-alert','el-pagination']){
+ for(const name of['el-select','el-option','el-date-picker','el-button','el-tabs','el-tab-pane','el-descriptions','el-descriptions-item','el-table','el-form','el-form-item','el-input','el-input-number','el-switch','el-empty','el-alert','el-pagination','el-button-group','el-progress','el-radio-button','el-radio-group','el-drawer','el-dialog','el-tag']){
   app.component(name,defineComponent({inheritAttrs:false,setup(_,{attrs,slots}){return()=>h(name,{...attrs},slots.default?.());}}));
  }
  app.component('el-table-column',defineComponent({inheritAttrs:false,setup(_,{attrs}){return()=>h('el-table-column',{...attrs});}}));
@@ -80,6 +80,7 @@ function harness(installedVersion='2.4.1'){
  return {requests,all,text,button,update,root,
   async select(){update(all('el-select').find(n=>n.props['aria-label']==='统计网站'),site);await flush();},
   async range(a,b){
+   if(!all('el-date-picker').length){button('自定义日期').props.onClick();await flush();}
    const inputs=all('el-date-picker'),legacy=inputs.find(n=>n.props.type==='datetimerange');
    if(legacy)update(legacy,a===null&&b===null?null:[a,b]);
    else {update(inputs.find(n=>n.props.id==='analytics-report-from'),a);update(inputs.find(n=>n.props.id==='analytics-report-to'),b);}
@@ -99,8 +100,8 @@ test('actual Vue date edits hide the old report and block its export until the c
   assert(ui.all('strong').some(n=>ui.text(n)==='11'));assert.equal(ui.button('导出统计').props.disabled,false);
   const a=new Date('2026-11-03T00:00:00Z'),b=new Date('2026-11-04T00:00:00Z');await ui.range(a,b);
   assert.equal(ui.requests.length,1);assert.equal(ui.all('strong').some(n=>ui.text(n)==='11'),false,'Previous report remained visible under new dates');
-  assert.equal(ui.button('导出统计').props.disabled,true);assert.equal(ui.button('刷新统计').props.disabled,false);
-  void ui.button('刷新统计').props.onClick();await flush();assert.equal(ui.requests.length,2);
+  assert.equal(ui.button('导出统计').props.disabled,true);assert.equal(ui.button('刷新').props.disabled,false);
+  void ui.button('刷新').props.onClick();await flush();assert.equal(ui.requests.length,2);
   const request=new URL(ui.requests[1].path,'http://owned.test');assert.equal(request.searchParams.get('from'),a.toISOString());assert.equal(request.searchParams.get('to'),b.toISOString());
   await ui.resolve(1,22);assert(ui.all('strong').some(n=>ui.text(n)==='22'));assert.equal(ui.button('导出统计').props.disabled,false);
  }finally{ui.stop();}
@@ -108,17 +109,17 @@ test('actual Vue date edits hide the old report and block its export until the c
 test('actual Vue discards an old response after dates change A to B to A',async()=>{
  const ui=harness();try{
   await ui.select();await ui.resolve(0,11);await ui.range(start,end);
-  void ui.button('刷新统计').props.onClick();await flush();assert.equal(ui.requests.length,2);
+  void ui.button('刷新').props.onClick();await flush();assert.equal(ui.requests.length,2);
   await ui.range(new Date('2026-11-03T00:00:00Z'),new Date('2026-11-04T00:00:00Z'));await ui.range(start,end);
   await ui.resolve(1,33);assert.equal(ui.all('strong').some(n=>ui.text(n)==='33'),false);assert.equal(ui.button('导出统计').props.disabled,true);
-  void ui.button('刷新统计').props.onClick();await flush();assert.equal(ui.requests.length,3);await ui.resolve(2,44);assert(ui.all('strong').some(n=>ui.text(n)==='44'));
+  void ui.button('刷新').props.onClick();await flush();assert.equal(ui.requests.length,3);await ui.resolve(2,44);assert(ui.all('strong').some(n=>ui.text(n)==='44'));
  }finally{ui.stop();}
 });
 test('actual Vue rejects an unrelated returned time range and does not send an incomplete range',async()=>{
  const ui=harness();try{
   await ui.select();await ui.resolve(0,11);await ui.range(start,null);
-  assert.equal(ui.button('刷新统计').props.disabled,true);assert.equal(ui.button('导出统计').props.disabled,true);assert.equal(ui.button('计算真实漏斗').props.disabled,true);
-  await ui.range(start,end);void ui.button('刷新统计').props.onClick();await flush();await ui.resolve(1,55,{from:'2026-10-01T00:00:00Z'});
+  assert.equal(ui.button('刷新').props.disabled,true);assert.equal(ui.button('导出统计').props.disabled,true);assert.equal(ui.button('计算真实漏斗').props.disabled,true);
+  await ui.range(start,end);void ui.button('刷新').props.onClick();await flush();await ui.resolve(1,55,{from:'2026-10-01T00:00:00Z'});
   assert.equal(ui.all('strong').some(n=>ui.text(n)==='55'),false);assert.equal(ui.button('导出统计').props.disabled,true);
   assert(ui.all('el-alert').some(n=>String(n.props.title).includes('时间范围与查询不一致')));
  }finally{ui.stop();}
@@ -166,7 +167,7 @@ test('actual Vue hides heatmap totals, old page labels and details as soon as it
  const ui=harness();try{
   await ui.select();await ui.resolve(0,11,{heatmap:[{path:'/old-page',x:0,y:0,count:7}]});assert.equal(heatCount(ui,'heatmap-clicks'),'7');
   await ui.range(start,end);assert.equal(heatCount(ui,'heatmap-clicks'),undefined);assert.equal(heatSelect(ui),undefined);assert.equal(heatTable(ui),undefined);assert.equal(ui.all('svg').filter(n=>n.props.class==='analytics-heatmap').length,0);
-  void ui.button('刷新统计').props.onClick();await flush();await ui.resolve(1,11,{heatmap:[{path:'/current-page',x:25,y:25,count:4}]});assert.equal(heatCount(ui,'heatmap-clicks'),'4');assert.equal(heatSelect(ui).props.modelValue,'/current-page');
+  void ui.button('刷新').props.onClick();await flush();await ui.resolve(1,11,{heatmap:[{path:'/current-page',x:25,y:25,count:4}]});assert.equal(heatCount(ui,'heatmap-clicks'),'4');assert.equal(heatSelect(ui).props.modelValue,'/current-page');
  }finally{ui.stop();}
 });
 test('actual Vue distinguishes an unqueried heatmap from a current report with no clicks',async()=>{
@@ -194,6 +195,45 @@ test('actual heatmap isolates responsive layouts and retains unclassified histor
   ui.update(heatSelect(ui),'/other');await flush();
   assert.equal(width().props.modelValue,'medium');assert.equal(heatCount(ui,'heatmap-clicks'),'7');
   assert(ui.all('el-alert').some(n=>String(n.props.title).includes('点击热图达到采样或容量上限')));
+ }finally{ui.stop();}
+});
+
+test('collector disable keeps the last confirmed value until completion and hides unknown controls', async () => {
+ const settings={site_id:site,key:'c'.repeat(32),enabled:true,auto_inject_html:true,clicks:false,retention_days:30,revision:1};
+ let finishJob,failRead=false;
+ const job=new Promise(resolve=>{finishJob=resolve;});
+ const writes=[];
+ const ui=harness('2.4.1',async(path,method,body)=>{
+  if(method==='POST'){writes.push({path,body});return {job_id:'owned-test'};}
+  if(path==='/jobs/owned-test')return job;
+  if(path.endsWith('/config')){
+   if(failRead)throw new Error('Configuration unavailable');
+   return {...settings};
+  }
+  throw new Error('Report unavailable');
+ });
+ try{
+  const toggle=()=>ui.all('el-switch').find(n=>n.props['aria-label']==='启用浏览器采集');
+  await ui.select();
+  assert.equal(toggle().props['model-value'],true);
+  assert(ui.all('el-alert').some(n=>n.props.title==='Report unavailable'));
+  toggle().props.onChange(false);
+  await flush();
+  assert.equal(toggle().props['model-value'],true);
+  assert.equal(writes.length,1);
+  assert.equal(writes[0].path,`/analytics/sites/${site}/config`);
+  assert.equal(writes[0].body.enabled,false);
+  assert.equal(writes[0].body.auto_inject_html,false);
+  failRead=true;
+  finishJob({state:'failed',error:'Configuration rejected'});
+  await flush();await flush();
+  assert.equal(toggle(),undefined);
+  assert(ui.all('el-alert').some(n=>n.props.title==='Configuration rejected'));
+  failRead=false;
+  await ui.button('重新读取采集设置').props.onClick();
+  await flush();
+  assert.equal(toggle().props['model-value'],true);
+  assert.equal(writes.length,1);
  }finally{ui.stop();}
 });
 

@@ -21,6 +21,35 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 
 class UpgradePolicyTests(unittest.TestCase):
+    def test_upgrade_space_totals_shared_devices_and_keeps_separate_device_budgets(self):
+        mib = 1024 * 1024
+        releases = mock.Mock()
+        backups = mock.Mock()
+        database = mock.Mock()
+        releases.stat.return_value.st_dev = 1
+        backups.stat.return_value.st_dev = 1
+        database.stat.return_value.st_dev = 2
+        allocations = ((releases, 70 * mib), (backups, 80 * mib), (database, 30 * mib))
+        available = {releases: 200 * mib, backups: 181 * mib, database: 62 * mib}
+        transaction = upgrade.Upgrade(ROOT)
+
+        with mock.patch.object(upgrade.shutil, 'disk_usage',
+                               side_effect=lambda path: mock.Mock(free=available[path])):
+            with self.assertRaisesRegex(ValueError, 'insufficient space'):
+                transaction.check_upgrade_space(allocations, 'insufficient space')
+
+            available[backups] = 182 * mib
+            transaction.check_upgrade_space(allocations, 'insufficient space')
+
+            backups.stat.return_value.st_dev = 3
+            available[releases] = 102 * mib
+            available[backups] = 112 * mib
+            transaction.check_upgrade_space(allocations, 'insufficient space')
+
+            available[database] -= 1
+            with self.assertRaisesRegex(ValueError, 'insufficient space'):
+                transaction.check_upgrade_space(allocations, 'insufficient space')
+
     def test_readiness_retries_only_transient_errors_with_fixed_url_and_bounded_attempts(self):
         calls=[]
         def transient(*args,**kwargs):
@@ -33,7 +62,7 @@ class UpgradePolicyTests(unittest.TestCase):
             transaction.wait_readiness()
         self.assertEqual(len(calls),3)
         self.assertEqual(sleep.call_args_list,[mock.call(1),mock.call(1)])
-        self.assertTrue(all(args==('/usr/bin/curl','-fsS','--max-time','2','http://127.0.0.1:19100/api/ready')and kwargs=={'timeout':3}for args,kwargs in calls))
+        self.assertTrue(all(args==('/usr/bin/curl','-q','--noproxy','127.0.0.1','-fsS','--max-time','2','http://127.0.0.1:19100/api/ready')and kwargs=={'timeout':3}for args,kwargs in calls))
 
     def test_readiness_failure_is_finite_and_untrusted_admission_errors_never_retry(self):
         for error,count in ((RuntimeError('owned unavailable'),30),(ValueError('owned unsafe'),1)):
@@ -132,7 +161,7 @@ class UpgradePolicyTests(unittest.TestCase):
                     before = transaction.database.read_bytes()
                     if state in ('completed', 'failed'):
                         transaction.queue_check()
-                        self.assertEqual(calls, [((str(root/'bin/panel-executor'), '--check-program-upgrade-queues'), {'timeout': 105})])
+                        self.assertEqual(calls, [((str(root/'bin/panel-executor'), '--check-program-upgrade-queues'), {'timeout': 125})])
                     else:
                         with self.assertRaises(ValueError):
                             transaction.queue_check()

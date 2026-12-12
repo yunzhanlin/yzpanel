@@ -18,28 +18,58 @@ type pm2UnitState struct {
 
 var pm2InvocationID = regexp.MustCompile(`^[a-f0-9]{32}$`)
 
+const pm2StateProperties = "--property=LoadState,MainPID,InvocationID,ActiveState,SubState,UnitFileState"
+const pm2UsageProperties = ",TasksCurrent,MemoryCurrent,CPUUsageNSec"
+
+type pm2UnitUsage struct {
+	MainPID     uint64   `json:"main_pid"`
+	Tasks       *uint64  `json:"tasks,omitempty"`
+	MemoryBytes *uint64  `json:"memory_bytes,omitempty"`
+	CPUSeconds  *float64 `json:"cpu_seconds,omitempty"`
+}
+
 // Observe both the running service and its persistent boot setting. An
 // activating, missing, masked or incomplete service cannot be treated as stopped.
 func (s *Service) readPM2UnitState(ctx context.Context, unit string) (pm2UnitState, error) {
+	state, _, err := s.readPM2UnitObservation(ctx, unit, false)
+	return state, err
+}
+
+func (s *Service) readPM2UnitObservation(ctx context.Context, unit string, includeUsage bool) (pm2UnitState, *pm2UnitUsage, error) {
 	var result pm2UnitState
-	out, err := s.Config.Run(ctx, "/usr/bin/systemctl", "show", unit, "--property=LoadState,MainPID,InvocationID,ActiveState,SubState,UnitFileState")
+	properties := pm2StateProperties
+	if includeUsage {
+		properties += pm2UsageProperties
+	}
+	out, err := s.Config.Run(ctx, "/usr/bin/systemctl", "show", unit, properties)
 	if err != nil || len(out) > 4096 {
-		return result, errors.New("无法核对 PM2 运行及开机启动状态，请刷新检查")
+		return result, nil, errors.New("无法核对 PM2 运行及开机启动状态，请刷新检查")
 	}
 	fields := map[string]string{}
 	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
 		key, value, ok := strings.Cut(line, "=")
 		if _, duplicate := fields[key]; !ok || duplicate {
-			return result, errors.New("PM2 服务状态不完整，请刷新检查")
+			return result, nil, errors.New("PM2 服务状态不完整，请刷新检查")
 		}
 		fields[key] = value
 	}
+	var usage *pm2UnitUsage
+	if includeUsage {
+		usage = &pm2UnitUsage{Tasks: systemdPoolCounter(fields["TasksCurrent"]), MemoryBytes: systemdPoolCounter(fields["MemoryCurrent"])}
+		if cpu, err := strconv.ParseUint(fields["CPUUsageNSec"], 10, 64); err == nil && cpu != ^uint64(0) {
+			seconds := float64(cpu) / float64(time.Second)
+			usage.CPUSeconds = &seconds
+		}
+		for _, name := range []string{"TasksCurrent", "MemoryCurrent", "CPUUsageNSec"} {
+			delete(fields, name)
+		}
+	}
 	if len(fields) != 6 {
-		return result, errors.New("PM2 服务状态不完整，请刷新检查")
+		return result, nil, errors.New("PM2 服务状态不完整，请刷新检查")
 	}
 	for _, key := range []string{"LoadState", "ActiveState", "SubState", "MainPID", "InvocationID", "UnitFileState"} {
 		if _, present := fields[key]; !present {
-			return result, errors.New("PM2 服务状态缺少必要字段，请刷新检查")
+			return result, nil, errors.New("PM2 服务状态缺少必要字段，请刷新检查")
 		}
 	}
 	result = pm2UnitState{fields["LoadState"], fields["ActiveState"], fields["SubState"], fields["MainPID"], fields["InvocationID"], fields["UnitFileState"]}
@@ -48,9 +78,14 @@ func (s *Service) readPM2UnitState(ctx context.Context, unit string) (pm2UnitSta
 		(result.ActiveState == "inactive" && result.SubState == "dead" || result.ActiveState == "failed" && result.SubState == "failed") && pid == 0
 	validBoot := result.UnitFileState == "enabled" || result.UnitFileState == "disabled" || result.UnitFileState == "enabled-runtime"
 	if result.LoadState != "loaded" || pidErr != nil || strconv.FormatUint(pid, 10) != result.MainPID || !validProcess || !validBoot || result.InvocationID != "" && !pm2InvocationID.MatchString(result.InvocationID) {
-		return pm2UnitState{}, errors.New("PM2 服务正处于切换或未知状态，请刷新后操作")
+		return pm2UnitState{}, nil, errors.New("PM2 服务正处于切换或未知状态，请刷新后操作")
 	}
-	return result, nil
+	if usage != nil && result.ActiveState == "active" {
+		usage.MainPID = pid
+	} else {
+		usage = nil
+	}
+	return result, usage, nil
 }
 
 func (s *Service) restorePM2BootState(ctx context.Context, unit string, before pm2UnitState) error {

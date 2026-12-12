@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { onBeforeUnmount, ref, watch } from "vue";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
 import AppModuleReport from "./AppModuleReport.vue";
 import { formatPanelDateTime } from "./panelTime";
-import { renderSiteDiagnosisHTML } from "./siteDiagnosisReport";
+import { renderSiteDiagnosisHTML, siteDiagnosisRetryTarget } from "./siteDiagnosisReport";
 
 type Site = { id: string; name: string; domain: string };
 type Row = { id: string; site_id: string; domain: string; path: string; checked_at: string; bytes: number };
@@ -14,10 +14,13 @@ const props = defineProps<{
   sites: Site[];
 }>();
 
+const emit = defineEmits<{ diagnose: [target: { site_id: string; domain: string; path: string }] }>();
+
 const route = "/app-modules/site-diagnosis/diagnosis-history";
 const siteId = ref("");
 const page = ref<Archive>();
 const detail = ref<Detail>();
+const retryTarget = computed(() => detail.value && siteDiagnosisRetryTarget(detail.value, props.sites));
 const pending = ref(false);
 const error = ref("");
 const notice = ref("");
@@ -57,7 +60,9 @@ async function open(row: Row) {
   detail.value = undefined;
   try {
     const result = await props.api<Detail>(`${route}/${row.id}`);
-    if (result.id !== row.id || result.site_id !== row.site_id || !/^[0-9a-f]{64}$/.test(result.sha256)) {
+    if (result.id !== row.id || result.site_id !== row.site_id || result.domain !== row.domain ||
+        result.path !== row.path || result.checked_at !== row.checked_at || result.bytes !== row.bytes ||
+        !/^[0-9a-f]{64}$/.test(result.sha256)) {
       throw Error("历史报告身份无法核对");
     }
     if (scope === epoch) detail.value = result;
@@ -142,6 +147,7 @@ onBeforeUnmount(() => { epoch++; });
       <h4>{{detail.domain}}{{detail.path}}</h4>
       <AppModuleReport id="site-diagnosis" :report="detail.report" :sites="sites" />
       <div class="controls">
+        <el-button v-if="retryTarget" :disabled="pending" type="primary" plain @click="emit('diagnose', retryTarget)">再次诊断</el-button>
         <el-button :disabled="pending" @click="download('html')">导出 HTML</el-button>
         <el-button :disabled="pending" @click="download('json')">导出 JSON</el-button>
         <el-popconfirm title="删除这份历史报告？" confirm-button-text="删除报告" cancel-button-text="取消" @confirm="remove">

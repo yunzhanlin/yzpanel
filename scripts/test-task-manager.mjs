@@ -172,4 +172,16 @@ test('task snapshot exports the current filtered rows and never includes termina
   assert.equal(taskSnapshotExport({...before, displayed_processes: 400}, "", false), undefined);
   assert.equal(taskSnapshotExport({...before, partial: undefined}, "", false), undefined);
   assert.equal(taskSnapshotExport({...before, sampled_processes: 2001}, "", false), undefined);
+  const dated = taskSnapshotExport({...before, sampled_at: "2026-11-29T06:20:00Z", sample_interval_ms: 286}, "", false);
+  assert.equal(dated.sampled_at, "2026-11-29T06:20:00Z");
+  assert.equal(dated.sample_interval_ms, 286);
+  for (const timestamps of [
+    {sampled_at: "2026-02-31T00:00:00Z", sample_interval_ms: 300},
+    {sampled_at: "2026-11-29T06:20:00Z", sample_interval_ms: 0},
+    {sampled_at: "2026-11-29T06:20:00Z", sample_interval_ms: "280"},
+  ]) {
+    const exported = taskSnapshotExport({...before, ...timestamps}, "", false);
+    assert(!Object.hasOwn(exported, "sampled_at"));
+    assert(!Object.hasOwn(exported, "sample_interval_ms"));
+  }
 });

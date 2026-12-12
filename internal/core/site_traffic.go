@@ -13,8 +13,10 @@ type SiteTrafficDay struct {
 }
 
 type SiteTrafficSite struct {
-	ID         string `json:"id"`
-	TodayBytes int64  `json:"today_bytes"`
+	ID            string `json:"id"`
+	TodayBytes    int64  `json:"today_bytes"`
+	TodayRequests int64  `json:"today_requests"`
+	LogAvailable  bool   `json:"log_available"`
 }
 
 type SiteTrafficSummary struct {
@@ -33,7 +35,7 @@ func (a *Server) siteTrafficRoutes(m *http.ServeMux) {
 		}
 		ids := make([]string, 0, len(sites))
 		partial := false
-		for _, site := range sites {
+		for _, site := range a.scopeSites(u, sites) {
 			if site.Settings.WebServer == "apache" {
 				partial = true
 				continue

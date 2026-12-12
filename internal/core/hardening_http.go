@@ -54,6 +54,11 @@ func decodeHardeningRecoveryBody(raw []byte) (map[string]any, error) {
 }
 
 func (a *Server) hardeningRecoveryRoutes(m *http.ServeMux) {
+	m.HandleFunc("GET /api/software/system-hardening/operations", a.authorize(a.hardeningAudit))
+	m.HandleFunc("GET /api/software/system-hardening/services/{unit}", a.authorize(a.hardeningServiceDetail))
+	m.HandleFunc("GET /api/software/system-hardening/inventory/{view}", a.authorize(a.hardeningInventory))
+	m.HandleFunc("POST /api/software/system-hardening/critical-files/{file}/repair", a.authorize(a.repairHardeningFile))
+	m.HandleFunc("POST /api/software/system-hardening/critical-files/{file}/{action}", a.authorize(a.setHardeningFileProtection))
 	m.HandleFunc("GET /api/software/system-hardening/jobs/{job}", a.authorize(func(w http.ResponseWriter, r *http.Request, _ identity) {
 		w.Header().Set("Cache-Control", "no-store")
 		id := r.PathValue("job")

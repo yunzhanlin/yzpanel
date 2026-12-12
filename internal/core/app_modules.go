@@ -45,7 +45,9 @@ type AppModuleInput struct {
 	DiagnosisRedirects   map[string]DiagnosisRedirect    `json:"diagnosis_https_redirects,omitempty"`
 	DiagnosisSymptom     string                          `json:"diagnosis_symptom,omitempty"`
 	Excludes             []string                        `json:"excludes,omitempty"`
+	ExcludeSuffixes      []string                        `json:"exclude_suffixes,omitempty"`
 	ExpectedSHA          string                          `json:"expected_sha,omitempty"`
+	PHPScanRule          string                          `json:"php_scan_rule,omitempty"`
 	Username             string                          `json:"username,omitempty"`
 	Password             string                          `json:"password,omitempty"`
 	Role                 string                          `json:"role,omitempty"`
@@ -67,6 +69,7 @@ type AppModuleInput struct {
 	Interval             int                             `json:"interval,omitempty"`
 	AutoRestore          bool                            `json:"auto_restore,omitempty"`
 	Realtime             bool                            `json:"realtime"`
+	MonitorPHPChanges    *bool                           `json:"monitor_php_changes,omitempty"`
 	Confirm              string                          `json:"confirm,omitempty"`
 	DryRun               bool                            `json:"dry_run,omitempty"`
 	FromTime             string                          `json:"from_time,omitempty"`
@@ -74,6 +77,7 @@ type AppModuleInput struct {
 	ToDay                string                          `json:"to_day,omitempty"`
 	ToTime               string                          `json:"to_time,omitempty"`
 	Search               string                          `json:"search,omitempty"`
+	HTTPMethod           string                          `json:"http_method,omitempty"`
 	StatusCode           int                             `json:"status_code,omitempty"`
 	MinSeconds           float64                         `json:"min_seconds,omitempty"`
 	OnlyBots             bool                            `json:"only_bots,omitempty"`
@@ -175,18 +179,26 @@ func AppModules() []AppModuleDefinition {
 		case "file-monitor", "website-tamper-proof", "enterprise-tamper-proof":
 			definitions[i].Actions = append(definitions[i].Actions, "policies", "pause", "resume", "watch-mode", "history")
 			definitions[i].Fields = append(definitions[i].Fields, AppModuleField{"interval", "后台补查间隔（秒，60–86400）", "number"}, AppModuleField{"realtime", "启用 Linux 实时文件事件", "boolean"}, AppModuleField{"expected_revision", "策略修订号（选择策略自动填写）", "identity"})
-			if definitions[i].ID != "file-monitor" {
+			if definitions[i].ID == "file-monitor" {
+				definitions[i].Fields = append(definitions[i].Fields, AppModuleField{"monitor_php_changes", "自动检测变更 PHP 文件", "boolean"})
+			} else {
 				definitions[i].Fields = append(definitions[i].Fields, AppModuleField{"excludes", "排除路径前缀", "json"}, AppModuleField{"expected_sha", "所选变更的当前摘要（自动填写）", "identity"})
+			}
+			if definitions[i].ID == "enterprise-tamper-proof" {
+				definitions[i].Fields = append(definitions[i].Fields, AppModuleField{"exclude_suffixes", "按扩展名排除现有文件", "suffixes"})
 			}
 		case "website-analytics", "website-statistics-v2":
 			definitions[i].Fields = append(definitions[i].Fields,
 				AppModuleField{"from_time", "开始时间（可选）", "datetime"}, AppModuleField{"to_time", "结束时间（可选）", "datetime"},
 				AppModuleField{"search", "路径或 IP 筛选", "text"}, AppModuleField{"status_code", "HTTP 状态码（0 为全部）", "number"},
 				AppModuleField{"min_seconds", "慢请求阈值（秒，0 默认 1 秒）", "decimal"}, AppModuleField{"only_bots", "仅查看爬虫请求", "boolean"})
+			if definitions[i].ID == "website-statistics-v2" {
+				definitions[i].Fields = append(definitions[i].Fields, AppModuleField{"http_method", "HTTP 方法", "http-method"})
+			}
 		case "disk-analysis":
 			definitions[i].Fields = append(definitions[i].Fields, AppModuleField{"path", "网站内子目录（留空扫描全部）", "text"})
 		case "php-code-security":
-			definitions[i].Actions = append(definitions[i].Actions, "quarantine-list", "quarantine", "restore-quarantine", "recover-quarantine")
+			definitions[i].Actions = append(definitions[i].Actions, "quarantine-list", "quarantine", "restore-quarantine", "recover-quarantine", "scan-exceptions", "save-scan-exception", "remove-scan-exception")
 			definitions[i].Fields = append(definitions[i].Fields, AppModuleField{"excludes", "排除路径前缀", "json"}, AppModuleField{"search", "路径或规则筛选", "text"}, AppModuleField{"severity", "风险级别", "severity"})
 			definitions[i].Fields = append(definitions[i].Fields, path, AppModuleField{"resource_id", "隔离记录标识（选择记录自动填写）", "identity"}, AppModuleField{"expected_sha", "已审查文件摘要（自动填写）", "identity"}, AppModuleField{"expected_revision", "隔离记录修订号（自动填写）", "identity"}, AppModuleField{"confirm", "隔离 / 恢复的精确确认", "text"}, AppModuleField{"limit", "隔离清单每页条数（最多 200）", "number"}, AppModuleField{"offset", "隔离清单分页起点", "number"})
 		case "daily-report":
@@ -316,6 +328,16 @@ func (a *Server) appModuleRoutes(m *http.ServeMux) {
 			fail(w, 400, "应用操作不被支持")
 			return
 		}
+		phpException := id == "php-code-security" && PHPScanExceptionAction(action)
+		var phpExceptionAccess UserAccess
+		if phpException {
+			access, err := a.Store.UserAccess(u.ID)
+			if err != nil || !fullAdministrator(access) || len(access.SiteIDs) != 0 {
+				fail(w, http.StatusForbidden, "PHP 静态扫描例外仅完整主机管理员可管理")
+				return
+			}
+			phpExceptionAccess = access
+		}
 		if id == "pm2-manager" && PM2ConfigurationArchiveAction(action) {
 			access, err := a.Store.UserAccess(u.ID)
 			if err != nil || !fullAdministrator(access) {
@@ -367,6 +389,10 @@ func (a *Server) appModuleRoutes(m *http.ServeMux) {
 				return
 			}
 		} else if !decode(w, r, &in) {
+			return
+		}
+		if !ValidIntegritySuffixExcludes(id, action, in.ExcludeSuffixes) {
+			fail(w, http.StatusBadRequest, "扩展名例外仅用于企业防篡改建立基线，最多 16 项")
 			return
 		}
 		var out any
@@ -514,7 +540,16 @@ func (a *Server) appModuleRoutes(m *http.ServeMux) {
 				return
 			}
 		}
-		_ = a.Store.Audit(u.Username, "app-module."+action, id, "succeeded")
+		if !phpException || action != "scan-exceptions" {
+			_ = a.Store.Audit(u.Username, "app-module."+action, id, "succeeded")
+		}
+		if phpException {
+			current, accessErr := a.Store.UserAccess(u.ID)
+			if accessErr != nil || current.Revision != phpExceptionAccess.Revision || !fullAdministrator(current) || len(current.SiteIDs) != 0 {
+				fail(w, http.StatusForbidden, "PHP 扫描例外权限已变化，请由完整管理员核对")
+				return
+			}
+		}
 		if id == "load-balance" {
 			out = a.withLoadBalanceReportExport(u, action, out, time.Now())
 		}

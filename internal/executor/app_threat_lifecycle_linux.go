@@ -542,6 +542,9 @@ func (s *Service) moduleThreatIDSControl(ctx context.Context, action string, in 
 	}
 	runtime, account, unit, err := s.threatIDSImmutable(ctx)
 	if err != nil {
+		if action == "ids-config" && os.IsNotExist(err) {
+			return nil, threatIDSPreMutationDecline{errThreatIDSPreparationIncomplete}
+		}
 		return nil, err
 	}
 	if action != "ids-boot" || in.Enabled {

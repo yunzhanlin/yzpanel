@@ -87,6 +87,10 @@ func (fsys moduleMountDirectories) Open(name string) (fs.File, error) {
 }
 
 func scanModuleFiles(ctx context.Context, site *siteFiles, excludes []string, snapshot func(string, []byte) error) (map[string]moduleFile, bool, error) {
+	return scanModuleFilesMatching(ctx, site, excludes, nil, snapshot)
+}
+
+func scanModuleFilesMatching(ctx context.Context, site *siteFiles, excludes []string, include func(string) bool, snapshot func(string, []byte) error) (map[string]moduleFile, bool, error) {
 	files := map[string]moduleFile{}
 	var total int64
 	partial := false
@@ -139,6 +143,9 @@ func scanModuleFiles(ctx context.Context, site *siteFiles, excludes []string, sn
 		}
 		if !core.ValidFilePath(path, false) {
 			return errors.New("扫描发现不支持的文件路径，请配置排除规则")
+		}
+		if include != nil && !include(path) {
+			return nil
 		}
 		encoded, _ := json.Marshal(path)
 		if metadataBytes+len(encoded)+160 > 3<<20 {

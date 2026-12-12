@@ -69,6 +69,47 @@ func TestThreatIDSServicePrepareRequiresExplicitIntentAndKeepsCaptureOff(t *test
 	}
 }
 
+func TestThreatIDSRuntimeWithoutFirstUnitReceiptRequiresPreparation(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("requires a real Linux root-owned runtime identity fixture")
+	}
+	service, paths, _, _, _, _ := threatIDSSafeStopFixture(t)
+	for _, change := range paths {
+		if err := os.Remove(change.Path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	receipt := filepath.Join(service.moduleDir("network-threat-detection"), "capture-unit.json")
+	if _, err := os.Lstat(receipt); err != nil {
+		t.Fatal(err)
+	}
+	service.Config.Run = func(context.Context, string, ...string) (string, error) {
+		t.Fatal("reading first preparation status must not run a command")
+		return "", errors.New("unexpected command")
+	}
+	ctx := context.Background()
+	if out := service.observeThreatIDS(ctx, threatEVEFilter{}); out.State != "not-configured" || !out.RuntimeReady || out.PreparationRequired || out.Configuration != nil {
+		t.Fatal("complete units must allow initial configuration", out)
+	}
+	if err := os.Remove(receipt); err != nil {
+		t.Fatal(err)
+	}
+	out := service.observeThreatIDS(ctx, threatEVEFilter{})
+	if out.State != "not-prepared" || !out.RuntimeReady || !out.PreparationRequired || out.PreparationError == "" || out.ProcessVerified || out.Configuration != nil {
+		t.Fatal("runtime binary was mistaken for a prepared capture service", out)
+	}
+	if _, err := os.Lstat(receipt); !os.IsNotExist(err) {
+		t.Fatal("read-only observation created a receipt", err)
+	}
+	if err := os.WriteFile(receipt, []byte("{broken"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	out = service.observeThreatIDS(ctx, threatEVEFilter{})
+	if out.State != "configuration-error" || out.Error == "" || out.ProcessVerified {
+		t.Fatal("an existing corrupt receipt must remain a configuration error", out)
+	}
+}
+
 func TestThreatIDSObservedStatusRefusesMissingDuplicateAndPrivilegeWidening(t *testing.T) {
 	v := threatIDSAccount{Format: 1, UID: 800, GID: 801}
 	status := "Name:\tsuricata\nUid:\t800\t800\t800\t800\nGid:\t801\t801\t801\t801\nCapInh:\t0000000000002000\nCapPrm:\t0000000000002000\nCapEff:\t0000000000002000\nCapBnd:\t0000000000002000\nCapAmb:\t0000000000002000\nNoNewPrivs:\t1\n"

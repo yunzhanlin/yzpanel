@@ -13,27 +13,41 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"local/panel/internal/core"
 )
 
 func (s *Service) nginxDiagnostics(w http.ResponseWriter, r *http.Request) {
+	if r.URL.RawQuery != "" && r.URL.RawQuery != "metrics=1" {
+		respond(w, 400, map[string]string{"error": "无效的 Nginx 诊断选项"})
+		return
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
 	defer cancel()
 
 	metrics := map[string]uint64{}
-	out := map[string]any{"metrics": metrics, "checked_at": time.Now().UTC().Format(time.RFC3339)}
-	raw, err := s.Config.Run(ctx, "/usr/bin/systemctl", "show", "nginx.service", "--property=TasksCurrent,MemoryCurrent,CPUUsageNSec")
+	out := map[string]any{"metrics": metrics, "checked_at": time.Now().UTC().Format(time.RFC3339Nano)}
+	raw, err := s.Config.Run(ctx, "/usr/bin/systemctl", "show", "nginx.service", "--property=TasksCurrent,MemoryCurrent,CPUUsageNSec,InvocationID")
 	if err != nil {
 		out["metrics_error"] = "无法读取 Nginx 服务的 systemd 资源计数"
 	} else {
 		names := map[string]string{"TasksCurrent": "tasks", "MemoryCurrent": "memory_bytes", "CPUUsageNSec": "cpu_nanoseconds"}
 		for _, line := range strings.Split(raw, "\n") {
 			name, value, found := strings.Cut(line, "=")
+			if found && name == "InvocationID" && core.ValidID(value) && value != strings.Repeat("0", 32) {
+				out["sample_generation"] = value
+			}
 			if key := names[name]; found && key != "" {
 				if n, err := strconv.ParseUint(strings.TrimSpace(value), 10, 64); err == nil && n != ^uint64(0) {
 					metrics[key] = n
 				}
 			}
 		}
+	}
+	if r.URL.RawQuery == "metrics=1" {
+		out["log_restricted"] = true
+		respond(w, 200, out)
+		return
 	}
 	log, err := s.Config.Run(ctx, "/usr/bin/journalctl", "--unit=nginx.service", "--priority=warning", "--lines=200", "--no-pager", "--quiet", "--output=short-iso")
 	if err != nil {

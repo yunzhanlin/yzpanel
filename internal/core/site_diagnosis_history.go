@@ -195,13 +195,14 @@ FROM app_site_diagnosis_history WHERE (?='' OR site_id=?) ORDER BY checked_at DE
 }
 
 type siteDiagnosisHistorySite struct {
-	ID     string `json:"id"`
-	Domain string `json:"domain"`
+	ID        string `json:"id"`
+	Domain    string `json:"domain"`
+	CheckedAt string `json:"checked_at"`
 }
 
 func (s *Store) siteDiagnosisHistorySites(ctx context.Context) ([]siteDiagnosisHistorySite, error) {
-	rows, err := s.DB.QueryContext(ctx, `SELECT site_id,domain FROM (
- SELECT site_id,domain,row_number() OVER(PARTITION BY site_id ORDER BY checked_at DESC,rowid DESC) AS latest
+	rows, err := s.DB.QueryContext(ctx, `SELECT site_id,domain,checked_at FROM (
+ SELECT site_id,domain,checked_at,row_number() OVER(PARTITION BY site_id ORDER BY checked_at DESC,rowid DESC) AS latest
  FROM app_site_diagnosis_history)
 WHERE latest=1 ORDER BY domain,site_id LIMIT ?`, siteDiagnosisHistoryRecords)
 	if err != nil {
@@ -211,10 +212,11 @@ WHERE latest=1 ORDER BY domain,site_id LIMIT ?`, siteDiagnosisHistoryRecords)
 	result := []siteDiagnosisHistorySite{}
 	for rows.Next() {
 		var site siteDiagnosisHistorySite
-		if err := rows.Scan(&site.ID, &site.Domain); err != nil {
+		if err := rows.Scan(&site.ID, &site.Domain, &site.CheckedAt); err != nil {
 			return nil, err
 		}
-		if !ValidID(site.ID) || !ValidDomain(site.Domain) {
+		stamp, timeErr := time.Parse(time.RFC3339, site.CheckedAt)
+		if !ValidID(site.ID) || !ValidDomain(site.Domain) || timeErr != nil || stamp.UTC().Format(time.RFC3339) != site.CheckedAt {
 			return nil, errors.New("历史报告网站身份无法核对")
 		}
 		result = append(result, site)

@@ -5,6 +5,8 @@ import DockerVolumeReferences from "./DockerVolumeReferences.vue";
 import RabbitMQQueues from "./RabbitMQQueues.vue";
 import MongoDBDatabases from "./MongoDBDatabases.vue";
 import OpenLiteSpeedListeners from "./OpenLiteSpeedListeners.vue";
+import PhpMyAdminAccess from "./PhpMyAdminAccess.vue";
+import LegacyPHPRuntime from "./LegacyPHPRuntime.vue";
 import RabbitMQMigrationPreflight from "./RabbitMQMigrationPreflight.vue";
 import { randomId } from "./randomId";
 import { composeHostPortSettings, isComposeHostPort, isPhpMyAdminTemplate } from "./composeHostPorts";
@@ -19,6 +21,7 @@ import {
   Document,
   Plus,
   Refresh,
+  Search,
   VideoPlay,
 } from "@element-plus/icons-vue";
 
@@ -51,6 +54,9 @@ interface DockerContainer {
     Type: string;
   }[];
   Labels: Record<string, string>;
+  NetworkSettings?: {
+    Networks?: Record<string, { IPAddress?: string; GlobalIPv6Address?: string }> | null;
+  };
   PanelProtected?: boolean;
   PanelProtectionReason?: string;
 }
@@ -206,6 +212,14 @@ const inventoryNames = {
   templates: "应用模板",
 };
 type InventoryPart = keyof typeof inventoryNames;
+type InventoryTab = Exclude<InventoryPart, "overview" | "templates">;
+const inventorySearchHint: Record<InventoryTab, string> = {
+  projects: "搜索项目名称、ID 或关联网站",
+  containers: "搜索容器名称、ID 或镜像",
+  images: "搜索镜像标签、ID 或摘要",
+  networks: "搜索网络名称、ID 或驱动",
+  volumes: "搜索卷名称、驱动或挂载点",
+};
 const inventoryParts = Object.keys(inventoryNames) as InventoryPart[];
 const inventoryState = ref<Partial<Record<InventoryPart, "loading" | "unavailable">>>({});
 const inventoryFailures = computed(() =>
@@ -213,7 +227,7 @@ const inventoryFailures = computed(() =>
 );
 const visible = ref(false),
   busy = ref(false),
-  tab = ref<Exclude<InventoryPart, "overview" | "templates">>("projects"),
+  tab = ref<InventoryTab>("projects"),
   loading = computed(() => inventoryState.value[tab.value] === "loading"),
   overview = ref<Overview | null>(null),
   containers = ref<DockerContainer[]>([]),
@@ -230,14 +244,76 @@ const visible = ref(false),
   logsOpen = ref(false),
   logs = ref(""),
   logsName = ref("");
-const managedTemplate = ref<"phpmyadmin">();
+const inventorySearch = ref<Partial<Record<InventoryTab, string>>>({});
+const containerStateFilter = ref("all");
+const inventoryKeyword = computed(() => inventorySearch.value[tab.value]?.trim().toLowerCase() ?? "");
+const inventoryFiltered = computed(() =>
+  inventoryKeyword.value !== "" || (tab.value === "containers" && containerStateFilter.value !== "all"),
+);
+
+function matchesInventory(fields: (string | undefined)[]) {
+  return !inventoryKeyword.value || fields.some(field => field?.toLowerCase().includes(inventoryKeyword.value));
+}
+
+const filteredContainers = computed(() => containers.value.filter(item =>
+  (containerStateFilter.value === "all" || item.State === containerStateFilter.value) &&
+  matchesInventory([item.Id, item.Image, ...(item.Names ?? [])]),
+));
+const filteredImages = computed(() => images.value.filter(item =>
+  matchesInventory([item.Id, ...(item.RepoTags ?? []), ...(item.RepoDigests ?? [])]),
+));
+const filteredNetworks = computed(() => networks.value.filter(item =>
+  matchesInventory([item.Name, item.Id, item.Driver]),
+));
+const filteredVolumes = computed(() => volumes.value.filter(item =>
+  matchesInventory([item.Name, item.Driver, item.Mountpoint]),
+));
+
+const logSource = ref<{ kind: "containers" | "projects"; id: string }>();
+const logDraft = ref({ start: "", end: "", tail: 200 });
+const logConfirmed = ref<string>();
+const logError = ref("");
+const logLoading = ref(false);
+const logQuery = computed(() => {
+  const { start, end, tail } = logDraft.value;
+  const since = start ? Date.parse(start) / 1000 : 0;
+  const until = end ? Date.parse(end) / 1000 : 0;
+  if (!Number.isInteger(since) || start && since < 1 ||
+      !Number.isInteger(until) || end && (until < 1 || since >= until) ||
+      !Number.isInteger(tail) || tail < 1 || tail > 200) return undefined;
+  return { since, until, tail };
+});
+const logQueryKey = computed(() => logQuery.value ? JSON.stringify(logQuery.value) : undefined);
+const canDownloadLogs = computed(() => logsOpen.value && !logLoading.value && !!logs.value &&
+  logConfirmed.value !== undefined && (logSource.value?.kind === "projects" || logConfirmed.value === logQueryKey.value));
+const managedTemplate = ref<{ id: string; target: string; name: string }>();
 const hostReview = ref<{ packageVersion: string; engineVersion?: string }>();
 const metricsContainer = ref<DockerContainer>();
 const volumeReference = ref("");
 const hostVolume = ref("");
 const rabbitQueues = ref<DockerProject>();
 const mongoDatabases = ref<DockerProject>();
-const openLiteSpeedListeners = ref<DockerProject>();
+const openLiteSpeedID = ref("");
+const openLiteSpeedListeners = computed(() => projects.value.find(project =>
+  project.id === openLiteSpeedID.value && isOpenLiteSpeedTemplate(project.template_id),
+));
+watch(openLiteSpeedListeners, (current, previous) => {
+  if (!current && previous) openLiteSpeedID.value = "";
+});
+const phpMyAdminAccessID = ref("");
+const phpMyAdminAccess = computed(() => projects.value.find(project =>
+  project.id === phpMyAdminAccessID.value && isPhpMyAdminTemplate(project.template_id),
+));
+watch(phpMyAdminAccess, (current, previous) => {
+  if (!current && previous) phpMyAdminAccessID.value = "";
+});
+const legacyPHPID = ref("");
+const legacyPHPProject = computed(() => projects.value.find(project =>
+  project.id === legacyPHPID.value && isLegacyPHP8Template(project.template_id),
+));
+watch(legacyPHPProject, (current, previous) => {
+  if (!current && previous) legacyPHPID.value = "";
+});
 const rabbitMigration = ref<DockerProject>();
 type ElasticSnapshotRow = {
   snapshot: string;
@@ -329,9 +405,28 @@ const elasticSnapshotValid = computed(() => {
   return elasticSnapshotMode.value === "create" ||
     (elasticRestoreIndex.test(restore_index) && restore_index !== index);
 });
-const visibleProjects = computed(() =>
-  managedTemplate.value ? projects.value.filter(project => isPhpMyAdminTemplate(project.template_id)) : projects.value,
-);
+const visibleProjects = computed(() => {
+  const app = managedTemplate.value;
+  if (!app) return projects.value;
+  return projects.value.filter(({template_id: template}) => {
+    if (!template) return false;
+    if (template === app.target) return true;
+    switch (app.id) {
+      case "phpmyadmin": return isPhpMyAdminTemplate(template);
+      case "mongodb": return isMongoDBTemplate(template);
+      case "rabbitmq": return isRabbitMQTemplate(template);
+      case "openlitespeed": return isOpenLiteSpeedTemplate(template);
+      case "elasticsearch": return template === "elasticsearch" || isElasticsearchSnapshotTemplate(template);
+      case "php-80": return template.startsWith("php-legacy-80-");
+      case "php-81": return template.startsWith("php-legacy-81-");
+      default: return false;
+    }
+  });
+});
+
+const filteredProjects = computed(() => visibleProjects.value.filter(item =>
+  matchesInventory([item.name, item.engine_name, item.id, item.site_name]),
+));
 
 function openRabbitQueues(item: DockerProject) {
   if (contextCurrent(contextToken()) && isRabbitMQTemplate(item.template_id) && item.state === "running" && /^[a-f0-9]{32}$/.test(item.id)) {
@@ -353,9 +448,44 @@ function isOpenLiteSpeedTemplate(template?: string) {
   return template === "openlitespeed" || template === "openlitespeed-194" || template === "openlitespeed-194-php8337";
 }
 
-function openListenerCheck(item: DockerProject) {
-  if (contextCurrent(contextToken()) && isOpenLiteSpeedTemplate(item.template_id) && item.state === "running" && /^[a-f0-9]{32}$/.test(item.id)) {
-    openLiteSpeedListeners.value = item;
+function isLegacyPHP8Template(template?: string) {
+  return /^(php-legacy-80(?:-bullseye(?:-compat2)?)?|php-legacy-81(?:-bookworm(?:-compat2)?)?)$/.test(template || "");
+}
+
+function openLegacyPHP(item: DockerProject) {
+  if (contextCurrent(contextToken()) && isLegacyPHP8Template(item.template_id) && /^[a-f0-9]{32}$/.test(item.id)) {
+    legacyPHPID.value = item.id;
+  }
+}
+
+const phpMyAdminMovedSite = ref("");
+function openMovedPhpMyAdmin(project: string, site: string) {
+  if (!contextCurrent(contextToken()) || !/^[a-f0-9]{32}$/.test(project) || !/^[a-f0-9]{32}$/.test(site)) return;
+  phpMyAdminMovedSite.value = site;
+  phpMyAdminAccessID.value = project;
+  void load();
+}
+
+function openPhpMyAdminAccess(item: DockerProject) {
+  if (contextCurrent(contextToken()) && isPhpMyAdminTemplate(item.template_id) && /^[a-f0-9]{32}$/.test(item.id)) {
+    phpMyAdminMovedSite.value = "";
+    phpMyAdminAccessID.value = item.id;
+  }
+}
+
+function appProjectService(project: DockerProject | undefined, operation: "start" | "stop" | "restart") {
+  if (!project || busy.value || inventoryState.value.projects ||
+      project.state !== (operation === "start" ? "stopped" : "running")) return;
+  void projectAction(project, operation);
+}
+
+function appProjectLogs(project: DockerProject | undefined) {
+  if (project && !busy.value && !inventoryState.value.projects) void showProjectLogs(project);
+}
+
+function openOpenLiteSpeedManagement(item: DockerProject) {
+  if (contextCurrent(contextToken()) && isOpenLiteSpeedTemplate(item.template_id) && /^[a-f0-9]{32}$/.test(item.id)) {
+    openLiteSpeedID.value = item.id;
   }
 }
 
@@ -623,11 +753,14 @@ function resetManager() {
     managerEpoch++; loadSequence++; logSequence++; credentialSequence++; bindingEpoch++; busySequence++;
     visible.value = false; inventoryState.value = {}; busy.value = false;
     managedTemplate.value = undefined; hostReview.value = undefined;
+    inventorySearch.value = {}; containerStateFilter.value = "all";
     volumeReference.value = ""; hostVolume.value = "";
     overview.value = null; containers.value = []; images.value = []; projects.value = []; networks.value = []; volumes.value = []; templates.value = [];
     credentialsOpen.value = false; clearCredentials(); logsOpen.value = false; logs.value = ""; logsName.value = ""; metricsContainer.value = undefined; rabbitQueues.value = undefined; rabbitMigration.value = undefined;
     mongoDatabases.value = undefined;
-    openLiteSpeedListeners.value = undefined;
+    openLiteSpeedID.value = "";
+    phpMyAdminAccessID.value = "";
+    legacyPHPID.value = "";
     closeElasticSnapshots();
     createOpen.value = false; projectOpen.value = false; bindingOpen.value = false; networkOpen.value = false; bindingProject.value = null;
     form.value = { name: "", image: "", restart: "unless-stopped", hostPort: "", containerPort: "", protocol: "tcp", command: "", environment: "" };
@@ -652,7 +785,14 @@ watch(credentialsOpen, value => {
     clearCredentials();
   }
 }, { flush: "sync" });
-watch(logsOpen, value => { if (!value) { logSequence++; logs.value = ""; logsName.value = ""; } }, { flush: "sync" });
+watch(logsOpen, value => {
+  if (value) return;
+  logSequence++;
+  logs.value = logsName.value = logError.value = "";
+  logSource.value = undefined;
+  logConfirmed.value = undefined;
+  logLoading.value = false;
+}, { flush: "sync" });
 watch(() => [bindingOpen.value, bindingProject.value?.id], () => { bindingEpoch++; }, { flush: "sync" });
 watch(projectOpen,()=>{projectEpoch++;},{flush:"sync"});
 watch(elasticSnapshotOperation, () => { elasticSnapshotResult.value = ""; });
@@ -696,6 +836,13 @@ const taggedImages = computed(() =>
 const short = (id: string) => id.replace(/^sha256:/, "").slice(0, 12);
 const nameOf = (item: DockerContainer) =>
   item.Names?.[0]?.replace(/^\//, "") || short(item.Id);
+function containerPortBinding(port: DockerContainer["Ports"][number]) {
+  const target = `${port.PrivatePort}/${port.Type}`;
+  if (!port.PublicPort) return `容器端口 ${target}`;
+  const host = port.IP?.includes(":") ? `[${port.IP}]` : port.IP;
+  const source = host ? `${host}:${port.PublicPort}` : String(port.PublicPort);
+  return `${source} → ${target}`;
+}
 type ContainerAction = "start" | "stop" | "restart" | "pause" | "unpause";
 
 const containerStates = {
@@ -756,9 +903,8 @@ async function load() {
   const current = () => contextCurrent(token) && sequence === loadSequence;
   if (!current()) return;
   const api = contextAPI(token, current);
-  for (const part of inventoryParts) inventoryState.value[part] = "loading";
-
   async function readPart<T>(part: InventoryPart, path: string, apply: (value?: T) => void) {
+    inventoryState.value[part] = "loading";
     try {
       const value = await api<T>(path);
       if (!current()) return;
@@ -771,6 +917,10 @@ async function load() {
     }
   }
 
+  if (managedTemplate.value) {
+    await readPart<{ projects: DockerProject[] }>("projects", "/docker/projects", value => { projects.value = value?.projects ?? []; });
+    return;
+  }
   await Promise.all([
     readPart<Overview>("overview", "/docker", value => { overview.value = value ?? null; }),
     readPart<{ containers: DockerContainer[] }>("containers", "/docker/containers", value => { containers.value = value?.containers ?? []; }),
@@ -782,13 +932,13 @@ async function load() {
   ]);
 }
 
-function open(template?: "phpmyadmin") {
+function open(template?: { id: string; target: string; name: string }) {
   if (!alive || !props.csrf || !canOpenAppModule(props.access, "docker-manager")) return;
-  hostReview.value = undefined;
-  managedTemplate.value = template;
+  resetManager();
+  managedTemplate.value = template && { ...template };
   if (template) tab.value = "projects";
   visible.value = true;
-  restoreCreateRequest();
+  if (!template) restoreCreateRequest();
   void load();
 }
 function openHostReview(packageVersion: string, engineVersion?: string) {
@@ -970,24 +1120,66 @@ async function action(
     finishBusy(token, ticket);
   }
 }
-async function showLogs(item: DockerContainer) {
-  const token = contextToken(); if (!contextCurrent(token)) return;
-  logs.value = ""; logsName.value = nameOf(item); logsOpen.value = true;
-  const sequence = ++logSequence, current = () => logsOpen.value && sequence === logSequence;
+async function openLogs(kind: "containers" | "projects", id: string, name: string) {
+  if (!contextCurrent(contextToken())) return;
+  const length = kind === "containers" ? 64 : 32;
+  if (!/^[a-f0-9]+$/.test(id) || id.length !== length) return;
+  logSource.value = { kind, id };
+  logDraft.value = { start: "", end: "", tail: 200 };
+  logsName.value = name;
+  logsOpen.value = true;
+  await refreshLogs();
+}
+async function refreshLogs() {
+  const token = contextToken();
+  const source = logSource.value;
+  const query = logQuery.value;
+  if (!contextCurrent(token) || !source || !query || !logsOpen.value) return;
+  const queryKey = JSON.stringify(query);
+  const params = new URLSearchParams();
+  if (source.kind === "containers") {
+    if (query.since) params.set("since", String(query.since));
+    if (query.until) params.set("until", String(query.until));
+    if (query.tail !== 200) params.set("tail", String(query.tail));
+  }
+  logs.value = logError.value = "";
+  logConfirmed.value = undefined;
+  logLoading.value = true;
+  const sequence = ++logSequence;
+  const current = () => logsOpen.value && sequence === logSequence;
   const api = contextAPI(token, current);
   const ticket = startBusy();
   try {
-    const data = await api<{ logs: string }>(
-      `/docker/containers/${item.Id}/logs`,
+    const suffix = params.size ? "?" + params.toString() : "";
+    const data = await api<{ logs: string; container_id?: string; query?: typeof query }>(
+      `/docker/${source.kind}/${source.id}/logs${suffix}`,
     );
-    logs.value = data.logs || "暂无日志输出";
-    logsName.value = nameOf(item);
-    logsOpen.value = true;
-  } catch (e) {
-    if (current()) reportError(token, e);
+    if (typeof data?.logs !== "string" ||
+        source.kind === "containers" && (params.size || data.container_id !== undefined) &&
+        (data.container_id !== source.id || data.query?.since !== query.since ||
+         data.query?.until !== query.until || data.query?.tail !== query.tail))
+      throw new Error("日志回执与所选容器或查询条件不一致，请重新读取。");
+    logs.value = data.logs;
+    logConfirmed.value = queryKey;
+  } catch (cause) {
+    if (current() && !(cause instanceof ObsoleteContext))
+      logError.value = cause instanceof Error ? cause.message : String(cause);
   } finally {
+    if (current()) logLoading.value = false;
     finishBusy(token, ticket);
   }
+}
+async function showLogs(item: DockerContainer) {
+  await openLogs("containers", item.Id, nameOf(item));
+}
+function downloadLogs() {
+  if (!canDownloadLogs.value || !contextCurrent(contextToken()) || !logSource.value) return;
+  const link = document.createElement("a");
+  const href = URL.createObjectURL(new Blob([logs.value], { type: "text/plain;charset=utf-8" }));
+  link.href = href;
+  link.download = `docker-${logSource.value.id.slice(0, 12)}.log`;
+  link.click();
+  window.setTimeout(() => URL.revokeObjectURL(href), 1000);
 }
 async function removeContainer(item: DockerContainer) {
   if (retainedContainer(item)) { ElMessage.warning(retentionWarning); return; }
@@ -1234,23 +1426,7 @@ async function projectAction(
   }
 }
 async function showProjectLogs(item: DockerProject) {
-  const token = contextToken(); if (!contextCurrent(token)) return;
-  logs.value = ""; logsName.value = item.name; logsOpen.value = true;
-  const sequence = ++logSequence, current = () => logsOpen.value && sequence === logSequence;
-  const api = contextAPI(token, current);
-  const ticket = startBusy();
-  try {
-    const data = await api<{ logs: string }>(
-      `/docker/projects/${item.id}/logs`,
-    );
-    logs.value = data.logs || "暂无日志输出";
-    logsName.value = item.name;
-    logsOpen.value = true;
-  } catch (e) {
-    if (current()) reportError(token, e);
-  } finally {
-    finishBusy(token, ticket);
-  }
+  await openLogs("projects", item.id, item.name);
 }
 async function removeProject(item: DockerProject) {
   const token = contextToken(); if (!contextCurrent(token)) return;
@@ -1407,7 +1583,7 @@ async function removeVolume(item: DockerVolume) {
 <template>
   <el-dialog
     v-model="visible"
-    :title="hostReview ? 'Docker 宿主核对' : managedTemplate ? 'phpMyAdmin 管理' : 'Docker 管理'"
+    :title="hostReview ? 'Docker 宿主核对' : managedTemplate ? managedTemplate.name + ' 管理' : 'Docker 管理'"
     width="min(1180px, 96vw)"
     :close-on-click-modal="false"
     class="docker-dialog app-management-surface"
@@ -1532,12 +1708,26 @@ async function removeVolume(item: DockerVolume) {
       type="warning"
       :closable="false"
     />
+    <div v-if="inventoryState[tab] !== 'unavailable'" class="docker-list-filters">
+      <el-input
+        v-model="inventorySearch[tab]"
+        :prefix-icon="Search"
+        :placeholder="inventorySearchHint[tab]"
+        :aria-label="inventorySearchHint[tab]"
+        clearable
+        maxlength="256"
+      />
+      <el-select v-if="tab === 'containers'" v-model="containerStateFilter" aria-label="容器状态">
+        <el-option label="所有状态" value="all" />
+        <el-option v-for="(state, value) in containerStates" :key="value" :label="state.label" :value="value" />
+      </el-select>
+    </div>
     <div v-loading="loading" class="docker-list">
       <p v-if="inventoryState[tab] === 'unavailable'" role="status">
         {{ inventoryNames[tab] }}清单读取失败，请刷新重试。
       </p>
       <template v-else-if="tab === 'projects'">
-        <p v-if="managedTemplate && visibleProjects.some(project => phpMyAdminURL(project))">
+        <p v-if="managedTemplate?.id === 'phpmyadmin' && visibleProjects.some(project => phpMyAdminURL(project))">
           管理地址只监听服务器回环端口。远程浏览时，请先将该端口转发到本机，再用数据库账号登录。
         </p>
         <div class="docker-row project-row docker-columns">
@@ -1545,7 +1735,7 @@ async function removeVolume(item: DockerVolume) {
           ><span>操作</span>
         </div>
         <div
-          v-for="item in visibleProjects"
+          v-for="item in filteredProjects"
           :key="item.id"
           class="docker-row project-row"
           :data-compose-project="item.name"
@@ -1587,11 +1777,14 @@ async function removeVolume(item: DockerVolume) {
               @click="openRabbitQueues(item)">查看队列</el-button>
             <el-button v-if="isMongoDBTemplate(item.template_id)" link type="primary" :disabled="busy || item.state !== 'running'"
               @click="openMongoDatabases(item)">查看数据库</el-button>
-            <el-button v-if="isOpenLiteSpeedTemplate(item.template_id)" link type="primary" :disabled="busy || item.state !== 'running'"
-              @click="openListenerCheck(item)">检查监听</el-button>
+            <el-button v-if="isOpenLiteSpeedTemplate(item.template_id)" link type="primary" :disabled="busy"
+              @click="openOpenLiteSpeedManagement(item)">管理 OpenLiteSpeed</el-button>
             <el-button v-if="item.template_id === 'rabbitmq' || item.template_id === 'rabbitmq-440' && canMigrateRabbitMQ" link type="primary"
               :disabled="busy" @click="openRabbitMigration(item)">RabbitMQ 迁移</el-button>
-            <el-link v-if="phpMyAdminURL(item)" type="primary" :href="phpMyAdminURL(item)" target="_blank" rel="noopener noreferrer">打开 phpMyAdmin</el-link>
+            <el-button v-if="isPhpMyAdminTemplate(item.template_id)" link type="primary"
+              :disabled="busy" @click="openPhpMyAdminAccess(item)">管理 phpMyAdmin</el-button>
+            <el-button v-if="isLegacyPHP8Template(item.template_id)" link type="primary"
+              :disabled="busy" @click="openLegacyPHP(item)">管理 PHP</el-button>
             <el-button
               v-if="canBindDockerProjectSite(item)"
               link
@@ -1650,18 +1843,18 @@ async function removeVolume(item: DockerVolume) {
           </div>
         </div>
         <el-empty
-          v-if="!loading && !visibleProjects.length"
-          :description="managedTemplate ? '暂无 phpMyAdmin 实例' : '还没有 Compose 项目，可使用应用模板或受限 Compose 创建'"
+          v-if="!loading && !filteredProjects.length"
+          :description="inventoryFiltered ? '没有匹配的项目' : managedTemplate ? '暂无 ' + managedTemplate.name + ' 实例' : '还没有 Compose 项目，可使用应用模板或受限 Compose 创建'"
           :image-size="72"
         />
       </template>
       <template v-else-if="tab === 'containers'">
         <div class="docker-row docker-columns">
-          <span>名称 / ID</span><span>镜像</span><span>端口</span
+          <span>名称 / ID</span><span>镜像</span><span>端口与网络</span
           ><span>状态</span><span>操作</span>
         </div>
         <div
-          v-for="item in containers"
+          v-for="item in filteredContainers"
           :key="item.Id"
           class="docker-row"
           :data-docker-container="nameOf(item)"
@@ -1672,14 +1865,14 @@ async function removeVolume(item: DockerVolume) {
             <small v-if="retainedContainer(item)">{{ item.PanelProtectionReason || retentionWarning }}</small>
           </div>
           <span>{{ item.Image }}</span>
-          <span>{{
-            item.Ports?.length
-              ? item.Ports.map(
-                  (p) =>
-                    `${p.IP || "—"}:${p.PublicPort || "—"}→${p.PrivatePort}/${p.Type}`,
-                ).join(" · ")
-              : "—"
-          }}</span>
+          <div class="docker-container-addresses">
+            <span v-if="!item.Ports?.length">无端口记录</span>
+            <code v-for="(port, index) in item.Ports" :key="index">{{ containerPortBinding(port) }}</code>
+            <small v-for="(network, name) in item.NetworkSettings?.Networks || {}" :key="name">
+              {{ name }}<template v-if="network.IPAddress"> · {{ network.IPAddress }}</template>
+              <template v-if="network.GlobalIPv6Address"> · {{ network.GlobalIPv6Address }}</template>
+            </small>
+          </div>
           <div>
             <el-tag
               :type="containerState(item).tone"
@@ -1719,8 +1912,8 @@ async function removeVolume(item: DockerVolume) {
           </div>
         </div>
         <el-empty
-          v-if="!loading && !containers.length"
-          description="还没有容器，先拉取镜像并创建容器"
+          v-if="!loading && !filteredContainers.length"
+          :description="inventoryFiltered ? '没有匹配的容器' : '还没有容器，先拉取镜像并创建容器'"
           :image-size="72"
         />
       </template>
@@ -1730,7 +1923,7 @@ async function removeVolume(item: DockerVolume) {
           ><span>创建时间</span><span>操作</span>
         </div>
         <div
-          v-for="item in images"
+          v-for="item in filteredImages"
           :key="item.Id"
           class="docker-row image-row"
           :data-docker-image="short(item.Id)"
@@ -1754,8 +1947,8 @@ async function removeVolume(item: DockerVolume) {
           </div>
         </div>
         <el-empty
-          v-if="!loading && !images.length"
-          description="还没有镜像"
+          v-if="!loading && !filteredImages.length"
+          :description="inventoryFiltered ? '没有匹配的镜像' : '还没有镜像'"
           :image-size="72"
         />
       </template>
@@ -1765,7 +1958,7 @@ async function removeVolume(item: DockerVolume) {
           ><span>操作</span>
         </div>
         <div
-          v-for="item in networks"
+          v-for="item in filteredNetworks"
           :key="item.Id"
           class="docker-row resource-row"
           :data-docker-network="item.Name"
@@ -1794,6 +1987,11 @@ async function removeVolume(item: DockerVolume) {
             >
           </div>
         </div>
+        <el-empty
+          v-if="!loading && !filteredNetworks.length"
+          :description="inventoryFiltered ? '没有匹配的网络' : '还没有 Docker 网络'"
+          :image-size="72"
+        />
       </template>
       <template v-else-if="tab === 'volumes'">
         <div class="docker-row resource-row docker-columns">
@@ -1801,7 +1999,7 @@ async function removeVolume(item: DockerVolume) {
           ><span>操作</span>
         </div>
         <div
-          v-for="item in volumes"
+          v-for="item in filteredVolumes"
           :key="item.Name"
           class="docker-row resource-row"
           :data-docker-volume="item.Name"
@@ -1832,8 +2030,8 @@ async function removeVolume(item: DockerVolume) {
           </div>
         </div>
         <el-empty
-          v-if="!loading && !volumes.length"
-          description="还没有 Docker 卷"
+          v-if="!loading && !filteredVolumes.length"
+          :description="inventoryFiltered ? '没有匹配的卷' : '还没有 Docker 卷'"
           :image-size="72"
         />
       </template>
@@ -2199,9 +2397,19 @@ async function removeVolume(item: DockerVolume) {
   <RabbitMQQueues v-if="rabbitQueues" :key="rabbitQueues.id" :api="api" :project="rabbitQueues"
     @close="rabbitQueues = undefined" />
   <MongoDBDatabases v-if="mongoDatabases" :key="mongoDatabases.id" :api="api" :project="mongoDatabases"
+    :can-preview-documents="access?.host_admin === true"
     @close="mongoDatabases = undefined" />
   <OpenLiteSpeedListeners v-if="openLiteSpeedListeners" :key="openLiteSpeedListeners.id" :api="api" :project="openLiteSpeedListeners"
-    @close="openLiteSpeedListeners = undefined" />
+        :busy="busy || inventoryState.projects === 'loading'" :can-read-configuration="canMigrateRabbitMQ === true"
+    @service="operation => appProjectService(openLiteSpeedListeners, operation)" @logs="appProjectLogs(openLiteSpeedListeners)" @close="openLiteSpeedID = ''" />
+  <PhpMyAdminAccess v-if="phpMyAdminAccess" :key="phpMyAdminAccess.id" :api="api" :project="phpMyAdminAccess"
+    :busy="busy || inventoryState.projects === 'loading'"
+    :moved-site="phpMyAdminMovedSite" @moved="openMovedPhpMyAdmin"
+    @service="operation => appProjectService(phpMyAdminAccess, operation)" @logs="appProjectLogs(phpMyAdminAccess)" @close="phpMyAdminAccessID = ''; phpMyAdminMovedSite = ''" />
+  <LegacyPHPRuntime v-if="legacyPHPProject" :key="legacyPHPProject.id" :api="api" :project="legacyPHPProject"
+    :busy="busy || inventoryState.projects === 'loading'" :can-read-runtime="access?.host_admin === true"
+    @service="operation => appProjectService(legacyPHPProject, operation)" @logs="appProjectLogs(legacyPHPProject)"
+    @close="legacyPHPID = ''" />
   <RabbitMQMigrationPreflight v-if="rabbitMigration" :key="rabbitMigration.id" :api="api" :project="rabbitMigration"
     :targetSHA="rabbitMQTargetSHA || ''" :can-migrate="canMigrateRabbitMQ === true"
     @changed="load(); emit('rabbitmq-changed')" @close="rabbitMigration = undefined" />
@@ -2212,11 +2420,26 @@ async function removeVolume(item: DockerVolume) {
     :title="logsName + ' · 最近日志'"
     width="min(900px, 94vw)"
   >
-    <pre class="docker-logs">{{ logs }}</pre>
-    <template #footer
-      ><el-button @click="logsOpen = false">关闭</el-button></template
-    ></el-dialog
-  >
+    <div v-if="logSource?.kind === 'containers'" class="docker-log-filters">
+      <label>起始时间（本地）<input v-model="logDraft.start" type="datetime-local" :disabled="logLoading" /></label>
+      <label>结束时间（本地）<input v-model="logDraft.end" type="datetime-local" :disabled="logLoading" /></label>
+      <label>最多行数<input v-model.number="logDraft.tail" type="number" min="1" max="200" step="1" :disabled="logLoading" /></label>
+      <small>结束时间不包含该时刻。每次最多读取 256 KiB。</small>
+    </div>
+    <p v-if="logLoading" role="status">正在读取日志…</p>
+    <el-alert v-else-if="logError" :title="logError" type="error" :closable="false" />
+    <template v-else-if="logConfirmed !== undefined">
+      <el-alert v-if="logSource?.kind === 'containers' && logConfirmed !== logQueryKey"
+        title="已修改查询条件，请刷新后下载新结果。" type="info" :closable="false" />
+      <pre v-if="logs" class="docker-logs">{{ logs }}</pre>
+      <p v-else role="status">当前范围没有日志。</p>
+    </template>
+    <template #footer>
+      <el-button :disabled="logLoading || !logQuery" @click="refreshLogs">刷新日志</el-button>
+      <el-button :disabled="!canDownloadLogs" @click="downloadLogs">下载当前日志</el-button>
+      <el-button @click="logsOpen = false">关闭</el-button>
+    </template>
+  </el-dialog>
   <el-dialog v-model="credentialsOpen" title="连接信息与初始凭据" width="min(640px, 94vw)" destroy-on-close>
     <p v-if="credentialsLoading" role="status">正在读取项目凭据…</p>
     <el-alert v-else-if="credentialsError" :title="credentialsError" type="error" :closable="false" />
@@ -2323,6 +2546,23 @@ async function removeVolume(item: DockerVolume) {
 .docker-toolbar :deep(.el-tabs__header) {
   margin: 0;
 }
+.docker-container-addresses code {
+  display: block;
+  overflow-wrap: anywhere;
+}
+.docker-list-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 12px;
+  border-inline: 1px solid #e4eaf1;
+}
+.docker-list-filters :deep(.el-input) {
+  max-width: 320px;
+}
+.docker-list-filters :deep(.el-select) {
+  width: 148px;
+}
 .docker-list {
   min-height: 260px;
   border: 1px solid #e4eaf1;
@@ -2422,6 +2662,10 @@ async function removeVolume(item: DockerVolume) {
   color: #8b98a9;
   font-size: 11px;
 }
+.docker-log-filters { display: flex; flex-wrap: wrap; align-items: end; gap: 10px 14px; }
+.docker-log-filters label { display: grid; gap: 4px; min-width: 7rem; }
+.docker-log-filters input { border: 1px solid var(--panel-border, #dce5ed); border-radius: 6px; padding: 6px 8px; }
+.docker-log-filters small { flex-basis: 100%; }
 .docker-logs {
   min-height: 280px;
   max-height: 60vh;

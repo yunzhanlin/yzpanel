@@ -37,6 +37,33 @@ func TestSiteDiagnosisPathStaysOnOwnedIngress(t *testing.T) {
 	}
 }
 
+func TestSiteDiagnosisDNSUsesLocalResolverAndDistinguishesFailures(t *testing.T) {
+	real := diagnosisDNS(t.Context(), "localhost")
+	addresses, ok := real["addresses"].([]string)
+	if real["verdict"] != "pass" || !ok || len(addresses) == 0 {
+		t.Fatal("local native resolution did not return addresses", real)
+	}
+	for _, addr := range addresses {
+		if ip := net.ParseIP(addr); ip == nil || !ip.IsLoopback() {
+			t.Fatal("localhost was not resolved to a loopback address")
+		}
+	}
+	for _, tc := range []struct {
+		err  error
+		want string
+	}{
+		{context.DeadlineExceeded, "timeout"},
+		{&net.DNSError{IsNotFound: true}, "no-address"},
+		{&net.DNSError{Err: "server misbehaving"}, "resolver-error"},
+		{nil, "no-address"},
+	} {
+		got := diagnosisDNSResult(nil, 25*time.Millisecond, tc.err)
+		if got["verdict"] != "fail" || got["reason_code"] != tc.want || got["dns_ms"] != int64(25) {
+			t.Fatal("DNS failure was not classified", got)
+		}
+	}
+}
+
 func TestSiteDiagnosisManagedIngressNative(t *testing.T) {
 	id := os.Getenv("PANEL_SITE_DIAGNOSIS_NATIVE_ID")
 	if id == "" {

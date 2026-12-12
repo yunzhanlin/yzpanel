@@ -26,16 +26,23 @@ type integrityKernelTarget struct {
 	SHA       string                  `json:"sha256"`
 }
 
+type integrityKernelFileException struct {
+	Path   string `json:"path"`
+	Device uint64 `json:"device"`
+	Inode  uint64 `json:"inode"`
+}
+
 type integrityKernelPlan struct {
-	Format      int                     `json:"format"`
-	AppID       string                  `json:"app_id,omitempty"`
-	OperationID string                  `json:"operation_id"`
-	SiteID      string                  `json:"site_id"`
-	BaselineSHA string                  `json:"baseline_sha"`
-	Site        integrityInodeIdentity  `json:"site"`
-	Public      integrityInodeIdentity  `json:"public"`
-	Excludes    []string                `json:"excludes"`
-	Targets     []integrityKernelTarget `json:"targets"`
+	Format       int                            `json:"format"`
+	AppID        string                         `json:"app_id,omitempty"`
+	OperationID  string                         `json:"operation_id"`
+	SiteID       string                         `json:"site_id"`
+	BaselineSHA  string                         `json:"baseline_sha"`
+	Site         integrityInodeIdentity         `json:"site"`
+	Public       integrityInodeIdentity         `json:"public"`
+	Excludes     []string                       `json:"excludes"`
+	FileExcludes []integrityKernelFileException `json:"file_excludes,omitempty"`
+	Targets      []integrityKernelTarget        `json:"targets"`
 }
 
 func integrityKernelDigest(v any) string {
@@ -112,10 +119,9 @@ func integrityKernelExcluded(path string, excludes []string) bool {
 	return false
 }
 
-// A writable exception must be a real directory. Excluding only a file while
-// protecting its parent would break atomic replacement and misrepresent its
-// usability. The excluded directory itself remains fixed under its protected
-// parent; creation and writes within it remain available to its original UID.
+// Directory exclusions allow their contents to change. An enterprise file
+// exclusion preserves the pinned name and inode while permitting in-place
+// content writes; its immutable parent still prevents replacement.
 func (s *Service) integrityKernelPrepare(ctx context.Context, request core.IntegrityKernelRequest) (integrityKernelPlan, error) {
 	plan := integrityKernelPlan{Format: request.Format, AppID: request.AppID, OperationID: request.ID, SiteID: request.Input.SiteID, Targets: []integrityKernelTarget{}, Excludes: []string{}}
 	application := core.IntegrityKernelRequestApplication(request)
@@ -150,28 +156,40 @@ func (s *Service) integrityKernelPrepare(ctx context.Context, request core.Integ
 		return plan, err
 	}
 	if len(baseline.Excludes) > 128 {
-		return plan, errors.New("内核保护排除目录超过 128 个")
+		return plan, errors.New("内核保护排除路径超过 128 项")
 	}
+	visited := make([]string, 0, len(baseline.Excludes))
 	for _, p := range baseline.Excludes {
 		if p == "." {
 			return plan, errors.New("不能排除整个网站根目录")
 		}
-		d, e := openIntegrityFlagTarget(public, p, true)
-		if e != nil {
-			return plan, errors.New("内核保护只接受实际目录排除项：" + p)
+		if integrityKernelExcluded(p, visited) {
+			return plan, errors.New("内核保护排除路径重复或相互包含")
 		}
-		d.Close()
-		if integrityKernelExcluded(p, plan.Excludes) {
-			return plan, errors.New("内核保护排除目录重复或相互包含")
-		}
-		for _, previous := range plan.Excludes {
+		for _, previous := range visited {
 			if strings.HasPrefix(previous, p+"/") {
-				return plan, errors.New("内核保护排除目录相互包含")
+				return plan, errors.New("内核保护排除路径相互包含")
 			}
 		}
-		plan.Excludes = append(plan.Excludes, p)
+		visited = append(visited, p)
+		dir, err := openIntegrityFlagTarget(public, p, true)
+		if err == nil {
+			dir.Close()
+			plan.Excludes = append(plan.Excludes, p)
+			continue
+		}
+		if integrityKernelPlanApplication(plan) != core.IntegrityKernelEnterpriseApplication {
+			return plan, errors.New("内核保护只接受实际目录排除项：" + p)
+		}
+		exclusion, err := readIntegrityKernelFileException(public, p)
+		if err != nil || exclusion.Device != plan.Public.Device {
+			return plan, errors.New("企业防篡改例外必须是同一文件系统的实际目录或普通文件：" + p)
+		}
+		plan.FileExcludes = append(plan.FileExcludes, exclusion)
 	}
 	sort.Strings(plan.Excludes)
+	sort.Slice(plan.FileExcludes, func(i, j int) bool { return plan.FileExcludes[i].Path < plan.FileExcludes[j].Path })
+	fileExcludes := integrityKernelFileExceptionsByPath(plan.FileExcludes)
 	files, directories, total := 0, 0, int64(0)
 	err = fs.WalkDir(site.public.FS(), ".", func(path string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
@@ -185,6 +203,13 @@ func (s *Service) integrityKernelPrepare(ctx context.Context, request core.Integ
 				return fs.SkipDir
 			}
 			return errors.New("排除目录类型发生变化")
+		}
+		if expected, excluded := fileExcludes[path]; excluded {
+			if err := verifyIntegrityKernelFileException(public, expected); err != nil {
+				return err
+			}
+			delete(fileExcludes, path)
+			return nil
 		}
 		if len(plan.Targets) >= integrityKernelTargets {
 			return errors.New("内核保护目录和文件数量超过完整处理预算")
@@ -235,6 +260,9 @@ func (s *Service) integrityKernelPrepare(ctx context.Context, request core.Integ
 	if err != nil {
 		return plan, err
 	}
+	if len(fileExcludes) != 0 {
+		return plan, errors.New("原文件例外缺失，未启用内核保护")
+	}
 	if files != len(baseline.Files) {
 		return plan, errors.New("原基线文件缺失，未启用")
 	}
@@ -266,7 +294,7 @@ func (s *Service) integrityKernelPrepare(ctx context.Context, request core.Integ
 }
 
 func validateIntegrityKernelPlan(plan integrityKernelPlan) error {
-	if integrityKernelPlanApplication(plan) == "" || !core.ValidID(plan.OperationID) || !core.ValidID(plan.SiteID) || !phpValidSHA(plan.BaselineSHA) || plan.Site.Inode == 0 || plan.Public.Inode == 0 || len(plan.Targets) < 1 || len(plan.Targets) > integrityKernelTargets || len(plan.Excludes) > 128 {
+	if integrityKernelPlanApplication(plan) == "" || !core.ValidID(plan.OperationID) || !core.ValidID(plan.SiteID) || !phpValidSHA(plan.BaselineSHA) || plan.Site.Inode == 0 || plan.Public.Inode == 0 || len(plan.Targets) < 1 || len(plan.Targets) > integrityKernelTargets || len(plan.Excludes)+len(plan.FileExcludes) > 128 {
 		return errors.New("内核保护原计划格式、容量或身份无效")
 	}
 	for i, p := range plan.Excludes {
@@ -279,16 +307,30 @@ func validateIntegrityKernelPlan(plan integrityKernelPlan) error {
 			}
 		}
 	}
+	if len(plan.FileExcludes) > 0 && integrityKernelPlanApplication(plan) != core.IntegrityKernelEnterpriseApplication {
+		return errors.New("只有企业防篡改支持原文件例外")
+	}
+	fileExcludes := make(map[string]bool, len(plan.FileExcludes))
+	for _, entry := range plan.FileExcludes {
+		if !core.ValidFilePath(entry.Path, false) || entry.Path == "." || entry.Inode == 0 ||
+			entry.Device != plan.Public.Device || fileExcludes[entry.Path] || integrityKernelExcluded(entry.Path, plan.Excludes) {
+			return errors.New("原文件例外路径或 inode 无效")
+		}
+		fileExcludes[entry.Path] = true
+	}
+
 	seen := map[string]bool{}
+	seenDirectories := map[string]bool{}
 	files, dirs := 0, 0
 	var total int64
 	for i, target := range plan.Targets {
 		identity := target.Original.Identity
-		if !fs.ValidPath(target.Path) || target.Path == "." && !target.Directory || target.Path != "." && !core.ValidFilePath(target.Path, false) || seen[target.Path] || identity.Device != plan.Public.Device || identity.Inode == 0 || target.Original.Flags < 0 || integrityKernelExcluded(target.Path, plan.Excludes) {
+		if !fs.ValidPath(target.Path) || target.Path == "." && !target.Directory || target.Path != "." && !core.ValidFilePath(target.Path, false) || seen[target.Path] || identity.Device != plan.Public.Device || identity.Inode == 0 || target.Original.Flags < 0 || integrityKernelExcluded(target.Path, plan.Excludes) || fileExcludes[target.Path] {
 			return errors.New("内核保护原对象路径或见证无效")
 		}
 		seen[target.Path] = true
 		if target.Directory {
+			seenDirectories[target.Path] = true
 			dirs++
 			if identity.Mode&unix.S_IFMT != unix.S_IFDIR || identity.Links < 1 || target.SHA != "" {
 				return errors.New("内核保护目录原见证无效")
@@ -314,6 +356,15 @@ func validateIntegrityKernelPlan(plan integrityKernelPlan) error {
 			if !seen[parent] {
 				return errors.New("内核保护原父目录顺序缺失")
 			}
+		}
+	}
+	for _, exclusion := range plan.FileExcludes {
+		parent := "."
+		if index := strings.LastIndexByte(exclusion.Path, '/'); index >= 0 {
+			parent = exclusion.Path[:index]
+		}
+		if !seenDirectories[parent] {
+			return errors.New("原文件例外的父目录不在受管保护范围")
 		}
 	}
 	if files > 10000 || dirs > 4097 || total > moduleMaxBytes {

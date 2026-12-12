@@ -24,8 +24,23 @@ type RedisInstance struct {
 	Clients     int              `json:"clients,omitempty"`
 	UsedMemory  int64            `json:"used_memory,omitempty"`
 	LogicalDBs  []RedisLogicalDB `json:"logical_dbs,omitempty"`
+	Load        *RedisLoad       `json:"load,omitempty"`
 
-	AuthMode string `json:"auth_mode,omitempty"`
+	PHPSessionSiteID string `json:"php_session_site_id,omitempty"`
+	AuthMode         string `json:"auth_mode,omitempty"`
+}
+
+type RedisLoad struct {
+	SampledAt           string  `json:"sampled_at"`
+	UptimeSeconds       uint64  `json:"uptime_seconds"`
+	CommandsPerSec      uint64  `json:"commands_per_second"`
+	TotalCommands       uint64  `json:"total_commands"`
+	CacheHits           uint64  `json:"cache_hits"`
+	CacheMisses         uint64  `json:"cache_misses"`
+	EvictedKeys         uint64  `json:"evicted_keys"`
+	PeakMemoryBytes     *uint64 `json:"peak_memory_bytes,omitempty"`
+	RejectedConnections *uint64 `json:"rejected_connections,omitempty"`
+	ExpiredKeys         *uint64 `json:"expired_keys,omitempty"`
 }
 type RedisLogicalDB struct {
 	Index      int   `json:"index"`
@@ -38,7 +53,11 @@ func ValidateRedisInstance(v RedisInstance) error {
 	if v.AuthMode != "" && v.AuthMode != RedisACLAuthMode && v.AuthMode != RedisLegacyACLAuthMode {
 		return errors.New("Redis 认证身份无效")
 	}
-	if !ValidID(v.ID) || !redisInstanceName.MatchString(v.Name) || v.Port < 16379 || v.Port > 16999 || v.MaxMemoryMB < 32 || v.MaxMemoryMB > 16384 {
+	if v.PHPSessionSiteID == "" && (v.Port < 16379 || v.Port > 16999) ||
+		v.PHPSessionSiteID != "" && (!ValidID(v.PHPSessionSiteID) || v.Port != 0 || v.AuthMode != RedisACLAuthMode) {
+		return errors.New("普通 Redis 实例须使用可用回环端口，PHP 会话专用实例须绑定站点并使用 Unix 套接字")
+	}
+	if !ValidID(v.ID) || !redisInstanceName.MatchString(v.Name) || v.MaxMemoryMB < 32 || v.MaxMemoryMB > 16384 {
 		return errors.New("Redis 实例名称、端口或内存限制无效")
 	}
 	r, ok := runtimecatalog.Find(v.ReleaseID)
@@ -51,6 +70,8 @@ func ValidateRedisInstance(v RedisInstance) error {
 func (a *Server) redisRoutes(m *http.ServeMux) {
 	a.redisAuthRoutes(m)
 	a.redisPersistenceRoutes(m)
+	m.HandleFunc("GET /api/redis/instances/{id}/configuration", a.authorize(a.redisConfiguration))
+	m.HandleFunc("POST /api/redis/instances/{id}/configuration", a.authorize(a.redisConfiguration))
 	m.HandleFunc("GET /api/redis/instances/{id}/keys/hash-field", a.authorize(func(w http.ResponseWriter, r *http.Request, u identity) {
 		id := r.PathValue("id")
 		db, err := strconv.Atoi(r.URL.Query().Get("db"))
@@ -296,7 +317,20 @@ func (a *Server) redisRoutes(m *http.ServeMux) {
 		in.ID = ID()
 		in.CreatedAt = Now()
 		in.LogicalDBs = nil
+		in.Load = nil
 		in.AuthMode = RedisACLAuthMode
+		if in.PHPSessionSiteID != "" {
+			access, err := a.Store.UserAccess(u.ID)
+			if err != nil || !fullAdministrator(access) || len(access.SiteIDs) != 0 {
+				fail(w, http.StatusForbidden, "只有完整管理员可以创建 PHP 会话专用 Redis")
+				return
+			}
+			site, err := a.Store.Site(in.PHPSessionSiteID)
+			if err != nil || site.PHPVersionID == "" || site.Settings.Mode != "files" {
+				fail(w, http.StatusBadRequest, "请选择已有 PHP-FPM 的网站")
+				return
+			}
+		}
 		if e := ValidateRedisInstance(in); e != nil {
 			fail(w, 400, e.Error())
 			return

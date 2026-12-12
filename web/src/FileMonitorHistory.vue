@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import {computed,onUnmounted,ref,watch} from 'vue';
 import {formatPanelDateTime} from './panelTime';
-import {monitorHistoryRows,monitorHistoryReply,monitorChangeName,monitorTriggerName,type MonitorHistoryEvent,type MonitorHistoryReply} from './fileMonitorHistory';
+import {monitorHistoryRows,monitorHistoryReply,monitorChangeName,monitorPHPScanText,monitorTriggerName,type MonitorHistoryEvent,type MonitorHistoryReply} from './fileMonitorHistory';
 const props=defineProps<{history:Record<string,unknown>;api:<T>(path:string,method?:string,body?:unknown)=>Promise<T>;sites:{id:string;name:string;domain:string}[];active:boolean;canRestore?:boolean}>();
 const emit=defineEmits<{restore:[siteID:string,path:string]}>();
 const rows=computed(()=>monitorHistoryRows(props.history));
 const selected=ref<MonitorHistoryEvent>(),detail=ref<MonitorHistoryReply>(),pending=ref(false),error=ref('');let generation=0;
+const showPHPScan=computed(()=>detail.value?.detail?.rows.some(row=>row.php_scan!==undefined));
 function reset(){generation++;selected.value=undefined;detail.value=undefined;pending.value=false;error.value='';}
 watch(()=>[props.history,props.active],reset);onUnmounted(reset);
 function siteName(id?:string){const site=props.sites.find(v=>v.id===id);return site?`${site.name} · ${site.domain}`:id||'多网站或全局操作';}
@@ -37,7 +38,7 @@ function download(){if(!detail.value||detail.value.state!=='available')return;co
    <template v-if="detail?.state==='available'&&detail.detail">
     <p>本次核查发现 {{detail.detail.total}} 项基线差异，展示 {{detail.detail.rows.length}} 项。<span v-if="detail.detail.limited">本次明细超过容量，列表不完整。</span></p>
     <p v-if="!detail.detail.total">本次核查未发现基线差异。</p>
-    <div v-if="detail.detail.rows.length" class="scroll" role="region" aria-label="历史文件变更明细" tabindex="0"><table><thead><tr><th>网站</th><th>相对路径</th><th>变化类型</th><th>基线 SHA-256</th><th>核查 SHA-256</th><th v-if="canRestore">备份</th></tr></thead><tbody><tr v-for="row in detail.detail.rows" :key="row.site_id+'/'+row.path"><td>{{siteName(row.site_id)}}</td><td>{{row.path}}</td><td>{{monitorChangeName(row.kind)}}</td><td><code>{{row.before||'—'}}</code></td><td><code>{{row.after||'—'}}</code></td><td v-if="canRestore"><el-button v-if="row.before" link @click="emit('restore',row.site_id,row.path)">核对当前备份</el-button><span v-else>—</span></td></tr></tbody></table></div>
+    <div v-if="detail.detail.rows.length" class="scroll" role="region" aria-label="历史文件变更明细" tabindex="0"><table><thead><tr><th>网站</th><th>相对路径</th><th>变化类型</th><th>基线 SHA-256</th><th>核查 SHA-256</th><th v-if="showPHPScan">PHP 规则命中</th><th v-if="canRestore">备份</th></tr></thead><tbody><tr v-for="row in detail.detail.rows" :key="row.site_id+'/'+row.path"><td>{{siteName(row.site_id)}}</td><td>{{row.path}}</td><td>{{monitorChangeName(row.kind)}}</td><td><code>{{row.before||'—'}}</code></td><td><code>{{row.after||'—'}}</code></td><td v-if="showPHPScan">{{monitorPHPScanText(row.php_scan)}}</td><td v-if="canRestore"><el-button v-if="row.before" link @click="emit('restore',row.site_id,row.path)">核对当前备份</el-button><span v-else>—</span></td></tr></tbody></table></div>
     <el-button @click="download">下载这次核查明细</el-button>
    </template>
   </section>

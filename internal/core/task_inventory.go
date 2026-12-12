@@ -27,6 +27,9 @@ func ValidTaskInventoryView(view string) bool {
 }
 
 func (a *Server) taskInventoryRoutes(m *http.ServeMux) {
+	m.HandleFunc("GET /api/app-modules/task-manager/services/{unit}", a.authorize(func(w http.ResponseWriter, r *http.Request, u identity) {
+		a.hostServiceDetail(w, r, u, "/v1/app-modules/task-manager/services/")
+	}))
 	m.HandleFunc("GET /api/app-modules/task-manager/inventory/{view}", a.authorize(func(w http.ResponseWriter, r *http.Request, u identity) {
 		view := r.PathValue("view")
 		if !ValidTaskInventoryView(view) {

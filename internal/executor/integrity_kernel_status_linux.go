@@ -11,7 +11,7 @@ import (
 	"local/panel/internal/core"
 )
 
-const integrityKernelScope = "Linux 原生不可变标记保护实际受管网站：阻止受保护文件写入及保护目录内的新增、改名和删除。按 inode 核对，不跟随符号链接、硬链接或其他挂载。原有标记和数字所有者保留。排除项仅为现存目录，目录内部可写，其名称仍受父目录保护。不是进程白名单或对抗具备相同内核权限的 Root；执行器需要 CAP_LINUX_IMMUTABLE。启停逐项执行，未完成或中断不会宣称整体成功；不会自动重跑、清理旧记录或删除用户数据。"
+const integrityKernelScope = "Linux 原生不可变标记保护实际受管网站：阻止受保护文件写入及保护目录内的新增、改名和删除。按 inode 核对，不跟随符号链接、硬链接或其他挂载。原有标记和数字所有者保留。不是进程白名单或对抗具备相同内核权限的 Root；执行器需要 CAP_LINUX_IMMUTABLE。启停逐项执行，未完成或中断不会宣称整体成功；不会自动重跑、清理旧记录或删除用户数据。"
 
 func (s *Service) integrityKernelAppReceipt(ctx context.Context, applications ...string) (string, error) {
 	application, err := integrityKernelApplicationArgument(applications)
@@ -45,6 +45,9 @@ func (s *Service) integrityKernelStatus(ctx context.Context, site string, applic
 	}
 	if application == core.IntegrityKernelEnterpriseApplication {
 		out.AppID = application
+		out.Scope += "现有目录与普通文件均可按路径排除，保留原写权限。受保护父目录仍会阻止替换和改名。"
+	} else {
+		out.Scope += "可排除现有目录。目录内部保留原写权限，其名称仍受父目录保护。"
 	}
 	if !core.ValidID(site) {
 		return out, errors.New("内核保护网站标识无效")

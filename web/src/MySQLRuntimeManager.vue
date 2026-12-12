@@ -1,6 +1,11 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref } from "vue";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { ElMessageBox } from "element-plus";
+import MySQLTuningManager from "./MySQLTuningManager.vue";
+import MySQLConfiguration from "./MySQLConfiguration.vue";
+import MySQLStorage from "./MySQLStorage.vue";
+import MySQLBinaryLogs from "./MySQLBinaryLogs.vue";
+import MySQLMemoryProtection from "./MySQLMemoryProtection.vue";
 import { databaseServiceView, type DatabaseServiceObservation, type DatabaseServiceRecord } from "./databaseServiceState";
 import { formatPanelDateTime } from "./panelTime";
 
@@ -8,22 +13,133 @@ interface Server extends DatabaseServiceRecord { name: string }
 interface Instance extends DatabaseServiceObservation { socket: string; data_dir: string; system_user: string }
 interface Inventory { servers: Server[]; actual: { servers: Instance[] } }
 interface Connections { sampled_at: string; connections: { server_id: string; clients: number }[] }
+interface Diagnostics {
+  server_id: string; release_id: string; sampled_at: string; sample_state: string;
+  settings: Record<string, string>; counters: Record<string, string>;
+  transport?: { required?: boolean; protocols?: string[]; not_before?: string; not_after?: string };
+  log_state: string; error_log?: string; log_truncated?: boolean;
+  slow_log_state?: string; slow_log?: string; slow_log_truncated?: boolean;
+}
 const props = defineProps<{
   api: <T>(path: string, method?: string, body?: unknown) => Promise<T>;
   onJob: (id: string) => Promise<void>;
+  canManageTransport?: boolean;
 }>();
 const emit = defineEmits<{ databases: [] }>();
 const visible = ref(false), busy = ref(false), actionBusy = ref(false);
-const selected = ref(""), tab = ref("service"), error = ref(""), connectionsError = ref("");
+const selected = ref(""), preferredRelease = ref(""), tab = ref("service"), error = ref(""), connectionsError = ref("");
 const inventory = ref<Inventory>(), connections = ref<Connections>();
-let epoch = 0;
+const diagnostics = ref<Diagnostics>(), diagnosticsBusy = ref(false), diagnosticsError = ref("");
+const transportRevision = ref(0);
+const diagnosticsRevision = ref(0), logSearch = ref("");
+const logTabs = [
+  {kind: "error", name: "error-log", label: "错误日志"},
+  {kind: "slow", name: "slow-log", label: "慢查询日志"},
+] as const;
+const activeLog = computed(() => logTabs.find(entry => entry.name === tab.value)?.kind);
+
+let epoch = 0, diagnosticsEpoch = 0;
 const current = computed(() => inventory.value?.servers.find(item => item.id === selected.value));
 const observation = computed(() => inventory.value?.actual.servers.find(item => item.id === selected.value));
 const service = computed(() => current.value ? databaseServiceView(current.value, observation.value, !!inventory.value) : undefined);
 const connection = computed(() => connections.value?.connections.find(item => item.server_id === selected.value));
 const stateNames = {running:"运行正常",stopped:"已停止",creating:"创建中",attention:"需核对"};
+const diagnosticSettings = {
+  max_connections: "最大连接数", innodb_buffer_pool_size: "InnoDB 缓冲池（字节）",
+  innodb_redo_log_capacity: "Redo 日志容量（字节）", table_open_cache: "表缓存",
+  slow_query_log: "慢日志", log_output: "日志输出", long_query_time: "慢查询阈值（秒）",
+  log_bin: "二进制日志", performance_schema: "Performance Schema",
+};
+const slowLogMessages: Record<string, string> = {
+  disabled: "该实例未启用慢查询日志。",
+  no_file_output: "当前实例没有文件形式的慢查询日志。",
+  outside_instance: "当前慢日志文件未绑定到此实例的日志或数据目录。",
+  missing: "该实例尚未生成慢查询日志文件。",
+  restricted: "慢查询日志仅完整主机管理员可见。",
+  unavailable: "无法核对该实例的慢查询日志。",
+};
+const diagnosticCounters = {
+  uptime: "运行时长（秒）", threads_connected: "当前连接线程", threads_running: "正在运行线程",
+  max_used_connections: "连接峰值", queries: "累计查询", slow_queries: "累计慢查询", aborted_connects: "累计连接失败",
+};
+const sampleMessages: Record<string, string> = {
+  unavailable: "暂无实时数据。请核对实例服务状态后重试。",
+  deferred: "实例正在维护，实时采样暂缓。",
+  identity_mismatch: "实际端口、目录或版本与该实例记录不一致。",
+};
 
-async function refresh(preferredRelease = "") {
+const certificateStatus = computed(() => {
+  const sample = diagnostics.value;
+  const transport = sample?.transport;
+  if (!sample || !transport?.not_before || !transport.not_after) return;
+  const from = Date.parse(transport.not_before), until = Date.parse(transport.not_after);
+  const observed = Date.parse(sample.sampled_at);
+  if (!Number.isFinite(observed) || !(from < until)) return;
+  if (observed < from) return "待生效";
+  if (observed >= until) return "已过期";
+  return "有效期内";
+});
+
+const logSources = computed(() => {
+  const snapshot = diagnostics.value;
+  return {
+    error: snapshot?.log_state === "ready" ? snapshot.error_log || "" : "",
+    slow: snapshot?.slow_log_state === "ready" ? snapshot.slow_log || "" : "",
+  };
+});
+const filteredLogs = computed(() => {
+  const term = logSearch.value.trim().toLowerCase();
+  const sources = logSources.value;
+  if (!term) return sources;
+  const matches = (entry: string) => entry.toLowerCase().includes(term);
+  return {
+    error: sources.error.split("\n").filter(matches).join("\n"),
+    slow: sources.slow.split(/(?=^# Time: )/m).filter(matches).join(""),
+  };
+});
+
+function downloadLog(kind: keyof typeof logSources.value) {
+  const snapshot = diagnostics.value;
+  const server = current.value;
+  const content = filteredLogs.value[kind];
+  if (!visible.value || activeLog.value !== kind || busy.value || diagnosticsBusy.value ||
+      !server || snapshot?.server_id !== server.id || snapshot.release_id !== server.release_id || !content) return;
+
+  const href = URL.createObjectURL(new Blob([content], {type: "text/plain;charset=utf-8"}));
+  const link = document.createElement("a");
+  link.href = href;
+  link.download = kind === "error" ? "mysql-error.log" : "mysql-slow.log";
+  link.click();
+  window.setTimeout(() => URL.revokeObjectURL(href), 1000);
+}
+
+watch([visible, selected, tab], () => { logSearch.value = ""; }, {flush: "sync"});
+
+watch([visible, tab, selected, busy, transportRevision, diagnosticsRevision], async () => {
+  const request = ++diagnosticsEpoch;
+  diagnostics.value = undefined;
+  diagnosticsError.value = "";
+  diagnosticsBusy.value = false;
+  const server = current.value;
+  const scope = tab.value === "transport" || tab.value === "diagnostics" ? "metrics" : activeLog.value;
+  if (!visible.value || !scope || busy.value || !server) return;
+  diagnosticsBusy.value = true;
+  try {
+    const result = await props.api<Diagnostics>(`/databases/instances/${server.id}/diagnostics?scope=${scope}`);
+    if (request !== diagnosticsEpoch) return;
+    if (server.id !== result.server_id || server.release_id !== result.release_id) {
+      diagnosticsError.value = "返回的诊断数据与当前实例不符。";
+      return;
+    }
+    diagnostics.value = result;
+  } catch (cause) {
+    if (request === diagnosticsEpoch) diagnosticsError.value = (cause as Error).message;
+  } finally {
+    if (request === diagnosticsEpoch) diagnosticsBusy.value = false;
+  }
+});
+
+async function refresh() {
   const request = ++epoch;
   busy.value = true;
   error.value = connectionsError.value = "";
@@ -33,7 +149,10 @@ async function refresh(preferredRelease = "") {
     if (request !== epoch) return;
     inventory.value = result;
     if (!result.servers.some(item => item.id === selected.value)) {
-      selected.value = result.servers.find(item => item.release_id === preferredRelease)?.id || result.servers[0]?.id || "";
+      const matching = preferredRelease.value
+        ? result.servers.find(item => item.release_id === preferredRelease.value)
+        : result.servers[0];
+      selected.value = matching?.id || "";
     }
     try {
       const sample = await props.api<Connections>("/databases/connections");
@@ -48,14 +167,16 @@ async function refresh(preferredRelease = "") {
   }
 }
 
-function inspect(preferredRelease = "") {
+function inspect(release = "") {
+  preferredRelease.value = release;
   selected.value = "";
   tab.value = "service";
   visible.value = true;
-  void refresh(preferredRelease);
+  void refresh();
 }
 function close() {
   ++epoch;
+  ++diagnosticsEpoch;
   inventory.value = connections.value = undefined;
   busy.value = actionBusy.value = false;
 }
@@ -84,6 +205,47 @@ async function operate(action: "start" | "stop" | "restart", label: string) {
     if (request === epoch) actionBusy.value = false;
   }
 }
+const canChangePort = computed(() => props.canManageTransport && service.value?.state === "stopped" && tab.value === "endpoint");
+async function changePort() {
+  const server = current.value, request = epoch;
+  if (!server || !canChangePort.value || actionBusy.value || busy.value) return;
+  actionBusy.value = true;
+  error.value = "";
+  try {
+    const {value} = await ElMessageBox.prompt(
+      `「${server.name}」目前使用 ${server.port}。保存后由下次启动使用新端口，请同步修改使用 TCP 的应用连接。`,
+      "修改 MySQL 端口",
+      {
+        type: "warning", inputValue: String(server.port), confirmButtonText: "保存端口", cancelButtonText: "取消",
+        inputValidator: (candidate) => {
+          const value = Number(candidate);
+          return (/^\d{5}$/.test(candidate) && value >= 13306 && value <= 13999 && value !== server.port) ||
+            "请输入与当前不同的端口，范围为 13306–13999。";
+        },
+      },
+    );
+    if (!visible.value || request !== epoch || selected.value !== server.id || !canChangePort.value) return;
+    const {job_id} = await props.api<{job_id:string}>(`/databases/instances/${server.id}/port`, "POST", {
+      expected_port: server.port, port: Number(value),
+    });
+    if (request !== epoch) return;
+    if (!/^[a-f0-9]{32}$/.test(job_id)) throw new Error("请在任务中心核对端口修改请求。");
+    visible.value = false;
+    await props.onJob(job_id);
+  } catch (cause) {
+    if (request === epoch && cause instanceof Error) error.value = cause.message;
+  } finally {
+    if (request === epoch) actionBusy.value = false;
+  }
+}
+async function openStorageJob(id: string) {
+  visible.value = false;
+  try {
+    await props.onJob(id);
+  } catch (cause) {
+    if (cause instanceof Error) error.value = cause.message;
+  }
+}
 onBeforeUnmount(close);
 defineExpose({ inspect });
 </script>
@@ -99,7 +261,7 @@ defineExpose({ inspect });
     </div>
     <el-alert v-if="error" :title="error" type="error" :closable="false" />
     <div v-loading="busy" class="mysql-runtime-content">
-      <el-tabs v-if="current" v-model="tab">
+      <el-tabs v-if="current" v-model="tab" class="mysql-runtime-tabs">
         <el-tab-pane name="service" label="服务">
           <el-tag v-if="service" :type="service.state === 'running' ? 'success' : service.state === 'attention' ? 'warning' : 'info'">{{ stateNames[service.state] }}</el-tag>
           <p v-if="service?.detail" role="status">{{ service.detail }}</p>
@@ -112,11 +274,21 @@ defineExpose({ inspect });
           <el-button v-for="item in service?.actions || []" :key="item.action" :disabled="actionBusy || busy" @click="operate(item.action, item.label)">{{ item.label }}</el-button>
           <el-button v-if="service?.state === 'running'" :disabled="actionBusy || busy" @click="operate('restart', '重启')">重启</el-button>
         </el-tab-pane>
-        <el-tab-pane name="endpoint" label="端口与存储">
+        <el-tab-pane v-if="canManageTransport" name="configuration" label="配置文件" lazy>
+          <MySQLConfiguration v-if="tab === 'configuration'" :server="current" :api="api" />
+        </el-tab-pane>
+        <el-tab-pane name="endpoint" label="端口配置">
           <dl class="mysql-runtime-properties">
-            <dt>面板记录端口</dt><dd>{{ current.port }}</dd>
-            <dt>实际端口</dt><dd>{{ observation?.port ?? '待核对' }}</dd>
+            <dt>已保存端口</dt><dd>{{ current.port }}</dd>
+            <dt>实际监听端口</dt><dd>{{ observation?.service_state === 'active' && observation.authenticated ? observation.port : service?.state === 'stopped' ? '实例未运行' : '待核对' }}</dd>
             <dt>Unix 套接字</dt><dd>{{ observation?.socket || '待核对' }}</dd>
+          </dl>
+          <el-button v-if="canManageTransport" type="primary" :loading="actionBusy" :disabled="!canChangePort || busy" @click="changePort">修改端口</el-button>
+          <p v-if="canManageTransport && service?.state === 'running'">请先在「服务」中停止实例。</p>
+        </el-tab-pane>
+        <el-tab-pane name="storage" label="存储位置" lazy>
+          <MySQLStorage v-if="tab === 'storage' && canManageTransport" :server="current" :api="api" :busy="busy || actionBusy" @move-job="openStorageJob" />
+          <dl v-else-if="!canManageTransport" class="mysql-runtime-properties">
             <dt>数据目录</dt><dd>{{ observation?.data_dir || '待核对' }}</dd>
           </dl>
         </el-tab-pane>
@@ -127,7 +299,117 @@ defineExpose({ inspect });
             <dt>采样时间</dt><dd>{{ connections ? formatPanelDateTime(connections.sampled_at) : '待核对' }}</dd>
           </dl>
         </el-tab-pane>
+        <el-tab-pane name="tuning" label="性能设置" lazy>
+          <MySQLTuningManager :api="api" :instance="current.id" :release="current.release_id" :active="visible && tab === 'tuning' && !busy" />
+        </el-tab-pane>
+        <el-tab-pane name="diagnostics" label="当前状态">
+          <div v-loading="diagnosticsBusy" class="mysql-diagnostics">
+            <div class="mysql-runtime-toolbar">
+              <el-button :disabled="busy || diagnosticsBusy" @click="diagnosticsRevision++">刷新状态数据</el-button>
+            </div>
+            <el-alert v-if="diagnosticsError" :title="diagnosticsError" type="error" :closable="false" />
+            <template v-if="diagnostics">
+              <p>采样时间 {{ formatPanelDateTime(diagnostics.sampled_at) }}</p>
+              <el-alert v-if="diagnostics.sample_state !== 'ready'"
+                :title="sampleMessages[diagnostics.sample_state] || '实时状态待核对'" type="warning" :closable="false" />
+              <div v-else class="mysql-diagnostic-columns">
+                <section aria-label="生效参数">
+                  <h3>生效参数</h3>
+                  <dl class="mysql-runtime-properties">
+                    <template v-for="(label, key) in diagnosticSettings" :key="key">
+                      <dt>{{ label }}</dt><dd>{{ diagnostics.settings[key] ?? '暂无数据' }}</dd>
+                    </template>
+                  </dl>
+                </section>
+                <section aria-label="运行计数">
+                  <h3>运行计数</h3>
+                  <dl class="mysql-runtime-properties">
+                    <template v-for="(label, key) in diagnosticCounters" :key="key">
+                      <dt>{{ label }}</dt><dd>{{ diagnostics.counters[key] ?? '暂无数据' }}</dd>
+                    </template>
+                  </dl>
+                </section>
+              </div>
+            </template>
+          </div>
+        </el-tab-pane>
+        <el-tab-pane v-for="entry in logTabs" :key="entry.name" :name="entry.name" :label="entry.label" lazy>
+          <div v-if="tab === entry.name" v-loading="diagnosticsBusy" class="mysql-diagnostics">
+            <div class="mysql-runtime-toolbar">
+              <el-input v-if="logSources[entry.kind]" v-model="logSearch" aria-label="筛选 MySQL 日志"
+                :placeholder="`搜索当前实例的${entry.label}`" maxlength="160" clearable />
+              <el-button :disabled="busy || diagnosticsBusy" @click="diagnosticsRevision++">刷新日志</el-button>
+            </div>
+            <el-alert v-if="diagnosticsError" :title="diagnosticsError" type="error" :closable="false" />
+            <template v-if="diagnostics">
+              <p>采样时间 {{ formatPanelDateTime(diagnostics.sampled_at) }}</p>
+              <section v-if="entry.kind === 'error'" aria-label="错误日志">
+                <div class="mysql-runtime-toolbar">
+                  <h3>错误日志</h3>
+                  <el-button v-if="logSources.error" size="small" :disabled="!filteredLogs.error" @click="downloadLog('error')">下载错误日志</el-button>
+                </div>
+                <template v-if="diagnostics.log_state === 'ready'">
+                  <p v-if="diagnostics.log_truncated">显示最近 32 KiB 内的完整行。</p>
+                  <pre v-if="filteredLogs.error" tabindex="0">{{ filteredLogs.error }}</pre>
+                  <p v-else>{{ logSources.error ? "错误日志没有匹配项。" : "错误日志暂无记录。" }}</p>
+                </template>
+                <p v-else-if="diagnostics.log_state === 'missing'">该实例尚未生成错误日志。</p>
+                <p v-else-if="diagnostics.log_state === 'restricted'">错误日志仅完整主机管理员可见。</p>
+                <p v-else>无法核对该实例的错误日志。</p>
+              </section>
+              <section v-else aria-label="慢查询日志">
+                <div class="mysql-runtime-toolbar">
+                  <h3>慢查询日志</h3>
+                  <el-button v-if="logSources.slow" size="small" :disabled="!filteredLogs.slow" @click="downloadLog('slow')">下载慢查询日志</el-button>
+                </div>
+                <template v-if="diagnostics.slow_log_state === 'ready'">
+                  <p v-if="diagnostics.slow_log_truncated">显示文件末尾最多 32 KiB 的内容。</p>
+                  <pre v-if="filteredLogs.slow" tabindex="0">{{ filteredLogs.slow }}</pre>
+                  <p v-else>{{ logSources.slow ? "慢查询日志没有匹配项。" : "慢查询日志暂无记录。" }}</p>
+                </template>
+                <p v-else>{{ slowLogMessages[diagnostics.slow_log_state || "unavailable"] || slowLogMessages.unavailable }}</p>
+              </section>
+            </template>
+          </div>
+        </el-tab-pane>
+        <el-tab-pane name="binary-logs" label="二进制日志" lazy>
+          <MySQLBinaryLogs :api="api" :instance="current.id" :release="current.release_id"
+            :active="visible && tab === 'binary-logs' && !busy" @retention="tab = 'tuning'" />
+        </el-tab-pane>
+        <el-tab-pane v-if="canManageTransport" name="memory-protection" label="内存保护" lazy>
+          <MySQLMemoryProtection :key="current.id" :api="api" :instance="current.id" :release="current.release_id"
+            :active="visible && tab === 'memory-protection' && !busy && !actionBusy" :running="service?.state === 'running'"
+            @restart="operate('restart', '重启')" />
+        </el-tab-pane>
+        <el-tab-pane name="transport" label="TLS 连接" lazy>
+          <div v-loading="diagnosticsBusy" class="mysql-diagnostics">
+            <div class="mysql-runtime-toolbar">
+              <el-button :disabled="busy || diagnosticsBusy" @click="diagnosticsRevision++">刷新诊断</el-button>
+            </div>
+            <el-alert v-if="diagnosticsError" :title="diagnosticsError" type="error" :closable="false" />
+            <el-alert v-else-if="diagnostics && diagnostics.sample_state !== 'ready'"
+              :title="sampleMessages[diagnostics.sample_state] || '实时状态待核对'" type="warning" :closable="false" />
+            <template v-else-if="diagnostics?.transport">
+              <dl class="mysql-runtime-properties">
+                <dt>TCP 加密要求</dt><dd>{{ diagnostics.transport.required === undefined ? '待核对' : diagnostics.transport.required ? '必须使用 TLS' : '实例未强制使用 TLS' }}</dd>
+                <dt>当前 TLS 协议</dt><dd>{{ diagnostics.transport.protocols?.join('、') || '未采集' }}</dd>
+                <dt>服务端证书</dt><dd>{{ certificateStatus || '有效期未核对' }}</dd>
+                <dt>证书生效时间</dt><dd>{{ diagnostics.transport.not_before ? formatPanelDateTime(diagnostics.transport.not_before) : '未采集' }}</dd>
+                <dt>证书到期时间</dt><dd>{{ diagnostics.transport.not_after ? formatPanelDateTime(diagnostics.transport.not_after) : '未采集' }}</dd>
+                <dt>采样时间</dt><dd>{{ formatPanelDateTime(diagnostics.sampled_at) }}</dd>
+              </dl>
+              <p>本机 Unix 套接字连接不需要 TLS。</p>
+            </template>
+            <el-empty v-else-if="diagnostics" description="该实例未返回 TLS 状态" :image-size="52" />
+          </div>
+          <MySQLTuningManager v-if="canManageTransport" :api="api" :instance="current.id" :release="current.release_id"
+            :active="visible && tab === 'transport' && !busy" transport-only
+            :transport-usable="certificateStatus === '有效期内' && !!diagnostics?.transport?.protocols?.length"
+            @saved="transportRevision++" />
+
+        </el-tab-pane>
       </el-tabs>
+      <el-empty v-else-if="inventory?.servers.length && preferredRelease" :description="`没有绑定 ${preferredRelease} 的受管实例，可从上方选择实际实例`" :image-size="64" />
       <el-empty v-else-if="inventory" description="尚无受管 MySQL 实例，可进入数据库管理创建" :image-size="64" />
     </div>
     <template #footer><el-button @click="visible = false">关闭</el-button></template>
@@ -142,4 +424,11 @@ defineExpose({ inspect });
 .mysql-runtime-properties { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 8px 16px; }
 .mysql-runtime-properties dt { color: var(--el-text-color-secondary); }
 .mysql-runtime-properties dd { margin: 0; overflow-wrap: anywhere; }
+.mysql-diagnostics .mysql-runtime-toolbar :deep(.el-input) { max-width: 24rem; }
+.mysql-diagnostics { min-height: 140px; }
+.mysql-diagnostic-columns { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(250px,100%),1fr)); gap: 16px; }
+.mysql-diagnostics pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 220px; overflow: auto; padding: 12px; background: var(--el-fill-color-light); }
+@media (max-width: 560px) {
+  .mysql-runtime-tabs :deep(.el-tabs__item) { padding-inline: 8px; }
+}
 </style>

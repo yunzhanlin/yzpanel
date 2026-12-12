@@ -277,11 +277,13 @@ func intrusionTransactionView(plan intrusionJournalPlan, digest, state string) (
 	return intrusionTransactionObservation{ID: plan.ID, SHA256: digest, Action: plan.Action, StartedAt: plan.StartedAt, State: state, BeforeSettings: maps.Clone(before), TargetSettings: maps.Clone(plan.TargetSettings), BeforePorts: slices.Clone(plan.BeforePolicy.Ports), TargetPorts: slices.Clone(plan.TargetPorts), SSHObservedPorts: intrusionJournalObservedSSHPorts(plan), DurationChangesExistingBans: before["ban_time_minutes"] != plan.TargetSettings["ban_time_minutes"]}, nil
 }
 
+const intrusionWorkspaceProbeTimeout = 8 * time.Second
+
 // Used by the versioned workspace API, not a release/acceptance receipt. Only
 // bounded metadata is returned: no raw dump, action body, bans or file backup.
 func (s *Service) inspectIntrusionWorkspace(ctx context.Context) (intrusionWorkspaceInspection, error) {
 	out := intrusionWorkspaceInspection{Format: 1, CheckedAt: core.Now(), History: []intrusionTransactionObservation{}, BanDurationSemantics: "封禁时长策略适用于当前和后续使用默认时长的封禁；开始时间不重置，到期时间可能随配置或底层恢复改变", Detail: "状态尚未完整核对；只读检查不自动安装、恢复、重载或重启"}
-	probe, cancel := context.WithTimeout(ctx, 8*time.Second)
+	probe, cancel := context.WithTimeout(ctx, intrusionWorkspaceProbeTimeout)
 	defer cancel()
 	if err := ctx.Err(); err != nil {
 		return out, err
@@ -370,7 +372,12 @@ func (s *Service) inspectIntrusionWorkspace(ctx context.Context) (intrusionWorks
 		// may also succeed. Independently determine whether this read needs a
 		// reboot comparison; no error sentinel grants observation or recovery.
 		if boot, bootErr := s.intrusionObservationBoot(); bootErr == nil && boot != plan.BootID {
-			row.Reboot, err = s.intrusionObserveAfterReboot(probe, lock, plan, raw)
+			// The strict recovery preflight and the independent diagnostics
+			// both inspect live services. Give each its own deadline under
+			// the same request so a slow preflight cannot consume this read.
+			rebootProbe, stopRebootProbe := context.WithTimeout(ctx, intrusionWorkspaceProbeTimeout)
+			row.Reboot, err = s.intrusionObserveAfterReboot(rebootProbe, lock, plan, raw)
+			stopRebootProbe()
 			if err != nil {
 				row.RecoveryPermitted = false
 				row.Detail += "。重启后的状态采样未完成。"

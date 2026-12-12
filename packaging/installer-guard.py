@@ -24,6 +24,8 @@ import subprocess
 import tempfile
 import uuid
 
+LOCAL_HTTP = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
 VERSION = re.compile(r'[0-9]+\.[0-9]+\.[0-9]+(?:[.-][a-z0-9]+)*')
 LIMIT = 256 * 1024
 MYSQL_RECOVERY_POLICY = '/etc/systemd/system/panel-mysql-restore-recovery-.service.d/10-namespace.conf'
@@ -714,6 +716,9 @@ class Guard:
         waf_pending = self.path("/etc/panel/security-apps/waf-transactions/pending.json")
         if waf_pending.exists() or waf_pending.is_symlink():
             raise ValueError("unfinished WAF configuration blocks update; recover with installed release first")
+        tuning_pending = self.path("/var/lib/panel-executor/nginx-performance/pending.json")
+        if tuning_pending.exists() or tuning_pending.is_symlink():
+            raise ValueError("unfinished Nginx performance configuration blocks update; recover with installed release first")
         ssh_directory=self.path('/var/lib/panel-executor/ssh-config-changes')
         if ssh_directory.exists() or ssh_directory.is_symlink():
             self.parents(ssh_directory)
@@ -946,7 +951,7 @@ class Guard:
         deadline=time.monotonic()+35
         while True:
             try:
-                with urllib.request.urlopen('http://127.0.0.1:19100/api/ready',timeout=3) as response:
+                with LOCAL_HTTP.open('http://127.0.0.1:19100/api/ready', timeout=3) as response:
                     data=json.load(response)
                 if data.get('status')=='ok' and data.get('executor')=='ready': break
             except (OSError,ValueError): pass
@@ -1051,7 +1056,7 @@ class Guard:
         self.remove_marker(self.writing,r['nonce'].encode()); self.checked('daemon-reload')
         self.start_units(r)
         if self.root == pathlib.Path('/') and r['update']['units']['states'].get('panel.service',{}).get('active') == 'active':
-            with urllib.request.urlopen('http://127.0.0.1:19100/api/ready',timeout=3) as response:
+            with LOCAL_HTTP.open('http://127.0.0.1:19100/api/ready', timeout=3) as response:
                 if json.load(response).get('status') != 'ok': raise ValueError('original Core recovery is not ready')
         if self.fingerprint()!=r['before']: raise ValueError('original release not restored')
         self.restore(r,'recovered')

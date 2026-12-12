@@ -20,6 +20,11 @@ import (
 
 func pm2StopFixture(t *testing.T) (*Service, pm2App, string, *[]string) {
 	t.Helper()
+	return pm2ProjectServiceFixture(t, pm2StateProperties)
+}
+
+func pm2ProjectServiceFixture(t *testing.T, observationProperties string) (*Service, pm2App, string, *[]string) {
+	t.Helper()
 	s, app, path := pm2StateAppFixture(t)
 	if err := moduleWrite(filepath.Join(s.moduleDir("pm2-manager"), "installed.json"), map[string]any{"id": "pm2-manager", "version": core.PM2ConfigurationAppVersion}); err != nil {
 		t.Fatal(err)
@@ -36,7 +41,7 @@ func pm2StopFixture(t *testing.T) (*Service, pm2App, string, *[]string) {
 		case reflect.DeepEqual(args, []string{"disable", "--now", unit}):
 			state = pm2TestState("inactive", "disabled")
 			return "", nil
-		case reflect.DeepEqual(args, []string{"show", unit, "--property=LoadState,MainPID,InvocationID,ActiveState,SubState,UnitFileState"}):
+		case reflect.DeepEqual(args, []string{"show", unit, observationProperties}):
 			return pm2TestStateText(state), nil
 		default:
 			t.Fatal("Stop dispatched a different unit or action", args)

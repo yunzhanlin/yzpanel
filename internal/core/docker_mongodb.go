@@ -5,10 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 const (
@@ -128,7 +131,162 @@ type MongoDBDatabaseReport struct {
 	Databases  []MongoDBDatabase `json:"databases"`
 }
 
+const MongoDBCollectionLimit = 1024
+
+type MongoDBCollection struct {
+	Name string `json:"name"`
+	Type string `json:"type"`
+}
+
+type MongoDBCollectionReport struct {
+	ProjectID   string              `json:"project_id"`
+	Database    string              `json:"database"`
+	ObservedAt  string              `json:"observed_at"`
+	Collections []MongoDBCollection `json:"collections"`
+}
+
+func MongoDBCollectionDatabase(rawQuery string) (string, bool) {
+	query, err := url.ParseQuery(rawQuery)
+	names := query["database"]
+	if err != nil || len(query) != 1 || len(names) != 1 {
+		return "", false
+	}
+	name := names[0]
+	return name, validMongoDBDatabaseName(name)
+}
+
+func validMongoDBDatabaseName(name string) bool {
+	return name != "" && len(name) <= 63 && utf8.ValidString(name) &&
+		!strings.ContainsAny(name, ` /\."$`) && strings.IndexFunc(name, unicode.IsControl) < 0
+}
+
+type MongoDBCreateCollection struct {
+	Database   string `json:"database"`
+	Collection string `json:"collection"`
+}
+
+func (in MongoDBCreateCollection) Valid() bool {
+	database, collection := in.Database, in.Collection
+	switch strings.ToLower(database) {
+	case "admin", "config", "local":
+		return false
+	}
+	return validMongoDBDatabaseName(database) && !strings.ContainsAny(database, "*<>:|?") &&
+		collection != "" && strings.TrimSpace(collection) == collection && len(database)+1+len(collection) <= 255 &&
+		utf8.ValidString(collection) && !strings.Contains(collection, "$") &&
+		!strings.HasPrefix(strings.ToLower(collection), "system.") && strings.IndexFunc(collection, unicode.IsControl) < 0
+}
+
+type MongoDBCreateCollectionReport struct {
+	ProjectID     string `json:"project_id"`
+	Database      string `json:"database"`
+	Collection    string `json:"collection"`
+	AlreadyExists bool   `json:"already_exists"`
+	ObservedAt    string `json:"observed_at"`
+}
+
+func ValidMongoDBCollectionList(rows []MongoDBCollection) bool {
+	if rows == nil || len(rows) > MongoDBCollectionLimit {
+		return false
+	}
+	seen := make(map[string]bool, len(rows))
+	for _, row := range rows {
+		if row.Name == "" || len(row.Name) > 255 || !utf8.ValidString(row.Name) || strings.IndexFunc(row.Name, unicode.IsControl) >= 0 ||
+			(row.Type != "collection" && row.Type != "view" && row.Type != "timeseries") || seen[row.Name] {
+			return false
+		}
+		seen[row.Name] = true
+	}
+	return true
+}
+
+type MongoDBRuntimeReport struct {
+	ProjectID          string `json:"project_id"`
+	ObservedAt         string `json:"observed_at"`
+	Version            string `json:"version"`
+	Authorization      string `json:"authorization"`
+	ContainerBind      string `json:"container_bind"`
+	DataPath           string `json:"data_path"`
+	StorageEngine      string `json:"storage_engine"`
+	UptimeSeconds      int64  `json:"uptime_seconds"`
+	Connections        int64  `json:"connections"`
+	ConnectionCapacity int64  `json:"connection_capacity"`
+}
+
+func (v MongoDBRuntimeReport) valid() bool {
+	if v.Authorization != "enabled" && v.Authorization != "disabled" && v.Authorization != "" {
+		return false
+	}
+	for _, value := range []string{v.Version, v.ContainerBind, v.DataPath, v.StorageEngine} {
+		if len(value) > 255 || !utf8.ValidString(value) || strings.IndexFunc(value, unicode.IsControl) >= 0 {
+			return false
+		}
+	}
+	return v.Version != "" && v.StorageEngine != "" && v.UptimeSeconds >= 0 && v.Connections >= 0 &&
+		v.ConnectionCapacity > 0 && v.ConnectionCapacity >= v.Connections
+}
+
 func (a *Server) dockerMongoDBRoutes(m *http.ServeMux) {
+	m.HandleFunc("POST /api/docker/projects/{id}"+mongoDBDocumentRoute, a.authorize(a.mongoDBDocumentPreview))
+
+	m.HandleFunc("GET /api/docker/projects/{id}/mongodb-runtime", a.authorize(func(w http.ResponseWriter, r *http.Request, _ identity) {
+		w.Header().Set("Cache-Control", "no-store")
+		id := r.PathValue("id")
+		if !ValidID(id) || r.URL.RawQuery != "" {
+			fail(w, http.StatusBadRequest, "MongoDB 项目标识或查询参数无效")
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 50*time.Second)
+		defer cancel()
+		var report MongoDBRuntimeReport
+		if err := a.Executor.Call(ctx, http.MethodGet, "/v1/docker/projects/"+id+"/mongodb-runtime", nil, &report); err != nil {
+			fail(w, http.StatusConflict, err.Error())
+			return
+		}
+		_, timeErr := time.Parse(time.RFC3339Nano, report.ObservedAt)
+		if report.ProjectID != id || timeErr != nil || !report.valid() {
+			fail(w, http.StatusBadGateway, "MongoDB 原始运行配置无法核对")
+			return
+		}
+		send(w, http.StatusOK, report)
+	}))
+
+	m.HandleFunc("POST /api/docker/projects/{id}/mongodb-collections", a.authorize(func(w http.ResponseWriter, r *http.Request, user identity) {
+		w.Header().Set("Cache-Control", "no-store")
+		id := r.PathValue("id")
+		if !ValidID(id) || r.URL.RawQuery != "" {
+			fail(w, http.StatusBadRequest, "MongoDB 项目标识或查询参数无效")
+			return
+		}
+		var in MongoDBCreateCollection
+		if !decode(w, r, &in) {
+			return
+		}
+		if !in.Valid() {
+			fail(w, http.StatusBadRequest, "MongoDB 数据库或集合名称无效")
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 50*time.Second)
+		defer cancel()
+		var report MongoDBCreateCollectionReport
+		path := "/v1/docker/projects/" + id + "/mongodb-collections"
+		if err := a.Executor.Call(ctx, http.MethodPost, path, in, &report); err != nil {
+			fail(w, http.StatusConflict, err.Error())
+			return
+		}
+		_, timeErr := time.Parse(time.RFC3339Nano, report.ObservedAt)
+		if report.ProjectID != id || report.Database != in.Database || report.Collection != in.Collection || timeErr != nil {
+			fail(w, http.StatusBadGateway, "MongoDB 创建结果身份无法核对，请刷新集合")
+			return
+		}
+		outcome := "success"
+		if report.AlreadyExists {
+			outcome = "already_exists"
+		}
+		_ = a.Store.Audit(user.Username, "docker.mongodb.collection.create", id+"/"+in.Database+"/"+in.Collection, outcome)
+		send(w, http.StatusOK, report)
+	}))
+
 	m.HandleFunc("GET /api/docker/projects/{id}/mongodb-databases", a.authorize(func(w http.ResponseWriter, r *http.Request, _ identity) {
 		w.Header().Set("Cache-Control", "no-store")
 		id := r.PathValue("id")
@@ -150,4 +308,28 @@ func (a *Server) dockerMongoDBRoutes(m *http.ServeMux) {
 		}
 		send(w, http.StatusOK, report)
 	}))
+	m.HandleFunc("GET /api/docker/projects/{id}/mongodb-collections", a.authorize(func(w http.ResponseWriter, r *http.Request, _ identity) {
+		w.Header().Set("Cache-Control", "no-store")
+		id := r.PathValue("id")
+		database, valid := MongoDBCollectionDatabase(r.URL.RawQuery)
+		if !ValidID(id) || !valid {
+			fail(w, http.StatusBadRequest, "MongoDB 项目标识或数据库参数无效")
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 50*time.Second)
+		defer cancel()
+		var report MongoDBCollectionReport
+		path := "/v1/docker/projects/" + id + "/mongodb-collections?" + url.Values{"database": {database}}.Encode()
+		if err := a.Executor.Call(ctx, http.MethodGet, path, nil, &report); err != nil {
+			fail(w, http.StatusConflict, err.Error())
+			return
+		}
+		_, timeErr := time.Parse(time.RFC3339Nano, report.ObservedAt)
+		if report.ProjectID != id || report.Database != database || timeErr != nil || !ValidMongoDBCollectionList(report.Collections) {
+			fail(w, http.StatusBadGateway, "MongoDB 集合清单身份无法核对")
+			return
+		}
+		send(w, http.StatusOK, report)
+	}))
+
 }

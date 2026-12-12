@@ -62,9 +62,13 @@ func (s *Service) statisticsLogConfigurationPaths() []string {
 	return []string{s.Config.NginxConf, filepath.Join(s.moduleDir("website-statistics-v2"), "installed.json")}
 }
 func (s *Service) statisticsLogStableBackup(path string) (fileBackup, error) {
+	return s.stableNginxConfigurationBackup(path)
+}
+
+func (s *Service) stableNginxConfigurationBackup(path string) (fileBackup, error) {
 	b := fileBackup{path: path, mode: 0644}
 	if !s.wafChangePathAllowed(path) {
-		return b, errors.New("统计日志格式备份路径不属于两个固定文件")
+		return b, errors.New("Nginx 配置文件不属于本次事务")
 	}
 	if err := s.wafOwnedDirectory(filepath.Dir(path), false); err != nil {
 		return b, err
@@ -93,7 +97,7 @@ func (s *Service) statisticsLogStableBackup(path string) (fileBackup, error) {
 	}
 	afterOwner, err := fileOwnerForInfo(after)
 	if err != nil || !os.SameFile(before, after) || before.Mode() != after.Mode() || *owner != *afterOwner || before.Size() != after.Size() || !before.ModTime().Equal(after.ModTime()) {
-		return b, errors.New("统计日志配置备份期间发生外部修改")
+		return b, errors.New("Nginx 配置备份期间发生外部修改")
 	}
 	b.data, b.existed, b.mode, b.owner = data, true, before.Mode().Perm(), owner
 	return b, nil

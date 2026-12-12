@@ -124,7 +124,7 @@ func (a *Server) dailyWorkerTick(parent context.Context, at time.Time) {
 }
 
 func (a *Server) dailyWorkerSaved(at time.Time, day string, report map[string]any) {
-	for _, key := range []string{"traffic_error", "security_error", "certificates_error"} {
+	for _, key := range []string{"traffic_error", "security_error", "certificates_error", dailyReportRejectedLoginKey + "_error", dailyReportRegisteredBackupsKey + "_error"} {
 		if message, ok := report[key].(string); ok && message != "" {
 			a.dailyWorkerObserved(at, "saved_partial", day, "日报已保存，但部分来源采集失败；查看保存报告，不能据此认定全量采集正常")
 			return

@@ -1,15 +1,21 @@
 <script setup lang="ts">
+import OutboundNotifications from "./OutboundNotifications.vue";
+import PHPScanExceptions from "./PHPScanExceptions.vue";
+import type { PHPScanFindingIdentity } from "./phpSecurity";
 import { computed, nextTick, onBeforeUnmount, reactive, ref, shallowRef, watch } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import AppModuleReport from "./AppModuleReport.vue";
 import MobileWebWorkspace from "./MobileWebWorkspace.vue";
 import FTPTransferHistory from "./FTPTransferHistory.vue";
 import DailyReportSchedule from "./DailyReportSchedule.vue";
-import { renderSiteDiagnosisHTML } from "./siteDiagnosisReport";
+import { renderSiteDiagnosisHTML, siteDiagnosisRetryTarget } from "./siteDiagnosisReport";
 import AnalyticsQueryContext from "./AnalyticsQueryContext.vue";
 import StatisticsGeoWorkspace from "./StatisticsGeoWorkspace.vue";
 import { analyticsQueryContext, analyticsQueryMatches, restoreAnalyticsQuery } from "./analyticsQueryContext";
+import { statisticsSampleCsv, type StatisticsSample } from "./statisticsSampleCsv";
+import { idsAlertCsv, idsAlertMatches, idsAlertPage } from "./threatIDSPage";
 import AnalyticsWorkspace from "./AnalyticsWorkspace.vue";
+import StatisticsSiteOverview from "./StatisticsSiteOverview.vue";
 import WafWorkspace from "./WafWorkspace.vue";
 import ThreatIDSRuleFeeds from "./ThreatIDSRuleFeeds.vue";
 import ThreatIDSOperations from "./ThreatIDSOperations.vue";
@@ -24,6 +30,9 @@ import RemoteSyncPreview from "./RemoteSyncPreview.vue";
 import {remotePreviewMatches, remoteSyncPreview} from "./remoteSyncPreview";
 import {siteDiagnosisBatch} from "./siteDiagnosisBatch";
 import SiteDiagnosisHistory from "./SiteDiagnosisHistory.vue";
+import SiteDiagnosisSites from "./SiteDiagnosisSites.vue";
+import FilesSyncReceiverManager from "./FilesSyncReceiverManager.vue";
+import { remoteConnectionRow as publicReceiverConnection } from "./remoteSync";
 import {remoteBackupBody,remoteBackupFields} from "./remoteSyncBackups";
 import {remoteBackupArchiveActions,remoteBackupArchiveBody,remoteBackupArchiveFields} from "./remoteBackupArchive";
 import { canOpenAppModule, canOpenView, canReadPath, menuPermissionIDs, validAccessPlan, type AccessPlan } from "./menuPermissions";
@@ -84,14 +93,26 @@ interface Versions {
   source: { stale: boolean; fetched_at?: string; error?: string };
 }
 const props = defineProps<{ api: API; onJob: (id: string) => Promise<void>; onInstall: (id: string, settings?: Record<string, unknown>) => Promise<string>; registry?: Versions; access?: AccessPlan | null }>();
-const emit = defineEmits<{ phpSiteSettings: [id: string]; outboundSettings: [] }>();
+const emit = defineEmits<{ phpSiteSettings: [id: string]; siteLogs: [id: string]; outboundSettings: []; diskFiles: [path: string] }>();
 const outboundSettingsAvailable = computed(() => validAccessPlan(props.access) && props.access.role === "admin" && canOpenView(props.access, "panel-access"));
+function openDiskFiles(path: string) {
+  if (!visible.value || definition.value?.id !== "disk-analysis" || activeTab.value !== "host-disk" ||
+      !canOpenView(props.access ?? null, "files")) return;
+  visible.value = false;
+  emit("diskFiles", path);
+}
 function openOutboundSettings() {
-  if (!visible.value || definition.value?.id !== "daily-report" || !outboundSettingsAvailable.value) return;
+  if (!visible.value || !outboundSettingsAvailable.value) return;
+  const id = definition.value?.id;
+  if (id !== "daily-report" && (id !== "file-monitor" || !installed.value || installedUnknown.value)) return;
   visible.value = false;
   emit("outboundSettings");
 }
 const geoActor = computed(() => (props.access as (AccessPlan & { user_id?: string }) | null)?.user_id || "");
+const canReadFTPLogins = computed(() => {
+  const access = props.access as (AccessPlan & { site_ids?: string[] }) | null | undefined;
+  return access === undefined || canOpenAppModule(access, "pure-ftpd") && !access?.site_ids?.length;
+});
 const activeTab = ref("manage"), localVersions = ref<Versions>();
 const versions = computed(() => localVersions.value || props.registry);
 const versionApp = computed(() => versions.value?.catalog.apps.find(app => app.target === definition.value?.id));
@@ -229,11 +250,56 @@ const pm2ConfigurationObservation = ref<PM2ConfigurationObservation>();
 const pm2ConfigurationAbsent = ref(false);
 const pm2StopOutcome = ref<Record<string, unknown>>();
 const pm2ProjectOffset = ref(0);
+const pm2ProjectQuery = ref("");
+const pm2AppliedProject = ref("");
+const pm2ProjectID = computed(() => pm2ProjectQuery.value.trim().toLowerCase());
+const pm2ProjectQueryValid = computed(() => /^[a-z][a-z0-9-]{2,31}$/.test(pm2ProjectID.value));
 const userErrorAnchor = ref<HTMLElement>();
 const form = ref<Record<string, any>>({}),
-  sites = ref<{ id: string; name: string; domain: string; php_version_id?: string }[]>([]);
+  sites = ref<{ id: string; name: string; domain: string; php_version_id?: string; settings?: { load_balance_domain?: string } }[]>([]);
 const ftpTransferHistoryAvailable = ref(false);
+const idsCurrentPage = computed(() => definition.value?.id === "network-threat-detection" ? idsAlertPage(report.value) : undefined);
+const idsFiltersChanged = computed(() => !!idsCurrentPage.value && !idsAlertMatches(idsCurrentPage.value, form.value));
+watch([() => form.value.from_time, () => form.value.to_time, () => form.value.search, () => form.value.severity, () => form.value.limit], () => {
+  if (definition.value?.id === "network-threat-detection" && activeTab.value === "ids-events") form.value.offset = 0;
+}, { flush: "sync" });
+
+function idsAlertOffset(direction: -1 | 1) {
+  const page = idsCurrentPage.value;
+  if (!page || idsFiltersChanged.value || busy.value || reportStateUnknown.value || activeTab.value !== "ids-events") return;
+  const offset = Math.max(0, page.offset + direction * page.limit);
+  if (offset === page.offset || offset > 20000 || direction === 1 && !page.hasMore) return;
+  form.value.offset = offset;
+  void execute("ids-report");
+}
+const idsEventExport = computed(() => {
+  if (!visible.value || !installed.value || installedUnknown.value || reportStateUnknown.value ||
+      busy.value || definition.value?.id !== "network-threat-detection" || activeTab.value !== "ids-events") return;
+  return idsAlertCsv(report.value, form.value);
+});
+
+function exportIDSAlerts() {
+  const data = idsEventExport.value;
+  if (!data) return;
+  const href = URL.createObjectURL(new Blob([data.text], {type: "text/csv;charset=utf-8"}));
+  const link = document.createElement("a");
+  link.href = href;
+  link.download = `ids-alerts-offset-${data.offset}${data.partial ? "-partial" : ""}.csv`;
+  link.click();
+  window.setTimeout(() => URL.revokeObjectURL(href), 1000);
+}
+
 const phpProtectionSite = ref("");
+const pendingPHPException = ref<PHPScanFindingIdentity>();
+function openPHPException(finding: PHPScanFindingIdentity) {
+  if (!canManageHost.value || !installed.value || installedUnknown.value || busy.value ||
+      definition.value?.id !== "php-code-security" || !sites.value.some(site => site.id === finding.site_id)) return;
+  pendingPHPException.value = finding;
+  activeTab.value = "php-exceptions";
+}
+watch([() => props.access, visible, () => definition.value?.id], () => {
+  pendingPHPException.value = undefined;
+}, { deep: true, flush: "sync" });
 const phpProtectionSites = computed(() => sites.value.filter(site => site.php_version_id));
 const phpProtectionAvailable = computed(() => installed.value && !installedUnknown.value &&
   installedVersion.value === "1.3.1" && canReadPath(props.access || null, "/sites/settings"));
@@ -256,8 +322,67 @@ function observeNFSConfig(value: Record<string, any> | undefined, acknowledged?:
   selectedPlanID.value = 'nfs-server';
 }
 
+const diagnosisSitesAvailable = computed(() => installed.value && !installedUnknown.value &&
+  ["1.3.2", "1.3.3"].includes(installedVersion.value) && (props.access === undefined || canOpenAppModule(props.access, "site-diagnosis")));
+function openSiteDiagnosis(ids: string[]) {
+  if (!ids.length || ids.length > 4 || new Set(ids).size !== ids.length ||
+      ids.some(id => !sites.value.some(site => site.id === id))) return;
+  if (ids.length === 1) {
+    if (form.value.site_id !== ids[0]) form.value.path = "";
+    form.value.site_id = ids[0];
+    activeTab.value = "diagnose";
+  } else {
+    form.value.site_ids = ids;
+    activeTab.value = "diagnose-batch";
+  }
+}
+function openHistoricalDiagnosis(source: { site_id: string; domain: string; path: string }) {
+  const target = siteDiagnosisRetryTarget(source, sites.value);
+  if (!diagnosisSitesAvailable.value || !target) return;
+  openSiteDiagnosis([target.site_id]);
+  form.value.path = target.path;
+  form.value.diagnosis_symptom = "";
+}
+const statisticsOverviewAvailable = computed(() => installed.value && !installedUnknown.value &&
+  (props.access === undefined || canReadPath(props.access, "/sites/traffic")));
+function openStatisticsSite(id: string) {
+  if (!sites.value.some(site => site.id === id)) return;
+  form.value.site_id = id;
+  activeTab.value = "statistics";
+}
 const statisticsQuery = computed(()=>definition.value?.id === "website-statistics-v2" ? analyticsQueryContext(report.value) : undefined);
 const statisticsDraftChanged = computed(()=>!!statisticsQuery.value && !analyticsQueryMatches(statisticsQuery.value,form.value));
+const statisticsScopeKnown = computed(() => {
+  const query = statisticsQuery.value;
+  return query && !reportStateUnknown.value && installed.value && !installedUnknown.value &&
+    sites.value.some(site => site.id === query.site_id) ? query : undefined;
+});
+const statisticsExportAllowed = computed(() => !!statisticsScopeKnown.value && !statisticsDraftChanged.value && !busy.value);
+const statisticsLogSite = computed(() => {
+  const site = statisticsExportAllowed.value ? statisticsScopeKnown.value?.site_id : undefined;
+  return site && canReadPath(props.access || null, `/sites/${site}/logs`) ? site : undefined;
+});
+const statisticsSamples = computed(() => {
+  const query = statisticsScopeKnown.value;
+  if (!query) return undefined;
+  return {
+    access: statisticsSampleCsv(report.value, query.site_id, "access"),
+    errors: statisticsSampleCsv(report.value, query.site_id, "errors"),
+    slow: statisticsSampleCsv(report.value, query.site_id, "slow"),
+  };
+});
+function exportStatisticsSample(kind: StatisticsSample) {
+  if (busy.value || statisticsDraftChanged.value || activeTab.value !== "statistics") return;
+  const site = statisticsQuery.value?.site_id;
+  const csv = statisticsSamples.value?.[kind];
+  if (!site || !csv) return;
+  const href = URL.createObjectURL(new Blob([csv], {type: "text/csv;charset=utf-8"}));
+  const link = document.createElement("a");
+  link.href = href;
+  link.download = `website-statistics-${site}-${kind}.csv`;
+  link.click();
+  window.setTimeout(() => URL.revokeObjectURL(href), 1000);
+}
 function toggleHTTPHealth(enabled: boolean | string | number) {
   form.value.health_check=enabled ? {path:"/health",interval:30,timeout_ms:1500,expected_status:200,body_contains:"",failures:2,successes:2,auto_traffic:false} : null;
   form.value.confirm='';
@@ -278,9 +403,11 @@ function setHTTPHealthPort(value: number | undefined) {
   form.value.health_check.check_port=value ?? 0;
 }
 const certificates = ref<{id:string;name:string;domains:string[];trusted:boolean;status:string}[]>([]);
+const ftpCertificatesUnavailable = ref(false);
 const selectedPlanID = ref("");
 const selectedQuarantineState = ref("");
 function canExecutePHP(action: string) {
+  if (definition.value?.id === "pure-ftpd" && action === "service-config") return !ftpCertificatesUnavailable.value;
 	if (definition.value?.id==='pm2-manager') {
 		if(action==='update' && pm2ConfigurationObservation.value)return false;
 		if(action==='cancel-configuration-request')return /^[a-f0-9]{32}$/.test(form.value.pm2_operation_id||'') && form.value.confirm===`CANCEL PM2 ${form.value.pm2_operation_id}`;
@@ -293,6 +420,18 @@ function canExecutePHP(action: string) {
   return true;
 }
 const integrityModule = computed(() => ["file-monitor", "website-tamper-proof", "enterprise-tamper-proof"].includes(definition.value?.id || ""));
+function openIntegrityBaseline(siteId: string) {
+  const moduleId = definition.value?.id;
+  if (!visible.value || !installed.value || installedUnknown.value ||
+      (moduleId !== "website-tamper-proof" && moduleId !== "enterprise-tamper-proof") ||
+      !canOpenAppModule(props.access ?? null, moduleId) || !sites.value.some(site => site.id === siteId)) return;
+  if (form.value.site_id !== siteId) {
+    Object.assign(form.value, { site_id: siteId, path: "", expected_sha: "", expected_revision: 0,
+      excludes: [], exclude_suffixes: "", interval: 300, realtime: false, auto_restore: false });
+    selectedPlanID.value = "";
+  }
+  activeTab.value = "baseline";
+}
 const revisionIdentity = computed(() => definition.value?.id === "files-sync" && activeTab.value==="remote-plans" ? `remote-plan/${form.value.resource_id || ''}` : definition.value?.id === "files-sync" && activeTab.value.startsWith("remote-") ? form.value.remote_target_id : integrityModule.value ? form.value.site_id : definition.value?.id === "user-manager" ? form.value.username : definition.value?.id === "load-balance" ? form.value.domain : definition.value?.id === "pure-ftpd" ? "ftp-service" : definition.value?.id === "nfs-manager" ? "nfs-server" : definition.value?.id === "network-threat-detection" ? "network-ids" : form.value.resource_id);
 const expectedRevision = computed(() => revisionIdentity.value === selectedPlanID.value ? form.value.expected_revision : 0);
 async function verifyRemotePlanConnection() {
@@ -307,6 +446,7 @@ async function verifyRemotePlanConnection() {
   }catch(e){error.value=(e as Error).message;}finally{busy.value=false;}
 }
 const workspace = ref<Section[]>([]), history = ref<Record<string, any>>();
+const sidebarTabs = computed(() => definition.value?.id === "files-sync" || workspace.value.length >= 6);
 const syncPreview = computed(() => definition.value?.id === 'files-sync' ? remoteSyncPreview(report.value?.remote_sync_preview) : undefined);
 const syncPreviewStale = computed(() => !!syncPreview.value && !remotePreviewMatches(syncPreview.value, form.value, expectedRevision.value));
 const localPlanPreview = ref<Record<string, any>>();
@@ -444,12 +584,45 @@ function clearWriteOnlyFields() {
 }
 watch([() => props.access, () => visible.value, () => definition.value?.id], cancelVersionRead, {deep:true, flush:'sync'});
 onBeforeUnmount(cancelVersionRead);
-watch(() => props.access, () => { idsAccessGeneration++;cancelDiskScan();cancelPlatformHealthRead();platformHealthSnapshot.clear();platformReadNotice.value="";diskScanNotice.value="";idsOperationID.value=""; idsOperationPending.value=false; idsPendingSubmission=undefined; clearWriteOnlyFields(); fileMonitorPolicyPage.value=undefined;fileMonitorRestoreSelection.value=undefined;fileMonitorPolicyStateUnknown.value=false;report.value=undefined;history.value=undefined;reportStateUnknown.value=false;userMutationObservation.value=undefined;userMutationMarkerUnreadable.value=false;platformMutationObservation.value=undefined;pm2ConfigurationObservation.value=undefined;pm2ConfigurationAbsent.value=false; remoteRequestIdentity.bind((props.access as (AccessPlan & {user_id?:string})|undefined)?.user_id || ""); }, {deep:true,immediate:true});
+watch(() => props.access, () => {
+  certificates.value = [];
+  if (definition.value?.id === 'pure-ftpd') ftpCertificatesUnavailable.value = true;
+  idsAccessGeneration++;cancelDiskScan();cancelPlatformHealthRead();platformHealthSnapshot.clear();platformReadNotice.value="";diskScanNotice.value="";idsOperationID.value=""; idsOperationPending.value=false; idsPendingSubmission=undefined; clearWriteOnlyFields(); fileMonitorPolicyPage.value=undefined;fileMonitorRestoreSelection.value=undefined;fileMonitorPolicyStateUnknown.value=false;report.value=undefined;history.value=undefined;reportStateUnknown.value=false;userMutationObservation.value=undefined;userMutationMarkerUnreadable.value=false;platformMutationObservation.value=undefined;pm2ConfigurationObservation.value=undefined;pm2ConfigurationAbsent.value=false; remoteRequestIdentity.bind((props.access as (AccessPlan & {user_id?:string})|undefined)?.user_id || ""); }, {deep:true,immediate:true});
 watch(visible, value => { if (!value) { cancelDiskScan(); cancelPlatformHealthRead(); clearWriteOnlyFields(); } });
 watch([() => props.access, () => visible.value, () => definition.value?.id], () => { pm2StopOutcome.value=undefined; }, {deep:true,flush:'sync'});
 watch(() => definition.value?.id, () => { cancelDiskScan(); cancelPlatformHealthRead(); platformReadNotice.value=""; diskScanNotice.value=""; });
 onBeforeUnmount(clearWriteOnlyFields);
 const menuCatalog = computed(() => (report.value?.menu_catalog || []) as {id:string;label:string;admin_only:boolean}[]);
+const receiverPairingInput = ref<HTMLInputElement>();
+const canManageHost = computed(() => {
+  const access = props.access as (AccessPlan & { site_ids?: string[] }) | null | undefined;
+  return access?.role === "admin" && access.menu_ids.length === menuPermissionIDs.length && !access.site_ids?.length;
+});
+async function loadReceiverPairing(event: Event) {
+  const input = event.currentTarget as HTMLInputElement;
+  const file = input.files?.[0];
+  input.value = "";
+  const actor = geoActor.value;
+  const current = () => visible.value && definition.value?.id === "files-sync" && activeTab.value === "remote-target" && geoActor.value === actor;
+  if (!file || !current() || busy.value) return;
+  try {
+    if (file.size > 4096) throw new Error("接收端连接资料超过 4 KiB");
+    const data = JSON.parse(await file.text());
+    if (!current()) return;
+    const peer = data && typeof data === "object" ? publicReceiverConnection(data).remote_target : undefined;
+    if (!/^[a-f0-9]{32}$/.test(data?.receiver_id ?? "") || !peer ||
+      peer.username !== `pfs${data.receiver_id.slice(0, 24)}` || peer.root !== "/payload" || peer.backup_root !== "/backups" ||
+      !/^SHA256:[A-Za-z0-9+/]{43}$/.test(data.fingerprint)) {
+      throw new Error("接收端连接资料格式无效");
+    }
+    Object.assign(form.value, { remote_target_id: `receiver-${data.receiver_id}`, remote_target: peer,
+      expected_revision: 0, remote_target_revision: 0, enabled: false, password: "", remote_private_key: "" });
+    selectedPlanID.value = "";
+    error.value = "";
+  } catch (cause) {
+    if (current()) error.value = cause instanceof Error ? cause.message : "读取接收端连接资料失败";
+  }
+}
 const selectedAccountSites = computed(() => Array.isArray(form.value.site_ids) ? [...new Set<string>(form.value.site_ids)] : []);
 const accountSiteChoices = computed(() => {
   const choices = sites.value.map(site => ({ id: site.id, label: `${site.name} · ${site.domain}` }));
@@ -471,13 +644,22 @@ watch(() => form.value.role, () => {
 });
 const historyFilter = ref({search: "", from_time: "", to_time: "", site_id: "", resource_id: ""});
 const historyOffset = ref(0), historyLimit = ref(50);
+let historyFilterRevision = 0;
+watch(historyFilter, () => {
+  historyFilterRevision++;
+  historyOffset.value = 0;
+  history.value = undefined;
+}, { deep: true, flush: "sync" });
 const scopedHistory = computed(() => !["daily-report", "user-manager", "platform-ops"].includes(definition.value?.id || ""));
 const dailyWorker = ref<unknown>();
 const dailyWorkerNotice = computed(()=>dailyWorkerMessage(dailyWorker.value,reportExportNow.value));
 function sectionFields(section: Section) { return (definition.value?.fields || []).filter(field => section.fields?.includes(field.key)); }
 async function refreshHistory(reset = false) {
   if (!definition.value || busy.value) return;
-  const requestedID = definition.value.id, accessGeneration = idsAccessGeneration;
+  const requestedID = definition.value.id;
+  const accessGeneration = idsAccessGeneration, filterRevision = historyFilterRevision;
+  const currentHistoryQuery = () => definition.value?.id === requestedID && visible.value &&
+    idsAccessGeneration === accessGeneration && historyFilterRevision === filterRevision;
   if (reset) historyOffset.value = 0;
   busy.value = true; error.value = "";
   history.value = undefined;
@@ -488,9 +670,10 @@ async function refreshHistory(reset = false) {
       query.set(key, key.endsWith("_time") ? new Date(value).toISOString() : value);
     }
     const result = await props.api<Record<string, any>>(`/app-modules/${requestedID}/history?${query}`);
-    if (definition.value?.id === requestedID && idsAccessGeneration === accessGeneration && visible.value) history.value = result;
+    if (currentHistoryQuery()) history.value = result;
+  } catch (cause) {
+    if (currentHistoryQuery()) error.value = (cause as Error).message;
   }
-  catch (e) { error.value = (e as Error).message; }
   finally { busy.value = false; }
 }
 function tabChanged(name: string | number) {
@@ -644,6 +827,36 @@ function setReport(value: any, origin: ReportOrigin = 'request') {
   if (definition.value?.id === 'nfs-manager' && nfsReportKind(report.value) === nfsSectionKind(activeTab.value)) nfsSectionReadError.value = '';
   if(definition.value?.id==='platform-ops')platformHealthSnapshot.remember(report.value,platformSnapshotContext());
 }
+async function readFTPCertificates() {
+  const generation = idsAccessGeneration;
+  const appliesToWorkspace = () => generation === idsAccessGeneration &&
+    visible.value && definition.value?.id === "pure-ftpd";
+  try {
+    const inventory = await props.api<typeof certificates.value>("/certificates");
+    if (!appliesToWorkspace()) return;
+    if (!Array.isArray(inventory) || inventory.some(certificate => !certificate || !Array.isArray(certificate.domains))) {
+      throw new Error("证书列表格式无效");
+    }
+    certificates.value = inventory;
+    ftpCertificatesUnavailable.value = false;
+  } catch {
+    if (appliesToWorkspace()) {
+      certificates.value = [];
+      ftpCertificatesUnavailable.value = true;
+    }
+  }
+}
+
+async function retryFTPCertificates() {
+  if (busy.value || props.access !== undefined && !canReadPath(props.access, "/certificates")) return;
+  busy.value = true;
+  try {
+    await readFTPCertificates();
+  } finally {
+    busy.value = false;
+  }
+}
+
 async function show(id: string) {
   if (busy.value) throw new Error("当前应用仍在读取或执行操作；等待结束后再打开其他应用");
   cancelNFSSectionRead();
@@ -674,8 +887,11 @@ async function show(id: string) {
   sites.value = [];
   phpProtectionSite.value = "";
   certificates.value = [];
+  ftpCertificatesUnavailable.value = false;
   selectedPlanID.value = "";
   pm2ProjectOffset.value=0;
+  pm2ProjectQuery.value="";
+  pm2AppliedProject.value="";
   selectedQuarantineState.value = "";
   workspace.value = []; history.value = undefined;
   historyFilter.value = {search: "", from_time: "", to_time: "", site_id: "", resource_id: ""}; historyOffset.value = 0;
@@ -704,6 +920,7 @@ async function show(id: string) {
     installedVersion.value = installed.value && typeof page.status.version==='string' ? page.status.version : '';
     ftpTransferHistoryAvailable.value = id === 'pure-ftpd' && installed.value && page.ftp_transfer_history_available === true;
     installedInstance.value = installed.value && typeof page.status.installation_id==='string' && /^[a-f0-9]{32}$/.test(page.status.installation_id) ? page.status.installation_id : '';
+    if (id === "site-diagnosis" && diagnosisSitesAvailable.value) activeTab.value = "diagnosis-sites";
     if(id==='disk-analysis' && hostDiskSupportedVersion(installedVersion.value)) activeTab.value='host-disk';
     healthy.value = installed.value && page.status.healthy === true;
     if (id === 'user-manager' && installed.value) restoreUserMutation();
@@ -712,7 +929,7 @@ async function show(id: string) {
     if (!installedUnknown.value && !reportStateUnknown.value && page.report !== null && page.report !== undefined)
       setReport(page.report, 'stored');
     if (props.access === undefined || canReadPath(props.access, "/sites")) sites.value = await props.api<typeof sites.value>("/sites");
-    if (id === "pure-ftpd" && (props.access === undefined || canReadPath(props.access, "/certificates"))) certificates.value = await props.api<typeof certificates.value>("/certificates");
+    if (id === "pure-ftpd" && (props.access === undefined || canReadPath(props.access, "/certificates"))) await readFTPCertificates();
     form.value = {
       role: "viewer",
       read_only: true,
@@ -723,6 +940,7 @@ async function show(id: string) {
       backend_tls: null,
       site_ids: [],
       excludes: [],
+      http_method: "",
       status_code: 0,
       min_seconds: 1,
       only_bots: false,
@@ -743,6 +961,7 @@ async function show(id: string) {
     if (id === "files-sync") Object.assign(form.value,{remote_target_id:"",remote_request_id:"",remote_target:{address:"",port:22,username:"",host_key:"",root:"",backup_root:""}});
     if (id === "network-threat-detection") Object.assign(form.value,{network_interface:"",home_networks:"[]",prepare_ids:false,enabled:false,limit:50,offset:0});
     if (id === "website-statistics-v2") {
+      if (statisticsOverviewAvailable.value) activeTab.value = "traffic-overview";
       const savedQuery=restoreAnalyticsQuery(analyticsQueryContext(report.value),sites.value);
       if (savedQuery) Object.assign(form.value,savedQuery);
     }
@@ -778,6 +997,12 @@ async function show(id: string) {
     nfsPageReady = true; nfsNavigationKind = nfsSectionKind(activeTab.value);
   }
 }
+function newFTPAccount() {
+  clearWriteOnlyFields();
+  Object.assign(form.value, { username: "", site_id: "", expected_sha: "" });
+  activeTab.value = "account";
+}
+
 function selected(row: Record<string, any>) {
   clearWriteOnlyFields();
   const id = definition.value?.id;
@@ -850,6 +1075,9 @@ function selected(row: Record<string, any>) {
   }
   for (const f of definition.value?.fields || [])
     if (row[f.key] !== undefined) form.value[f.key] = f.kind === "json" ? JSON.stringify(row[f.key], null, 2) : row[f.key];
+  if (id === 'file-monitor' && row.realtime !== undefined && typeof row.monitor_php_changes !== 'boolean') {
+    form.value.monitor_php_changes = undefined;
+  }
   if (id==="load-balance" && Array.isArray(row.nodes))
     Object.assign(form.value,loadBalanceEntryFields(row));
 	if(id==='pm2-manager' && /^[a-z][a-z0-9-]{2,31}$/.test(row.id||'') && Number.isSafeInteger(row.revision) && row.revision>0) {
@@ -883,6 +1111,18 @@ function inputBody(action: string) {
   const section = workspace.value.find(section => section.id === activeTab.value && section.actions.includes(action)) || workspace.value.find(section => section.actions.includes(action));
   for (const f of definition.value?.fields || []) {
     if (section && !section.fields?.includes(f.key)) continue;
+    if (f.kind === "suffixes") {
+      if (action === "baseline" && typeof form.value[f.key] === "string") {
+        const suffixes = form.value[f.key].toLowerCase().split(/[\s,，]+/).filter(Boolean).map((suffix: string) => suffix.replace(/^\./, ""));
+        if (suffixes.length) {
+          if (suffixes.length > 16 || new Set(suffixes).size !== suffixes.length || suffixes.some((suffix: string) => !/^[a-z0-9][a-z0-9-]{0,15}$/.test(suffix))) {
+            throw new Error("请输入最多 16 个不重复的有效扩展名");
+          }
+          body[f.key] = suffixes;
+        }
+      }
+      continue;
+    }
     const v = f.key === "expected_revision" ? expectedRevision.value : form.value[f.key];
     if (v !== undefined && v !== null && v !== "")
       body[f.key] =
@@ -1296,7 +1536,7 @@ async function execute(action: string, ruleChoice?: IDSRuleProfile) {
       }
       if (submittedPlatform && !platformReadKnown('run',refreshed)) throw Error('刷新返回的多主机清单身份或完整性无法核对');
       setReport(refreshed);
-      if(pm2Read){pm2ProjectOffset.value=0;if(pm2HadUnknownReport)reportStateUnknown.value=true;}
+      if(pm2Read){pm2ProjectOffset.value=0;pm2AppliedProject.value="";if(pm2HadUnknownReport)reportStateUnknown.value=true;}
       if(pm2Read && pm2ConfigurationConfirmed)observePM2Configuration(pm2ConfigurationConfirmed);
       if(submittedPlatform){const row=(refreshed as Record<string,any>).hosts?.find((row:Record<string,any>)=>row.id===form.value.resource_id);form.value.expected_sha=row?.expected_sha||'';selectedPlanID.value=row?.id||'';}
     }
@@ -1330,6 +1570,17 @@ async function execute(action: string, ruleChoice?: IDSRuleProfile) {
         fileMonitorPolicyStateUnknown.value = true;
         const page = await fetchFileMonitorPolicies(fileMonitorPolicyPage.value?.offset ?? 0);
         if (accessGeneration !== idsAccessGeneration || !visible.value || definition.value?.id !== 'file-monitor') return;
+        if (action === 'watch-mode' && typeof submitted.monitor_php_changes === 'boolean') {
+          const receipt = result as {site_id?:string;revision?:number;monitor_php_changes?:boolean};
+          const inventory = page.policies.some(row => row.site_id === submitted.site_id)
+            ? page : await fetchFileMonitorPolicies(0, String(submitted.site_id));
+          if (accessGeneration !== idsAccessGeneration || !visible.value || definition.value?.id !== 'file-monitor') return;
+          if (receipt?.site_id !== submitted.site_id || receipt.revision !== Number(submitted.expected_revision) + 1 ||
+            receipt.monitor_php_changes !== submitted.monitor_php_changes || !inventory.policies.some(row =>
+              row.site_id === receipt.site_id && row.revision === receipt.revision && row.monitor_php_changes === receipt.monitor_php_changes)) {
+            throw Error('检测设置未完成回读，请刷新监控策略核对。');
+          }
+        }
         fileMonitorPolicyPage.value = page;
         fileMonitorPolicyStateUnknown.value = false;
       } else {
@@ -1340,6 +1591,8 @@ async function execute(action: string, ruleChoice?: IDSRuleProfile) {
     if(accessGeneration!==idsAccessGeneration)return;
     error.value = e instanceof Error ? e.message : String(e);
     if(definition.value?.id === 'files-sync' && action === 'remote-preview') reportStateUnknown.value = true;
+    if(definition.value?.id === "website-statistics-v2" && action === "run") reportStateUnknown.value = true;
+    if(definition.value?.id === "network-threat-detection" && action === "ids-report") reportStateUnknown.value = true;
     if(pm2StopAcknowledged)error.value='已收到原项目停止及关闭开机启动的核对回执，但后续列表刷新失败；请手动只读刷新，不要重复提交。'+error.value;
     if (submittedUser) {
       const pending: PendingUserMutation = { action: submittedUser.action, state: submittedUser.state === 'acknowledged' ? 'refresh_failed' : 'unverified' };
@@ -1370,16 +1623,23 @@ function observePM2Configuration(value: unknown) {
  pm2ConfigurationAbsent.value=pm2ConfigurationAbsentMatches(ticket,value);
  if(pm2ConfigurationReadConfirms(ticket,value)) { pm2ConfigurationObservation.value=undefined;pm2ConfigurationAbsent.value=false;form.value.expected_revision=0;selectedPlanID.value=''; }
 }
-async function readPM2Projects(offset=0) {
+async function readPM2Projects(offset = 0, resourceID = "") {
  if(busy.value || definition.value?.id!=='pm2-manager' || !installed.value || installedUnknown.value)return;
  const generation=idsAccessGeneration,oldReportUnknown=reportStateUnknown.value;
  busy.value=true;error.value='';
  try {
   if(!Number.isInteger(offset)||offset<0||offset>512)throw Error('PM2 项目分页偏移无效');
-  const result=await props.api('/app-modules/pm2-manager/projects?limit=32&offset='+offset,'GET');
+  const query = new URLSearchParams({ limit: "32", offset: String(offset) });
+  if (resourceID) {
+    if (!/^[a-z][a-z0-9-]{2,31}$/.test(resourceID) || offset !== 0) throw Error('PM2 项目标识无效');
+    query.set("resource_id", resourceID);
+  }
+  const result=await props.api('/app-modules/pm2-manager/projects?'+query,'GET');
   if(generation!==idsAccessGeneration||!visible.value||definition.value?.id!=='pm2-manager')return;
-  if(!pm2ProjectsReadKnown(result))throw Error('PM2 当前只读项目清单身份或完整性无法核对；未当作空清单');
+  if(!pm2ProjectsReadKnown(result, resourceID))throw Error('PM2 当前只读项目清单身份或完整性无法核对；未当作空清单');
   setReport(result);reportStateUnknown.value=oldReportUnknown;pm2ProjectOffset.value=Number(result.offset);
+  pm2AppliedProject.value = resourceID;
+  pm2ProjectQuery.value = resourceID;
  }catch(e){if(generation===idsAccessGeneration)error.value=e instanceof Error?e.message:String(e);}
  finally{if(generation===idsAccessGeneration)busy.value=false;}
 }
@@ -1426,6 +1686,7 @@ async function refreshIDSAfterTask(id: string) {
 function exportReport() {
   const actual=exportableReport.value;
   if (!actual || actual.token || definition.value?.id==='load-balance') return;
+  if (definition.value?.id === "website-statistics-v2" && !statisticsExportAllowed.value) return;
   const diagnosis = definition.value?.id === "site-diagnosis";
   const content = diagnosis ? renderSiteDiagnosisHTML(actual) : JSON.stringify(actual, null, 2);
   const url = URL.createObjectURL(new Blob([content], {
@@ -1512,9 +1773,19 @@ defineExpose({ show });
         <el-alert v-if="reportStateUnknown && !installedUnknown" title="原报告的身份、权限或内容无法核对；保留原文件，未展示为正常结果或没有报告。请先核对原记录；只读历史查询不会自动修复或覆盖报告。" type="warning" :closable="false" />
         <template v-if="definition.id==='pm2-manager'">
           <el-alert title="更新共享运行库会保留原项目和运行进程。正在运行的项目需逐个明确重启后核对；运行库核对失败时仍可只读查看项目和停止服务。" type="info" :closable="false" />
-          <el-button :disabled="busy || !installed || installedUnknown" @click="readPM2Projects()">只读刷新项目与服务</el-button>
-          <el-button :disabled="busy || report?.projects_readonly!==true || pm2ProjectOffset===0" @click="readPM2Projects(Math.max(0,pm2ProjectOffset-32))">上一页项目</el-button>
-          <el-button :disabled="busy || report?.projects_readonly!==true || pm2ProjectOffset+32>=report.total" @click="readPM2Projects(pm2ProjectOffset+32)">下一页项目</el-button>
+          <form class="pm2-project-search" role="search" aria-label="查找 PM2 项目"
+            @submit.prevent="pm2ProjectQueryValid && readPM2Projects(0, pm2ProjectID)">
+            <el-input v-model="pm2ProjectQuery" clearable maxlength="32" placeholder="输入完整项目 ID"
+              aria-label="PM2 项目 ID" :disabled="busy || !installed || installedUnknown" />
+            <el-button native-type="submit" type="primary" :disabled="busy || !installed || installedUnknown || !pm2ProjectQueryValid">查找项目</el-button>
+            <el-button :disabled="busy || !installed || installedUnknown" @click="readPM2Projects()">全部项目</el-button>
+            <el-button :disabled="busy || !installed || installedUnknown" @click="readPM2Projects(pm2ProjectOffset, pm2AppliedProject)">刷新项目与服务</el-button>
+          </form>
+          <p v-if="report?.projects_readonly === true && pm2AppliedProject && report.total === 0" role="status">没有找到项目 {{ pm2AppliedProject }}</p>
+          <template v-if="!pm2AppliedProject">
+            <el-button :disabled="busy || report?.projects_readonly!==true || pm2ProjectOffset===0" @click="readPM2Projects(Math.max(0,pm2ProjectOffset-32))">上一页项目</el-button>
+            <el-button :disabled="busy || report?.projects_readonly!==true || pm2ProjectOffset+32>=report.total" @click="readPM2Projects(pm2ProjectOffset+32)">下一页项目</el-button>
+          </template>
           <el-alert v-if="report?.projects_readonly===true" title="下方为当前页项目与服务的只读观察，未写入历史、检查配置事务或重放操作。启动和配置仍须通过原事务检查。" type="info" :closable="false" />
           <el-alert v-if="report?.projects_readonly===true && report?.project_page_complete===false" title="本页部分项目或服务状态无法核对，未知状态未当作已停止；无法读取的项目列在报告中。" type="warning" :closable="false" />
           <el-alert v-if="pm2StopOutcome" :title="typeof pm2StopOutcome.persistence_warning==='string' ? pm2StopOutcome.persistence_warning : '已核对所选原项目停止且开机启动关闭，执行历史与当前报告已保存。'" :type="pm2StopOutcome.persistence_warning ? 'warning' : 'success'" :closable="false" />
@@ -1547,11 +1818,11 @@ defineExpose({ show });
         </AnalyticsWorkspace>
         <WafWorkspace v-else-if="definition.id === 'apache-waf'" :api="api" :actor="geoActor" engine="apache-waf" :on-install="onInstall" />
         <el-tabs v-else v-model="activeTab" class="module-manager-tabs"
-          :class="{ 'file-sync-workspace': definition.id === 'files-sync' }"
-          :tab-position="definition.id === 'files-sync' ? 'left' : 'top'"
+          :class="{ 'module-sidebar-tabs': sidebarTabs }"
+          :tab-position="sidebarTabs ? 'left' : 'top'"
           @tab-change="tabChanged">
         <el-alert v-if="definition.id==='daily-report'" :title="dailyWorkerNotice.message" :type="dailyWorkerNotice.observed?'info':'warning'" :closable="false" class="daily-worker-status" />
-        <div v-if="definition.id==='daily-report'" class="daily-outbound-settings">
+        <div v-if="definition.id==='daily-report'" class="module-outbound-settings">
           <p>日报生成后，可通过邮件或 Webhook 接收摘要；发送结果在推送通道的发送记录中查看。</p>
           <el-button v-if="outboundSettingsAvailable" @click="openOutboundSettings">配置日报推送</el-button>
           <p v-else>请由拥有面板设置权限的管理员配置推送通道。</p>
@@ -1570,11 +1841,20 @@ defineExpose({ show });
         />
         <p>版本、依赖状态来自服务器；功能处理器由签名面板提供。配置、执行报告和升级状态分开管理。</p>
         </el-tab-pane>
+        <el-tab-pane v-if="definition.id === 'website-statistics-v2' && statisticsOverviewAvailable" label="流量总览" name="traffic-overview">
+          <StatisticsSiteOverview :key="geoActor" :active="visible && activeTab === 'traffic-overview'" :sites="sites"
+            :load="signal => api('/sites/traffic', 'GET', undefined, undefined, signal)" @site="openStatisticsSite" />
+        </el-tab-pane>
         <el-tab-pane v-if="definition.id==='disk-analysis'" label="全盘分析与后台任务" name="host-disk">
-          <HostDiskWorkspace :api="api" :access="access" :active="visible && activeTab==='host-disk'" :installed="installed && !installedUnknown" :installed-version="installedVersion" :installation-id="installedInstance" />
+          <HostDiskWorkspace :api="api" :access="access" :active="visible && activeTab==='host-disk'" :installed="installed && !installedUnknown" :installed-version="installedVersion" :installation-id="installedInstance" :can-open-files="canOpenView(access ?? null, 'files')" @open-files="openDiskFiles" />
         </el-tab-pane>
         <el-tab-pane v-if="definition.id==='load-balance'" label="TCP / UDP 入口" name="stream">
           <LoadBalanceStreamWorkspace :api="api" :actor="geoActor" :access="access" :active="visible && activeTab==='stream'" :installed="installed && !installedUnknown" :installed-version="installedVersion" />
+        </el-tab-pane>
+        <el-tab-pane v-if="definition.id === 'php-code-security' && installed && !installedUnknown" label="告警设置" name="php-alerts">
+          <OutboundNotifications v-if="visible && activeTab === 'php-alerts' && outboundSettingsAvailable"
+            :api="api" scope-kind="php-security" />
+          <p v-else-if="!outboundSettingsAvailable">请由拥有面板设置权限的管理员配置推送通道。</p>
         </el-tab-pane>
         <el-tab-pane v-if="definition.id==='php-code-security' && phpProtectionAvailable" label="PHP 运行保护" name="runtime-protection">
           <el-form label-position="top" class="module-fields">
@@ -1585,26 +1865,43 @@ defineExpose({ show });
             </el-form-item>
           </el-form>
           <el-button :disabled="!phpProtectionSite" @click="openPHPProtectionSettings">打开网站 PHP 参数</el-button>
-          <p>在 PHP 参数中勾选“使用本站点的独立 PHP 参数”，即可预览并保存进程函数限制。</p>
+          <p>在 PHP 参数中启用本站点独立设置，可限制进程函数和基于远程 URL 的文件操作。</p>
         </el-tab-pane>
         <el-tab-pane v-if="['website-tamper-proof','enterprise-tamper-proof'].includes(definition.id)" label="内核写保护" name="kernel">
-          <IntegrityKernelWorkspace :module-id="definition.id" :api="api" :actor="geoActor" :access="access" :active="visible && activeTab==='kernel'" :installed="installed && !installedUnknown" :installed-version="installedVersion" :sites="sites" @baseline="activeTab='baseline'" />
+          <IntegrityKernelWorkspace :module-id="definition.id" :api="api" :actor="geoActor" :access="access" :active="visible && activeTab==='kernel'" :installed="installed && !installedUnknown" :installed-version="installedVersion" :sites="sites" @baseline="openIntegrityBaseline" />
         </el-tab-pane>
         <el-tab-pane v-if="definition.id==='platform-ops' && installed && !installedUnknown && installedInstance && access?.role==='admin' && access.menu_ids.includes('system-tools')" label="指标告警" name="platform-alerts">
           <PlatformResourceAlerts :key="geoActor" :api="api" :active="visible && activeTab==='platform-alerts'" :installation-id="installedInstance" :load-supported="['1.3.4','1.3.5','1.3.6'].includes(installedVersion)" :swap-supported="['1.3.5','1.3.6'].includes(installedVersion)" />
         </el-tab-pane>
+        <el-tab-pane v-if="definition.id === 'site-diagnosis' && diagnosisSitesAvailable" label="网站列表" name="diagnosis-sites">
+          <SiteDiagnosisSites v-if="visible && activeTab === 'diagnosis-sites'" :key="geoActor" :sites="sites"
+            :load="signal => api('/app-modules/site-diagnosis/diagnosis-history', 'GET', undefined, undefined, signal)"
+            @diagnose="openSiteDiagnosis" />
+        </el-tab-pane>
         <el-tab-pane v-if="definition.id==='site-diagnosis' && installed && !installedUnknown && ['1.3.2','1.3.3'].includes(installedVersion)" label="诊断历史" name="site-diagnosis-history">
-          <SiteDiagnosisHistory :key="geoActor" :api="api" :active="visible && activeTab==='site-diagnosis-history'" :sites="sites" />
+          <SiteDiagnosisHistory :key="geoActor" :api="api" :active="visible && activeTab==='site-diagnosis-history'" :sites="sites"
+            @diagnose="openHistoricalDiagnosis" />
         </el-tab-pane>
         <el-tab-pane v-if="definition.id==='file-monitor' && fileMonitorCanRestore" label="基线文件恢复" name="file-monitor-restore">
           <FileMonitorRestore :key="geoActor" :api="api" :sites="sites" :selection="fileMonitorRestoreSelection"
             :can-undo="installedVersion==='1.4.6'" :active="visible && activeTab==='file-monitor-restore'" />
         </el-tab-pane>
         <el-tab-pane v-if="definition.id==='file-monitor'" label="实时文件事件" name="kernel-events">
+          <div v-if="outboundSettingsAvailable && installed && !installedUnknown" class="module-outbound-settings">
+            <p>在通知通道选择“文件监控与防篡改”，接收基线核查发现的文件变化和检查失败通知。</p>
+            <el-button @click="openOutboundSettings">配置文件监控告警</el-button>
+          </div>
           <FileMonitorKernel :key="geoActor" :api="api" :sites="sites" :active="visible && activeTab==='kernel-events'" :enabled="!installedUnknown" :installed="installed" :snapshots="installed && ['1.4.3','1.4.4','1.4.5','1.4.6'].includes(installedVersion)" />
         </el-tab-pane>
-        <el-tab-pane v-for="section in workspace" :key="section.id" :label="section.label" :name="section.id">
-        <MobileWebWorkspace v-if="definition.id==='mobile-pwa' && section.id==='mobile-web'" :active="visible && activeTab==='mobile-web'" :available="installed && installedVersion==='1.4.0' && !installedUnknown" />
+        <el-tab-pane v-if="definition.id === 'files-sync' && installed && !installedUnknown && canManageHost" label="接收端" name="receivers">
+          <FilesSyncReceiverManager v-if="visible && activeTab === 'receivers'" :key="geoActor" :api="api" />
+        </el-tab-pane>
+        <el-tab-pane v-for="section in workspace.filter(item => item.id !== 'php-exceptions' || installed && !installedUnknown && canManageHost)" :key="section.id" :label="section.label" :name="section.id">
+        <template v-if="definition.id === 'php-code-security' && section.id === 'php-exceptions'">
+          <PHPScanExceptions v-if="visible && activeTab === 'php-exceptions'" :key="geoActor"
+            :api="api" :sites="sites" :initial="pendingPHPException" @clear-initial="pendingPHPException = undefined" />
+        </template>
+        <MobileWebWorkspace v-else-if="definition.id==='mobile-pwa' && section.id==='mobile-web'" :active="visible && activeTab==='mobile-web'" :available="installed && installedVersion==='1.4.0' && !installedUnknown" />
         <PM2ConfigurationArchive v-else-if="definition.id==='pm2-manager' && section.id==='configuration-archives'" :api="api" :actor="geoActor" :access="access" :active="visible && activeTab==='configuration-archives'" :installed="installed && !installedUnknown" :installed-version="installedVersion" :installation-id="installedInstance" />
         <RemoteIndependentBackups v-else-if="definition.id==='files-sync' && section.id==='independent-copy'" :api="api" :actor="geoActor" :access="access" :active="visible && activeTab==='independent-copy'" :installed="installed && !installedUnknown" :installed-version="installedVersion" />
         <DailyReportArchive v-else-if="definition.id === 'daily-report' && section.id === 'archive'"
@@ -1615,20 +1912,29 @@ defineExpose({ show });
           :enabled="installed && !installedUnknown && ['1.4.1', '1.4.2', '1.4.3', '1.4.4'].includes(installedVersion)" :heading-supported="installedVersion==='1.4.4'" />
         <FTPTransferHistory v-else-if="definition.id === 'pure-ftpd' && section.id === 'transfers'"
           :key="'ftp-transfers/' + geoActor" :api="api" :sites="sites" :active="visible && activeTab === 'transfers'"
-          :enabled="ftpTransferHistoryAvailable && installed && !installedUnknown" />
+          :enabled="ftpTransferHistoryAvailable && installed && !installedUnknown" :can-read-logins="canReadFTPLogins" />
         <TaskHostInventory v-else-if="definition.id === 'task-manager' && section.id.startsWith('inventory-')"
           :key="section.id + '/' + geoActor" :api="api" :view="section.id.slice('inventory-'.length)"
           :active="visible && activeTab === section.id"
           :sysv-startup="['1.3.1', '1.3.2'].includes(installedVersion)"
-          :ssh-sources="installedVersion === '1.3.2'"
+          :ssh-sources="installedVersion === '1.3.2'" :can-read-service-detail="canManageHost"
           :enabled="installed && !installedUnknown && ['1.3.0', '1.3.1', '1.3.2'].includes(installedVersion) && (access === undefined || canOpenAppModule(access, 'task-manager'))" />
         <template v-else>
         <el-alert :title="section.help" type="info" :closable="false" />
         <PlatformMaintenance v-if="definition.id==='platform-ops' && section.id==='maintenance' && activeTab==='maintenance'" :api="api" :access="access" :installed="installed && ['1.3.0','1.3.1','1.3.2','1.3.4','1.3.5','1.3.6'].includes(installedVersion) && !!installedInstance" :fleet-enabled="installed && ['1.3.1','1.3.2','1.3.4','1.3.5','1.3.6'].includes(installedVersion) && !!installedInstance" :installation-id="installedInstance" />
+        <div v-if="definition.id==='files-sync' && section.id==='remote-target' && activeTab==='remote-target'">
+          <input ref="receiverPairingInput" type="file" accept=".json,application/json" hidden @change="loadReceiverPairing" />
+          <el-button :disabled="busy" @click="receiverPairingInput?.click()">导入接收端连接资料</el-button>
+        </div>
         <el-button v-if="definition.id==='files-sync' && section.id==='remote-plans'" :disabled="busy || !form.remote_target_id" @click="verifyRemotePlanConnection">只读核对所选连接当前修订号（不启用计划）</el-button>
         <el-button v-if="definition.id==='files-sync' && section.id==='remote-backups'" :disabled="busy || !/^[0-9a-f]{32}$/.test(form.resource_id || '')" @click="reviewSelectedRemoteBackup">核对所选备份完整摘要（不归档）</el-button>
         <ThreatIDSRuleFeeds v-if="section.id==='ids-rules' && activeTab==='ids-rules'" :api="api" :installed="installed" :access="access" :on-job="onJob" :revision="expectedRevision" :native-pending="idsOperationPending || busy" :active-profile="report?.rule_profile" :on-select="choice=>execute('ids-rules',choice)" />
         <el-alert v-if="definition.id === 'pure-ftpd' && ['account-limits','quota'].includes(section.id) && report?.account_limits_ready === false" type="warning" :closable="false" title="当前 FTP 尚未更新到受管独立运行时。请先在版本与更新中更新应用；不会静默替换系统 FTP。" />
+        <template v-if="definition.id === 'pure-ftpd' && section.id === 'listener' && ftpCertificatesUnavailable">
+          <el-alert type="warning" :closable="false" title="证书列表暂时无法读取，监听配置已暂停保存。" />
+          <el-button v-if="access === undefined || canReadPath(access, '/certificates')" :disabled="busy"
+            @click="retryFTPCertificates">重新读取证书列表</el-button>
+        </template>
         <el-form label-position="top" class="module-fields">
           <el-form-item
             v-for="field in sectionFields(section)"
@@ -1687,8 +1993,10 @@ defineExpose({ show });
               filterable
               allow-create
               default-first-option
-              placeholder="输入排除目录并回车"
+              :placeholder="definition.id === 'enterprise-tamper-proof' ? '输入相对目录或文件路径并回车' : '输入排除目录并回车'"
             />
+            <el-input v-else-if="field.kind === 'suffixes'" v-model="form[field.key]"
+              aria-label="按扩展名排除现有文件" maxlength="288" placeholder="如 .log, .tmp，用逗号分隔" />
             <div v-else-if="field.kind === 'remote-sync'" class="http-health-editor">
               <label>固定 IP<el-input v-model="form.remote_target.address" placeholder="服务器 IPv4 / IPv6，不接受域名" /></label>
               <label>SFTP 端口<el-input-number v-model="form.remote_target.port" :min="1" :max="65535" /></label>
@@ -1722,7 +2030,7 @@ defineExpose({ show });
                 <small>健康变化推送需要负载均衡 1.8.3，并在面板推送设置明确选择“负载均衡健康变化与事件缺口”；不自动订阅旧通道。首次读取或配置修订建立基线，不补发旧记录；健康告警与实际流量变更仍须分别核对。</small>
                 <small>1.8.5 另行选择“负载均衡告警来源可用性”，不扩大旧健康或切流范围。来源重新可核对不代表业务恢复；通知页发送记录显示重新生成的脱敏事件摘要，原摘要损坏时保留证据并提示核对。</small>
                 <small>1.8.4 可另行选择“负载均衡切流事务与后台调度”：区分已提交、恢复旧配置与未完成交接。旧健康范围不会自动扩大；调度消息是当前采样，不是完整错误历史，不能当作所有节点或业务恢复。</small>
-                <small>检查默认只观测。自动流量须已安装经过核验的 1.7.0 / 1.7.1 / 1.8.0 / 1.8.1 / 1.8.2 / 1.8.3 / 1.8.4 / 1.8.5 并精确确认；达到失败阈值摘除，达到恢复阈值重新加入。初始未知节点可转发，全部失败时全部摘除，不自动放行失败节点；旧长请求不中断。修改策略保留仍在清单中的既有摘除节点，重新达到恢复阈值才加入。</small>
+                <small>检查默认只观测。保存自动分流需要核对安装记录和入口域名确认短语。1.9.0 还会核对原签名安装回执。达到失败阈值摘除，达到恢复阈值重新加入。初始未知节点可转发，全部失败时全部摘除，不自动放行失败节点；旧长请求不中断。修改策略保留仍在清单中的既有摘除节点，重新达到恢复阈值才加入。</small>
                 <label>检查协议<el-select :model-value="form.health_check.scheme || 'http'" aria-label="应用检查协议" @update:model-value="setHTTPHealthScheme">
                   <el-option value="http" label="HTTP" /><el-option value="https" label="HTTPS（验证证书）" />
                 </el-select></label>
@@ -1775,7 +2083,7 @@ defineExpose({ show });
               <el-input v-model="form[field.key]" type="textarea" :rows="4" autocomplete="off" spellcheck="false" placeholder='{"API_KEY":"新值","OLD_KEY":null}' />
               <small>仅写入，不回显。留空保留；null 删除；空字符串设为空值。密文保存，运行器保留 HOST/PORT/PATH/加载器配置。程序自身的日志可能包含敏感信息。</small>
             </div>
-            <el-select v-else-if="field.kind === 'certificate'" v-model="form[field.key]" clearable filterable placeholder="本地默认证书仅供回环连接">
+            <el-select v-else-if="field.kind === 'certificate'" :disabled="ftpCertificatesUnavailable" v-model="form[field.key]" clearable filterable placeholder="本地默认证书仅供回环连接">
               <el-option v-for="certificate in certificates" :key="certificate.id" :value="certificate.id" :label="`${certificate.name} · ${certificate.domains.join(', ')} · ${certificate.trusted ? '系统已信任' : '未信任'} · ${certificate.status}`" />
             </el-select>
             <el-date-picker
@@ -1868,6 +2176,9 @@ defineExpose({ show });
               <el-option value="server-error" label="500、502、503 或 504" />
               <el-option value="slow" label="网站响应慢" />
             </el-select>
+            <el-select v-else-if="field.kind === 'http-method'" v-model="form.http_method" clearable placeholder="全部方法">
+              <el-option v-for="method in ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS', 'CONNECT', 'TRACE']" :key="method" :label="method" :value="method" />
+            </el-select>
             <el-select v-else-if="field.kind === 'severity'" v-model="form.severity"><el-option value="" label="全部风险" /><el-option value="high" label="高风险" /><el-option value="warning" label="警告" /></el-select>
             <el-input
               v-else
@@ -1886,6 +2197,8 @@ defineExpose({ show });
           </el-form-item>
         </el-form>
         <div class="module-actions">
+          <el-button v-if="definition.id === 'pure-ftpd' && section.id === 'ftp' && workspace.some(item => item.id === 'account')"
+            :disabled="!installed || busy" type="primary" @click="newFTPAccount">添加 FTP 账户</el-button>
           <el-button v-if="definition.id === 'user-manager' && section.id === 'users'"
             :disabled="!installed || busy || userMutationBlocked('create')"
             @click="newManagedAccount">新建账户</el-button>
@@ -1926,11 +2239,34 @@ defineExpose({ show });
           <template v-if="definition.id === 'website-statistics-v2'">
             <el-alert v-if="statisticsDraftChanged" type="warning" :closable="false" title="筛选条件已修改，尚未刷新：下方仍是已返回查询范围的报告，不是当前表单的结果。" />
             <AnalyticsQueryContext :report="report" />
+            <el-button v-if="statisticsLogSite" @click="emit('siteLogs', statisticsLogSite)">查看该网站原始日志</el-button>
+            <div v-if="statisticsSamples?.access || statisticsSamples?.errors || statisticsSamples?.slow" class="module-actions" aria-label="导出请求明细">
+              <el-button v-if="statisticsSamples.access" :disabled="!statisticsExportAllowed" @click="exportStatisticsSample('access')">导出访问请求 CSV</el-button>
+              <el-button v-if="statisticsSamples.errors" :disabled="!statisticsExportAllowed" @click="exportStatisticsSample('errors')">导出错误请求 CSV</el-button>
+              <el-button v-if="statisticsSamples.slow" :disabled="!statisticsExportAllowed" @click="exportStatisticsSample('slow')">导出慢请求 CSV</el-button>
+              <small>每类最多导出当前报告中最近 100 条。</small>
+            </div>
           </template>
+          <section v-if="section.id === 'ids-events' && idsCurrentPage" class="module-actions" aria-label="告警查询范围">
+            <small>{{ idsCurrentPage.start || '保留历史起点' }} 至 {{ idsCurrentPage.end || '本次读取' }}
+              · {{ idsCurrentPage.search || '所有检测指标' }}
+              · {{ idsCurrentPage.severity ? '等级 ' + idsCurrentPage.severity : '所有等级' }}</small>
+            <template v-if="idsFiltersChanged || reportStateUnknown">
+              <span role="status">此处仍显示上次查询。请刷新告警后翻页。</span>
+            </template>
+            <template v-else>
+              <el-button :disabled="busy || idsCurrentPage.offset === 0" @click="idsAlertOffset(-1)">上一页</el-button>
+              <span role="status">起点 {{ idsCurrentPage.offset }} · 本页 {{ idsCurrentPage.count }} 条</span>
+              <el-button :disabled="busy || !idsCurrentPage.hasMore || idsCurrentPage.offset + idsCurrentPage.limit > 20000" @click="idsAlertOffset(1)">下一页</el-button>
+              <el-button v-if="idsEventExport" @click="exportIDSAlerts">{{ idsEventExport.partial ? "导出本页 CSV（结果不完整）" : "导出本页 CSV" }}</el-button>
+            </template>
+          </section>
           <el-alert v-if="definition.id==='load-balance' && section.id==='transactions' && !loadBalanceTransactionQueryMatches(report,form)" type="warning" :closable="false" title="分页参数已修改，尚未刷新：下方仍是已返回分页范围的库存，不是当前表单的结果。" />
           <RemoteSyncPreview v-if="section.id === 'remote-transfer' && syncPreview" :preview="syncPreview" :stale="syncPreviewStale || reportStateUnknown" />
           <UserAccessOverview v-else-if="definition.id === 'user-manager' && section.id === 'users'"
-            :report="sectionReport(section.id)" :sites="sites" :busy="busy" @select="selected" />
+            :report="sectionReport(section.id)" :sites="sites" :busy="busy"
+            :audit-api="visible && activeTab === 'users' && canReadPath(access || null, '/audit') ? api : undefined"
+            @select="selected" />
           <template v-else-if="definition.id === 'file-monitor' && section.id === 'policies' && fileMonitorPolicyPage">
             <AppModuleReport :id="definition.id" :report="sectionReport(section.id)!" :sites="sites"
               :policy-controls="installed && !installedUnknown && !busy && !fileMonitorPolicyStateUnknown"
@@ -1944,7 +2280,9 @@ defineExpose({ show });
                 @click="refreshFileMonitorPolicies(fileMonitorPolicyPage.offset + fileMonitorPolicyPage.limit)">下一页</el-button>
             </nav>
           </template>
-          <AppModuleReport v-else :id="definition.id" :report="sectionReport(section.id)!" @select="selected" />
+          <AppModuleReport v-else :id="definition.id" :report="sectionReport(section.id)!" :sites="sites" :busy="busy"
+            :php-exception-controls="canManageHost && installed && !installedUnknown"
+            @select="selected" @php-exception="openPHPException" />
         </section>
         <p v-else-if="definition.id==='load-balance'" class="module-report-empty" role="status">此页面尚无对应操作的报告。请执行本页查询或操作；其他页面的缓存结果不会当作本页回执。</p>
         <el-alert v-if="definition.id==='nfs-manager' && nfsSectionReadError" :title="nfsSectionReadError" type="error" :closable="false" role="status" />
@@ -1986,7 +2324,7 @@ defineExpose({ show });
           <span v-if="history">{{history.total}} 条匹配记录 · 第 {{Math.floor(historyOffset / historyLimit) + 1}} 页</span>
           <FileMonitorHistory v-if="history && definition.id==='file-monitor'" :key="geoActor" :history="history" :api="api" :sites="sites" :can-restore="fileMonitorCanRestore" :active="visible && activeTab==='history'" @restore="openFileMonitorRestore" />
           <AppModuleReport v-else-if="history" :id="definition.id" :report="history" />
-          <el-empty v-else description="暂无已加载的执行历史" />
+          <el-empty v-else :description="busy ? '正在读取执行历史' : '请查询当前筛选条件'" />
         </el-tab-pane>
         <el-tab-pane v-if="definition.id === 'network-threat-detection' && !workspace.some(section=>section.id==='ids-rules')" label="规则数据" name="rule-feeds" lazy>
           <ThreatIDSRuleFeeds :api="api" :installed="installed" :access="access" :on-job="onJob" :revision="expectedRevision" :native-pending="idsOperationPending || busy" :active-profile="report?.rule_profile" :on-select="definition.actions.includes('ids-rules') ? choice=>execute('ids-rules',choice) : undefined" />
@@ -2013,7 +2351,7 @@ defineExpose({ show });
       <el-button v-if="nativeReportExportHref" tag="a" :href="busy ? undefined : nativeReportExportHref" target="_blank" rel="noopener noreferrer" :disabled="busy" :aria-disabled="busy" @click="busy && $event.preventDefault()">导出真实报告</el-button>
       <el-button
         v-if="exportableReport && !exportableReport.token && !['load-balance', 'website-analytics', 'apache-waf'].includes(definition?.id || '')"
-        :disabled="busy"
+        :disabled="busy || definition?.id === 'website-statistics-v2' && !statisticsExportAllowed"
         @click="exportReport"
         >{{ definition?.id === "site-diagnosis" ? "导出 HTML 报告" : "导出真实报告" }}</el-button
       ><el-button
@@ -2029,6 +2367,9 @@ defineExpose({ show });
   </el-dialog>
 </template>
 <style scoped>
+.pm2-project-search { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 0; }
+.pm2-project-search .el-input { flex: 1 1 210px; max-width: 340px; }
+.pm2-project-search .el-button + .el-button { margin-left: 0; }
 .report-export-note { display:block; margin-bottom:12px; color:var(--el-text-color-secondary); font-size:12px; line-height:1.6; text-align:left; }
 .module-fields {
   display: grid;
@@ -2097,14 +2438,27 @@ p {
     display: block;
   }
 }
-.file-sync-workspace :deep(.el-tabs__content) { min-width: 0; }
-.file-sync-workspace :deep(.el-tabs__item) { height: auto; min-height: 38px; padding-block: 5px; }
+.module-sidebar-tabs :deep(> .el-tabs__content) { min-width: 0; }
+.module-sidebar-tabs :deep(> .el-tabs__header .el-tabs__item) {
+  height: auto;
+  min-height: 38px;
+  padding-block: 5px;
+  line-height: 1.45;
+  white-space: normal;
+  text-align: start;
+}
+@media (min-width: 801px) {
+  .module-sidebar-tabs :deep(> .el-tabs__header.is-left) { width: 170px; margin-inline-end: 16px; }
+  .module-sidebar-tabs :deep(> .el-tabs__header.is-left .el-tabs__nav) { width: 100%; }
+  .module-sidebar-tabs :deep(> .el-tabs__header.is-left .el-tabs__item) { justify-content: flex-start; }
+}
 @media (max-width: 800px) {
-  .file-sync-workspace :deep(.el-tabs__header.is-left) { float: none; width: 100%; height: auto; margin: 0 0 12px; }
-  .file-sync-workspace :deep(.el-tabs__nav.is-left) { float: none; display: flex; flex-wrap: wrap; }
-  .file-sync-workspace :deep(.el-tabs__nav-wrap.is-left) { overflow: visible; }
-  .file-sync-workspace :deep(.el-tabs__active-bar.is-left) { display: none; }
-  .file-sync-workspace :deep(.el-tabs__item.is-active) { background: var(--el-color-primary-light-9); }
+  .module-sidebar-tabs :deep(> .el-tabs__header.is-left) { float: none; width: 100%; height: auto; margin: 0 0 12px; }
+  .module-sidebar-tabs :deep(> .el-tabs__header.is-left .el-tabs__nav) { float: none; display: flex; flex-wrap: wrap; }
+  .module-sidebar-tabs :deep(> .el-tabs__header.is-left .el-tabs__nav-wrap) { overflow: visible; }
+  .module-sidebar-tabs :deep(> .el-tabs__header.is-left .el-tabs__active-bar) { display: none; }
+  .module-sidebar-tabs :deep(> .el-tabs__header.is-left .el-tabs__item) { padding-inline: 10px; }
+  .module-sidebar-tabs :deep(> .el-tabs__header.is-left .el-tabs__item.is-active) { background: var(--el-color-primary-light-9); }
 }
 .module-sync-direction { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 12px; margin: 12px 0; }
 .module-sync-direction dt { color: var(--el-text-color-secondary); }

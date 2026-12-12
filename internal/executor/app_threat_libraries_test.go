@@ -40,6 +40,42 @@ func threatIDSLibraryFixture(t *testing.T, arch string) (*threatIDSLibraryBundle
 	return b, files
 }
 
+func TestThreatIDSJammyEventBundleCannotSubstituteNobleABI(t *testing.T) {
+	bundle, files := threatIDSLibraryFixture(t, "amd64")
+	bundle.Catalogs = map[string]string{
+		"jammy": core.Hash("jammy"), "jammy-updates": core.Hash("jammy-updates"), "jammy-security": core.Hash("jammy-security"),
+	}
+	const version = "2.1.12-stable-1ubuntu0.3"
+	for _, name := range []string{"libevent-2.1-7", "libevent-core-2.1-7", "libevent-pthreads-2.1-7"} {
+		lib := bundle.Packages[name+"t64"]
+		delete(bundle.Packages, name+"t64")
+		delete(files, "licenses/"+name+"t64-copyright.txt")
+		lib.Package.Name, lib.Package.Version = name, version
+		lib.Package.Filename = "pool/main/libe/libevent/" + name + "_" + version + "_amd64.deb"
+		lib.Package.Depends = "libc6 (>= 2.33)"
+		if name == "libevent-pthreads-2.1-7" {
+			lib.Package.Depends = "libc6 (>= 2.34), libevent-core-2.1-7 (= " + version + ")"
+		}
+		bundle.Packages[name] = lib
+		files["licenses/"+name+"-copyright.txt"] = core.Hash(name + " license")
+	}
+	if err := validateThreatIDSLibraryBundle("ubuntu-22.04", "amd64", bundle, files); err != nil {
+		t.Fatal(err)
+	}
+	if validateThreatIDSLibraryBundle("ubuntu-24.04", "amd64", bundle, files) == nil ||
+		validateThreatIDSLibraryBundle("ubuntu-22.04", "arm64", bundle, files) == nil {
+		t.Fatal("foreign platform or architecture accepted the Jammy cohort")
+	}
+	raw := "libc6 (>= 2.34), libevent-2.1-7 (>= 2.1.8-stable), libevent-pthreads-2.1-7 (>= 2.1.8-stable)"
+	if host := threatIDSHostLibraryDependencies(raw, true); host != "libc6 (>= 2.34)" {
+		t.Fatal("private event libraries leaked into the host dependency plan", host)
+	}
+	bundle.Catalogs["jammy-updates"] = ""
+	if validateThreatIDSLibraryBundle("ubuntu-22.04", "amd64", bundle, files) == nil {
+		t.Fatal("incomplete signed Jammy index accepted")
+	}
+}
+
 func TestThreatIDSPrivateLibrariesMetadataClosedIdentity(t *testing.T) {
 	for _, arch := range []string{"amd64", "arm64"} {
 		b, files := threatIDSLibraryFixture(t, arch)

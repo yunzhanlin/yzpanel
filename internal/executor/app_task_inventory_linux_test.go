@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestTaskCronInventoryOnlyReturnsScheduleAndOwner(t *testing.T) {
@@ -29,21 +30,34 @@ func TestTaskCronInventoryOnlyReturnsScheduleAndOwner(t *testing.T) {
 	}
 }
 
-func TestTaskInventoryReadsActualLinuxSources(t *testing.T) {
-	if os.Getenv("PANEL_TASK_INVENTORY_NATIVE") != "isolated-arm64" {
+func requireNativeTaskInventoryQA(t *testing.T) {
+	t.Helper()
+	var expectedHost string
+	switch os.Getenv("PANEL_TASK_INVENTORY_NATIVE") {
+	case "isolated-arm64":
+		expectedHost = "lima-panel-openlitespeed-c92r2-arm64-qa"
+	case "isolated-amd64":
+		expectedHost = "lima-qa857clean-u22amd"
+	default:
 		t.Skip("requires an explicit isolated native Linux host")
 	}
 	host, err := os.Hostname()
-	if err != nil || host != "lima-panel-openlitespeed-c92r2-arm64-qa" || os.Geteuid() != 0 {
+	if err != nil || host != expectedHost || os.Geteuid() != 0 {
 		t.Fatal("unexpected native test host")
 	}
+}
+
+func TestTaskInventoryReadsActualLinuxSources(t *testing.T) {
+	requireNativeTaskInventoryQA(t)
 	service := New(Config{})
 	ctx := context.Background()
 	for _, view := range []string{"services", "startup"} {
 		out := taskInventory{View: view}
+		started := time.Now()
 		if err := service.taskSystemdInventory(ctx, &out); err != nil {
-			t.Fatal(err)
+			t.Fatal(view, err)
 		}
+		t.Logf("native systemd %s returned %d rows in %s", view, len(out.Rows), time.Since(started).Round(time.Millisecond))
 		found := false
 		for _, row := range out.Rows {
 			if row["name"] == "panel.service" {

@@ -142,4 +142,55 @@ func TestAnalyticsCollectionExclusionsProtectActualEventAndReplayWrites(t *testi
 	if count("events") != 3 || count("replay") != 1 {
 		t.Fatal("clearing rules did not resume collection or rewrote old history")
 	}
+
+	siteEndpoint := "/api/analytics/sites/" + site.ID + "/exclusions"
+	otherEndpoint := "/api/analytics/sites/" + otherID + "/exclusions"
+	call("GET", siteEndpoint, nil, limitedAuth, 403)
+	call("GET", "/api/analytics/sites/"+ID()+"/exclusions", nil, adminAuth, 404)
+	call("POST", "/api/analytics/sites/"+otherID+"/replay-policy", analyticsReplayPolicy{SiteID: otherID, Enabled: true, Sample: 100}, adminAuth, 200)
+	local := analyticsExclusions{Paths: []string{"/preview/*"}, Hosts: []string{}, CIDRs: []string{"192.0.2.0/24"}}
+	if _, err := a.Store.DB.Exec(`CREATE TRIGGER deny_site_exclusion_audit BEFORE INSERT ON audit_logs
+		WHEN NEW.action='analytics.exclusions' AND NEW.target!='global' BEGIN SELECT RAISE(ABORT,'audit unavailable'); END`); err != nil {
+		t.Fatal(err)
+	}
+	call("PUT", siteEndpoint, local, adminAuth, 503)
+	if _, err := a.Store.DB.Exec("DROP TRIGGER deny_site_exclusion_audit"); err != nil {
+		t.Fatal(err)
+	}
+	call("PUT", siteEndpoint, local, adminAuth, 200)
+	call("PUT", siteEndpoint, local, adminAuth, 409)
+	response := call("GET", otherEndpoint, nil, adminAuth, 200)
+	var otherRule analyticsExclusions
+	if err := json.Unmarshal(response.Body.Bytes(), &otherRule); err != nil || otherRule.Revision != 0 || len(otherRule.Paths) != 0 {
+		t.Fatal("site rule leaked into another site", err)
+	}
+	beacon(config, origin, "198.51.100.2:1234", event("/preview/sub"))
+	beacon(config, origin, "192.0.2.8:1234", event("/normal"))
+	frame.ID = ID()
+	beacon(config, origin, "198.51.100.2:1234", frame)
+	otherPage := event("/preview/sub")
+	beacon(other, "https://qa.staging.example", "192.0.2.8:1234", otherPage)
+	otherFrame := otherPage
+	otherFrame.ID, otherFrame.Kind, otherFrame.Path, otherFrame.Replay = ID(), "replay", "", frame.Replay
+	beacon(other, "https://qa.staging.example", "192.0.2.8:1234", otherFrame)
+	if count("events") != 4 || count("replay") != 2 {
+		t.Fatal("site rules leaked across websites or changed saved history")
+	}
+
+	global := defaultAnalyticsExclusions()
+	global.Revision = 2
+	global.Paths = []string{"/ready"}
+	call("PUT", endpoint, global, adminAuth, 200)
+	beacon(config, origin, "198.51.100.2:1234", event("/ready"))
+	beacon(other, "https://qa.staging.example", "198.51.100.2:1234", event("/ready"))
+	if count("events") != 4 {
+		t.Fatal("local rules overrode a global exclusion")
+	}
+	reset := defaultAnalyticsExclusions()
+	reset.Revision = 1
+	call("PUT", siteEndpoint, reset, adminAuth, 200)
+	beacon(config, origin, "198.51.100.2:1234", event("/preview/sub"))
+	if count("events") != 5 || count("replay") != 2 {
+		t.Fatal("clearing one site's rules did not resume its collection")
+	}
 }

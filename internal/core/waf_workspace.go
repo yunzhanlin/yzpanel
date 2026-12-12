@@ -8,7 +8,10 @@ import (
 	"net/url"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"local/panel/internal/wafgeo"
 )
@@ -18,10 +21,11 @@ type WAFDimension struct {
 	Count int    `json:"count"`
 }
 type WAFReportFilters struct {
-	SiteID string `json:"site_id"`
-	IP     string `json:"ip"`
-	Rule   string `json:"rule"`
-	Action string `json:"action"`
+	SiteID  string `json:"site_id"`
+	IP      string `json:"ip"`
+	Rule    string `json:"rule"`
+	Action  string `json:"action"`
+	Keyword string `json:"keyword,omitempty"`
 }
 type WAFReport struct {
 	Filters                WAFReportFilters `json:"filters"`
@@ -71,9 +75,15 @@ func WAFEventReason(e WAFEvent) string {
 }
 func WAFReportQuery(q url.Values, now time.Time) (url.Values, error) {
 	for k, xs := range q {
-		if !containsString([]string{"from", "to", "site_id", "site_domain", "ip", "rule", "action", "page", "limit", "geography"}, k) || len(xs) != 1 || len(xs[0]) > 256 {
+		if !containsString([]string{"from", "to", "site_id", "site_domain", "ip", "rule", "action", "keyword", "page", "limit", "geography"}, k) || len(xs) != 1 || len(xs[0]) > 256 {
 			return nil, errors.New("日志筛选字段或长度无效")
 		}
+	}
+	if keyword := q.Get("keyword"); keyword != "" {
+		if !utf8.ValidString(keyword) || strings.IndexFunc(keyword, unicode.IsControl) >= 0 {
+			return nil, errors.New("事件关键词包含无效字符")
+		}
+		q.Set("keyword", strings.TrimSpace(keyword))
 	}
 	if q.Has("geography") && (q.Get("geography") != "1" || q.Get("action") != "block") {
 		return nil, errors.New("地域分布只统计已拦截事件")
@@ -134,7 +144,7 @@ func BuildWAFReport(snapshot WAFEventsPage, q url.Values, now time.Time) (WAFRep
 	page, _ := strconv.Atoi(query.Get("page"))
 	limit, _ := strconv.Atoi(query.Get("limit"))
 	out := WAFReport{Events: []WAFEvent{}, Partial: snapshot.HasMore, Scanned: len(snapshot.Events), From: start.Format(time.RFC3339), To: end.Format(time.RFC3339), Page: page, Limit: limit}
-	out.Filters = WAFReportFilters{SiteID: query.Get("site_id"), IP: query.Get("ip"), Rule: query.Get("rule"), Action: query.Get("action")}
+	out.Filters = WAFReportFilters{SiteID: query.Get("site_id"), IP: query.Get("ip"), Rule: query.Get("rule"), Action: query.Get("action"), Keyword: query.Get("keyword")}
 	out.MetadataBestEffort, out.CCLogCapacityNearLimit = snapshot.MetadataBestEffort, snapshot.CCLogCapacityNearLimit
 	out.CCLogTailIncomplete = snapshot.CCLogTailIncomplete
 	maps := map[string]map[string]int{}
@@ -146,6 +156,7 @@ func BuildWAFReport(snapshot WAFEventsPage, q url.Values, now time.Time) (WAFRep
 	if locations {
 		out.LocationRelease = wafgeo.Release
 	}
+	keyword := strings.ToLower(out.Filters.Keyword)
 	filtered := []WAFEvent{}
 	for _, event := range snapshot.Events {
 		t, e := time.Parse(time.RFC3339, event.Time)
@@ -156,6 +167,12 @@ func BuildWAFReport(snapshot WAFEventsPage, q url.Values, now time.Time) (WAFRep
 			continue
 		}
 		if ip := query.Get("ip"); ip != "" && event.IP != ip {
+			continue
+		}
+		if keyword != "" && !strings.Contains(strings.ToLower(event.Site), keyword) &&
+			!strings.Contains(strings.ToLower(event.IP), keyword) &&
+			!strings.Contains(strings.ToLower(event.Path), keyword) &&
+			!strings.Contains(strings.ToLower(event.Country), keyword) {
 			continue
 		}
 		event.Reason = WAFEventReason(event)

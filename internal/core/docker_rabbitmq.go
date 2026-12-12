@@ -59,6 +59,26 @@ func RabbitMQQueueVHost(raw string) (string, error) {
 	return values.Get("vhost"), nil
 }
 
+// The separate queue query avoids launching two CLI processes in one request.
+func RabbitMQQueueScope(raw string) (vhost string, queuesOnly bool, err error) {
+	if len(raw) > 1024 {
+		return "", false, errors.New("RabbitMQ 虚拟主机参数无效")
+	}
+	values, err := url.ParseQuery(raw)
+	if err != nil {
+		return "", false, err
+	}
+	if !values.Has("queues_only") {
+		vhost, err := RabbitMQQueueVHost(raw)
+		return vhost, false, err
+	}
+	if len(values) != 2 || len(values["queues_only"]) != 1 || values.Get("queues_only") != "1" ||
+		len(values["vhost"]) != 1 || !ValidRabbitMQName(values.Get("vhost")) {
+		return "", false, errors.New("RabbitMQ 虚拟主机参数无效")
+	}
+	return values.Get("vhost"), true, nil
+}
+
 func IsRabbitMQTemplate(value string) bool {
 	return value == RabbitMQLegacyTemplate || value == RabbitMQ440Template
 }
@@ -136,11 +156,69 @@ func RabbitMQMigratedCompose(content string, port int, jobID string) (string, er
 		"  data:\n    external: true\n    name: panel_rabbitmq_" + jobID + "\n", nil
 }
 
+type RabbitMQQueueDeclaration struct {
+	VHost string `json:"virtual_host"`
+	Name  string `json:"name"`
+	Type  string `json:"type"`
+}
+
+func (in RabbitMQQueueDeclaration) Valid() bool {
+	return ValidRabbitMQName(in.VHost) && in.VHost != "." && in.VHost != ".." &&
+		ValidRabbitMQName(in.Name) && strings.TrimSpace(in.Name) == in.Name &&
+		in.Name != "." && in.Name != ".." && !strings.HasPrefix(in.Name, "amq.") &&
+		(in.Type == "classic" || in.Type == "quorum")
+}
+
+type RabbitMQQueueDeclarationReport struct {
+	RabbitMQQueueDeclaration
+	ProjectID     string `json:"project_id"`
+	AlreadyExists bool   `json:"already_exists"`
+	ObservedAt    string `json:"observed_at"`
+}
+
 func (a *Server) dockerRabbitMQRoutes(m *http.ServeMux) {
+	m.HandleFunc("GET /api/docker/projects/{id}/rabbitmq-topology", a.authorize(a.rabbitMQTopology))
+
+	m.HandleFunc("POST /api/docker/projects/{id}/rabbitmq-queues", a.authorize(func(w http.ResponseWriter, r *http.Request, user identity) {
+		w.Header().Set("Cache-Control", "no-store")
+		id := r.PathValue("id")
+		if !ValidID(id) || r.URL.RawQuery != "" {
+			fail(w, http.StatusBadRequest, "RabbitMQ 项目标识或查询参数无效")
+			return
+		}
+		var input RabbitMQQueueDeclaration
+		if !decode(w, r, &input) {
+			return
+		}
+		if !input.Valid() {
+			fail(w, http.StatusBadRequest, "RabbitMQ 虚拟主机、队列名称或类型无效")
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
+		defer cancel()
+		var report RabbitMQQueueDeclarationReport
+		path := "/v1/docker/projects/" + id + "/rabbitmq-queues"
+		if err := a.Executor.Call(ctx, http.MethodPost, path, input, &report); err != nil {
+			fail(w, http.StatusConflict, err.Error())
+			return
+		}
+		_, timeErr := time.Parse(time.RFC3339Nano, report.ObservedAt)
+		if report.ProjectID != id || report.RabbitMQQueueDeclaration != input || timeErr != nil {
+			fail(w, http.StatusBadGateway, "RabbitMQ 队列声明回执无法核对，请刷新队列")
+			return
+		}
+		result := "success"
+		if report.AlreadyExists {
+			result = "already_exists"
+		}
+		_ = a.Store.Audit(user.Username, "docker.rabbitmq.queue.declare", id+"/"+input.VHost+"/"+input.Name, result)
+		send(w, http.StatusOK, report)
+	}))
+
 	a.rabbitMQMigrationPreflightRoute(m)
 	m.HandleFunc("GET /api/docker/projects/{id}/rabbitmq-queues", a.authorize(func(w http.ResponseWriter, r *http.Request, _ identity) {
 		id := r.PathValue("id")
-		vhost, err := RabbitMQQueueVHost(r.URL.RawQuery)
+		vhost, queuesOnly, err := RabbitMQQueueScope(r.URL.RawQuery)
 		if !ValidID(id) || err != nil {
 			fail(w, http.StatusBadRequest, "RabbitMQ 项目或虚拟主机标识无效")
 			return
@@ -148,7 +226,11 @@ func (a *Server) dockerRabbitMQRoutes(m *http.ServeMux) {
 		ctx, cancel := context.WithTimeout(r.Context(), 57*time.Second)
 		defer cancel()
 		var result RabbitMQQueueReport
-		query := url.Values{"vhost": {vhost}}.Encode()
+		values := url.Values{"vhost": {vhost}}
+		if queuesOnly {
+			values.Set("queues_only", "1")
+		}
+		query := values.Encode()
 		if vhost == "" {
 			query = "vhosts_only=1"
 		}
@@ -158,7 +240,8 @@ func (a *Server) dockerRabbitMQRoutes(m *http.ServeMux) {
 			return
 		}
 		if result.ProjectID != id || result.VHost != vhost || result.ObservedAt == "" || len(result.VHosts) == 0 ||
-			result.Queues == nil || (vhost == "" && len(result.Queues) != 0) {
+			result.Queues == nil || (vhost == "" && len(result.Queues) != 0) ||
+			(queuesOnly && (len(result.VHosts) != 1 || result.VHosts[0] != vhost)) {
 			fail(w, http.StatusBadGateway, "RabbitMQ 队列报告身份无法核对")
 			return
 		}

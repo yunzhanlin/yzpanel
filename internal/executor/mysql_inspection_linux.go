@@ -16,21 +16,27 @@ func lockMySQLInspectionAt(jobs, serverID string) (*os.File, error) {
 	if !core.ValidID(serverID) {
 		return nil, errors.New("实例标识无效")
 	}
-	// Background observations must never open a connection while the original
-	// maintenance operation owns the instance or block unrelated samples.
-	name := serverID + ".lock"
-	lock, err := mysqlMaintenanceStateLockAt(jobs, name, syscall.LOCK_SH)
-	if errors.Is(err, os.ErrNotExist) {
-		// A server created by offline recovery may predate its first SQL job.
-		// Create the same protected lock inode that a normal job will use.
-		if err = ensureMySQLMaintenanceManagedDirectoryAt(jobs); err == nil {
-			lock, err = openMySQLStateLockAt(jobs, name, syscall.LOCK_SH, true)
-		}
-	}
+	// Do not connect while another job owns the instance or wait behind it.
+	lock, err := lockMySQLInstanceAt(jobs, serverID, syscall.LOCK_SH)
 	if err != nil {
 		return nil, errMySQLInspectionDeferred
 	}
 	return lock, nil
+}
+
+func lockMySQLInstanceAt(jobs, serverID string, mode int) (*os.File, error) {
+	if !core.ValidID(serverID) {
+		return nil, errors.New("实例标识无效")
+	}
+	name := serverID + ".lock"
+	lock, err := mysqlMaintenanceStateLockAt(jobs, name, mode)
+	if errors.Is(err, os.ErrNotExist) {
+		// Offline recovery can restore an instance before its first SQL job.
+		if err = ensureMySQLMaintenanceManagedDirectoryAt(jobs); err == nil {
+			lock, err = openMySQLStateLockAt(jobs, name, mode, true)
+		}
+	}
+	return lock, err
 }
 
 func mysqlInspectionQuery(ctx context.Context, server core.DatabaseServer, sql string) (string, error) {

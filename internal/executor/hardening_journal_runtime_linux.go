@@ -263,6 +263,9 @@ func (s *Service) uninstallHardeningTransition(ctx context.Context, add func(str
 	if done, err := s.hardeningOriginalReceipt(id, "uninstall", "", add); done || err != nil {
 		return err
 	}
+	if err = s.requireHardeningFileProtectionReleased(); err != nil {
+		return err
+	}
 	if err = s.hardeningJournalRequireClosed(); err != nil {
 		return err
 	}

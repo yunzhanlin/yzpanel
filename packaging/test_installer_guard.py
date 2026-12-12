@@ -299,6 +299,18 @@ class GuardTests(unittest.TestCase):
 
     def begin(self): return self.guard.begin(1234, '0.1.0-dev.313')
 
+    def test_pending_nginx_tuning_blocks_update_without_touching_evidence(self):
+        pending = self.guard.path('/var/lib/panel-executor/nginx-performance/pending.json')
+        pending.parent.mkdir(parents=True, mode=0o700)
+        pending.write_text('original tuning evidence')
+        with self.assertRaisesRegex(ValueError, 'Nginx performance configuration'):
+            self.begin()
+        self.assertEqual(pending.read_text(), 'original tuning evidence')
+        self.assertEqual(self.calls, [])
+        self.assertFalse(self.guard.record.exists())
+        self.assertFalse(self.guard.writing.exists())
+        self.assertFalse(self.guard.mask.is_symlink())
+
     def test_pending_ssh_is_rejected_before_package_guard_or_service_changes(self):
         release=pathlib.Path(self.guard.fingerprint()['release'])
         executable=release/'bin/panel-executor';executable.parent.mkdir();executable.write_text('#!/bin/sh\nexit 1\n');executable.chmod(0o755)

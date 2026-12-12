@@ -18,7 +18,6 @@ func renderWAFRegional(out *strings.Builder, operations *core.WAFOperations, blo
 		return blockReason, observeReason, nil
 	}
 	remaining := wafRegionalPrefixLimit
-	var line [64]byte
 	for i, rule := range operations.Regions {
 		if !rule.Enabled {
 			continue
@@ -31,8 +30,7 @@ func renderWAFRegional(out *strings.Builder, operations *core.WAFOperations, blo
 		name := "pw_region_" + strconv.Itoa(i)
 		fmt.Fprintf(out, "geo $remote_addr $%s {\n  default 0;\n", name)
 		for _, prefix := range prefixes {
-			text := prefix.AppendTo(append(line[:0], "  "...))
-			out.Write(append(text, " 1;\n"...))
+			fmt.Fprintf(out, "  %s 1;\n", prefix)
 		}
 		out.WriteString("}\n")
 		source, match := "$"+name, "1"

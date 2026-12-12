@@ -20,6 +20,8 @@ import (
 	"syscall"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"local/panel/internal/core"
 	"local/panel/internal/runtimecatalog"
 )
@@ -252,9 +254,22 @@ func ensurePM2PrivateNode(ctx context.Context, dir string) error {
 	} else if !os.IsNotExist(err) {
 		return err
 	}
-	id := core.ID()
-	_, work, err := prepareRuntimeSource(ctx, r, id, func(string) error { return nil })
+	// PM2 already has a separate Root-owned build directory. Keep the
+	// verified Node distribution there, without handing it to panel-build.
+	attempt, err := os.MkdirTemp(dir, ".node-source-")
 	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(attempt)
+	archive := filepath.Join(attempt, "node.tar.gz")
+	if err = downloadRuntimeSource(ctx, r, archive); err != nil {
+		return err
+	}
+	work := filepath.Join(attempt, "extract")
+	if err = os.Mkdir(work, 0700); err != nil {
+		return err
+	}
+	if err = extractSource(archive, work); err != nil {
 		return err
 	}
 	arch := "arm64"
@@ -266,12 +281,11 @@ func ensurePM2PrivateNode(ctx context.Context, dir string) error {
 	if err != nil || strings.TrimSpace(version) != "v"+r.Version {
 		return errors.New("PM2 专用 Node.js 精确版本核对失败")
 	}
-	stage := prefix + ".pending-" + id
-	defer os.RemoveAll(stage)
+	stage := filepath.Join(attempt, "verified-node")
 	if err = copyBuildTree(source, stage); err != nil {
 		return err
 	}
-	if err = os.Rename(stage, prefix); err != nil {
+	if err = unix.Renameat2(unix.AT_FDCWD, stage, unix.AT_FDCWD, prefix, unix.RENAME_NOREPLACE); err != nil {
 		return err
 	}
 	return syncRuntimeDirs(filepath.Dir(prefix))

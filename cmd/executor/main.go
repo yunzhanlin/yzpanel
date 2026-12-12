@@ -28,6 +28,20 @@ import (
 type peerKey struct{}
 
 func main() {
+	if len(os.Args) == 2 {
+		if request, ok := strings.CutPrefix(os.Args[1], "--hardening-file-protection="); ok {
+			if err := executor.RunHardeningFileProtection(request, os.Stdout); err != nil {
+				log.Fatal(err)
+			}
+			return
+		}
+		if request, ok := strings.CutPrefix(os.Args[1], "--hardening-file-mode="); ok {
+			if err := executor.RunHardeningFileModeRepair(request, os.Stdout); err != nil {
+				log.Fatal(err)
+			}
+			return
+		}
+	}
 	socket := flag.String("socket", "/run/panel-executor/control.sock", "Unix socket")
 	install := flag.String("install-job", "", "run a reviewed runtime installation job")
 	sealInstall := flag.String("seal-install-attempt", "", "seal only this stopped native installation attempt")
@@ -168,6 +182,7 @@ func main() {
 	apacheBodyPrepare := flag.Bool("prepare-apache-body-runtime", false, "verify committed Apache native body policy and prepare only missing bounded cache leaves at startup")
 	apacheBodyCacheCheck := flag.Bool("check-apache-body-cache-mount", false, "read-only fixed pre-mount guard; never hide existing cache contents or replace unknown mounts")
 	apacheBodyCachePreflight := flag.Bool("check-apache-body-cache-upgrade", false, "read-only fixed installer preflight before host or service changes; missing cache is not provisioned")
+	openLiteSpeedRewriteWorker := flag.Bool("openlitespeed-rewrite-worker", false, "run one typed OpenLiteSpeed rewrite transaction from standard input")
 	programQueuePreflight := flag.Bool("check-program-upgrade-queues", false, "read-only fixed-path pending native-operation guard; never repairs or replays records")
 	offlineFragmentReview := flag.Bool("review-filesync-unpublished-offline", false, "Root-only fixed-path read of original unpublished fragments; grants no write or upgrade permission")
 	offlineFragmentAdmission := flag.Bool("check-filesync-unpublished-upgrade", false, "Root-only complete recovery admission observation bound to original conditions; grants no write permission")
@@ -1222,6 +1237,15 @@ func main() {
 	if os.Geteuid() != 0 {
 		log.Fatal("executor must run under its root systemd unit")
 	}
+	if *openLiteSpeedRewriteWorker {
+		if flag.NFlag() != 1 || len(os.Args) != 2 || os.Args[1] != "--openlitespeed-rewrite-worker" {
+			log.Fatal("OpenLiteSpeed rewrite worker requires one exact fixed flag")
+		}
+		if err := executor.RunOpenLiteSpeedRewriteWorker(os.Stdin, os.Stdout); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	if *programQueuePreflight {
 		if err := executor.CheckProgramUpgradeQueues(); err != nil {
 			log.Fatal(executor.ProgramUpgradeQueueFailureText(err))
@@ -1531,6 +1555,7 @@ func main() {
 		svc.StartAppModuleWorkerContext(daemonContext)
 		svc.StartWAFLifecycleWorkers(daemonContext)
 		svc.StartPHPOnDemandWakeWorker(daemonContext)
+		svc.StartPHPSlowLogRotation(daemonContext)
 		executor.StartMemcachedUnixResourceRecovery(daemonContext)
 	}
 	startupDone := make(chan struct{})

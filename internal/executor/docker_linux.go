@@ -94,6 +94,12 @@ func dockerContainers(ctx context.Context) (any, error) {
 			PublicPort  int    `json:"PublicPort"`
 			Type        string `json:"Type"`
 		} `json:"Ports"`
+		NetworkSettings *struct {
+			Networks map[string]struct {
+				IPv4 string `json:"IPAddress,omitempty"`
+				IPv6 string `json:"GlobalIPv6Address,omitempty"`
+			} `json:"Networks"`
+		} `json:"NetworkSettings,omitempty"`
 	}
 	_, e := dockerRequest(ctx, http.MethodGet, "/containers/json?all=1", nil, &out, 8*1024*1024)
 	for i := range out {
@@ -261,25 +267,38 @@ func dockerDeleteVolume(ctx context.Context, name string) error {
 	return e
 }
 
-func dockerLogs(ctx context.Context, id string) (string, error) {
+func dockerLogs(ctx context.Context, id string, query core.DockerLogQuery) (string, error) {
 	if !dockerObjectPattern.MatchString(id) {
 		return "", errors.New("Docker 对象标识无效")
 	}
-	b, e := dockerRequest(ctx, http.MethodGet, "/containers/"+id+"/logs?stdout=1&stderr=1&timestamps=1&tail=200", nil, nil, 256*1024)
-	if e != nil {
-		return "", e
+	values := query.Values()
+	values.Set("stdout", "1")
+	values.Set("stderr", "1")
+	values.Set("timestamps", "1")
+	b, err := dockerRequest(ctx, http.MethodGet, "/containers/"+id+"/logs?"+values.Encode(), nil, nil, 256*1024)
+	if err != nil {
+		return "", err
+	}
+	return dockerLogText(b)
+}
+
+func dockerLogText(b []byte) (string, error) {
+	// With timestamps enabled, a TTY stream starts with a printable date.
+	// Non-TTY logs use fixed stdout/stderr frame headers.
+	if len(b) == 0 || b[0] >= '0' && b[0] <= '9' {
+		return string(b), nil
 	}
 	var text bytes.Buffer
-	for len(b) >= 8 {
-		size := int(binary.BigEndian.Uint32(b[4:8]))
-		if size < 0 || size > len(b)-8 {
-			break
+	for len(b) != 0 {
+		if len(b) < 8 || (b[0] != 1 && b[0] != 2) || b[1] != 0 || b[2] != 0 || b[3] != 0 {
+			return "", errors.New("Docker 日志流格式不完整")
 		}
-		text.Write(b[8 : 8+size])
-		b = b[8+size:]
-	}
-	if text.Len() == 0 {
-		text.Write(b)
+		size := binary.BigEndian.Uint32(b[4:8])
+		if uint64(size) > uint64(len(b)-8) {
+			return "", errors.New("Docker 日志流格式不完整")
+		}
+		text.Write(b[8 : 8+int(size)])
+		b = b[8+int(size):]
 	}
 	return text.String(), nil
 }
@@ -406,6 +425,9 @@ func (s *Service) dockerRoutes(m *http.ServeMux) {
 	s.memcachedUnixInstallAdmissionRoutes(m)
 	s.memcachedUnixWorkspaceRoutes(m)
 	s.memcachedUnixControlRoutes(m)
+	// Preview only reads verified state. The separate rewrite worker takes
+	// the original mutation lease itself before applying or recovering.
+	m.HandleFunc("POST /v1/docker/projects/{id}/openlitespeed-rewrite/{action}", openLiteSpeedRewriteRoute)
 	inner := http.NewServeMux()
 	s.dockerManagementRoutes(inner)
 	guarded := dockerMutationHandler(inner)
@@ -506,12 +528,18 @@ func (s *Service) dockerManagementRoutes(m *http.ServeMux) {
 	m.HandleFunc("GET /v1/docker/containers/{id}/stats", dockerContainerStats)
 	m.HandleFunc("GET /v1/docker/containers/{id}/state", dockerContainerState)
 	m.HandleFunc("GET /v1/docker/containers/{id}/logs", func(w http.ResponseWriter, r *http.Request) {
-		logs, e := dockerLogs(r.Context(), r.PathValue("id"))
+		id := r.PathValue("id")
+		query, e := core.ParseDockerLogQuery(r.URL.RawQuery)
+		if e != nil {
+			respond(w, 400, map[string]string{"error": e.Error()})
+			return
+		}
+		logs, e := dockerLogs(r.Context(), id, query)
 		if e != nil {
 			respond(w, 409, map[string]string{"error": e.Error()})
 			return
 		}
-		respond(w, 200, map[string]string{"logs": logs})
+		respond(w, 200, map[string]any{"logs": logs, "container_id": id, "query": query})
 	})
 	m.HandleFunc("POST /v1/docker/jobs", func(w http.ResponseWriter, r *http.Request) {
 		var op core.DockerJobRequest

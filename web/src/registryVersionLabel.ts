@@ -35,14 +35,18 @@ interface NginxIngressInventory {
   installed: readonly { id: string; family: string; status: string; version: string }[];
 }
 
-export function registryNginxIngressLabel(inventory: NginxIngressInventory): string {
-  const unknown = "网站入口选择待核对";
-  if (inventory.nginx_selection_state !== "committed" || !inventory.active_nginx) return unknown;
+export function verifiedRegistryNginxIngress(inventory: NginxIngressInventory) {
+  if (inventory.nginx_selection_state !== "committed" || !inventory.active_nginx) return;
   const current = inventory.installed.find(item => item.id === inventory.active_nginx && item.family === "nginx");
-  if (!current) return unknown;
+  if (!current) return;
   const system = current.id === "nginx-system";
   const systemVersion = system ? /^nginx version: nginx\/([0-9.]+)(?: \([A-Za-z0-9 ._-]+\))?$/.exec(current.version)?.[1] : undefined;
   const verified = version(systemVersion ?? current.version);
-  if (!verified || current.status !== (system ? "verified_base" : "installed")) return unknown;
-  return `网站入口选择 · ${system ? "系统 Nginx" : "Nginx"} ${verified}`;
+  if (!verified || current.status !== (system ? "verified_base" : "installed")) return;
+  return { system, version: verified };
+}
+
+export function registryNginxIngressLabel(inventory: NginxIngressInventory): string {
+  const ingress = verifiedRegistryNginxIngress(inventory);
+  return ingress ? `网站入口选择 · ${ingress.system ? "系统 Nginx" : "Nginx"} ${ingress.version}` : "网站入口选择待核对";
 }

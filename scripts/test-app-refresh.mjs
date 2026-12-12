@@ -72,3 +72,86 @@ test('actual job drawer leaves a long build alone and discards reads after an ac
     await reveal('build'); assert.equal(opened, changed ? 0 : 1);
   }
 });
+
+const refreshStart = app.indexOf('async function refresh(forceRegistry');
+const refreshEnd = app.indexOf('\nasync function login()', refreshStart);
+const refreshCode = ts.transpileModule(app.slice(refreshStart, refreshEnd), {
+  compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
+}).outputText;
+
+test('actual refresh waits for the shared native software read before querying the signed catalog', async () => {
+  for (const result of ['software success', 'software failure', 'account changed']) {
+    const calls = [];
+    let completeSoftware;
+    const context = {
+      accessEpoch: 1, user: { value: 'test-user' }, accountChanging: { value: false },
+      view: { value: 'store' }, refreshing: false, fullRefreshQueued: false, registryRefreshQueued: false,
+      registryChecking: { value: false }, accessPlan: { value: {} },
+      refreshOverview() {}, canReadPath: () => true, error: { value: '' },
+      inventoryRefreshGate: { finish() {} }, inventoryReadError: '',
+      registryFreshness: { begin: () => ({kind: 'poll'}), isCurrentCheck: () => true },
+      softwareApps: { value: undefined }, applyRegistryRead() {},
+      permittedRead(path) {
+        calls.push(path);
+        if (path === '/software') return new Promise((resolve, reject) => {
+          completeSoftware = () => result === 'software failure' ? reject(new Error('inventory read refused')) : resolve({});
+        });
+        return Promise.resolve(undefined);
+      },
+    };
+    const refresh = new Function('context', 'with (context) {' + refreshCode + '; return refresh;}')(context);
+    const pending = refresh();
+    assert(calls.includes('/runtimes') && calls.includes('/software'));
+    assert(!calls.includes('/app-registry'));
+    if (result === 'account changed') context.accessEpoch++;
+    completeSoftware();
+    await pending;
+    const actualReads = calls.filter(path => path === '/app-registry');
+    assert.equal(actualReads.length, result === 'account changed' ? 0 : 1);
+  }
+});
+
+test('manual update check queues behind startup inventory, then reads one fresh signed catalogue', async () => {
+  const calls = [], software = [], messages = [];
+  let finishForced;
+  const forced = new Promise(resolve => { finishForced = resolve; });
+  let completed;
+  const checkDone = new Promise(resolve => { completed = resolve; });
+  const context = {
+    accessEpoch: 1, user: { value: 'test-user' }, accountChanging: { value: false },
+    view: { value: 'store' }, refreshing: false, fullRefreshQueued: false, registryRefreshQueued: false,
+    registryChecking: { value: false }, accessPlan: { value: {} }, registryUpdates: { value: 3 },
+    refreshOverview() {}, canReadPath: () => true, error: { value: '' },
+    inventoryRefreshGate: { finish() {} }, inventoryReadError: '',
+    registryFreshness: { begin: kind => ({kind}), isCurrentCheck: ticket => ticket.kind === 'check' },
+    softwareApps: { value: undefined }, applyRegistryRead: () => true,
+    ElMessage: { success(message) { messages.push(message); completed(); } },
+    permittedRead(path) {
+      calls.push(path);
+      if (path === '/software') return new Promise(resolve => { software.push(() => resolve({})); });
+      if (path === '/app-registry?refresh=1') return forced;
+      return Promise.resolve(undefined);
+    },
+  };
+  const checkStart = app.indexOf('function checkRegistryUpdates()');
+  const checkCode = app.slice(checkStart,app.indexOf('async function reviewRegistryRequest',checkStart));
+  const {refresh,checkRegistryUpdates}=new Function('context','with (context) {' + refreshCode + checkCode +
+    ';return {refresh,checkRegistryUpdates};}')(context);
+  const started=refresh();
+  checkRegistryUpdates();
+  checkRegistryUpdates();
+  assert.equal(software.length,1);
+  assert(!calls.some(path => path.startsWith('/app-registry')));
+  software.shift()();
+  await started;
+  assert.equal(software.length,1);
+  assert.equal(context.registryChecking.value,true);
+  checkRegistryUpdates();
+  assert.equal(calls.filter(path => path==='/app-registry').length,1);
+  assert(!calls.includes('/app-registry?refresh=1'));
+  software.shift()();
+  finishForced({source:{stale:false}});
+  await checkDone;
+  assert.equal(calls.filter(path => path==='/app-registry?refresh=1').length,1);
+  assert.deepEqual(messages,['已检查 GitHub 应用目录，3 个应用有新版']);
+});

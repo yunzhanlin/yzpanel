@@ -135,6 +135,9 @@ func renderSiteConfigWithUpstream(site core.Site, public, upstream string) (stri
 	}
 	switch settings.Mode {
 	case "files":
+		if site.PHPVersionID != "" && settings.PHP != nil && settings.PHP.SyncNginxUploadLimit {
+			fmt.Fprintf(&out, "  client_max_body_size %dm;\n", settings.PHP.PostMB)
+		}
 		out.WriteString(phpConfig(site, filepath.Dir(public)))
 		out.WriteString("  location / {\n")
 		switch settings.Rewrite {
@@ -154,6 +157,10 @@ func renderSiteConfigWithUpstream(site core.Site, public, upstream string) (stri
 		}
 		out.WriteString("  }\n")
 	case "proxy":
+		if settings.PhpMyAdminPanelProject != "" {
+			out.WriteString(renderPhpMyAdminPanelPortal(site))
+			break
+		}
 		proxyHost := "$proxy_host"
 		if settings.ProxyPreserveHost {
 			proxyHost = "$host"

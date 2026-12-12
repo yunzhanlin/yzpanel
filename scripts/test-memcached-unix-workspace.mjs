@@ -20,7 +20,7 @@ function fixture(change=()=>undefined,confirm=()=>Promise.resolve(),prompt=()=>P
   throw new Error('unexpected fixture request '+path);
  }});
  const env={...helper,ref,computed,watch,onMounted:()=>{},onUnmounted:()=>{},defineProps:()=>props,defineEmits:()=> (...args)=>emitted.push(args),ElMessage:Object.fromEntries(['success','error','warning','info'].map(k=>[k,m=>messages.push([k,m])])),ElMessageBox:{confirm,prompt},crypto:webcrypto};
- const names=['visible','busy','reading','error','projects','selected','workspace','history','legacyCount','keyText','keyMode','valueText','valueMode','cas','ttl','flags','valueFound','application','installJob','installStatus','open','load','cache','control','observe','previewReview','commitReview','reviewRow','reviewView','install','checkInstallation','clearCache','closeState'];
+ const names=['visible','busy','reading','error','projects','selected','workspace','history','legacyCount','keyText','keyMode','valueText','valueMode','cas','ttl','flags','valueFound','application','installJob','installStatus','open','load','cache','control','observe','previewReview','commitReview','reviewRow','reviewView','install','checkInstallation','clearCache','closeState','performanceSamples'];
  let manager;scope.run(()=>{manager=new Function(...Object.keys(env),js+'\nreturn {'+names.join(',')+'};')(...Object.values(env));});
  return{...manager,props,calls,messages,emitted,dispose:()=>scope.stop()};
 }
@@ -194,4 +194,36 @@ test('late cross-actor review preview is discarded on account change',async()=>{
  let release,entered;const waiting=new Promise(r=>entered=r),row=pendingReview(other);
  const f=fixture(([path])=>path.endsWith('/review')?new Promise(r=>{release=r;entered();}):undefined);
  try{await f.open(app);f.history.value=[row];const work=f.previewReview(f.history.value[0]);await waiting;f.props.actor=other;await nextTick();release(reviewDescriptor(row));await work;assert(!f.reviewView.value);assert(!f.reviewRow.value);assert.equal(f.history.value.length,0);}finally{f.dispose();}
+});
+
+test('performance history calculates real intervals and resets on a different running process', async () => {
+ const native = [
+  {time:'1764945000',get_hits:'18446744073709551000',get_misses:'80',evictions:'30',bytes:'260',curr_connections:'4'},
+  {time:'1764945010',get_hits:'18446744073709551030',get_misses:'90',evictions:'32',bytes:'280',curr_connections:'5'},
+  {time:'1764945010',get_hits:'18446744073709551032',get_misses:'92',evictions:'32',bytes:'280',curr_connections:'5'},
+  {time:'1764945011',get_hits:'2',get_misses:'1',evictions:'0',bytes:'4',curr_connections:'2'},
+ ];
+ let sample = 0;
+ const f = fixture(([path,,body]) => {
+  if (path.endsWith('/workspace') && body?.cache?.action === 'stats') {
+   const statistics = native[sample++];
+   const identity = sample === 4 ? '6'.repeat(64) : runtime;
+   return {...descriptor(),runtime_sha256:identity,cache:{action:'stats',changed:false,found:false,flags:0,ttl_remaining:0,statistics}};
+  }
+ });
+ try {
+  await f.open(app, 'stats');
+  await f.cache('stats');
+  assert.equal(f.performanceSamples.value[0].interval, undefined);
+  await f.cache('stats');
+  assert.deepEqual(f.performanceSamples.value[1].interval, {seconds:10,readsPerSecond:4,hitRate:75,evicted:2n});
+  await f.cache('stats');
+  assert.equal(f.performanceSamples.value.length, 2);
+  await f.cache('stats');
+  assert.equal(f.performanceSamples.value.length, 1);
+  assert.equal(f.performanceSamples.value[0].interval, undefined);
+  assert.equal(f.performanceSamples.value[0].hits, 2n);
+  f.closeState();
+  assert.equal(f.performanceSamples.value.length, 0);
+ } finally { f.dispose(); }
 });

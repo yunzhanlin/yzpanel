@@ -4,6 +4,8 @@ package executor
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -20,6 +22,11 @@ func TestOpenLiteSpeedListenerRequiresExactLoopbackBindings(t *testing.T) {
 	if !matchesOpenLiteSpeedListeners(ports, 28288) {
 		t.Fatal("exact loopback ports were refused")
 	}
+	ports["7081/tcp"] = []composeUpdatePort{{HostIP: "0.0.0.0", HostPort: "28290"}}
+	if matchesOpenLiteSpeedListeners(ports, 28288) {
+		t.Fatal("accepted additional published ports")
+	}
+	delete(ports, "7081/tcp")
 	ports["7080/tcp"][0].HostIP = "0.0.0.0"
 	if matchesOpenLiteSpeedListeners(ports, 28288) {
 		t.Fatal("accepted a public WebAdmin listener")
@@ -53,15 +60,18 @@ func TestOpenLiteSpeedListenerRetainsResponsesWithoutFollowingRedirects(t *testi
 		}
 		return port
 	}
-	if status := probeOpenLiteSpeedListener(context.Background(), portOf(website.URL), false); status.HTTPStatus != http.StatusFound || calls.Load() != 0 {
+	if status := probeComposeHTTPListener(context.Background(), portOf(website.URL), false); status.HTTPStatus != http.StatusFound || calls.Load() != 0 {
 		t.Fatalf("redirect probe followed the response: %+v, calls=%d", status, calls.Load())
 	}
-	if status := probeOpenLiteSpeedListener(context.Background(), portOf(admin.URL), true); status.HTTPStatus != http.StatusUnauthorized || calls.Load() != 1 {
+	fingerprint := sha256.Sum256(admin.Certificate().Raw)
+	if status := probeComposeHTTPListener(context.Background(), portOf(admin.URL), true); status.HTTPStatus != http.StatusUnauthorized ||
+		calls.Load() != 1 || status.TLS == nil || status.TLS.CertificateSHA256 != hex.EncodeToString(fingerprint[:]) ||
+		!status.TLS.NotAfter.Equal(admin.Certificate().NotAfter) || !status.TLS.NotBefore.Equal(admin.Certificate().NotBefore) {
 		t.Fatalf("HTTPS probe lost the authentication status: %+v, calls=%d", status, calls.Load())
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if status := probeOpenLiteSpeedListener(ctx, portOf(website.URL), false); status.HTTPStatus != 0 {
+	if status := probeComposeHTTPListener(ctx, portOf(website.URL), false); status.HTTPStatus != 0 {
 		t.Fatalf("canceled probe produced a response: %+v", status)
 	}
 }

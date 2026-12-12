@@ -41,8 +41,13 @@ func TestLoadBalanceStreamStatusPrivateRecordsCannotAdoptHostInstallation(t *tes
 			if _, handled := s.loadBalanceStreamAppStatus(context.Background()); handled {
 				t.Fatal("private configured root reached the fixed native host status reader")
 			}
-			status := s.appModuleStatus(context.Background(), "load-balance")
-			if !status.StateUnknown || status.Installed || status.Healthy || status.Version != "" || status.InstallationID != "" || s.moduleInstalled("load-balance") || s.moduleActionInstalled(context.Background(), "load-balance") {
+			ctx := context.Background()
+			inventory := s.softwareInventoryStatus(ctx, "load-balance")
+			if !inventory.StateUnknown || inventory.Installed || inventory.Healthy || inventory.HealthPending || inventory.InstallationID != "" {
+				t.Fatal("inventory accepted a copy of the native installation", inventory)
+			}
+			status := s.appModuleStatus(ctx, "load-balance")
+			if !status.StateUnknown || status.Installed || status.Healthy || status.Version != "" || status.InstallationID != "" || s.moduleInstalled("load-balance") || s.moduleActionInstalled(ctx, "load-balance") {
 				t.Fatal("copied native version/epoch became an installation", status)
 			}
 			if _, err := s.moduleHistory("load-balance", core.AppModuleInput{}); err == nil {

@@ -323,6 +323,64 @@ func TestStatisticsHistoryLatencyUsesDurableRowsAndFilters(t *testing.T) {
 	}
 }
 
+func TestStatisticsHistoryAccessSamplesMatchMethodAndSite(t *testing.T) {
+	s, db, id, path, now := statisticsHistoryFixture(t)
+	defer db.Close()
+	var log strings.Builder
+	encoder := json.NewEncoder(&log)
+	for i := 0; i < 212; i++ {
+		row := analyticsAccess{
+			Time:   now.Add(time.Duration(i-212) * time.Second).Format(time.RFC3339),
+			Remote: "192.0.2.10",
+			Method: "GET",
+			Path:   fmt.Sprintf("/report/%03d?session=private", i),
+			Agent:  "Mozilla/5.0 Chrome/raw-client-value",
+			Status: 200,
+		}
+		if i%2 == 0 {
+			row.Method = "POST"
+		}
+		if err := encoder.Encode(row); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(path, []byte(log.String()), 0600); err != nil {
+		t.Fatal(err)
+	}
+	state := statisticsTestIngest(t, s, db, id, now)
+	query := core.AppModuleInput{SiteID: id, HTTPMethod: "POST", StatusCode: 200, Search: "/report/"}
+	out, err := statisticsHistoryReport(t.Context(), db, query, state, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	samples := out["access_requests"].([]map[string]any)
+	if out["requests"] != 106 || len(samples) != 100 || samples[0]["path"] != "/report/012" || samples[99]["path"] != "/report/210" || out["filters"].(map[string]any)["http_method"] != "POST" {
+		t.Fatalf("incorrect matching access samples: count=%v samples=%d", out["requests"], len(samples))
+	}
+	for _, sample := range samples {
+		if sample["method"] != "POST" || sample["status"] != 200 || sample["browser"] != "Chrome" ||
+			strings.Contains(sample["path"].(string), "?") || sample["user_agent"] != nil {
+			t.Fatalf("unexpected access sample: %v", sample)
+		}
+	}
+	for _, empty := range []core.AppModuleInput{
+		{SiteID: id, HTTPMethod: "DELETE"},
+		{SiteID: strings.Repeat("b", 32), HTTPMethod: "POST"},
+	} {
+		out, err = statisticsHistoryReport(t.Context(), db, empty, state, now)
+		if err != nil || out["requests"] != 0 || len(out["access_requests"].([]map[string]any)) != 0 {
+			t.Fatalf("incorrect empty scope: %v %v", out, err)
+		}
+	}
+	query.HTTPMethod = "Post"
+	if _, err := statisticsHistoryReport(t.Context(), db, query, state, now); err == nil {
+		t.Fatal("invalid method accepted")
+	}
+	if statisticsTestCount(t, db) != 212 {
+		t.Fatal("reading access samples modified the retained history")
+	}
+}
+
 func TestStatisticsHistoryRenameRotationRetainsUnreadAndAvoidsDuplicates(t *testing.T) {
 	s, db, id, path, now := statisticsHistoryFixture(t)
 	line := statisticsTestLine(now, "/old")

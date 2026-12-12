@@ -651,7 +651,11 @@ func (s *Service) recoverLoadBalanceCold() error {
 	return s.finishLoadBalanceTransaction(tx)
 }
 func (s *Service) moduleLoadBalance(ctx context.Context, action string, in core.AppModuleInput) (any, error) {
- if moduleWritesSharedWeb("load-balance",action) { if err:=s.sharedWebMutationGuard();err!=nil{return nil,err} }
+	if moduleWritesSharedWeb("load-balance", action) {
+		if err := s.sharedWebMutationGuard(); err != nil {
+			return nil, err
+		}
+	}
 	if core.LoadBalanceHistoryAction(action) {
 		return s.loadBalanceHistoryOperation(ctx, action, in)
 	}
@@ -667,7 +671,7 @@ func (s *Service) moduleLoadBalance(ctx context.Context, action string, in core.
 	acquireConfiguration := s.lockWAFConfiguration
 	if action == "run" {
 		acquireConfiguration = func() (*os.File, error) {
-			return s.lockLoadBalanceConfiguration(ctx)
+			return s.lockWAFConfigurationContext(ctx)
 		}
 	}
 	lock, e := acquireConfiguration()
@@ -767,8 +771,11 @@ func (s *Service) moduleLoadBalance(ctx context.Context, action string, in core.
 			next.HealthCheck = &policy
 		}
 		if core.LoadBalanceAutomaticTraffic(next.HealthCheck) {
-			if !core.LoadBalanceHealthRoutingVersion(s.loadBalanceHealthVersion()) || in.Confirm != "ENABLE HEALTH ROUTING "+next.Domain {
-				return nil, errors.New("自动流量须已安装经过核验的 v1.7.0 / v1.7.1 / v1.8.0 / v1.8.1 / v1.8.2 并精确确认 ENABLE HEALTH ROUTING 入口域名；不默认启用")
+			if !core.LoadBalanceHealthRoutingVersion(s.loadBalanceHealthVersion()) {
+				return nil, errors.New("无法核对支持自动分流的负载均衡安装记录；1.9.0 还需匹配原签名安装回执")
+			}
+			if in.Confirm != "ENABLE HEALTH ROUTING "+next.Domain {
+				return nil, errors.New("请填写精确确认短语 ENABLE HEALTH ROUTING 加当前入口域名")
 			}
 			next.Format = 3
 			next.Routing = &loadBalanceRouting{Down: []string{}}

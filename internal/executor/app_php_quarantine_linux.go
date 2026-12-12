@@ -885,6 +885,9 @@ func (s *Service) phpListQuarantine(in core.AppModuleInput) (any, error) {
 }
 
 func (s *Service) modulePHPQuarantine(ctx context.Context, action string, in core.AppModuleInput) (any, error) {
+	if core.PHPScanExceptionAction(action) {
+		return s.phpScanExceptions(ctx, action, in)
+	}
 	if action == "run" {
 		return s.modulePHPScanFiltered(ctx, in)
 	}

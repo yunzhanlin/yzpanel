@@ -194,6 +194,12 @@ func installDocker(ctx context.Context, r runtimecatalog.Release, id string, add
 	if e != nil || strings.TrimSpace(compose) != spec.ComposeVersion {
 		return fmt.Errorf("Docker Compose 版本核对失败: %s: %v", strings.TrimSpace(compose), e)
 	}
+	// First installs skip Compose recovery when Docker is absent. Once
+	// the verified engine is present, make the same recovery unit run
+	// after subsequent boots, before an interrupted request can go stale.
+	if _, e = RunCommand(ctx, "/usr/bin/systemctl", "enable", "panel-compose-recovery.service"); e != nil {
+		return fmt.Errorf("启用 Compose 开机恢复服务: %w", e)
+	}
 	prefix := r.Prefix()
 	if e = os.MkdirAll(prefix, 0755); e != nil {
 		return e

@@ -1033,7 +1033,7 @@ function searchFor(term: string) {
   page.value = 1;
   void load();
 }
-defineExpose({ searchFor });
+defineExpose({ searchFor, navigateSystem });
 async function open(kind: string, entry?: Entry) {
   if (fileManagerDisposed || busy.value || systemMode.value || !available.value.some(site => site.id === siteID.value)) return false;
   if (!canWriteSite.value && kind !== "save") { ElMessage.info("当前账户仅可查看文件"); return false; }
@@ -2105,7 +2105,7 @@ onBeforeUnmount(() => {
   </el-dialog>
   <el-dialog v-model="shareOpen" title="分享文件" width="min(560px, 94vw)" :close-on-click-modal="false">
     <p v-if="shareOrigin" class="source-path">原网站：{{ shareOrigin.label }} · /{{ shareOrigin.path }}</p>
-    <p>{{ shareEntry?.name }} · 分享当前文件快照，撤销后立即失效。下载受面板 IP 白名单限制。</p>
+    <p>当前文件：{{ shareEntry?.name }}。链接包含独立随机令牌，有效期内可下载创建时的文件快照；撤销后立即失效。公开访问受面板入口的 IP 白名单限制。</p>
     <p v-if="shareBusy || shareMailBusy">正在等待原操作回复；关闭窗口不会取消已提交的操作。</p>
     <div class="file-share-form"><el-select v-model="shareHours" aria-label="分享有效期" :disabled="shareBusy"><el-option label="1 小时" :value="1" /><el-option label="24 小时" :value="24" /><el-option label="7 天" :value="168" /></el-select><el-button type="primary" :loading="shareBusy" :disabled="shareLoading || !shareOrigin" @click="createFileShare">创建链接</el-button></div>
     <div v-if="shareURL" class="file-share-url"><el-input :model-value="shareURL" readonly aria-label="新建分享链接" /><el-button :disabled="shareBusy" @click="copyShareURL">复制链接</el-button></div>
@@ -2121,7 +2121,7 @@ onBeforeUnmount(() => {
     <template #footer><el-button @click="shareRevokeOpen = false; shareRevokeIntent = null">取消</el-button><el-button type="danger" :disabled="!shareRevokeIntent" @click="confirmRevokeFileShare">撤销</el-button></template>
   </el-dialog>
   <el-dialog v-model="mailConfigOpen" title="SMTP 邮件设置" width="min(520px, 94vw)" append-to-body :close-on-click-modal="false" :show-close="!mailBusy" :close-on-press-escape="!mailBusy">
-    <p>密码留空时保留原密码。</p>
+    <p>分享邮件由面板通过加密连接发送。密码仅保存在服务器加密数据库中；留空则保留现有密码。</p>
     <el-form label-width="94px" class="file-smtp-form" :disabled="mailConfigLoading || mailBusy">
       <el-form-item label="服务器"><el-input v-model="mailDraft.host" maxlength="253" placeholder="smtp.example.com" aria-label="SMTP 服务器" /></el-form-item>
       <el-form-item label="端口"><el-input-number v-model="mailDraft.port" :min="1" :max="65535" aria-label="SMTP 端口" /></el-form-item>
@@ -2140,13 +2140,13 @@ onBeforeUnmount(() => {
     <p v-if="cloudBusy">正在等待原目标的上传回复；关闭窗口不会取消已提交的上传。</p>
     <div class="file-share-form"><el-select v-model="cloudRemoteID" aria-label="WebDAV 远端" placeholder="选择云存储" :disabled="cloudBusy || cloudLoading"><el-option v-for="item in cloudRemotes" :key="item.id" :label="item.name" :value="item.id" /></el-select><el-button type="primary" :loading="cloudBusy" :disabled="!cloudRemoteID || cloudLoading || !cloudOrigin" @click="uploadFileCloud">开始上传</el-button></div>
     <p v-if="cloudLoading">正在读取云存储列表…</p>
-    <p v-else-if="!cloudRemotes.length && !cloudError">请在「备份」中添加 WebDAV 云存储。</p>
+    <p v-else-if="!cloudRemotes.length && !cloudError">还没有启用的 WebDAV 云存储。请先在“备份”页面添加并测试连接。</p>
     <el-alert v-if="cloudError" :title="cloudError" type="error" :closable="false" />
     <div v-if="cloudResult" class="file-cloud-result">远端位置：{{ cloudResult.remote_path }}<br>大小：{{ cloudResult.bytes }} 字节<br>SHA-256：{{ cloudResult.sha256 }}</div>
   </el-dialog>
   <el-dialog v-model="contentSearchOpen" title="文件内容搜索" width="min(620px, 94vw)" @closed="contentSearchRun++; contentSearchBusy = false">
-    <p class="file-search-scope">搜索当前网站前 200 项，单个文本文件限 32 KiB。</p>
-    <div class="file-content-search-form"><el-input v-model="contentSearchTerm" placeholder="输入关键词" aria-label="文件内容关键词" :disabled="contentSearchBusy" @keyup.enter="searchFileContents" /><el-button type="primary" :loading="contentSearchBusy" @click="searchFileContents">搜索</el-button></div>
+    <p class="file-search-scope">仅搜索当前受管站点目录的前 200 项；文本文件上限 32 KiB，不读取服务器其他目录。</p>
+    <div class="file-content-search-form"><el-input v-model="contentSearchTerm" placeholder="输入要查找的文字" aria-label="文件内容关键词" :disabled="contentSearchBusy" @keyup.enter="searchFileContents" /><el-button type="primary" :loading="contentSearchBusy" @click="searchFileContents">搜索</el-button></div>
     <p v-if="contentSearchNote" class="file-search-scope" role="status">{{ contentSearchNote }}</p>
     <div v-if="contentSearchResults.length" class="file-content-results"><button v-for="hit in contentSearchResults" :key="hit.path" type="button" @click="openContentMatch(hit)"><el-icon><Document /></el-icon><span>{{ hit.path }}</span></button></div>
     <el-empty v-else-if="contentSearchNote && !contentSearchBusy" description="没有匹配的文本文件" :image-size="48" />
@@ -3260,6 +3260,7 @@ onBeforeUnmount(() => {
   }
 }
 
+/* Keep the supplied three-column file reference and retain extra tools in its path menu. */
 .file-management-layout { grid-template-columns: minmax(0, 1fr); gap: 8px; }
 .file-management-layout.with-tree { grid-template-columns: 235px minmax(0, 1fr); }
 .file-management-layout.with-info { grid-template-columns: minmax(0, 1fr) 306px; }
@@ -3310,7 +3311,7 @@ onBeforeUnmount(() => {
 .file-toolbar { padding: 8px 16px 16px !important; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; border-top: 0; border-bottom: 0; }
 .file-buttons { flex-wrap: wrap; white-space: nowrap; gap: 6px; min-width: 0; }
 .file-toolbar .el-button { height: 35px; padding: 5px 8px; border-color: #dce4ec; color: #344966; background: #fff; font-size: 14px; }
-.file-toolbar .el-button--primary { color: #fff; border-color: #06a854; background: var(--panel-button, #078348); }
+.file-toolbar .el-button--primary { color: #fff; border-color: #06a854; background: linear-gradient(180deg, #10b862, #05a653); }
 .file-toolbar .file-toolbar-upload { width: 78px; }
 .file-buttons .site-picker, .file-buttons .file-readonly-label { display: none; }
 .file-buttons .site-picker { margin-left: 2px; }
@@ -3429,6 +3430,7 @@ onBeforeUnmount(() => {
   .file-pagination { margin-left: 0; }
 }
 
+/* M744: merge the requested file-work-area style from the file-manager chat. */
 .file-management-layout { gap: 10px; }
 .file-manager { min-height: max(520px, calc(100dvh - 96px)); }
 @media (min-width: 761px) {

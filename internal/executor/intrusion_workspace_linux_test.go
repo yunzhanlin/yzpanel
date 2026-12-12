@@ -109,6 +109,51 @@ func TestIntrusionWorkspaceTimeoutStillShowsOriginalPending(t *testing.T) {
 	}
 }
 
+func TestIntrusionWorkspaceRebootStillObservesFilesAfterPreflightTimeout(t *testing.T) {
+	s, lock, plan, raw, driver, _ := intrusionAdvanceFixtureWithSetup(t, func(s *Service, plan *intrusionJournalPlan) {
+		intrusionInstallFixtureSetup(t, s, plan)
+		plan.TargetPorts = []int{22}
+		plan.TargetSettings = map[string]int{"max_retry": 4, "find_time_minutes": 11, "ban_time_minutes": 60}
+	})
+	lock.Close()
+	boot := s.systemPath("/proc/sys/kernel/random/boot_id")
+	if err := os.Chmod(boot, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(boot, []byte("22222222-3333-4444-5555-666666666666\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	before := intrusionUpgradeInventory(t, s.Config.SystemRoot)
+	run := s.Config.Run
+	readCount := 0
+	s.Config.Run = func(ctx context.Context, program string, args ...string) (string, error) {
+		if program == "/usr/bin/systemctl" {
+			readCount++
+			if readCount == 1 {
+				<-ctx.Done()
+				return "", ctx.Err()
+			}
+		}
+		return run(ctx, program, args...)
+	}
+
+	synctest.Test(t, func(t *testing.T) {
+		view, err := s.inspectIntrusionWorkspace(context.Background())
+		if err != nil || view.StateKnown || view.Current != nil || view.Pending == nil ||
+			view.Pending.ID != plan.ID || view.Pending.SHA256 != hardeningJournalDigest(raw) ||
+			view.Pending.RecoveryPermitted || !strings.Contains(view.Pending.Detail, "超时") {
+			t.Fatalf("preflight timeout changed original recovery authority: %+v, %v", view.Pending, err)
+		}
+		if readCount < 2 || view.Pending.Reboot == nil {
+			t.Fatalf("independent read of reboot state did not complete: %+v", view.Pending)
+		}
+	})
+	if !reflect.DeepEqual(before, intrusionUpgradeInventory(t, s.Config.SystemRoot)) ||
+		len(driver.Scalars) != 0 || len(driver.Templates) != 0 || driver.Checks != 0 || driver.Applies != 0 {
+		t.Fatal("reboot observation changed original state")
+	}
+}
+
 func TestIntrusionWorkspaceSharedObservationCannotGrantMutationOrSurviveReplacement(t *testing.T) {
 	for _, kind := range []string{"exclusive-busy", "shared-readers", "named-replacement"} {
 		t.Run(kind, func(t *testing.T) {

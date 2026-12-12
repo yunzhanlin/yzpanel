@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestThreatEVEHistoryMergesAndPagesWithoutReusingArchiveCounters(t *testing.T) {
@@ -47,5 +48,16 @@ func TestThreatEVEHistoryHasOneGlobalScanBudgetAndClosedSources(t *testing.T) {
 	}
 	if _, err := readThreatEVESources(context.Background(), []threatEVESource{{Reader: strings.NewReader(""), Live: true}, {Reader: threatEVEBrokenReader{}}}, threatEVEFilter{}, false); err == nil {
 		t.Fatal("history reader failure hidden")
+	}
+}
+
+func TestThreatEVEPageReportsExactAppliedQuery(t *testing.T) {
+	from := time.Date(2026, 10, 9, 10, 0, 0, 0, time.FixedZone("test offset", 8*60*60))
+	filter := threatEVEFilter{From: from, To: from.Add(time.Hour), Search: "fixture", Severity: 2, Limit: 2, Offset: 1}
+	result, err := readThreatEVE(context.Background(), strings.NewReader(""), filter, false)
+	want := threatEVEQuery{From: "2026-10-09T02:00:00Z", To: "2026-10-09T03:00:00Z", Search: "fixture", Severity: 2}
+	if err != nil || result.Query == nil || *result.Query != want || result.Offset != 1 || result.Limit != 2 ||
+		result.MatchingAlerts != 0 || result.Alerts == nil {
+		t.Fatal("empty log still requires an exact applied query receipt", result, err)
 	}
 }

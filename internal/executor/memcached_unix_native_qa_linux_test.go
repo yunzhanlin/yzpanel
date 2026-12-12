@@ -47,8 +47,10 @@ func TestMemcachedUnixNativeEngineIsolationAndVolatileLifecycle(t *testing.T) {
 		SourceInputs  string `json:"source_inputs"`
 		ImageID       string `json:"image_id"`
 	}
+	_, indexDigest, _ := strings.Cut(appcatalog.MemcachedDigestImage, "@")
+	const amd64ConfigDigest = "sha256:cc3f45e091e88b03ec5a7365defcc1153365adefba32a94161d6faccc029383a"
 	raw, e := os.ReadFile(filepath.Join(root, "intent.json"))
-	if e != nil || json.Unmarshal(raw, &in) != nil || !core.ValidID(in.ProjectID) || !regexp.MustCompile(`^[a-f0-9]{64}$`).MatchString(in.SourceInputs) || in.ContainerName != "panel-qa-mcu-"+filepath.Base(root)[len("mcu24bkvg-amd64."):][:16] || in.ImageID != "sha256:cc3f45e091e88b03ec5a7365defcc1153365adefba32a94161d6faccc029383a" {
+	if e != nil || json.Unmarshal(raw, &in) != nil || !core.ValidID(in.ProjectID) || !regexp.MustCompile(`^[a-f0-9]{64}$`).MatchString(in.SourceInputs) || in.ContainerName != "panel-qa-mcu-"+filepath.Base(root)[len("mcu24bkvg-amd64."):][:16] || (in.ImageID != amd64ConfigDigest && in.ImageID != indexDigest) {
 		t.Fatal("original private native intent")
 	}
 	account := memcachedUnixAccount{65534, 65534} // private fixture only; never a production NSS default
@@ -80,9 +82,13 @@ func TestMemcachedUnixNativeEngineIsolationAndVolatileLifecycle(t *testing.T) {
 	}
 	image, e := read(ctx, "/images/"+url.PathEscape(appcatalog.MemcachedDigestImage)+"/json")
 	var imageInfo struct {
-		ID string `json:"Id"`
+		ID           string `json:"Id"`
+		OS           string
+		Architecture string
+		RepoDigests  []string
 	}
-	if e != nil || json.Unmarshal(image, &imageInfo) != nil || imageInfo.ID != in.ImageID {
+	if e != nil || json.Unmarshal(image, &imageInfo) != nil || imageInfo.ID != in.ImageID ||
+		imageInfo.OS != "linux" || imageInfo.Architecture != "amd64" || !memcachedUnixPinnedRepository(imageInfo.RepoDigests) {
 		t.Fatal("genuine pre-existing OCI image changed; no pull allowed")
 	}
 	filters, _ := json.Marshal(map[string][]string{"label": {"com.docker.compose.project=" + m.Engine}})

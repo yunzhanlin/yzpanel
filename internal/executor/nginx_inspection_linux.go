@@ -127,7 +127,7 @@ func (s *Service) inspectNginx(ctx context.Context) (map[string]any, error) {
 	}
 	runningBinary := ""
 	if pid > 0 {
-		runningBinary, err = os.Readlink(fmt.Sprintf("/proc/%d/exe", pid))
+		runningBinary, err = os.Readlink(s.systemPath(fmt.Sprintf("/proc/%d/exe", pid)))
 		if err != nil {
 			return nil, fmt.Errorf("核对 Nginx 主进程失败，请刷新重试: %w", err)
 		}
@@ -143,18 +143,32 @@ func (s *Service) inspectNginx(ctx context.Context) (map[string]any, error) {
 	if pending {
 		selectionState = "pending"
 	}
-	return map[string]any{
+	out := map[string]any{
 		"selection_state": selectionState,
 		"selected_id":     selected, "binary": binary, "version": strings.TrimSpace(version),
 		"service_state": fields["ActiveState"], "main_pid": pid, "running_binary": runningBinary,
 		"selection_matches_process": pid > 0 && runningBinary == binary,
 		"config_path":               s.Config.NginxConf, "config_content": string(content), "config_sha256": fmt.Sprintf("%x", sha256.Sum256(content)),
 		"config_check_ok": checkErr == nil, "config_check_output": strings.TrimSpace(check), "checked_at": time.Now().UTC().Format(time.RFC3339),
-	}, nil
+	}
+	if !pending && checkErr == nil && fields["ActiveState"] == "active" && runningBinary == binary {
+		if generation, err := captureWAFReloadGeneration(ctx, s.systemPath("/proc"), binary, pid); err == nil {
+			out["reload_revision"] = nginxReloadRevision(generation, content)
+		}
+	}
+	if !pending {
+		s.addNginxServiceActions(ctx, out, binary, content, checkErr == nil)
+	}
+	return out, nil
 }
 
 func (s *Service) nginxInspectionRoutes(m *http.ServeMux) {
 	m.HandleFunc("GET /v1/runtimes/nginx/diagnostics", s.nginxDiagnostics)
+	m.HandleFunc("POST /v1/runtimes/nginx/reload", s.reloadNginxService)
+	m.HandleFunc("GET /v1/runtimes/nginx/tuning", s.readNginxTuning)
+	m.HandleFunc("POST /v1/runtimes/nginx/tuning", s.applyNginxTuning)
+	m.HandleFunc("POST /v1/runtimes/nginx/tuning/recover", s.recoverNginxTuningRequest)
+	m.HandleFunc("POST /v1/runtimes/nginx/service", s.controlNginxService)
 
 	m.HandleFunc("GET /v1/runtimes/nginx/inspection", func(w http.ResponseWriter, r *http.Request) {
 		out, err := s.inspectNginx(r.Context())

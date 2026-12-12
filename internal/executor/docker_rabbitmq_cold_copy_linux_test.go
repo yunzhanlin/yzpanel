@@ -63,7 +63,7 @@ func TestRabbitMQColdCopyPreservesIndependentBytesAndMetadata(t *testing.T) {
 		t.Fatalf("incorrect receipt %v %v %v", one, two, err)
 	}
 	copied := filepath.Join(to.Name(), "mnesia", "durable")
-	a, err := rabbitMQCopyStat(opened)
+	a, err := coldStorageStat(opened)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,7 +72,7 @@ func TestRabbitMQColdCopyPreservesIndependentBytesAndMetadata(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer target.Close()
-	b, err := rabbitMQCopyStat(target)
+	b, err := coldStorageStat(target)
 	if err != nil || a.Dev == b.Dev && a.Ino == b.Ino || a.Uid != b.Uid || a.Gid != b.Gid ||
 		a.Mode != b.Mode || a.Atim != b.Atim || a.Mtim != b.Mtim {
 		t.Fatalf("copy did not preserve metadata and assign a new inode: %v %v %v", a, b, err)
@@ -135,7 +135,7 @@ func TestRabbitMQColdCopySecuresOfficialComposeVolumeRoot(t *testing.T) {
 				if err != nil || receipt.Files != 1 {
 					t.Fatalf("official volume did not copy: %#v %v", receipt, err)
 				}
-				got, err := rabbitMQCopyStat(to)
+				got, err := coldStorageStat(to)
 				if err != nil || got.Mode&07777 != 0700 || got.Uid != 100 || got.Gid != 101 {
 					t.Fatalf("copied volume root permissions or ownership differ: %#v %v", got, err)
 				}
@@ -145,7 +145,7 @@ func TestRabbitMQColdCopySecuresOfficialComposeVolumeRoot(t *testing.T) {
 			} else if !errors.Is(err, errRabbitMQCopyType) || receipt != (rabbitMQColdCopyResult{}) {
 				t.Fatalf("unexpected volume was accepted: %#v %v", receipt, err)
 			}
-			got, err := rabbitMQCopyStat(from)
+			got, err := coldStorageStat(from)
 			if err != nil || got.Mode&07777 != tc.mode || got.Uid != uint32(tc.uid) || got.Gid != uint32(tc.gid) {
 				t.Fatalf("original volume root changed: %#v %v", got, err)
 			}
