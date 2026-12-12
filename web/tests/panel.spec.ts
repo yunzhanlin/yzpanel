@@ -6,10 +6,11 @@ const version = "0.1.0-dev.875-m808";
 const siteID = "ab".repeat(16);
 const taskID = "13".repeat(16);
 
-async function mockPanel(page: Page, options: { signedIn?: boolean; viewer?: boolean; failFirstSites?: boolean } = {}) {
+async function mockPanel(page: Page, options: { signedIn?: boolean; viewer?: boolean; failFirstSites?: boolean; remindOnLogin?: boolean } = {}) {
   const calls: { method: string; path: string; body?: unknown }[] = [];
   let signedIn = options.signedIn ?? false;
   let failSites = options.failFirstSites ?? false;
+  let updateChecks = 0;
   let updateJob: { id: string; phase: string; release: typeof release } | null = null;
   const actor = {
     username: "admin", csrf: "test-session",
@@ -63,7 +64,13 @@ async function mockPanel(page: Page, options: { signedIn?: boolean; viewer?: boo
       return respond({ ok: true });
     }
     if (path === "/session/activity" && method === "POST") return respond({ ok: true });
-    if (path === "/panel-update/check") return respond(release);
+    if (path === "/panel-update/check") {
+      updateChecks += 1;
+      if (updateChecks === 1 && !options.signedIn && !options.remindOnLogin) {
+        return respond({ ...release, version: current, update_available: false });
+      }
+      return respond(release);
+    }
     if (path === "/panel-update" && method === "POST") {
       updateJob = { id: "5a".repeat(16), phase: "accepted", release };
       return respond({ current, job: updateJob }, 202);
@@ -95,7 +102,7 @@ async function login(page: Page) {
   await page.getByLabel("用户名", { exact: true }).fill("admin");
   await page.getByLabel("密码", { exact: true }).fill("panel-browser-check");
   await page.getByLabel("动态码或恢复码").fill("123456");
-  await page.getByRole("button", { name: "进入工作台", exact: true }).click();
+  await page.getByRole("button", { name: "登录", exact: true }).click();
   await expect(page.getByRole("heading", { name: "服务器总览" })).toBeVisible();
 }
 
@@ -106,13 +113,35 @@ async function openUpdateManager(page: Page) {
   return manager;
 }
 
+test("登录使用精简单栏并保留双重验证输入", async ({ page }) => {
+  const api = await mockPanel(page);
+  await page.goto("/");
+  const loginForm = page.getByRole("region", { name: "云栈面板" });
+  await expect(loginForm).toBeVisible();
+  await expect(page.locator(".auth-intro")).toHaveCount(0);
+  await expect(loginForm.getByRole("button", { name: "登录", exact: true })).toBeVisible();
+  await login(page);
+  expect(api.writes("/login")[0]?.body).toMatchObject({ code: "123456" });
+});
+
+test("管理员可从登录提醒进入原在线更新确认", async ({ page }) => {
+  const api = await mockPanel(page, { remindOnLogin: true });
+  await page.goto("/");
+  await login(page);
+  await page.getByRole("dialog", { name: "发现新版本" })
+    .getByRole("button", { name: "立即更新" }).click();
+  const confirmation = page.getByRole("dialog", { name: "更新面板", exact: true });
+  await expect(confirmation).toContainText(version);
+  expect(api.writes("/panel-update")).toHaveLength(0);
+});
+
 test("管理员在面板设置中手动检查更新", async ({ page }) => {
   const api = await mockPanel(page);
   await page.goto("/");
   await login(page);
   expect(api.writes("/login")[0]?.body).toMatchObject({ code: "123456" });
   const manager = await openUpdateManager(page);
-  expect(api.reads("/panel-update/check")).toBe(0);
+  await expect.poll(() => api.reads("/panel-update/check")).toBe(1);
   await manager.getByRole("button", { name: "检查更新", exact: true }).click();
   await expect(manager.getByText(`新版本 ${version}`)).toBeVisible();
   expect(api.writes("/panel-update")).toHaveLength(0);
@@ -192,5 +221,5 @@ test("窄屏计划任务执行记录只显示一次空状态", async ({ page }) 
   await page.getByRole("button", { name: "计划任务", exact: true }).click();
   await page.locator(".schedule-cards").getByRole("button", { name: "日志", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: /网站备份.*执行日志/ });
-  await expect(dialog.getByText("该任务暂无执行记录", { exact: true }).filter({ visible: true })).toHaveCount(1);
+  await expect(dialog.getByText("暂无执行记录", { exact: true }).filter({ visible: true })).toHaveCount(1);
 });

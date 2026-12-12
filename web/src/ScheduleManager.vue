@@ -664,13 +664,7 @@ defineExpose({ refresh, createSchedule, canRunNow, openRunPicker: () => { if (ca
       show-icon
     />
     <section class="panel-card schedule-toolbar">
-      <div>
-        <h2>计划任务</h2>
-        <p>
-          按小时、每天或每周执行备份、日志维护、Shell 和网站 PHP
-          脚本；同一计划不会并发。
-        </p>
-      </div>
+      <h2>计划任务</h2>
       <el-button type="primary" :disabled="!loaded" @click="createSchedule">创建计划任务</el-button>
     </section>
     <ScheduleRunRequests ref="runRequests" :actor="actor" :csrf="csrf" :api="api" @registered="runRegistered" @showlogs="(id, name) => openScheduleLogs({id, name})" @viewjob="id => $emit('viewjob', id)" />
@@ -678,16 +672,14 @@ defineExpose({ refresh, createSchedule, canRunNow, openRunPicker: () => { if (ca
       <article class="panel-card">
         <span class="schedule-summary-icon green"><i class="schedule-summary-symbol calendar" aria-hidden="true"></i></span>
         <div>
-          <small>总任务</small><strong>{{ loaded ? schedules.length : "—" }}</strong
-          ><span>全部计划任务数量</span>
+          <small>总任务</small><strong>{{ loaded ? schedules.length : "—" }}</strong>
         </div>
       </article>
       <article class="panel-card">
         <span class="schedule-summary-icon green"><i class="schedule-summary-symbol play" aria-hidden="true"></i></span>
         <div>
           <small>启用中</small
-          ><strong>{{ loaded ? schedules.filter((item) => item.enabled).length : "—" }}</strong
-          ><span>正在启用的任务</span>
+          ><strong>{{ loaded ? schedules.filter((item) => item.enabled).length : "—" }}</strong>
         </div>
       </article>
       <article class="panel-card">
@@ -696,8 +688,7 @@ defineExpose({ refresh, createSchedule, canRunNow, openRunPicker: () => { if (ca
           <small>今日执行</small
           ><strong>{{
             statisticsReady ? statistics?.today_started : "—"
-          }}</strong
-          ><span>今日已执行次数</span>
+          }}</strong>
         </div>
       </article>
       <article class="panel-card">
@@ -707,7 +698,7 @@ defineExpose({ refresh, createSchedule, canRunNow, openRunPicker: () => { if (ca
           ><strong>{{
             statisticsReady ? statistics?.failed_last_7_days : "—"
           }}</strong
-          ><span>最近7天执行失败数</span>
+          ><span>最近 7 天</span>
         </div>
       </article>
     </div>
@@ -917,16 +908,17 @@ defineExpose({ refresh, createSchedule, canRunNow, openRunPicker: () => { if (ca
       <template #footer><el-button @click="statisticsRangeOpen = false">取消</el-button><el-button type="primary" :loading="statisticsLoading" :disabled="!statisticsDraftFrom || !statisticsDraftTo" @click="applyStatisticsRange">应用范围</el-button></template>
     </el-dialog>
     <el-dialog v-model="runPickerOpen" title="立即执行计划任务" width="min(520px, 94vw)">
-      <p class="run-picker-help">选择一项已启用任务加入执行队列。脚本和备份会在服务器上实际运行。</p>
       <div class="run-picker-list">
         <button v-for="item in schedules.filter((entry) => entry.enabled)" :key="item.id" type="button" :disabled="!canRunNow" @click="runNow(item)"><strong>{{ item.name }}</strong><small>{{ scheduleText(item) }} · {{ item.target_name }}</small></button>
         <el-empty v-if="!schedules.some((item) => item.enabled)" description="暂无已启用的计划任务" />
       </div>
     </el-dialog>
     <el-dialog v-model="scheduleLogsOpen" :title="`${scheduleLogsTarget?.name || '任务'} · 执行日志`" width="min(720px, 96vw)">
-      <p class="schedule-history-scope">第{{ scheduleLogsCursors.length }}页，每页最多100条，按任务提交顺序显示。<span v-if="scheduleLogsLoading" role="status">正在读取…</span></p>
-      <el-alert v-if="scheduleLogsError" :title="scheduleLogsError" type="error" :closable="false" show-icon />
-      <el-table class="schedule-log-table" :data="scheduleLogs" max-height="440" :aria-busy="scheduleLogsLoading" :empty-text="scheduleLogsLoading ? '正在读取该任务执行记录…' : scheduleLogsError ? '读取失败，请重试' : '该任务暂无执行记录'">
+      <p v-if="scheduleLogsCursors.length > 1" class="schedule-history-page">第 {{ scheduleLogsCursors.length }} 页</p>
+      <p v-if="scheduleLogsLoading" class="schedule-log-status" role="status">加载执行记录…</p>
+      <el-alert v-else-if="scheduleLogsError" :title="scheduleLogsError" type="error" :closable="false" show-icon />
+      <p v-else-if="!scheduleLogs.length" class="schedule-log-status" role="status">暂无执行记录</p>
+      <el-table v-if="scheduleLogs.length" class="schedule-log-table" :data="scheduleLogs" max-height="440" :aria-busy="scheduleLogsLoading">
         <el-table-column label="时间" min-width="160"><template #default="{ row }">{{ runTime(row) }}</template></el-table-column>
         <el-table-column label="触发" width="80"><template #default="{ row }">{{ row.trigger === 'manual' ? '手动' : '计划' }}</template></el-table-column>
         <el-table-column label="结果" width="90"><template #default="{ row }">{{ stateName[row.state] }}</template></el-table-column>
@@ -939,7 +931,7 @@ defineExpose({ refresh, createSchedule, canRunNow, openRunPicker: () => { if (ca
           </template>
         </el-table-column>
       </el-table>
-      <div class="schedule-log-cards">
+      <div v-if="scheduleLogs.length" class="schedule-log-cards" :aria-busy="scheduleLogsLoading">
         <article v-for="run in scheduleLogs" :key="run.id" class="run-card">
           <div>
             <strong>{{ stateName[run.state] }}</strong>
@@ -951,7 +943,6 @@ defineExpose({ refresh, createSchedule, canRunNow, openRunPicker: () => { if (ca
             日志文件核对
           </el-button>
         </article>
-        <el-empty v-if="!scheduleLogs.length" description="该任务暂无执行记录" />
       </div>
       <template #footer><el-button :disabled="scheduleLogsLoading || scheduleLogsCursors.length === 1" @click="newerScheduleLogs">上一页</el-button><el-button :disabled="scheduleLogsLoading || !scheduleLogsNext" @click="olderScheduleLogs">下一页</el-button><el-button :loading="scheduleLogsLoading" @click="refreshScheduleLogs([''])">最新记录</el-button><el-button @click="scheduleLogsOpen = false">关闭</el-button></template>
     </el-dialog>
@@ -1340,7 +1331,6 @@ defineExpose({ refresh, createSchedule, canRunNow, openRunPicker: () => { if (ca
   margin: 0;
   font-size: 18px;
 }
-.schedule-toolbar p,
 .card-heading p {
   margin: 6px 0 0;
   color: #76837d;
@@ -1362,7 +1352,7 @@ defineExpose({ refresh, createSchedule, canRunNow, openRunPicker: () => { if (ca
 .schedule-filters :deep(.el-select__wrapper:not(.is-disabled) .el-select__caret) { color: var(--el-text-color-regular); }
 .schedule-filters > .el-input { width: min(274px, 100%); }
 .schedule-filters > .el-button { margin-left: auto; font-size: 14px; }
-.schedule-history-scope { margin: 0 0 12px; color: var(--el-text-color-secondary); font-size: 13px; line-height: 1.6; }
+.schedule-history-page, .schedule-log-status { margin: 0 0 8px; color: var(--el-text-color-secondary); }
 .run-picker-help { margin: 0 0 14px; color: #6f8097; font-size: 12px; }
 .run-picker-list { display: grid; gap: 8px; max-height: 360px; overflow: auto; }
 .run-picker-list button { display: grid; gap: 4px; width: 100%; padding: 12px; border: 1px solid #e4ebf2; border-radius: 6px; background: #fff; color: #10213a; text-align: left; cursor: pointer; }
@@ -1471,7 +1461,6 @@ html.dark .schedule-list :deep(.el-checkbox) { --el-checkbox-input-border: var(-
   display: grid;
   gap: 14px;
   min-width: 220px;
-  transform: translateY(-8px);
 }
 .run-statistics-body span {
   display: grid;

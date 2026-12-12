@@ -73,7 +73,7 @@ test('actual job drawer leaves a long build alone and discards reads after an ac
   }
 });
 
-const refreshStart = app.indexOf('async function refresh(forceRegistry');
+const refreshStart = app.indexOf('type RefreshRun =');
 const refreshEnd = app.indexOf('\nasync function login()', refreshStart);
 const refreshCode = ts.transpileModule(app.slice(refreshStart, refreshEnd), {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
@@ -85,10 +85,10 @@ test('actual refresh waits for the shared native software read before querying t
     let completeSoftware;
     const context = {
       accessEpoch: 1, user: { value: 'test-user' }, accountChanging: { value: false },
-      view: { value: 'store' }, refreshing: false, fullRefreshQueued: false, registryRefreshQueued: false,
+      view: { value: 'store' }, shellReadAt: new Map(), shellReadErrors: new Map(), jobs: { value: [] }, jobOpen: { value: false },
       registryChecking: { value: false }, accessPlan: { value: {} },
       refreshOverview() {}, canReadPath: () => true, error: { value: '' },
-      inventoryRefreshGate: { finish() {} }, inventoryReadError: '',
+      inventoryRefreshGate: { due: () => true, finish() {} }, inventoryReadError: '',
       registryFreshness: { begin: () => ({kind: 'poll'}), isCurrentCheck: () => true },
       softwareApps: { value: undefined }, applyRegistryRead() {},
       permittedRead(path) {
@@ -119,10 +119,10 @@ test('manual update check queues behind startup inventory, then reads one fresh 
   const checkDone = new Promise(resolve => { completed = resolve; });
   const context = {
     accessEpoch: 1, user: { value: 'test-user' }, accountChanging: { value: false },
-    view: { value: 'store' }, refreshing: false, fullRefreshQueued: false, registryRefreshQueued: false,
+    view: { value: 'store' }, shellReadAt: new Map(), shellReadErrors: new Map(), jobs: { value: [] }, jobOpen: { value: false },
     registryChecking: { value: false }, accessPlan: { value: {} }, registryUpdates: { value: 3 },
     refreshOverview() {}, canReadPath: () => true, error: { value: '' },
-    inventoryRefreshGate: { finish() {} }, inventoryReadError: '',
+    inventoryRefreshGate: { due: () => true, finish() {} }, inventoryReadError: '',
     registryFreshness: { begin: kind => ({kind}), isCurrentCheck: ticket => ticket.kind === 'check' },
     softwareApps: { value: undefined }, applyRegistryRead: () => true,
     ElMessage: { success(message) { messages.push(message); completed(); } },

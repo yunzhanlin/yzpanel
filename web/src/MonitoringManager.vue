@@ -2436,7 +2436,6 @@ defineExpose({ refresh });
   color: #7b8982;
   font-size: 12px;
 }
-/* Five compact records keep the same rhythm as the reference card. */
 .alert-card {
   padding: 0 16px 12px;
 }

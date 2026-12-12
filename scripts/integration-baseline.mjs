@@ -293,10 +293,16 @@ export function beforeMemcachedUpgradeObservation(file, text) {
 const storeDesignBytes=readFileSync(new URL('./store-workspace-design-baseline.json',import.meta.url));
 assert.equal(createHash('sha256').update(storeDesignBytes).digest('hex'),"7bb94c39ed0de46bad70711a051a7fc7178022398544421000136c08087a3347");
 export const storeWorkspaceDesignBaseline=JSON.parse(storeDesignBytes);
+export const panelShellBaseline = JSON.parse(readFileSync(new URL('./panel-shell-1045-baseline.json', import.meta.url), 'utf8'));
+export function beforePanelShell(file, text) {
+ if (!text.includes('function startRefresh(epoch: number, forceRegistry: boolean, background: boolean)')) return text;
+ return beforeExactStoreChange(file, text, panelShellBaseline);
+}
 export function beforeStoreWorkspaceDesign(file,text) {
  return beforeExactStoreChange(file,text,storeWorkspaceDesignBaseline);
 }
 export function reverseIntegration(file,text) {
+ text=beforePanelShell(file,text);
  text=beforeStoreWorkspaceDesign(file,text);
  text=beforeMemcachedUpgradeObservation(file,text);
  text=beforeProgramQueueBudget(file,text);
