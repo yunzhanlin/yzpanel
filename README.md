@@ -6,7 +6,7 @@
 
 [使用手册](docs/handbook/README.md) · [快速安装](#快速安装) · [功能一览](#功能一览) · [在线更新](#在线更新) · [许可与二次开发](#许可与二次开发) · [版本下载](https://github.com/yunzhanlin/yzpanel/releases)
 
-当前发布为 [v0.1.0-dev.869-m808](https://github.com/yunzhanlin/yzpanel/releases/tag/v0.1.0-dev.869-m808)，提供双架构签名安装包与对应源码。面板软件商店从 [云栈应用仓库](https://github.com/yunzhanlin/yunzhan-apps) 读取正式签名目录。
+面板软件商店从 [云栈应用仓库](https://github.com/yunzhanlin/yunzhan-apps) 读取正式签名目录。
 
 ## 快速安装
 
