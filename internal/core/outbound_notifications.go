@@ -138,10 +138,9 @@ func validateWebhookURL(raw string) (*url.URL, error) {
 			return nil, errors.New("Webhook 端口无效")
 		}
 	}
-	// HTTP is an explicitly local integration destination; public recipients
-	// always use authenticated TLS. No implicit proxy or redirect is used.
+	// Local HTTP also requires an exact operator-approved IP and port.
 	if u.Scheme == "http" && (ip == nil || !ip.IsLoopback()) {
-		return nil, errors.New("外部 Webhook 必须使用 HTTPS；HTTP 仅允许明确的回环地址")
+		return nil, errors.New("公网 Webhook 必须使用 HTTPS；本机 HTTP 需要明确授权的回环地址和端口")
 	}
 	return u, nil
 }
@@ -285,6 +284,12 @@ func (s *Store) SaveNotificationChannel(id string, in NotificationChannelInput) 
 		u, e := validateWebhookURL(secret.URL)
 		if e != nil {
 			return empty, e
+		}
+		// A disabled legacy channel can keep its saved destination until the
+		// operator approves it or the administrator supplies a replacement.
+		retainDisabledEndpoint := !create && !in.Enabled && in.URL == "" && in.Secret == ""
+		if !s.webhookLoopback.allowsURL(u) && !retainDisabledEndpoint {
+			return empty, errors.New("Webhook 必须使用公网地址或运维已授权的回环地址和端口")
 		}
 		if len(secret.Secret) < 16 || len(secret.Secret) > 512 {
 			return empty, errors.New("签名密钥需要 16–512 字符")

@@ -473,7 +473,7 @@ func TestOutboundSMTPPersistentRetryUsesSameMessageIdentityAndPermanentFailure(t
 	if err = s.QueueOutboundNotifications(); err != nil {
 		t.Fatal(err)
 	}
-	if err = a.dispatchOutbound(context.Background(), webhookHTTPClient()); err != nil {
+	if err = a.dispatchOutbound(context.Background(), a.Store.webhookLoopback.httpClient()); err != nil {
 		t.Fatal(err)
 	}
 	history, err := s.NotificationDeliveryHistory(c.ID)
@@ -493,7 +493,7 @@ func TestOutboundSMTPPersistentRetryUsesSameMessageIdentityAndPermanentFailure(t
 		t.Fatal(err)
 	}
 	restarted := &Server{Store: s, accountSecretKey: s.encryptionKey}
-	if err = restarted.dispatchOutbound(context.Background(), webhookHTTPClient()); err != nil {
+	if err = restarted.dispatchOutbound(context.Background(), restarted.Store.webhookLoopback.httpClient()); err != nil {
 		t.Fatal(err)
 	}
 	history, err = s.NotificationDeliveryHistory(c.ID)
@@ -582,7 +582,7 @@ func TestOutboundDamagedCredentialIsolationAndEvidencePreservingPause(t *testing
 	if err = s.QueueOutboundNotifications(); err != nil {
 		t.Fatal(err)
 	}
-	if err = a.dispatchOutbound(context.Background(), webhookHTTPClient()); err != nil {
+	if err = a.dispatchOutbound(context.Background(), a.Store.webhookLoopback.httpClient()); err != nil {
 		t.Fatal(err)
 	}
 	history, err := s.NotificationDeliveryHistory(other.ID)
@@ -665,7 +665,7 @@ func TestOutboundSMTPDailyPreviewAuthenticatedAPIAndActualAcceptance(t *testing.
 	if reply := request(path, map[string]any{"revision": c.Revision, "daily": true}, cookie, session.CSRF); reply.Code != 202 {
 		t.Fatal("actual daily preview not queued", reply.Code, reply.Body.String())
 	}
-	if err = a.dispatchOutbound(context.Background(), webhookHTTPClient()); err != nil {
+	if err = a.dispatchOutbound(context.Background(), a.Store.webhookLoopback.httpClient()); err != nil {
 		t.Fatal(err)
 	}
 	history, err := s.NotificationDeliveryHistory(c.ID)
@@ -718,7 +718,7 @@ func TestOutboundLiveExecutorSMTPDailyReport(t *testing.T) {
 	if err = s.QueueOutboundNotifications(); err != nil {
 		t.Fatal(err)
 	}
-	if err = a.dispatchOutbound(context.Background(), webhookHTTPClient()); err != nil {
+	if err = a.dispatchOutbound(context.Background(), a.Store.webhookLoopback.httpClient()); err != nil {
 		t.Fatal(err)
 	}
 	history, err := s.NotificationDeliveryHistory(c.ID)

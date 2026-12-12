@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -127,7 +128,7 @@ func TestOutboundLiveExecutorDailyReport(t *testing.T) {
 	if err := s.QueueOutboundNotifications(); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.dispatchOutbound(context.Background(), webhookHTTPClient()); err != nil {
+	if err := a.dispatchOutbound(context.Background(), a.Store.webhookLoopback.httpClient()); err != nil {
 		t.Fatal(err)
 	}
 	history, err := s.NotificationDeliveryHistory(channel.ID)
@@ -135,8 +136,26 @@ func TestOutboundLiveExecutorDailyReport(t *testing.T) {
 		t.Fatal("actual executor daily payload or dedup failed", history, err, delivered)
 	}
 }
+func allowWebhookTestReceiver(t *testing.T, s *Store, raw string) {
+	t.Helper()
+	endpoint, err := validateWebhookURL(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	allowed, err := parseWebhookLoopbackAllowlist(endpoint.Host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.webhookLoopback == nil {
+		s.webhookLoopback = allowed
+		return
+	}
+	maps.Copy(s.webhookLoopback, allowed)
+}
+
 func outboundCreate(t *testing.T, s *Store, url string) NotificationChannel {
 	t.Helper()
+	allowWebhookTestReceiver(t, s, url)
 	c, e := s.SaveNotificationChannel("", NotificationChannelInput{Name: "operations", URL: url, Secret: "fixture-signing-secret", Enabled: true, Kinds: outboundKinds})
 	if e != nil {
 		t.Fatal(e)
@@ -190,7 +209,7 @@ func TestOutboundActualHTTPRetryAfterSignatureAndRestart(t *testing.T) {
 	if e := s.QueueOutboundNotifications(); e != nil {
 		t.Fatal(e)
 	}
-	if e := a.dispatchOutbound(context.Background(), webhookHTTPClient()); e != nil {
+	if e := a.dispatchOutbound(context.Background(), a.Store.webhookLoopback.httpClient()); e != nil {
 		t.Fatal(e)
 	}
 	history, e := s.NotificationDeliveryHistory(channel.ID)
@@ -201,7 +220,7 @@ func TestOutboundActualHTTPRetryAfterSignatureAndRestart(t *testing.T) {
 	if e = s.DB.QueryRow(`SELECT next_attempt_at FROM app_outbound_notification_deliveries`).Scan(&next); e != nil || next < time.Now().Unix()+85 {
 		t.Fatal(next, e)
 	}
-	if e = a.dispatchOutbound(context.Background(), webhookHTTPClient()); e != nil || attempt != 1 {
+	if e = a.dispatchOutbound(context.Background(), a.Store.webhookLoopback.httpClient()); e != nil || attempt != 1 {
 		t.Fatal("retry ignored delay", e, attempt)
 	}
 	_, _ = s.DB.Exec(`UPDATE app_outbound_notification_deliveries SET next_attempt_at=0`)
@@ -216,8 +235,9 @@ func TestOutboundActualHTTPRetryAfterSignatureAndRestart(t *testing.T) {
 	}
 	defer restarted.DB.Close()
 	restarted.encryptionKey = s.encryptionKey
+	restarted.webhookLoopback = s.webhookLoopback
 	b := &Server{Store: restarted, accountSecretKey: s.encryptionKey}
-	if e = b.dispatchOutbound(context.Background(), webhookHTTPClient()); e != nil {
+	if e = b.dispatchOutbound(context.Background(), b.Store.webhookLoopback.httpClient()); e != nil {
 		t.Fatal(e)
 	}
 	history, e = restarted.NotificationDeliveryHistory(channel.ID)
@@ -347,7 +367,7 @@ func TestOutboundURLTLSRedirectLimitsAndNoSecretErrors(t *testing.T) {
 	c := outboundCreate(t, s, badTLS.URL+"/private-token")
 	_ = outboundEvent(t, s, "monitor")
 	_ = s.QueueOutboundNotifications()
-	if e := a.dispatchOutbound(context.Background(), webhookHTTPClient()); e != nil {
+	if e := a.dispatchOutbound(context.Background(), a.Store.webhookLoopback.httpClient()); e != nil {
 		t.Fatal(e)
 	}
 	h, _ := s.NotificationDeliveryHistory(c.ID)
@@ -357,12 +377,13 @@ func TestOutboundURLTLSRedirectLimitsAndNoSecretErrors(t *testing.T) {
 	var second int
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { second++; w.WriteHeader(200) }))
 	defer target.Close()
+	allowWebhookTestReceiver(t, s, target.URL)
 	redirect := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, target.URL, 307) }))
 	defer redirect.Close()
 	c = outboundCreate(t, s, redirect.URL)
 	_ = outboundEvent(t, s, "monitor")
 	_ = s.QueueOutboundNotifications()
-	if e := a.dispatchOutbound(context.Background(), webhookHTTPClient()); e != nil {
+	if e := a.dispatchOutbound(context.Background(), a.Store.webhookLoopback.httpClient()); e != nil {
 		t.Fatal(e)
 	}
 	h, _ = s.NotificationDeliveryHistory(c.ID)
@@ -490,7 +511,7 @@ func TestFileMonitorEventsRespectInAppPolicyAndReachWebhook(t *testing.T) {
 	if err := s.QueueOutboundNotifications(); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.dispatchOutbound(ctx, webhookHTTPClient()); err != nil {
+	if err := a.dispatchOutbound(ctx, a.Store.webhookLoopback.httpClient()); err != nil {
 		t.Fatal(err)
 	}
 	history, err := s.NotificationDeliveryHistory(channel.ID)

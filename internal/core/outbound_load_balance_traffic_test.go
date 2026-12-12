@@ -86,6 +86,7 @@ func TestOutboundTrafficActualHMACOnlyExplicitNewScopeAndFixedSummaries(t *testi
 		w.WriteHeader(204)
 	}))
 	defer r.Close()
+	allowWebhookTestReceiver(t, s, r.URL)
 	_, e := s.SaveNotificationChannel("", NotificationChannelInput{Name: "traffic only", URL: r.URL, Secret: "traffic-fixture-secret", Enabled: true, Kinds: []string{"load-balance-traffic"}})
 	if e != nil {
 		t.Fatal(e)
@@ -102,7 +103,7 @@ func TestOutboundTrafficActualHMACOnlyExplicitNewScopeAndFixedSummaries(t *testi
 		t.Fatal(e)
 	}
 	for i := 0; i < 2; i++ {
-		if e = a.dispatchOutbound(context.Background(), webhookHTTPClient()); e != nil {
+		if e = a.dispatchOutbound(context.Background(), a.Store.webhookLoopback.httpClient()); e != nil {
 			t.Fatal(e)
 		}
 	}

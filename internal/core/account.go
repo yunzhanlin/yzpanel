@@ -1,6 +1,7 @@
 package core
 
 import (
+	"bytes"
 	"crypto/subtle"
 	"database/sql"
 	"errors"
@@ -80,9 +81,11 @@ func (s *Store) migrateAccountProfile() error {
 	}
 	return tx.Commit()
 }
-func accountByName(tx *sql.Tx, name string) (accountProof, error) {
+func accountByName(db interface {
+	QueryRow(string, ...any) *sql.Row
+}, name string) (accountProof, error) {
 	var a accountProof
-	e := tx.QueryRow(`SELECT u.id,u.username,u.password_hash,COALESCE(s.totp_secret,X''),COALESCE(s.last_step,-1) FROM users u LEFT JOIN account_security s ON s.user_id=u.id WHERE u.username=?`, name).Scan(&a.ID, &a.Username, &a.Password, &a.Secret, &a.LastStep)
+	e := db.QueryRow(`SELECT u.id,u.username,u.password_hash,COALESCE(s.totp_secret,X''),COALESCE(s.last_step,-1) FROM users u LEFT JOIN account_security s ON s.user_id=u.id WHERE u.username=?`, name).Scan(&a.ID, &a.Username, &a.Password, &a.Secret, &a.LastStep)
 	return a, e
 }
 func accountAudit(tx *sql.Tx, actor, action, result string) error {
@@ -98,17 +101,53 @@ func checkPassword(a accountProof, password string) bool {
 	return e == nil && a.ID != ""
 }
 
+// authenticatePassword releases the SQLite connection before doing bcrypt.
+func (s *Store) authenticatePassword(username, password string) (accountProof, error) {
+	proof, err := accountByName(s.DB, username)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return accountProof{}, err
+	}
+	if !checkPassword(proof, password) {
+		return accountProof{}, errCredentials
+	}
+	return proof, nil
+}
+
+func currentAccountProof(tx *sql.Tx, checked accountProof) (accountProof, error) {
+	current, err := accountByName(tx, checked.Username)
+	if errors.Is(err, sql.ErrNoRows) {
+		return accountProof{}, errCredentials
+	}
+	if err != nil {
+		return accountProof{}, err
+	}
+	if current.ID != checked.ID || !bytes.Equal(current.Password, checked.Password) {
+		return accountProof{}, errCredentials
+	}
+	return current, nil
+}
+
 // VerifyAccountProof performs a fresh password and second-factor check for
 // privileged features without extending or replacing the browser login.
 func (s *Store) VerifyAccountProof(username, password, code string, key []byte, now time.Time) error {
+	checked, err := s.authenticatePassword(username, password)
+	if errors.Is(err, errCredentials) {
+		return errAccountProof
+	}
+	if err != nil {
+		return err
+	}
 	tx, e := s.DB.Begin()
 	if e != nil {
 		return e
 	}
 	defer tx.Rollback()
-	a, e := accountByName(tx, username)
-	if e != nil || !checkPassword(a, password) {
+	a, e := currentAccountProof(tx, checked)
+	if errors.Is(e, errCredentials) {
 		return errAccountProof
+	}
+	if e != nil {
+		return e
 	}
 	if e = consumeAccountFactor(tx, a, key, code, now); e != nil {
 		return errAccountProof
@@ -161,15 +200,18 @@ func issueAccountSession(tx *sql.Tx, a accountProof, now time.Time, rotate bool)
 	return session, e
 }
 func (s *Store) authenticateAccount(username, password, code string, key []byte, now time.Time) (accountSession, error) {
+	checked, e := s.authenticatePassword(username, password)
+	if e != nil {
+		return accountSession{}, e
+	}
 	tx, e := s.DB.Begin()
 	if e != nil {
 		return accountSession{}, e
 	}
 	defer tx.Rollback()
-	a, e := accountByName(tx, username)
-	valid := checkPassword(a, password)
-	if e != nil || !valid {
-		return accountSession{}, errCredentials
+	a, e := currentAccountProof(tx, checked)
+	if e != nil {
+		return accountSession{}, e
 	}
 	if e = consumeAccountFactor(tx, a, key, code, now); e != nil {
 		return accountSession{}, errCredentials

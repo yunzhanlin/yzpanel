@@ -46,6 +46,7 @@ func lbSourceFixture(t *testing.T) (*Store, *Server, *int, map[string]int) {
 }
 func lbSourceChannel(t *testing.T, s *Store, endpoint, kind string, enabled bool) NotificationChannel {
 	t.Helper()
+	allowWebhookTestReceiver(t, s, endpoint)
 	c, e := s.SaveNotificationChannel("", NotificationChannelInput{Name: "owned source scope", URL: endpoint, Secret: "source-fixture-secret", Enabled: enabled, Kinds: []string{kind}})
 	if e != nil {
 		t.Fatal(e)
@@ -113,7 +114,7 @@ func TestOutboundSourceBothValidatedFeedsOnceHMACRecoveryQualifiedAndRestartDedu
 		t.Fatal(e)
 	}
 	for i := 0; i < 2; i++ {
-		if e := a.dispatchOutbound(context.Background(), webhookHTTPClient()); e != nil {
+		if e := a.dispatchOutbound(context.Background(), a.Store.webhookLoopback.httpClient()); e != nil {
 			t.Fatal(e)
 		}
 	}

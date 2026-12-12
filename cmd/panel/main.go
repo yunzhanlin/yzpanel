@@ -63,7 +63,10 @@ func main() {
 			log.Fatal(err)
 		}
 	}
-	app, err := core.NewServer(store, core.Config{DataDir: *data, WebDir: *web, Socket: *socket, Origin: *origin, Listen: *listen})
+	app, err := core.NewServer(store, core.Config{
+		DataDir: *data, WebDir: *web, Socket: *socket, Origin: *origin, Listen: *listen,
+		WebhookLoopbackAllowlist: os.Getenv("PANEL_WEBHOOK_LOOPBACK_ALLOWLIST"),
+	})
 	if err != nil {
 		log.Fatal(err)
 	}

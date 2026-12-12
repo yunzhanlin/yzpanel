@@ -114,6 +114,7 @@ func (a *Server) panelAccessRoutes(m *http.ServeMux) {
 			return
 		}
 		a.mu.Lock()
+		a.loginAdmissions = a.loginAdmissions[:0]
 		for key := range a.attempts {
 			if strings.HasPrefix(key, "login:") {
 				delete(a.attempts, key)

@@ -36,6 +36,7 @@ func TestOutboundSourceIsolationFaultsCannotAdvanceWithoutRetainedEvidence(t *te
 		t.Run(fault, func(t *testing.T) {
 			s, _ := outboundFixture(t)
 			c := outboundCreate(t, s, "http://127.0.0.1:12345")
+			allowWebhookTestReceiver(t, s, "http://127.0.0.1:12346")
 			other, e := s.SaveNotificationChannel("", NotificationChannelInput{Name: "other", URL: "http://127.0.0.1:12346", Secret: strings.Repeat("s", 32), Enabled: true, Kinds: []string{"monitor", "sync"}})
 			if e != nil {
 				t.Fatal(e)

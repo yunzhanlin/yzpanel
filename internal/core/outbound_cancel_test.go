@@ -71,7 +71,7 @@ func TestOutboundSlowReceiverCanBePausedWithoutBlockingOtherChannels(t *testing.
 	done := make(chan error, 1)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	go func() { done <- a.dispatchOutbound(ctx, webhookHTTPClient()) }()
+	go func() { done <- a.dispatchOutbound(ctx, a.Store.webhookLoopback.httpClient()) }()
 	select {
 	case <-entered:
 	case <-time.After(3 * time.Second):

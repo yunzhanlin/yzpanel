@@ -87,6 +87,25 @@ func TestManagedAppProxyPreservesOriginalHostOnlyWhenSelected(t *testing.T) {
 	}
 }
 
+func TestLegacySiteProxyCanStopButCannotActivateProtectedDestination(t *testing.T) {
+	s := testService(t, func(context.Context, string, ...string) (string, error) {
+		t.Fatal("activation of a prohibited destination reached a host command")
+		return "", nil
+	})
+	site := core.Site{
+		ID: core.ID(), Name: "Legacy proxy", Slug: "legacy-site", Domain: "legacy.example.test",
+		Settings: core.DefaultSiteSettings(core.SiteSettings{Mode: "proxy", ProxyURL: "http://localhost:019100"}),
+	}
+	if _, err := s.Apply(context.Background(), core.ApplyRequest{Site: site, JobID: core.ID(), Enabled: true}); err == nil {
+		t.Fatal("activation accepted a protected destination")
+	}
+	root := t.TempDir()
+	content, err := s.renderManagedSiteConfig(context.Background(), site, root, false)
+	if err != nil || content != disabledSiteConfig(site) {
+		t.Fatalf("legacy destination blocked the disabled configuration: %q, %v", content, err)
+	}
+}
+
 func TestThinkPHPCompatibilityLocationPrecedesGenericPHPBlock(t *testing.T) {
 	site := core.Site{
 		ID:           core.ID(),
