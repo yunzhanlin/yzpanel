@@ -110,6 +110,13 @@ export async function verifyAppearance(activate = false) {
     clearTimeout(timer);
   }
 }
+// Chromium can reject an in-flight fetch before pagehide on reload. Invalidate
+// the old document first, so a navigation cannot clear the new page's preference.
+window.addEventListener("beforeunload", cancelPending);
+window.addEventListener("pagehide", cancelPending);
+window.addEventListener("pageshow", (event) => {
+  if (event.persisted) void verifyAppearance();
+});
 window.addEventListener("storage", (e) => {
   if (e.key === key) void verifyAppearance();
 });

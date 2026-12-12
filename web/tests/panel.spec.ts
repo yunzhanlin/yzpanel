@@ -263,3 +263,34 @@ test("清雅立即启用，慢速背景不会清除偏好，损坏背景恢复�
   await expect(page.locator("html")).not.toHaveAttribute("data-appearance", "qingya");
   expect(await page.evaluate(() => localStorage.getItem("panel-appearance"))).toBeNull();
 });
+
+test("下载清雅背景时刷新，不清除新页面的偏好", async ({ page }) => {
+  await mockPanel(page);
+  await page.addInitScript(() => {
+    if (!sessionStorage.getItem("first-appearance")) {
+      sessionStorage.setItem("first-appearance", "1");
+      localStorage.setItem("panel-appearance", "qingya");
+    }
+  });
+  let visits = 0;
+  await page.route("**/api/appearance", route => route.fulfill({ json: {
+    id: "qingya", tokens: { layout: "airy", accent: "jade", icons: "outline", typography: "sans", login: ++visits === 1 ? "mist" : "plain" },
+  } }));
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/api/appearance/mist.jpg", async route => {
+    await held;
+    await route.abort("aborted").catch(() => {});
+  });
+  const requested = page.waitForRequest("**/api/appearance/mist.jpg");
+  try {
+    await page.goto("/", { waitUntil: "domcontentloaded" });
+    await requested;
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await expect(page.locator("html")).toHaveAttribute("data-appearance", "qingya");
+    expect(visits).toBe(2);
+    expect(await page.evaluate(() => localStorage.getItem("panel-appearance"))).toBe("qingya");
+  } finally {
+    release();
+  }
+});

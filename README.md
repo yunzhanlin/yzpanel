@@ -2,11 +2,11 @@
 
 云栈面板是一款源码公开、自托管的 Linux 服务器管理面板。通过浏览器管理网站、数据库、文件和运行环境，并集中查看资源用量、日志和备份任务。
 
-**1.1.beta.20261212 · AMD64 预发布** ｜ [版本说明与下载](https://github.com/yunzhanlin/yzpanel/releases/tag/v1.1.0-dev.20261212-m809) ｜ [清雅主题使用说明](docs/qingya.md)
+**1.1.beta.20261212 · AMD64 预发布** ｜ [版本说明与下载](https://github.com/yunzhanlin/yzpanel/releases/tag/v1.1.0-dev.20261212-m810) ｜ [清雅主题使用说明](docs/qingya.md)
 
 更新后默认保留云栈·经典。完整主机管理员可在「软件商店 → 主题市场」预览、安装清雅，随后在「面板设置 → 主题与显示」为当前浏览器启用。已安装管理增加 PHP、MySQL、phpMyAdmin、Nginx、网站防火墙和统计工具入口。
 
-更新器版本号为 `1.1.0-dev.20261212-m809`。AMD64 与 ARM64 的可用版本以各自已发布的签名程序包为准。
+更新器版本号为 `1.1.0-dev.20261212-m810`。AMD64 与 ARM64 的可用版本以各自已发布的签名程序包为准。
 
 [使用手册](docs/handbook/README.md) · [快速安装](#快速安装) · [功能一览](#功能一览) · [在线更新](#在线更新) · [许可与二次开发](#许可与二次开发) · [版本下载](https://github.com/yunzhanlin/yzpanel/releases)
 
@@ -36,7 +36,7 @@ fi && sudo bash yzpanel-install.sh
 从 [GitHub 版本发布页](https://github.com/yunzhanlin/yzpanel/releases)下载对应架构的压缩包和同一版本的 `.manifest`、`.sig` 及 `signed-release.py`。将这些文件与仓库的[发布公钥](packaging/release-signing.pub)放在同一目录。按需修改下方的 `VERSION` 和 `ARCH`，版本号去掉标签开头的 `v`。
 
 ```bash
-VERSION=1.1.0-dev.20261212-m809
+VERSION=1.1.0-dev.20261212-m810
 ARCH=amd64
 PACKAGE="panel-${VERSION}-linux-${ARCH}.tar.gz"
 
@@ -128,7 +128,7 @@ printf '%s  %s\n' '020caff21d9d7af7d4f14539b0a858fced9ce57087aa3dfc73ac49e882dda
 
 ```bash
 (cd web && npm ci)
-bash packaging/build-release.sh 1.1.0-dev.20261212-m809 amd64
+bash packaging/build-release.sh 1.1.0-dev.20261212-m810 amd64
 ```
 
 各版本的验收范围和已知限制见[发布说明](https://github.com/yunzhanlin/yzpanel/releases)。自行发布派生版本时，请使用自己的签名密钥。
