@@ -123,7 +123,8 @@ jobs:
       - name: Root NFS native client grammar and original complete model inventory
         run: |
           set -euo pipefail
-          sudo "$(command -v go)" test -json ./internal/executor -run '^TestNFS' -count=1 -timeout=180s | tee "$RUNNER_TEMP/nfs-native-config.jsonl"
+          # The owned mount fixture requires its dedicated, explicitly opted-in Linux guest.
+          sudo "$(command -v go)" test -json ./internal/executor -run '^TestNFS' -skip '^TestNFSOwnedNativeClientMount$' -count=1 -timeout=180s | tee "$RUNNER_TEMP/nfs-native-config.jsonl"
           python3 - "$RUNNER_TEMP/nfs-native-config.jsonl" <<'PYTHON'
           import json, pathlib, sys
           rows = [json.loads(line) for line in pathlib.Path(sys.argv[1]).read_text().splitlines() if line.strip()]
