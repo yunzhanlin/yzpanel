@@ -40,6 +40,14 @@ func (in MySQLTuningRequest) Valid() bool {
 		return *in.Value <= 1
 	case "long_query_time":
 		return *in.Value <= 31536000*1000000
+	case "wait_timeout", "interactive_timeout", "net_read_timeout", "net_write_timeout":
+		return *in.Value >= 1 && *in.Value <= 31536000
+	case "connect_timeout":
+		return *in.Value >= 2 && *in.Value <= 31536000
+	case "thread_cache_size":
+		return *in.Value <= 16384
+	case "table_open_cache":
+		return *in.Value >= 1 && *in.Value <= 524288
 	case "max_connections":
 		return *in.Value >= 1 && *in.Value <= 100000
 	case "binlog_expire_logs_seconds":

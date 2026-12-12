@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, ref } from "vue";
 import { ElMessageBox } from "element-plus";
 
+import { nginxCapacity,parseWorkerDraft } from './serviceMetrics'
 interface Settings {
   processes: string;
   connections: number;
@@ -18,7 +19,7 @@ interface TuningResult {
   status: TuningStatus;
 }
 const props = defineProps<{ api: <T>(path: string, method?: string, body?: unknown) => Promise<T> }>();
-const emit = defineEmits<{ busy: [value: boolean] }>();
+const emit = defineEmits<{ busy: [value: boolean];saved:[] }>();
 const endpoint = "/runtimes/nginx/tuning";
 const current = ref<TuningStatus>();
 const mode = ref<"auto" | "fixed">("auto"), processes = ref<number>(), connections = ref<number>();
@@ -35,6 +36,24 @@ const draft = computed<Settings | undefined>(() => {
   if (fixed === undefined || !Number.isInteger(fixed) || fixed < 1 || fixed > 32) return;
   return { processes: String(fixed), connections: available };
 });
+const editing=ref(false),textDraft=ref('')
+const parsed=computed(()=>parseWorkerDraft(textDraft.value))
+function toggleEditor(){
+ if(!editing.value){
+  const settings=draft.value||current.value?.settings
+  if(!settings)return
+  textDraft.value='worker_processes '+settings.processes+';\nworker_connections '+settings.connections+';'
+  editing.value=true
+ }else editing.value=false
+}
+function useDraft(){
+ if(!parsed.value||operation.value)return
+ const v=parsed.value
+ mode.value=v.processes==='auto'?'auto':'fixed'
+ processes.value=mode.value==='fixed'?Number(v.processes):1
+ connections.value=v.connections
+ editing.value=false
+}
 const dirty = computed(() => current.value && draft.value &&
   (current.value.settings.connections !== draft.value.connections || current.value.settings.processes !== draft.value.processes));
 
@@ -44,6 +63,7 @@ function accept(status: TuningStatus) {
     throw new Error("Nginx 当前配置和工作进程无法核对");
   }
   current.value = status;
+  editing.value=false
   mode.value = status.settings.processes === "auto" ? "auto" : "fixed";
   processes.value = mode.value === "fixed" ? Number(status.settings.processes) : 1;
   connections.value = status.settings.connections;
@@ -95,6 +115,7 @@ async function apply(recover = false) {
         throw new Error("性能配置回执无法核对，请刷新");
       }
       accept(out.status);
+      emit("saved");
       notice.value = `新工作进程已接管监听。备份编号 ${out.backup_id}`;
     }
   } catch (cause) {
@@ -124,7 +145,17 @@ void refresh();
     </template>
     <template v-else-if="current">
       <p class="nginx-performance-count">当前监听工作进程 <strong>{{ current.listening_workers }}</strong></p>
-      <el-form label-position="top" :disabled="!!operation">
+      <div class="svc-actions"><el-button :disabled="!!operation" @click="toggleEditor">{{editing?'取消编辑':'编辑配置指令'}}</el-button></div>
+      <section v-if="editing">
+       <p>第一行对应主配置中的 worker_processes，第二行对应 events 中的 worker_connections。其余内容保持不变。</p>
+       <el-input type="textarea" aria-label="Nginx 工作进程指令" v-model="textDraft" :rows="4" maxlength="180"/>
+       <p v-if="!parsed" role="alert">工作进程可用 auto 或 1–32，连接数可用 16–65536。请按上面的顺序保留两条指令及分号。</p>
+       <el-button :disabled="!parsed||!!operation" @click="useDraft">校验并预览</el-button>
+      </section>
+      <template v-else>
+      <div class="svc-tools"><span>每进程连接数</span><el-button v-for="n in [1024,4096,8192,16384]" :key="n" :disabled="!!operation" :plain="connections!==n" type="primary" @click="connections=n">{{n}}</el-button>
+      <el-button :disabled="!!operation || !dirty" @click="accept(current)">还原当前值</el-button></div>
+      <el-form label-position="top"  :disabled="!!operation">
         <div class="nginx-performance-fields">
           <el-form-item label="工作进程">
             <el-radio-group v-model="mode" aria-label="工作进程模式">
@@ -138,10 +169,18 @@ void refresh();
           </el-form-item>
         </div>
       </el-form>
+      <div v-if="draft" class="svc-kpis">
+        <div>当前连接槽位<strong>{{nginxCapacity(current.listening_workers,current.settings.connections)?.toLocaleString()||'—'}}</strong></div>
+        <div>调整后估算<strong>{{nginxCapacity(draft.processes==='auto'?current.listening_workers:Number(draft.processes),draft.connections)?.toLocaleString()||'—'}}</strong></div>
+      </div>
+      <p class="svc-tip">工作进程数 × 每进程连接数。自动模式沿用实测进程数，反向代理连接和文件描述符限制都会影响实际并发量。</p>
+      <pre v-if="dirty && draft" class="svc-diff">worker_processes　{{current.settings.processes}} → {{draft.processes}}
+worker_connections　{{current.settings.connections}} → {{draft.connections}}</pre>
+      </template>
     </template>
     <div class="nginx-performance-actions">
       <el-button :disabled="!!operation" @click="refresh">刷新配置</el-button>
-      <el-button v-if="current && !current.recovery_pending" type="primary" :disabled="!!operation || !dirty || !draft" @click="apply()">保存并重载</el-button>
+      <el-button v-if="current && !current.recovery_pending" type="primary" :disabled="!!operation || editing || !dirty || !draft" @click="apply()">保存并重载</el-button>
     </div>
   </section>
 </template>

@@ -146,6 +146,12 @@ onBeforeUnmount(() => { generation++; });
     <el-alert v-if="error" type="error" :title="error" :closable="false" />
     <el-alert v-if="notice" type="success" :title="notice" :closable="false" />
     <el-form v-if="saved" label-position="top" :disabled="saving">
+      <div v-if="mode==='upload-limits'" class="svc-tools"><span>单文件与 POST 上限</span>
+        <el-button v-for="v in [16,32,64,128,256,512]" :key="v" :disabled="draft.memory_mb!==undefined&&v>draft.memory_mb" @click="update('upload_mb',v);update('post_mb',v)">{{v}} MiB</el-button>
+      </div>
+      <div v-if="mode==='execution-limit'" class="svc-tools"><span>脚本执行上限</span>
+        <el-button v-for="v in [30,60,120,300,600]" :key="v" @click="update('max_execution_seconds',v)">{{v}} 秒</el-button>
+      </div>
       <template v-if="mode === 'disabled-functions'">
         <el-form-item label="函数名" :error="validFunctions(draft.disabled_functions) ? '' : '请填写至多 64 个不重复且非面板运行检查所需的函数名。'">
           <el-input :model-value="disabledFunctionsText" type="textarea" :rows="3" maxlength="5200" aria-label="版本禁用函数名"
@@ -164,7 +170,11 @@ onBeforeUnmount(() => { generation++; });
       <el-alert v-if="draft.post_mb !== undefined && draft.memory_mb !== undefined && draft.post_mb > draft.memory_mb"
         title="版本默认内存上限须大于或等于 POST 上限。" type="warning" :closable="false" />
       <p v-if="mode === 'upload-limits'">单文件和 POST 上限同时设置或清空。上传还受 Nginx 请求体上限约束，可在下面的站点参数中联动设置。</p>
-      <el-button type="primary" :disabled="!canSave" :loading="saving" @click="save">保存版本默认值</el-button>
+      <div v-if="mode!=='disabled-functions' && canSave" class="svc-diff">
+       <div v-for="f in fields.filter(f=>draft[f.key]!==saved?.limits[f.key])" :key="f.key">{{f.label}}　{{saved.limits[f.key]??'默认'}} → {{draft[f.key]??'默认'}}</div>
+      </div>
+      <el-button type="primary" :disabled="!canSave"  :loading="saving" @click="save">保存版本默认值</el-button>
+      <el-button :disabled="saving" @click="accept(saved,release)">撤销本次编辑</el-button>
     </el-form>
   </section>
 </template>

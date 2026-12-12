@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -157,5 +158,57 @@ func TestMySQLTuningNativeCommandAndRestart(t *testing.T) {
 		apply(original, "slow_query_log", 0)
 	default:
 		t.Fatal("unsupported fixture phase")
+	}
+}
+
+func TestConsoleTuningBoundsAndReceipts(t *testing.T) {
+	id := strings.Repeat("c", 32)
+	server := core.DatabaseServer{ID: id, ReleaseID: "mysql-8.4.13.1", Port: 3307}
+	for _, tc := range []struct {
+		key      string
+		min, max uint64
+	}{
+		{"wait_timeout", 1, 31536000},
+		{"interactive_timeout", 1, 31536000},
+		{"connect_timeout", 2, 31536000},
+		{"net_read_timeout", 1, 31536000},
+		{"net_write_timeout", 1, 31536000},
+		{"thread_cache_size", 0, 16384},
+		{"table_open_cache", 1, 524288},
+	} {
+		val := tc.max
+		req := core.MySQLTuningRequest{ReleaseID: server.ReleaseID, ExpectedRevision: strings.Repeat("b", 64), Setting: tc.key, Value: &val}
+		val = tc.max + 1
+		if req.Valid() || mysqlTuningStatement(req) != "" {
+			t.Fatal("above maximum", tc.key)
+		}
+		if tc.min > 0 {
+			val = tc.min - 1
+			if req.Valid() {
+				t.Fatal("below minimum", tc.key)
+			}
+		}
+		val = tc.min
+		if !req.Valid() {
+			t.Fatal(tc.key)
+		}
+		val = tc.max
+		on := uint64(1)
+		saved := strconv.FormatUint(val, 10)
+		observation := mysqlTuningObservation{Version: "8.4.13", Port: 3307, DataDir: mysqlDir(id) + "/data/", Socket: mysqlSocket(id), ServerUUID: id, PersistedGlobalsLoad: 1, SlowLog: &on, LongTime: "1.000000", MaxConnections: 80,
+			Extra: map[string]uint64{tc.key: val}, SavedExtra: map[string]*string{tc.key: &saved}}
+		raw, _ := json.Marshal(observation)
+		out, _, err := parseMySQLTuning(server, string(raw))
+		if err != nil || !out.Confirms(server, req) || mysqlTuningStatement(req) != "SET PERSIST "+tc.key+" = "+saved+";\n" {
+			t.Fatal(tc.key, err)
+		}
+		delete(out.Persisted, tc.key)
+		if out.Confirms(server, req) {
+			t.Fatal("missing persisted value", tc.key)
+		}
+		req.Setting = "unknown"
+		if mysqlTuningStatement(req) != "" {
+			t.Fatal("unrecognized setting")
+		}
 	}
 }

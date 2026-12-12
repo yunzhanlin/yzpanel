@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onBeforeUnmount, ref, watch } from "vue";
 
+import ConfigBrowser from './ConfigBrowser.vue'
 interface Snapshot {
   server_id: string;
   release_id: string;
@@ -63,7 +64,7 @@ onBeforeUnmount(() => { sequence++; });
         <dt>启动端口</dt><dd>{{ snapshot.startup_port }}</dd>
       </dl>
       <p v-if="snapshot.file_port !== snapshot.startup_port">实例启动时使用已保存的启动端口。</p>
-      <pre tabindex="0" aria-label="当前 my.cnf">{{ snapshot.content }}</pre>
+      <ConfigBrowser :content="snapshot.content||''" name="当前 my.cnf" search-label="查找 MySQL 配置"/>
       <el-button @click="download">下载 my.cnf</el-button>
     </template>
     <el-alert v-else-if="snapshot?.state === 'differs'" title="my.cnf 与受管配置有差异，请从服务器核对原文件" type="warning" :closable="false" />

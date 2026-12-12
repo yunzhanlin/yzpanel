@@ -1,6 +1,8 @@
 <script setup lang="ts">
-import ManagerSummary from './ManagerSummary.vue'
-import {airy} from './appearance'
+
+import {mysqlTrend,parseSlowQueries} from './serviceMetrics'
+import MetricStrip from './MetricStrip.vue'
+import ServiceWindow from './ServiceWindow.vue'
 
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { ElMessageBox } from "element-plus";
@@ -41,6 +43,24 @@ const logTabs = [
 ] as const;
 const activeLog = computed(() => logTabs.find(entry => entry.name === tab.value)?.kind);
 
+const mysqlPages=computed(()=>current.value?[
+ ['service','服务','实例管理'],['connections','连接状态'],['diagnostics','当前状态'],
+ ['endpoint','端口配置','参数配置'],['storage','存储位置'],
+ ...(props.canManageTransport?[['configuration','配置文件'] as const,['memory-protection','内存保护'] as const]:[]),
+ ['tuning','性能设置'],['transport','TLS 连接'],['error-log','错误日志','日志排查'],['slow-log','慢查询日志'],['binary-logs','二进制日志']
+] as const:[['service','服务']] as const)
+const autoSample=ref(false), qps=ref<number[]>([]),lastSample=ref<Diagnostics>()
+const trend=ref<ReturnType<typeof mysqlTrend>>()
+const slowRows=computed(()=>parseSlowQueries(filteredLogs.value.slow))
+let timer:ReturnType<typeof setTimeout>|undefined
+function schedule(){
+ clearTimeout(timer)
+ if(visible.value && tab.value==='diagnostics' && autoSample.value && !diagnosticsBusy.value && !busy.value && current.value)
+   timer=setTimeout(()=>{diagnosticsRevision.value++},5000)
+}
+watch([visible,tab,selected],()=>{autoSample.value=false;lastSample.value=undefined;qps.value=[];trend.value=undefined;clearTimeout(timer)},{flush:'sync'})
+watch([autoSample,diagnosticsBusy,busy],schedule)
+onBeforeUnmount(()=>clearTimeout(timer))
 let epoch = 0, diagnosticsEpoch = 0;
 const current = computed(() => inventory.value?.servers.find(item => item.id === selected.value));
 const observation = computed(() => inventory.value?.actual.servers.find(item => item.id === selected.value));
@@ -141,9 +161,14 @@ watch([visible, tab, selected, busy, transportRevision, diagnosticsRevision], as
       diagnosticsError.value = "返回的诊断数据与当前实例不符。";
       return;
     }
-    diagnostics.value = result;
+    diagnostics.value = result
+    if(tab.value==='diagnostics'){
+      trend.value=mysqlTrend(lastSample.value,result)
+      qps.value=trend.value?[...qps.value.slice(-59),trend.value.qps]:[]
+      lastSample.value=result
+    };
   } catch (cause) {
-    if (request === diagnosticsEpoch) diagnosticsError.value = (cause as Error).message;
+    if (request === diagnosticsEpoch) { diagnosticsError.value = (cause as Error).message; autoSample.value=false; }
   } finally {
     if (request === diagnosticsEpoch) diagnosticsBusy.value = false;
   }
@@ -261,20 +286,30 @@ defineExpose({ inspect });
 </script>
 
 <template>
-  <el-dialog v-model="visible" title="MySQL · 实例管理" width="min(860px, 95vw)" class="app-management-surface runtime-console" :close-on-click-modal="false" @close="close">
-    <ManagerSummary v-if="airy" name="MySQL" family="mysql" :facts="[['实际版本',observation?.version],['实例状态',service?stateNames[service.state]:undefined],['监听端口',current?.port||undefined]]"/>
-    <div class="mysql-runtime-toolbar">
+  <el-dialog v-model="visible" title="MySQL · 实例管理" width="min(860px, 95vw)" class="app-management-surface stack-console" :close-on-click-modal="false" @close="close">
+    <ServiceWindow family="mysql" name="MySQL" :version="observation?.version||current?.release_id" :status="service?stateNames[service.state]:undefined" :healthy="service?.state==='running'" :items="mysqlPages" :tab="tab" @select="tab=$event" :locked="actionBusy">
+     <template #tools>
       <el-select v-model="selected" aria-label="MySQL 实例" placeholder="选择 MySQL 实例" filterable :disabled="busy || actionBusy">
         <el-option v-for="row in inventory?.servers || []" :key="row.id" :value="row.id" :label="`${row.name} · ${row.release_id}`" />
       </el-select>
       <el-button :loading="busy" :disabled="actionBusy" @click="refresh()">刷新状态</el-button>
       <el-button @click="visible = false; emit('databases')">数据库管理</el-button>
-    </div>
+    </template>
     <el-alert v-if="error" :title="error" type="error" :closable="false" />
     <div v-loading="busy" class="mysql-runtime-content">
       <el-tabs v-if="current" v-model="tab" class="mysql-runtime-tabs">
         <el-tab-pane name="service" label="服务">
-          <el-tag v-if="service" :type="service.state === 'running' ? 'success' : service.state === 'attention' ? 'warning' : 'info'">{{ stateNames[service.state] }}</el-tag>
+          <div class="svc-kpis">
+            <button @click="tab='endpoint'">实例端口<strong>{{current.port||'—'}}</strong></button>
+            <button @click="tab='connections'">客户端连接<strong>{{connection?.clients??'—'}}</strong></button>
+            <button @click="tab='storage'">数据目录<strong>查看路径 ›</strong></button>
+            <button @click="tab='diagnostics'">实时采样<strong>查看 QPS ›</strong></button>
+          </div>
+          <div class="svc-actions">
+          <el-tag v-if="service"  :type="service.state === 'running' ? 'success' : service.state === 'attention' ? 'warning' : 'info'">{{ stateNames[service.state] }}</el-tag>
+          <el-button v-for="item in service?.actions || []" :key="item.action" :disabled="actionBusy || busy" @click="operate(item.action, item.label)">{{ item.label }}</el-button>
+          <el-button v-if="service?.state === 'running'" :disabled="actionBusy || busy" @click="operate('restart', '重启')">重启</el-button>
+          </div>
           <p v-if="service?.detail" role="status">{{ service.detail }}</p>
           <dl class="mysql-runtime-properties">
             <dt>实例</dt><dd>{{ current.name }}</dd>
@@ -282,10 +317,9 @@ defineExpose({ inspect });
             <dt>实际版本</dt><dd>{{ observation?.version || '待核对' }}</dd>
             <dt>服务账户</dt><dd>{{ observation?.system_user || '待核对' }}</dd>
           </dl>
-          <el-button v-for="item in service?.actions || []" :key="item.action" :disabled="actionBusy || busy" @click="operate(item.action, item.label)">{{ item.label }}</el-button>
-          <el-button v-if="service?.state === 'running'" :disabled="actionBusy || busy" @click="operate('restart', '重启')">重启</el-button>
         </el-tab-pane>
         <el-tab-pane v-if="canManageTransport" name="configuration" label="配置文件" lazy>
+          <div class="svc-tools"><el-button @click="tab='tuning'">修改运行参数</el-button><el-button @click="tab='endpoint'">配置端口</el-button></div>
           <MySQLConfiguration v-if="tab === 'configuration'" :server="current" :api="api" />
         </el-tab-pane>
         <el-tab-pane name="endpoint" label="端口配置">
@@ -316,14 +350,18 @@ defineExpose({ inspect });
         <el-tab-pane name="diagnostics" label="当前状态">
           <div v-loading="diagnosticsBusy" class="mysql-diagnostics">
             <div class="mysql-runtime-toolbar">
+              <el-checkbox v-model="autoSample">每 5 秒采样</el-checkbox>
               <el-button :disabled="busy || diagnosticsBusy" @click="diagnosticsRevision++">刷新状态数据</el-button>
             </div>
             <el-alert v-if="diagnosticsError" :title="diagnosticsError" type="error" :closable="false" />
+            <MetricStrip title="每秒查询数" unit="QPS" :values="qps"/>
+            <div v-if="trend" class="svc-kpis"><div>采样间隔<strong>{{trend.elapsed.toFixed(1)}} 秒</strong></div><div>新增慢查询<strong>{{trend.slow??'—'}}</strong></div><div>新增失败连接<strong>{{trend.aborted??'—'}}</strong></div></div>
+            <p v-else class="svc-tip">启用自动采样或间隔数秒再次刷新，即可按两次真实计数计算 QPS。</p>
             <template v-if="diagnostics">
               <p>采样时间 {{ formatPanelDateTime(diagnostics.sampled_at) }}</p>
               <el-alert v-if="diagnostics.sample_state !== 'ready'"
                 :title="sampleMessages[diagnostics.sample_state] || '实时状态待核对'" type="warning" :closable="false" />
-              <section v-else-if="airy && connectionsUsed" class="mysql-usage">
+              <section v-else-if="connectionsUsed" class="mysql-usage">
                 <strong>连接占用 {{connectionsUsed.used}} / {{connectionsUsed.limit}}</strong>
                 <el-progress :percentage="Math.min(100,connectionsUsed.percent)" :status="connectionsUsed.percent>=85?'warning':undefined"/>
                 <span>{{connectionsUsed.percent>=85?'接近连接上限，建议核对连接来源及峰值':'剩余连接额度 '+Math.max(0,connectionsUsed.limit-connectionsUsed.used)}}</span>
@@ -381,7 +419,15 @@ defineExpose({ inspect });
                 </div>
                 <template v-if="diagnostics.slow_log_state === 'ready'">
                   <p v-if="diagnostics.slow_log_truncated">显示文件末尾最多 32 KiB 的内容。</p>
-                  <pre v-if="filteredLogs.slow" tabindex="0">{{ filteredLogs.slow }}</pre>
+                  <el-table v-if="slowRows.length" :data="slowRows" max-height="300" :default-sort="{prop:'duration',order:'descending'}">
+                    <el-table-column type="expand"><template #default="{row}"><pre>{{row.block}}</pre></template></el-table-column>
+                    <el-table-column prop="time" label="时间" min-width="172"/>
+                    <el-table-column prop="duration" sortable label="耗时 (秒)" min-width="122"/>
+                    <el-table-column prop="lock" sortable label="锁等待 (秒)" min-width="130"/>
+                    <el-table-column prop="examined" sortable label="扫描行" min-width="106"/>
+                    <el-table-column prop="sent" sortable label="返回行" min-width="106"/>
+                  </el-table>
+                  <pre v-if="filteredLogs.slow"  tabindex="0">{{ filteredLogs.slow }}</pre>
                   <p v-else>{{ logSources.slow ? "慢查询日志没有匹配项。" : "慢查询日志暂无记录。" }}</p>
                 </template>
                 <p v-else>{{ slowLogMessages[diagnostics.slow_log_state || "unavailable"] || slowLogMessages.unavailable }}</p>
@@ -429,7 +475,7 @@ defineExpose({ inspect });
       <el-empty v-else-if="inventory?.servers.length && preferredRelease" :description="`没有绑定 ${preferredRelease} 的受管实例，可从上方选择实际实例`" :image-size="64" />
       <el-empty v-else-if="inventory" description="尚无受管 MySQL 实例，可进入数据库管理创建" :image-size="64" />
     </div>
-    <template #footer><el-button @click="visible = false">关闭</el-button></template>
+    </ServiceWindow>
   </el-dialog>
 </template>
 

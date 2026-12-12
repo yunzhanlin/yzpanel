@@ -1,6 +1,8 @@
 <script setup lang="ts">
-import ManagerSummary from './ManagerSummary.vue'
-import {airy} from './appearance'
+
+import ConfigBrowser from './ConfigBrowser.vue'
+import MetricStrip from './MetricStrip.vue'
+import ServiceWindow from './ServiceWindow.vue'
 
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { ElMessageBox } from "element-plus";
@@ -63,12 +65,14 @@ let loadTimer: ReturnType<typeof setTimeout> | undefined;
 const diagnosticsTab = computed(() => tab.value === "load" || tab.value === "logs");
 const loadAutoRefresh = ref(false);
 const loadCPU = ref<number>();
-const directive = ref('')
-const matchedConfig = computed(()=>{
- const text=info.value?.config_content||''
- if(!directive.value.trim())return text
- return text.split('\n').map((line,i)=>({line,n:i+1})).filter(x=>x.line.toLowerCase().includes(directive.value.trim().toLowerCase())).map(x=>x.n+'  '+x.line).join('\n')
-})
+const shortVersion=computed(()=>info.value?.version.replace(/^nginx version: nginx\//i,''))
+const history=ref<number[]>([])
+const pages=computed(()=>[
+ ['status','服务','运行管理'],['versions','版本切换'],['load','负载状态'],
+ ['config','配置文件','参数配置'],
+ ...(info.value&&!info.value.config_restricted&&(!selected.value||selected.value===info.value.selected_id)?[['tuning','性能调整'] as const]:[]),
+ ['logs','错误日志','日志排查']
+] as const)
 const logKeyword = ref("");
 const logSources = computed(() => {
   const snapshot = diagnostics.value;
@@ -128,7 +132,10 @@ async function refreshDiagnostics() {
     const result = await props.api<Diagnostics>(load ? "/runtimes/nginx/diagnostics?scope=metrics" : "/runtimes/nginx/diagnostics");
     if (current === diagnosticsRequest) {
       loadCPU.value = load ? cpuUsage(previous, result) : undefined;
-      diagnostics.value = result;
+      diagnostics.value = result
+      if(load && result.sample_generation!==previous?.sample_generation)history.value=[]
+      if(load && !result.metrics_error && result.metrics.memory_bytes!==undefined)
+        history.value=[...history.value.slice(-59),result.metrics.memory_bytes/1048576];
     }
   } catch (cause) {
     if (current === diagnosticsRequest) {
@@ -145,6 +152,7 @@ async function refreshDiagnostics() {
 }
 
 function resetDiagnostics() {
+  history.value=[];
   ++diagnosticsRequest;
   clearTimeout(loadTimer);
   diagnosticsLoading.value = false;
@@ -286,16 +294,21 @@ async function openReload() {
   await inspect();
   await reloadService();
 }
-function close() { directive.value=""; ++request; loading.value = false; resetDiagnostics(); }
+function close() { ++request; loading.value = false; resetDiagnostics(); }
+watch(pages,items=>{if(!loading.value&&!items.some(x=>x[0]===tab.value))tab.value='status'})
 watch(() => props.activeNginx, () => { if (open.value && !serviceBusy.value) void refresh(); });
 onBeforeUnmount(() => { open.value = false; close(); });
 defineExpose({ inspect, openReload });
 </script>
 
 <template>
-  <el-dialog v-model="open" title="Nginx · 设置" width="880px" class="runtime-console nginx-settings-dialog app-management-surface" :close-on-click-modal="false" :close-on-press-escape="!serviceBusy || !!serviceJob" :show-close="!serviceBusy || !!serviceJob" @closed="close">
-    <ManagerSummary v-if="airy" name="Nginx" family="nginx" :facts="[['入口版本',info?.version],['服务状态',info?(stateLabels[info.service_state]||info.service_state):undefined],['配置检查',!info||info.config_restricted?undefined:info.config_check_ok?'通过':'检查失败']]"/>
-    <div class="nginx-settings-toolbar"><span>管理全机网站入口</span><el-button :disabled="serviceBusy" :loading="diagnosticsTab ? diagnosticsLoading : loading" @click="diagnosticsTab ? refreshDiagnostics() : refresh()">{{ tab === 'config' ? '重新校验配置' : tab === 'logs' ? '刷新日志' : tab === 'load' ? '刷新负载' : '刷新状态' }}</el-button></div>
+  <el-dialog v-model="open" title="Nginx · 设置" width="880px" class="stack-console nginx-settings-dialog app-management-surface" :close-on-click-modal="false" :close-on-press-escape="!serviceBusy || !!serviceJob" :show-close="!serviceBusy || !!serviceJob" @closed="close">
+    <ServiceWindow family="nginx" name="Nginx" :version="shortVersion" :tab="tab" :items="pages" @select="tab=$event" :locked="serviceBusy"
+     :status="info?stateLabels[info.service_state]:'核对中'" :healthy="info?.service_state==='active' && info.selection_matches_process">
+      <template #tools>
+        <el-button v-if="tab==='status'" @click="open=false;emit('sites')">网站管理</el-button>
+        <el-button :disabled="serviceBusy" :loading="diagnosticsTab ? diagnosticsLoading : loading" @click="diagnosticsTab ? refreshDiagnostics() : refresh()">{{ tab === 'config' ? '重新校验配置' : tab === 'logs' ? '刷新日志' : tab === 'load' ? '刷新负载' : '刷新状态' }}</el-button>
+      </template>
     <el-alert v-if="diagnosticsTab ? diagnosticsError : error" :title="diagnosticsTab ? diagnosticsError : error" type="error" :closable="false" />
     <el-tabs v-model="tab">
       <el-tab-pane label="服务状态" name="status">
@@ -303,7 +316,20 @@ defineExpose({ inspect, openReload });
         <p v-if="serviceJob && (changingService || reloadMessage?.type === 'warning')" role="status" class="nginx-settings-help">任务编号 {{ serviceJob }}</p>
         <div v-loading="loading" class="nginx-status-body">
           <template v-if="info">
-            <el-alert :title="stateLabels[info.service_state] || info.service_state" :type="info.service_state === 'active' && info.selection_matches_process ? 'success' : 'warning'" :closable="false" />
+            <el-alert v-if="!info.selection_matches_process||info.service_state!=='active'" :title="stateLabels[info.service_state] || info.service_state" :type="info.service_state === 'active' && info.selection_matches_process ? 'success' : 'warning'" :closable="false" />
+            <div class="svc-kpis">
+              <button @click="tab='versions'">全机网站入口<strong>{{shortVersion}}</strong></button>
+              <button @click="tab='load'">主进程 PID<strong>{{info.main_pid||'未运行'}}</strong></button>
+              <button @click="tab='config'">配置检查<strong>{{info.config_restricted?'权限受限':info.config_check_ok?'通过':'未通过'}}</strong></button>
+              <button @click="tab='versions'">可用版本<strong>{{versions.filter(v=>['installed','verified_base'].includes(v.status)).length}} 个</strong></button>
+            </div>
+            <div v-if="!selected || selected === info.selected_id" class="nginx-service-actions svc-actions">
+              <el-button v-for="action in info.service_actions || []" :key="action"
+                :disabled="loading || serviceBusy" :loading="serviceAction === action"
+                :type="action === 'stop' ? 'danger' : 'primary'" plain
+                @click="changeService(action)">{{ serviceActions[action].label }}</el-button>
+              <el-button v-if="info.reload_revision" :disabled="loading || serviceBusy" :loading="reloading" @click="reloadService">重载配置</el-button>
+            </div>
             <dl class="nginx-status-grid">
               <dt>当前入口</dt><dd>{{ info.selected_id }}</dd>
               <dt>程序版本</dt><dd>{{ info.version }}</dd>
@@ -313,13 +339,6 @@ defineExpose({ inspect, openReload });
               <dt>入口核对</dt><dd>{{ info.selection_matches_process ? '与当前入口一致' : '未确认一致，请核对任务和服务状态' }}</dd>
               <dt>检查时间</dt><dd>{{ formatPanelDateTime(info.checked_at) }}</dd>
             </dl>
-            <div v-if="!selected || selected === info.selected_id" class="nginx-service-actions">
-              <el-button v-for="action in info.service_actions || []" :key="action"
-                :disabled="loading || serviceBusy" :loading="serviceAction === action"
-                :type="action === 'stop' ? 'danger' : 'primary'" plain
-                @click="changeService(action)">{{ serviceActions[action].label }}</el-button>
-              <el-button v-if="info.reload_revision" :disabled="loading || serviceBusy" :loading="reloading" @click="reloadService">重载配置</el-button>
-            </div>
             <el-alert v-if="selected && selected !== info.selected_id" :title="`卡片选择 ${selected}；全机实际入口为 ${info.selected_id}`" type="info" :closable="false" />
           </template>
         </div>
@@ -330,11 +349,12 @@ defineExpose({ inspect, openReload });
           <template v-else-if="info">
             <el-alert :title="info.config_check_ok ? '当前配置检查通过' : '当前配置检查失败'" :type="info.config_check_ok ? 'success' : 'error'" :closable="false" />
             <p class="nginx-config-path">{{ info.config_path }}</p>
-            <el-input v-if="airy" v-model="directive" clearable maxlength="100" aria-label="查找配置指令" placeholder="按指令或路径筛选已读取的配置，显示原始行号"/>
-            <pre class="nginx-config-code">{{ airy ? matchedConfig || '没有匹配的配置行' : info.config_content }}</pre>
+            <ConfigBrowser class="nginx-config-code-reader" :content="info.config_content" name="nginx.conf" search-label="查找配置指令" download="nginx.conf"/>
+            <div class="svc-tools"><el-button v-if="!selected || selected===info.selected_id" type="primary" @click="tab='tuning'">调整工作进程与连接数</el-button>
+            <el-button v-if="info.reload_revision && (!selected || selected===info.selected_id)" :disabled="serviceBusy||!info.config_check_ok" @click="reloadService">重载配置</el-button></div>
             <details><summary>配置检查输出与摘要</summary><pre class="nginx-config-code">{{ info.config_check_output }}
 SHA-256: {{ info.config_sha256 }}</pre></details>
-            <p class="nginx-settings-help">网站配置通过网站设置生成；修改域名、伪静态、反向代理或 SSL 时，先预览再应用。</p>
+            <p class="nginx-settings-help">主配置中的工作进程和连接数可在性能调整中编辑、校验并重载。域名、反向代理和 SSL 在网站设置中管理。</p>
             <el-button @click="open = false; emit('sites')">管理网站配置</el-button>
           </template>
         </div>
@@ -352,6 +372,7 @@ SHA-256: {{ info.config_sha256 }}</pre></details>
       </el-tab-pane>
       <el-tab-pane label="负载状态" name="load" lazy>
         <el-checkbox v-model="loadAutoRefresh">每 5 秒更新负载</el-checkbox>
+        <MetricStrip title="内存占用" :values="history" unit="MiB"/>
         <section v-loading="diagnosticsLoading && !diagnostics" class="nginx-status-body">
           <template v-if="diagnostics">
             <el-alert v-if="diagnostics.metrics_error" :title="diagnostics.metrics_error" type="warning" :closable="false" />
@@ -366,13 +387,13 @@ SHA-256: {{ info.config_sha256 }}</pre></details>
         </section>
       </el-tab-pane>
       <el-tab-pane v-if="info && !info.config_restricted && (!selected || selected === info.selected_id)" label="性能调整" name="tuning">
-        <NginxTuningManager v-if="open && tab === 'tuning'" :api="api" @busy="tuningBusy = $event" />
+        <NginxTuningManager v-if="open && tab === 'tuning'" :api="api" @saved="refresh()" @busy="tuningBusy = $event" />
       </el-tab-pane>
       <el-tab-pane label="错误日志" name="logs" lazy>
         <section v-loading="diagnosticsLoading" class="nginx-status-body">
           <el-alert v-if="diagnostics?.log_restricted" title="全机错误日志限完整主机管理员查看" type="info" :closable="false" />
           <template v-else-if="diagnostics">
-            <div v-if="airy" class="runtime-shortcuts"><span>筛选已读取的日志</span><el-button v-for="level in ['error','warn','crit','alert']" :key="level" :plain="logKeyword!==level" type="primary" @click="logKeyword=logKeyword===level?'':level">{{level}}</el-button></div>
+            <div class="runtime-shortcuts"><span>筛选已读取的日志</span><el-button v-for="level in ['error','warn','crit','alert']" :key="level" :plain="logKeyword!==level" type="primary" @click="logKeyword=logKeyword===level?'':level">{{level}} · {{(logSources.error+'\n'+logSources.journal).split('\n').filter(line=>line.toLowerCase().includes(level)).length}}</el-button></div>
             <div class="nginx-log-toolbar">
               <el-input v-model="logKeyword" aria-label="筛选 Nginx 日志" placeholder="按关键字筛选已读取的日志" maxlength="160" clearable />
             </div>
@@ -400,7 +421,7 @@ SHA-256: {{ info.config_sha256 }}</pre></details>
         </section>
       </el-tab-pane>
     </el-tabs>
-    <template #footer><el-button :disabled="serviceBusy && !serviceJob" @click="open = false">关闭</el-button></template>
+    </ServiceWindow>
   </el-dialog>
 </template>
 

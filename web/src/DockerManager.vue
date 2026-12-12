@@ -301,6 +301,7 @@ watch(openLiteSpeedListeners, (current, previous) => {
   if (!current && previous) openLiteSpeedID.value = "";
 });
 const phpMyAdminAccessID = ref("");
+const directAdmin = ref(false)
 const phpMyAdminAccess = computed(() => projects.value.find(project =>
   project.id === phpMyAdminAccessID.value && isPhpMyAdminTemplate(project.template_id),
 ));
@@ -759,7 +760,7 @@ function resetManager() {
     credentialsOpen.value = false; clearCredentials(); logsOpen.value = false; logs.value = ""; logsName.value = ""; metricsContainer.value = undefined; rabbitQueues.value = undefined; rabbitMigration.value = undefined;
     mongoDatabases.value = undefined;
     openLiteSpeedID.value = "";
-    phpMyAdminAccessID.value = "";
+    directAdmin.value=false;phpMyAdminAccessID.value = "";
     legacyPHPID.value = "";
     closeElasticSnapshots();
     createOpen.value = false; projectOpen.value = false; bindingOpen.value = false; networkOpen.value = false; bindingProject.value = null;
@@ -939,7 +940,13 @@ function open(template?: { id: string; target: string; name: string }) {
   if (template) tab.value = "projects";
   visible.value = true;
   if (!template) restoreCreateRequest();
-  void load();
+  const opening = contextToken()
+  const choice = managedTemplate.value
+  void load().then(() => {
+    if (choice?.id !== "phpmyadmin" || managedTemplate.value !== choice ||
+        !contextCurrent(opening) || inventoryState.value.projects || busy.value || phpMyAdminAccessID.value) return
+    if (visibleProjects.value.length === 1) {openPhpMyAdminAccess(visibleProjects.value[0]);directAdmin.value=!!phpMyAdminAccessID.value}
+  });
 }
 function openHostReview(packageVersion: string, engineVersion?: string) {
   if (!alive || !props.csrf || !canOpenAppModule(props.access, "docker-manager")) return;
@@ -1586,7 +1593,7 @@ async function removeVolume(item: DockerVolume) {
     :title="hostReview ? 'Docker 宿主核对' : managedTemplate ? managedTemplate.name + ' 管理' : 'Docker 管理'"
     width="min(1180px, 96vw)"
     :close-on-click-modal="false"
-    class="docker-dialog app-management-surface"
+    class="docker-dialog app-management-surface" :class="{ 'stack-underlay': directAdmin && phpMyAdminAccess }"
   >
     <template v-if="hostReview">
       <div class="docker-summary">
@@ -2405,7 +2412,7 @@ async function removeVolume(item: DockerVolume) {
   <PhpMyAdminAccess v-if="phpMyAdminAccess" :key="phpMyAdminAccess.id" :api="api" :project="phpMyAdminAccess"
     :busy="busy || inventoryState.projects === 'loading'"
     :moved-site="phpMyAdminMovedSite" @moved="openMovedPhpMyAdmin"
-    @service="operation => appProjectService(phpMyAdminAccess, operation)" @logs="appProjectLogs(phpMyAdminAccess)" @close="phpMyAdminAccessID = ''; phpMyAdminMovedSite = ''" />
+    @service="operation => appProjectService(phpMyAdminAccess, operation)" @logs="appProjectLogs(phpMyAdminAccess)" @close="phpMyAdminAccessID = ''; phpMyAdminMovedSite = ''; if(directAdmin && !busy)visible=false" />
   <LegacyPHPRuntime v-if="legacyPHPProject" :key="legacyPHPProject.id" :api="api" :project="legacyPHPProject"
     :busy="busy || inventoryState.projects === 'loading'" :can-read-runtime="access?.host_admin === true"
     @service="operation => appProjectService(legacyPHPProject, operation)" @logs="appProjectLogs(legacyPHPProject)"

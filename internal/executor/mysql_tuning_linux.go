@@ -26,6 +26,22 @@ const mysqlTuningSQL = `SELECT JSON_OBJECT(
  'slow_query_log_file',@@GLOBAL.slow_query_log_file,
  'long_query_time',CAST(CAST(@@GLOBAL.long_query_time AS DECIMAL(14,6)) AS CHAR),
  'max_connections',@@GLOBAL.max_connections,
+ 'extra',JSON_OBJECT(
+  'wait_timeout',@@GLOBAL.wait_timeout,
+  'interactive_timeout',@@GLOBAL.interactive_timeout,
+  'connect_timeout',@@GLOBAL.connect_timeout,
+  'net_read_timeout',@@GLOBAL.net_read_timeout,
+  'net_write_timeout',@@GLOBAL.net_write_timeout,
+  'thread_cache_size',@@GLOBAL.thread_cache_size,
+  'table_open_cache',@@GLOBAL.table_open_cache),
+ 'saved_extra',JSON_OBJECT(
+  'wait_timeout',(SELECT VARIABLE_VALUE FROM performance_schema.persisted_variables WHERE VARIABLE_NAME='wait_timeout'),
+  'interactive_timeout',(SELECT VARIABLE_VALUE FROM performance_schema.persisted_variables WHERE VARIABLE_NAME='interactive_timeout'),
+  'connect_timeout',(SELECT VARIABLE_VALUE FROM performance_schema.persisted_variables WHERE VARIABLE_NAME='connect_timeout'),
+  'net_read_timeout',(SELECT VARIABLE_VALUE FROM performance_schema.persisted_variables WHERE VARIABLE_NAME='net_read_timeout'),
+  'net_write_timeout',(SELECT VARIABLE_VALUE FROM performance_schema.persisted_variables WHERE VARIABLE_NAME='net_write_timeout'),
+  'thread_cache_size',(SELECT VARIABLE_VALUE FROM performance_schema.persisted_variables WHERE VARIABLE_NAME='thread_cache_size'),
+  'table_open_cache',(SELECT VARIABLE_VALUE FROM performance_schema.persisted_variables WHERE VARIABLE_NAME='table_open_cache')),
  'secure_transport_required',CAST(@@GLOBAL.require_secure_transport AS UNSIGNED),
  'binlog_enabled',CAST(@@GLOBAL.log_bin AS UNSIGNED),
  'binlog_expire_logs_seconds',@@GLOBAL.binlog_expire_logs_seconds,
@@ -38,25 +54,27 @@ const mysqlTuningSQL = `SELECT JSON_OBJECT(
 `
 
 type mysqlTuningObservation struct {
-	Version              string  `json:"version"`
-	Port                 int     `json:"port"`
-	DataDir              string  `json:"data_dir"`
-	Socket               string  `json:"socket"`
-	ServerUUID           string  `json:"server_uuid"`
-	PersistedGlobalsLoad int     `json:"persisted_globals_load"`
-	SlowLog              *uint64 `json:"slow_query_log"`
-	LogOutput            string  `json:"log_output"`
-	SlowLogFile          string  `json:"slow_query_log_file"`
-	LongTime             string  `json:"long_query_time"`
-	MaxConnections       uint64  `json:"max_connections"`
-	SavedSlowLog         *string `json:"saved_slow_log"`
-	SavedLongTime        *string `json:"saved_long_time"`
-	SavedMaxConnections  *string `json:"saved_max_connections"`
-	SecureTransport      *uint64 `json:"secure_transport_required"`
-	SavedSecureTransport *string `json:"saved_secure_transport"`
-	BinlogEnabled        *uint64 `json:"binlog_enabled"`
-	BinlogExpiry         *uint64 `json:"binlog_expire_logs_seconds"`
-	SavedBinlogExpiry    *string `json:"saved_binlog_expiry"`
+	Extra                map[string]uint64  `json:"extra"`
+	SavedExtra           map[string]*string `json:"saved_extra"`
+	Version              string             `json:"version"`
+	Port                 int                `json:"port"`
+	DataDir              string             `json:"data_dir"`
+	Socket               string             `json:"socket"`
+	ServerUUID           string             `json:"server_uuid"`
+	PersistedGlobalsLoad int                `json:"persisted_globals_load"`
+	SlowLog              *uint64            `json:"slow_query_log"`
+	LogOutput            string             `json:"log_output"`
+	SlowLogFile          string             `json:"slow_query_log_file"`
+	LongTime             string             `json:"long_query_time"`
+	MaxConnections       uint64             `json:"max_connections"`
+	SavedSlowLog         *string            `json:"saved_slow_log"`
+	SavedLongTime        *string            `json:"saved_long_time"`
+	SavedMaxConnections  *string            `json:"saved_max_connections"`
+	SecureTransport      *uint64            `json:"secure_transport_required"`
+	SavedSecureTransport *string            `json:"saved_secure_transport"`
+	BinlogEnabled        *uint64            `json:"binlog_enabled"`
+	BinlogExpiry         *uint64            `json:"binlog_expire_logs_seconds"`
+	SavedBinlogExpiry    *string            `json:"saved_binlog_expiry"`
 }
 
 func mysqlTuningDecimalSeconds(raw string) (uint64, error) {
@@ -89,6 +107,22 @@ func parseMySQLTuning(server core.DatabaseServer, raw string) (core.MySQLTuning,
 		ServerID: server.ID, ReleaseID: server.ReleaseID, Revision: core.Hash(raw),
 		Values:    map[string]uint64{"slow_query_log": *v.SlowLog, "long_query_time": micros, "max_connections": v.MaxConnections},
 		Persisted: make(map[string]uint64),
+	}
+	for _, key := range []string{"wait_timeout", "interactive_timeout", "connect_timeout", "net_read_timeout", "net_write_timeout", "thread_cache_size", "table_open_cache"} {
+		val, ok := v.Extra[key]
+		if !ok {
+			continue
+		}
+		in := core.MySQLTuningRequest{ReleaseID: server.ReleaseID, ExpectedRevision: out.Revision, Setting: key, Value: &val}
+		if !in.Valid() {
+			continue
+		}
+		out.Values[key] = val
+		if persisted := v.SavedExtra[key]; persisted != nil {
+			if number, err := strconv.ParseUint(*persisted, 10, 64); err == nil {
+				out.Persisted[key] = number
+			}
+		}
 	}
 	if v.SavedSlowLog != nil {
 		switch *v.SavedSlowLog {
@@ -158,6 +192,9 @@ func mysqlTuningSlowLogVerified(id string, observation mysqlTuningObservation) b
 }
 
 func mysqlTuningStatement(in core.MySQLTuningRequest) string {
+	if !in.Valid() {
+		return ""
+	}
 	value := strconv.FormatUint(*in.Value, 10)
 	if in.Setting == "long_query_time" {
 		value = fmt.Sprintf("%d.%06d", *in.Value/1000000, *in.Value%1000000)

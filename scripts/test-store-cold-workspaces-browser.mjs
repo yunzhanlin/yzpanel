@@ -67,15 +67,15 @@ try {
         await route.continue();
       });
       await page.goto(base,{waitUntil:'domcontentloaded'});
-      const nav = page.locator('nav');
+      const nav = page.getByRole('navigation',{name:'服务器管理'});
       const requested = page.waitForRequest(request=>workspaceChunk.test(new URL(request.url()).pathname));
       await nav.getByRole('button',{name:'软件商店',exact:true}).click();
       await requested;
-      await page.getByRole('textbox',{name:'搜索软件',exact:true}).fill(app.name);
+      await page.getByRole('searchbox',{name:'搜索软件',exact:true}).fill(app.name);
       const card = page.locator('.registry-runtime-card').filter({has:page.getByRole('heading',{name:app.name,exact:true})});
       await card.getByRole('button',{name:'打开管理',exact:true}).click();
       const modal = app === php ? page.locator('.php-extension-dialog:visible') :
-        page.getByRole('dialog',{name:app === mysql ? 'MySQL · 实例管理' : 'phpMyAdmin 管理',exact:true});
+        page.locator(app===mysql?'[data-service=mysql]:visible':'[data-service=phpmyadmin]:visible');
       assert.equal(await modal.count(),0);
       if (leave) await nav.getByRole('button',{name:'网站',exact:true}).click();
       const loading = page.waitForResponse(response=>workspaceChunk.test(new URL(response.url()).pathname));
@@ -83,17 +83,17 @@ try {
       assert.equal((await loading).status(),200);
       if (leave) {
         await nav.getByRole('button',{name:'软件商店',exact:true}).click();
-        await page.getByRole('textbox',{name:'搜索软件',exact:true}).fill(app.name);
+        await page.getByRole('searchbox',{name:'搜索软件',exact:true}).fill(app.name);
         await card.getByRole('button',{name:'打开管理',exact:true}).waitFor();
         assert.equal(await modal.count(),0);
         await card.getByRole('button',{name:'打开管理',exact:true}).click();
       }
       if (app === php) {
-        await modal.getByText('PHP 运行环境 · 8.5.13',{exact:true}).waitFor();
-        assert.equal(await modal.getByRole('tab',{name:'运行环境',exact:true}).getAttribute('aria-selected'),'true');
+        await modal.locator('.svc-ver').filter({hasText:/^8\.5\.13$/}).waitFor();
+        assert.equal(await modal.locator('[data-page=overview]').getAttribute('aria-current'),'page');
       } else if (app === mysql) {
         await modal.getByText('所选 MySQL 实例',{exact:true}).waitFor();
-        assert.equal(await modal.getByRole('tab',{name:'服务',exact:true}).getAttribute('aria-selected'),'true');
+        assert.equal(await modal.locator('[data-page=service]').getAttribute('aria-current'),'page');
         assert.equal(await modal.getByText('其他 MySQL 实例',{exact:true}).count(),0);
       } else {
         await modal.getByText('数据库管理项目',{exact:true}).waitFor();

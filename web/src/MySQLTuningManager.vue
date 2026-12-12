@@ -12,6 +12,13 @@ interface Tuning {
 }
 const fields = [
   { key: "max_connections", label: "最大连接数", unit: "个", scale: 1, min: 1, max: 100000, step: 1, precision: 0 },
+  { key: "wait_timeout", label: "空闲连接超时", unit: "秒", scale: 1, min: 1, max: 31536000, step: 1, precision: 0 },
+  { key: "interactive_timeout", label: "交互连接超时", unit: "秒", scale: 1, min: 1, max: 31536000, step: 1, precision: 0 },
+  { key: "connect_timeout", label: "连接握手超时", unit: "秒", scale: 1, min: 2, max: 31536000, step: 1, precision: 0 },
+  { key: "net_read_timeout", label: "网络读取超时", unit: "秒", scale: 1, min: 1, max: 31536000, step: 1, precision: 0 },
+  { key: "net_write_timeout", label: "网络写入超时", unit: "秒", scale: 1, min: 1, max: 31536000, step: 1, precision: 0 },
+  { key: "thread_cache_size", label: "线程缓存", unit: "个", scale: 1, min: 0, max: 16384, step: 1, precision: 0 },
+  { key: "table_open_cache", label: "打开表缓存", unit: "个", scale: 1, min: 1, max: 524288, step: 1, precision: 0 },
   { key: "long_query_time", label: "慢查询阈值", unit: "秒", scale: 1000000, min: 0, max: 31536000, step: 0.1, precision: 6 },
   { key: "slow_query_log", label: "慢查询日志", unit: "", scale: 1, min: 0, max: 1, step: 1, precision: 0 },
   { key: "require_secure_transport", label: "要求 TCP 使用 TLS", unit: "", scale: 1, min: 0, max: 1, step: 1, precision: 0 },
@@ -28,8 +35,9 @@ const props = defineProps<{
 }>();
 const emit = defineEmits<{ saved: [] }>();
 const tuning = ref<Tuning>();
+const query=ref("")
 const availableFields = computed(() => fields.filter(field => (field.key === "require_secure_transport") === !!props.transportOnly &&
-  Number.isSafeInteger(tuning.value?.values?.[field.key])));
+  Number.isSafeInteger(tuning.value?.values?.[field.key]) && (field.key+field.label).includes(query.value.trim().toLowerCase())));
 const draft = ref<Partial<Record<Field["key"], number>>>({});
 const loading = ref(false), activeSave = ref<Field["key"]>();
 const error = ref(""), saved = ref("");
@@ -37,7 +45,7 @@ let epoch = 0;
 
 function accept(result: Tuning, instance: string, release: string) {
   return result.server_id === instance && result.release_id === release && /^[a-f0-9]{64}$/.test(result.revision) &&
-    !!result.persisted && fields.every(field => ["binlog_expire_logs_seconds", "require_secure_transport"].includes(field.key) && result.values?.[field.key] === undefined ||
+    !!result.persisted && fields.every(field => !["max_connections","long_query_time","slow_query_log"].includes(field.key) && result.values?.[field.key] === undefined ||
       Number.isSafeInteger(result.values?.[field.key]) && result.values[field.key] >= field.min * field.scale &&
       result.values[field.key] <= field.max * field.scale);
 }
@@ -110,7 +118,9 @@ async function save(field: Field) {
     if (!accept(result, instance, release) || result.values[field.key] !== value || result.persisted[field.key] !== value) {
       throw new Error("无法核对生效值和保存值，请重新读取");
     }
-    populate(result);
+    const remaining=Object.fromEntries(fields.filter(other=>other.key!==field.key && draft.value[other.key]!==before.values[other.key]/other.scale && result.values[other.key]===before.values[other.key]).map(other=>[other.key,draft.value[other.key]]))
+    populate(result)
+    Object.assign(draft.value,remaining)
     saved.value = `${field.label}已应用并保存。`;
     emit("saved");
   } catch (cause) {
@@ -134,14 +144,17 @@ onBeforeUnmount(() => { ++epoch; });
 <template>
   <section class="mysql-tuning" v-loading="loading">
     <div class="mysql-tuning-toolbar">
-      <el-button :disabled="!!activeSave || loading" @click="saved = ''; refresh()">重新读取设置</el-button>
+      <el-input v-if="!transportOnly" v-model="query" clearable aria-label="查找 MySQL 参数" placeholder="参数名或说明" style="max-width:260px"/>
+      <el-button :disabled="!!activeSave || loading"  @click="saved = ''; refresh()">重新读取设置</el-button>
     </div>
     <el-alert v-if="error" :title="error" type="error" :closable="false" />
     <el-alert v-if="saved" :title="saved" type="success" :closable="false" />
     <template v-if="tuning">
+      <p v-if="!transportOnly" class="svc-tip">每次保存一项，超时设置对新建会话生效。增加表缓存前请核对内存和文件描述符余量。</p>
+      <p v-if="!transportOnly && !availableFields.length">没有匹配的参数</p>
       <div v-for="field in availableFields" :key="field.key" class="mysql-tuning-row">
         <div>
-          <strong>{{ field.label }}</strong>
+          <strong>{{ field.label }}</strong> <code>{{field.key}}</code>
           <small>当前 {{ formatValue(field, tuning.values[field.key]) }} · 重启后 {{ formatValue(field, tuning.persisted[field.key]) }}</small>
           <small v-if="field.key === 'binlog_expire_logs_seconds'">0 表示关闭按时间自动过期。自动清理状态见二进制日志页。</small>
           <small v-if="field.key === 'slow_query_log' && !tuning.slow_log_file_verified">尚未核对本实例的慢日志文件输出。</small>

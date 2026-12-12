@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import ManagerSummary from './ManagerSummary.vue'
-import {airy} from './appearance'
+
+import ServiceWindow from './ServiceWindow.vue'
 
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { ElMessageBox } from "element-plus";
@@ -51,12 +51,23 @@ type ServiceAction = "start" | "stop" | "restart";
 const emit = defineEmits<{ close: []; service: [operation: ServiceAction]; logs: []; moved: [project: string, site: string] }>();
 const extensionFilter=ref('')
 const checks=computed(()=>[
- {name:'容器 HTTP',value:!report.value?'待核对':responding.value?'已响应':'无响应',target:'service'},
+ {name:'容器 HTTP',value:!report.value?'待核对':responding.value?'已响应':'无响应',target:'diagnose'},
  {name:'数据库访问',value:!report.value?'待核对':report.value.database_mode!=='local_socket'?'登录时选择':report.value.database_reachability==='reachable'?'连接通过':report.value.database_reachability==='unavailable'?'无法连接':'未采集',target:'access'},
  {name:'HTTPS 候选站点',value:report.value?.https_candidates===undefined?'未采集':report.value.https_candidates.length+' 个',target:'access'},
  {name:'PHP 已加载扩展',value:report.value?.php?report.value.php.extensions.length+' 个':'未采集',target:'runtime'}
 ])
 const tab = ref("service");
+const pmaPages=computed(()=>report.value?[
+ ['service','服务','运行管理'],['access','访问设置'],['runtime','PHP 版本'],['security','安全设置','连接与权限'],['diagnose','连接诊断']
+] as const:[['service','服务']] as const)
+const probes=ref<{time:string;elapsed:number;code:number;db:string}[]>([])
+const lastFive=computed(()=>probes.value.slice(0,5))
+const tunnelHost=ref('')
+const tunnelCommand=computed(()=>{
+ const h=tunnelHost.value.trim()
+ if(!/^[a-zA-Z0-9][a-zA-Z0-9.-]{0,252}$/.test(h)||!browserURL.value||!report.value)return ''
+ return 'ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:'+localPort.value+':127.0.0.1:'+report.value.listener.port+' '+h
+})
 const loading = ref(false);
 const report = ref<AccessReport>();
 const error = ref("");
@@ -315,6 +326,7 @@ async function refresh() {
       throw new Error("phpMyAdmin 检查结果与当前项目不匹配");
     }
     report.value = next;
+    probes.value=[{time:next.observed_at,elapsed:next.listener.elapsed_ms,code:next.listener.http_status,db:next.database_mode==='chosen_at_login'?'登录时指定':next.database_reachability==='reachable'?'已响应':next.database_reachability==='unavailable'?'未通过':'未采集'},...probes.value].slice(0,20)
     if (!next.https_candidates?.some(site => site.site_id === selectedHTTPS.value)) {
       selectedHTTPS.value = next.https_candidates?.[0]?.site_id ?? "";
     }
@@ -325,14 +337,14 @@ async function refresh() {
       if (current === request && HTTPSProof.value?.site_id === props.movedSite) HTTPSNotice.value = "已切换并核对 HTTPS 入口";
     }
   } catch (cause) {
-    if (current === request) error.value = (cause as Error).message;
+    if (current === request) { error.value = (cause as Error).message;tab.value='service' }
   } finally {
     if (current === request) loading.value = false;
   }
 }
 
 watch(() => props.project.id, () => {
-  forwardedPort.value = undefined;
+  probes.value=[];tunnelHost.value="";forwardedPort.value = undefined;
   tab.value = "service";
 });
 watch(() => props.project, () => { void refresh(); }, { immediate: true });
@@ -342,13 +354,18 @@ onBeforeUnmount(() => { ++request; clearHTTPSProof(); });
 
 <template>
   <el-dialog :model-value="true" :title="project.name + ' · phpMyAdmin 管理'"
-    class="runtime-console pma-console" width="min(760px, 94vw)" append-to-body @update:model-value="(value: boolean) => { if (!value) emit('close'); }">
-    <ManagerSummary v-if="airy" name="phpMyAdmin" family="phpmyadmin" :facts="[['容器 PHP',report?.php?.version],['监听端口',report?.listener.port],['响应时间',status&&report?report.listener.elapsed_ms+' ms':undefined]]"/>
+    class="stack-console pma-console" width="min(760px, 94vw)" append-to-body @update:model-value="(value: boolean) => { if (!value) emit('close'); }">
+    <ServiceWindow family="phpmyadmin" name="phpMyAdmin" :version="project.name" :tab="tab" :items="pmaPages" @select="tab=$event"
+      :status="running?'运行中':project.state==='stopped'?'已停止':'待核对'" :healthy="running" :locked="changingHTTPS||loading">
+      <template #tools>
+       <el-button v-if="responding && tab!=='access'" type="primary" @click="tab='access'">访问入口</el-button>
+       <el-button :loading="loading" :disabled="busy || changingHTTPS || (project.state !== undefined && !running)" @click="refresh">刷新检查</el-button>
+      </template>
     <p v-if="loading" role="status">正在核对 phpMyAdmin 容器…</p>
     <el-alert v-if="error" :title="error" type="error" :closable="false" />
     <el-tabs v-model="tab">
       <el-tab-pane label="服务" name="service">
-        <div v-if="airy && report" class="pma-checks"><button v-for="item in checks" :key="item.name" @click="tab=item.target"><span>{{item.name}}</span><strong>{{item.value}}</strong></button></div>
+        <div v-if="report" class="pma-checks"><button v-for="item in checks" :key="item.name" @click="tab=item.target"><span>{{item.name}}</span><strong>{{item.value}}</strong></button></div>
         <ComposeServiceControls service-name="phpMyAdmin" impact="会中断当前的 phpMyAdmin 会话。"
           :project="project" :busy="busy" @service="value => emit('service', value)" @logs="emit('logs')" />
         <template v-if="report">
@@ -364,7 +381,8 @@ onBeforeUnmount(() => { ++request; clearHTTPSProof(); });
             </template>
             <dt>检查时间</dt><dd>{{ formatPanelDateTime(report.observed_at) }}</dd>
           </dl>
-          <el-button v-if="responding" @click="tab = 'access'">打开访问设置</el-button>
+          <div class="svc-actions"><el-button @click="tab='diagnose'">查看响应记录</el-button>
+          <el-button v-if="responding" @click="tab='security'">入口安全设置</el-button></div>
         </template>
       </el-tab-pane>
       <el-tab-pane v-if="report" label="访问" name="access">
@@ -385,6 +403,12 @@ onBeforeUnmount(() => { ++request; clearHTTPSProof(); });
           <el-link v-if="browserURL" :href="browserURL" type="primary" target="_blank" rel="noopener noreferrer">
             打开本机访问地址
           </el-link>
+          <details class="svc-tip"><summary>生成 SSH 本地转发命令</summary>
+            <p>在使用浏览器的电脑上运行。使用已配置的 SSH 别名或服务器主机名，仅监听本机。</p>
+            <el-input v-model="tunnelHost" maxlength="253" aria-label="SSH 主机名" placeholder="例如 db.example.com"/>
+            <pre v-if="tunnelCommand">{{tunnelCommand}}</pre>
+            <p v-else-if="tunnelHost">请核对主机名与本机端口。</p>
+          </details>
           <section v-if="report.https_candidates !== undefined" class="phpmyadmin-https" aria-label="HTTPS 访问">
             <h4>HTTPS 访问</h4>
             <el-alert v-if="HTTPSError" type="error" :title="HTTPSError" :closable="false" />
@@ -444,13 +468,16 @@ onBeforeUnmount(() => { ++request; clearHTTPSProof(); });
           <dt>容器 PHP 版本</dt><dd>{{ report.php?.version || '当前无法读取' }}</dd>
           <dt>运行镜像</dt><dd><code>{{ report.image }}</code></dd>
         </dl>
-        <el-input v-if="airy && report.php" aria-label="筛选容器扩展" v-model="extensionFilter" placeholder="查找已加载扩展" clearable/>
-        <p v-if="airy && report.php && !report.php.extensions.some(s=>s.toLowerCase().includes(extensionFilter.toLowerCase()))">没有匹配的扩展</p>
+        <p class="svc-tip">phpMyAdmin 使用容器内的 PHP，独立于网站 PHP-FPM。已启用面板授权的 HTTPS 入口可切换到同一数据库的其他兼容容器。</p>
+        <div v-if="report.https_candidates?.length" class="svc-tools"><el-button @click="tab='access'">核对入口并切换环境</el-button></div>
+        <el-input v-if="report.php" aria-label="筛选容器扩展" v-model="extensionFilter" placeholder="查找已加载扩展" clearable/>
+        <p v-if="report.php && !report.php.extensions.some(s=>s.toLowerCase().includes(extensionFilter.toLowerCase()))">没有匹配的扩展</p>
         <div v-if="report.php" class="phpmyadmin-extensions" aria-label="容器 PHP 已加载扩展">
-          <el-tag v-for="name in report.php.extensions.filter(s=>!airy||s.toLowerCase().includes(extensionFilter.toLowerCase()))" :key="name" type="info" effect="plain">{{ name }}</el-tag>
+          <el-tag v-for="name in report.php.extensions.filter(s=>s.toLowerCase().includes(extensionFilter.toLowerCase()))" :key="name" type="info" effect="plain">{{ name }}</el-tag>
         </div>
       </el-tab-pane>
       <el-tab-pane v-if="report" label="安全设置" name="security">
+        <div class="svc-actions"><el-button type="primary" @click="tab='access'">设置 HTTPS 及面板授权</el-button><el-button @click="tab='diagnose'">核对数据库连接</el-button></div>
         <dl class="phpmyadmin-access">
           <dt>容器监听范围</dt><dd>仅服务器回环接口</dd>
           <dt>自选数据库主机</dt><dd>{{ report.database_mode === 'local_socket' ? '已关闭' : '已启用' }}</dd>
@@ -460,11 +487,17 @@ onBeforeUnmount(() => { ++request; clearHTTPSProof(); });
           <dt>浏览器访问</dt><dd>通过 phpMyAdmin 完成数据库账号认证</dd>
         </dl>
       </el-tab-pane>
+      <el-tab-pane name="diagnose" label="连接诊断">
+        <div class="svc-kpis">
+         <div>最近 5 次检查<strong>{{lastFive.filter(x=>x.code>=200&&x.code<400).length}} / {{lastFive.length}} 正常</strong></div>
+         <div>最近响应耗时<strong>{{report?.listener.elapsed_ms??'—'}} ms</strong></div>
+         <div>数据库连接<strong>{{probes[0]?.db}}</strong></div>
+        </div>
+        <p class="svc-tip">点击「刷新检查」重新读取容器状态。保留本窗口最近 20 次检查，HTTP 响应与数据库连通性分别记录。</p>
+        <el-table :data="probes"><el-table-column label="检查时间" min-width="175"><template #default="{row}">{{formatPanelDateTime(row.time)}}</template></el-table-column><el-table-column label="HTTP" min-width="95"><template #default="{row}">{{row.code||'未响应'}}</template></el-table-column><el-table-column prop="elapsed" label="耗时 (ms)" min-width="116" sortable/><el-table-column prop="db" label="数据库" min-width="117"/></el-table>
+      </el-tab-pane>
     </el-tabs>
-    <template #footer>
-      <el-button @click="emit('close')">关闭</el-button>
-      <el-button type="primary" :loading="loading" :disabled="busy || (project.state !== undefined && !running)" @click="refresh">刷新检查</el-button>
-    </template>
+    </ServiceWindow>
   </el-dialog>
 </template>
 
