@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import ManagerSummary from './ManagerSummary.vue'
+import {airy} from './appearance'
+
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { ElMessageBox } from "element-plus";
 import ComposeServiceControls from "./ComposeServiceControls.vue";
@@ -46,6 +49,13 @@ const props = defineProps<{
 }>();
 type ServiceAction = "start" | "stop" | "restart";
 const emit = defineEmits<{ close: []; service: [operation: ServiceAction]; logs: []; moved: [project: string, site: string] }>();
+const extensionFilter=ref('')
+const checks=computed(()=>[
+ {name:'容器 HTTP',value:!report.value?'待核对':responding.value?'已响应':'无响应',target:'service'},
+ {name:'数据库访问',value:!report.value?'待核对':report.value.database_mode!=='local_socket'?'登录时选择':report.value.database_reachability==='reachable'?'连接通过':report.value.database_reachability==='unavailable'?'无法连接':'未采集',target:'access'},
+ {name:'HTTPS 候选站点',value:report.value?.https_candidates===undefined?'未采集':report.value.https_candidates.length+' 个',target:'access'},
+ {name:'PHP 已加载扩展',value:report.value?.php?report.value.php.extensions.length+' 个':'未采集',target:'runtime'}
+])
 const tab = ref("service");
 const loading = ref(false);
 const report = ref<AccessReport>();
@@ -332,11 +342,13 @@ onBeforeUnmount(() => { ++request; clearHTTPSProof(); });
 
 <template>
   <el-dialog :model-value="true" :title="project.name + ' · phpMyAdmin 管理'"
-    width="min(760px, 94vw)" append-to-body @update:model-value="(value: boolean) => { if (!value) emit('close'); }">
+    class="runtime-console pma-console" width="min(760px, 94vw)" append-to-body @update:model-value="(value: boolean) => { if (!value) emit('close'); }">
+    <ManagerSummary v-if="airy" name="phpMyAdmin" family="phpmyadmin" :facts="[['容器 PHP',report?.php?.version],['监听端口',report?.listener.port],['响应时间',status&&report?report.listener.elapsed_ms+' ms':undefined]]"/>
     <p v-if="loading" role="status">正在核对 phpMyAdmin 容器…</p>
     <el-alert v-if="error" :title="error" type="error" :closable="false" />
     <el-tabs v-model="tab">
       <el-tab-pane label="服务" name="service">
+        <div v-if="airy && report" class="pma-checks"><button v-for="item in checks" :key="item.name" @click="tab=item.target"><span>{{item.name}}</span><strong>{{item.value}}</strong></button></div>
         <ComposeServiceControls service-name="phpMyAdmin" impact="会中断当前的 phpMyAdmin 会话。"
           :project="project" :busy="busy" @service="value => emit('service', value)" @logs="emit('logs')" />
         <template v-if="report">
@@ -432,8 +444,10 @@ onBeforeUnmount(() => { ++request; clearHTTPSProof(); });
           <dt>容器 PHP 版本</dt><dd>{{ report.php?.version || '当前无法读取' }}</dd>
           <dt>运行镜像</dt><dd><code>{{ report.image }}</code></dd>
         </dl>
+        <el-input v-if="airy && report.php" aria-label="筛选容器扩展" v-model="extensionFilter" placeholder="查找已加载扩展" clearable/>
+        <p v-if="airy && report.php && !report.php.extensions.some(s=>s.toLowerCase().includes(extensionFilter.toLowerCase()))">没有匹配的扩展</p>
         <div v-if="report.php" class="phpmyadmin-extensions" aria-label="容器 PHP 已加载扩展">
-          <el-tag v-for="name in report.php.extensions" :key="name" type="info" effect="plain">{{ name }}</el-tag>
+          <el-tag v-for="name in report.php.extensions.filter(s=>!airy||s.toLowerCase().includes(extensionFilter.toLowerCase()))" :key="name" type="info" effect="plain">{{ name }}</el-tag>
         </div>
       </el-tab-pane>
       <el-tab-pane v-if="report" label="安全设置" name="security">

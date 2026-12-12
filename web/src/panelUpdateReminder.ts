@@ -12,3 +12,8 @@ export function saveReminder(storage:Pick<Storage,'setItem'>,key:string,version:
 // A real login begins a new reminder session. Restoring an existing login on
 // refresh deliberately does not clear the user's "later" choice.
 export function resetLoginUpdateReminder(actor:string){try{sessionStorage.removeItem(reminderKey(actor)+':later');}catch{}}
+
+// Keep the machine-readable identifier intact in updater requests and receipts.
+export function panelVersionLabel(version: string) {
+  return version.replace(/^(\d+)\.(\d+)\.0-dev\.(20\d{6})-m808$/, '$1.$2.beta.$3');
+}

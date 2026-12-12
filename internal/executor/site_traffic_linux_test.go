@@ -50,6 +50,15 @@ func TestSummarizeSiteTrafficUsesOnlyManagedSiteLogs(t *testing.T) {
 	if result.Days[0].Bytes != 12 || result.Days[0].Requests != 1 || result.Days[5].Bytes != 75 || result.Days[6].Bytes != 150 || result.Days[6].Requests != 2 {
 		t.Fatalf("unexpected days: %+v", result.Days)
 	}
+	if len(result.Sites[0].Days) != 7 || result.Sites[0].Days[5] != result.Days[5] {
+		t.Fatal("missing rotated site data")
+	}
+	second := strings.Repeat("b", 32)
+	write("panel-"+second+".access.log", `{"time":"`+today+`","bytes":42}`+"\n")
+	split, e := summarizeSiteTraffic(base, []string{id, second}, now)
+	if e != nil || split.Sites[0].Days[6].Bytes != 150 || split.Sites[1].Days[6].Bytes != 42 || split.Sites[1].Days[5].Bytes != 0 || split.Days[6].Bytes != 192 {
+		t.Fatal("cross-site traffic", e)
+	}
 	missing := "11223344556677889900112233445566"
 	withMissing, err := summarizeSiteTraffic(base, []string{id, missing}, now)
 	if err != nil || !withMissing.Partial || len(withMissing.Sites) != 2 || withMissing.Sites[1].LogAvailable || withMissing.Days[0].Bytes != 12 {

@@ -5,6 +5,7 @@ export interface SiteTrafficDay {
 }
 
 export interface SiteTrafficSite {
+  days?: SiteTrafficDay[];
   id: string;
   today_bytes: number;
   today_requests?: number;

@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import {airy} from './appearance'
+
 import { Download, Setting, Delete } from "@element-plus/icons-vue";
 import SoftwareLogo from "./SoftwareLogo.vue";
 import PHPSessionPolicy from "./PHPSessionPolicy.vue";
@@ -107,6 +109,13 @@ const visible = ref(false),
   submitting = ref(false),
   error = ref(""),
   rows = ref<Extension[]>([]);
+const extensionQuery=ref(''),extensionState=ref('all')
+const visibleExtensions=computed(()=>rows.value.filter(row=>{
+ if(!airy.value)return true
+ const term=extensionQuery.value.trim().toLowerCase()
+ return (row.extension.name+' '+row.extension.id+' '+row.extension.version).toLowerCase().includes(term) &&
+ (extensionState.value==='all'||(extensionState.value==='installed'?row.status==='installed':extensionState.value==='attention'?row.status==='needs_attention':row.status!=='installed'))
+}))
 const runtime = computed(() => props.installed.find(item => item.family === "php" && item.id === release.value));
 const versions = computed(() => props.installed.filter(item => item.family === "php" && item.version.startsWith("8.") &&
   (item.status === "installed" || item.status === "verified_base")));
@@ -369,6 +378,7 @@ function poolMetric(value: number | undefined, scale = 1, suffix = "") {
 }
 
 function close() {
+  extensionQuery.value="";extensionState.value="all";
   ++infoRequest;
   information.value = undefined;
   infoLoading.value = false;
@@ -429,7 +439,7 @@ defineExpose({ inspect });
 </script>
 <template>
   <el-drawer v-model="visible" title="PHP 管理" size="min(890px, 100vw)"
-    class="php-extension-dialog software-manager-drawer" append-to-body
+    class="php-extension-dialog runtime-console software-manager-drawer" append-to-body
     :close-on-click-modal="false" @close="close">
     <div class="software-manager-identity">
       <SoftwareLogo family="php" />
@@ -444,6 +454,14 @@ defineExpose({ inspect });
         <el-button type="danger" plain :icon="Delete" :disabled="busy(runtime.id) || submitting"
           @click="visible = false; emit('retire', runtime.id)">卸载</el-button>
       </div>
+    </div>
+    <div class="runtime-shortcuts" v-if="airy">
+      <el-select :model-value="release" :disabled="submitting||loading" aria-label="切换管理的 PHP 版本" @change="changeRelease">
+        <el-option v-for="v in versions" :key="v.id" :value="v.id" :label="'PHP '+v.version"/>
+      </el-select>
+      <button @click="tab='sites'">关联网站 <b>{{sites.length}}</b></button>
+      <button @click="tab='extensions'">已安装扩展 <b>{{error||loading?'—':rows.filter(r=>r.status==='installed').length}}</b></button>
+      <button @click="tab='upload-limits'">上传限制</button><button @click="tab='slow-log'">慢请求日志</button>
     </div>
     <nav class="software-installed-filters php-main-tabs" aria-label="PHP 管理分区">
       <button v-for="group in tabGroups" :key="group.label" type="button" :aria-pressed="activeGroup === group"
@@ -535,9 +553,15 @@ defineExpose({ inspect });
           扩展按 PHP 版本分别编译。安装后，在「网站设置 → PHP 参数」为对应网站启用。
         </p>
         <el-alert v-if="error" :title="error" type="error" :closable="false" />
+        <div v-if="airy" class="runtime-shortcuts">
+          <el-input v-model="extensionQuery" clearable placeholder="搜索扩展名称或版本" aria-label="筛选 PHP 扩展"/>
+          <el-select v-model="extensionState" aria-label="扩展状态"><el-option v-for="[key,label] in [['all','全部状态'],['installed','已安装'],['available','未安装或异常'],['attention','需要检查']]" :key="key" :label="label" :value="key"/></el-select>
+          <small>{{visibleExtensions.length}} / {{rows.length}}</small>
+        </div>
+        <p v-if="airy&&!loading&&!error&&!visibleExtensions.length">没有匹配的扩展</p>
         <div v-loading="loading" class="extension-list">
           <article
-            v-for="row in rows"
+            v-for="row in visibleExtensions"
             :key="row.extension.id"
             class="extension-card"
             :data-extension="row.extension.id"

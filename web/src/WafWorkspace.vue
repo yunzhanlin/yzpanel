@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import {airy} from './appearance'
 import { csvRecords } from "./csvRecords";
 import WafRecoveredHistory from "./WafRecoveredHistory.vue";
 
@@ -517,12 +518,29 @@ function editTrustedProxyCIDRs(value: string) {
   cfg.value.trusted_proxy.acknowledge_header_control = false;
 }
 const listCount = computed(() => Object.values(cfg.value?.policy.lists || {}).reduce((sum, xs) => sum + xs.length, 0));
+const protectionGroups=computed(()=>{
+ const groups={all:sites.value.length,disabled:0,enabled:0,cc:0,custom:0}
+ for(const site of sites.value){
+  const rule=savedSitePolicies.value.get(site.id)
+  if(rule)groups.custom++
+  if(!site.settings.waf_enabled||applied.value?.policy.mode==='off'||rule?.mode==='off'){groups.disabled++;continue}
+  if(!applied.value)continue
+  groups.enabled++
+  if(rule?.cc_enabled??applied.value.policy.cc_enabled)groups.cc++
+ }
+ return groups
+})
+function showProtection(filter:string){
+ siteSearch.value='';siteStatusFilter.value=filter;tab.value='sites'
+}
 const scopedSites = computed(() => sites.value.filter(site => {
   const term = siteSearch.value.trim().toLowerCase();
   if (term && !`${site.name} ${site.domain}`.toLowerCase().includes(term)) return false;
   if (apache || siteStatusFilter.value === "all") return true;
   const mode = savedSitePolicies.value.get(site.id)?.mode || "inherit";
-  const enabled = site.settings.waf_enabled && applied.value?.policy.mode !== "off" && mode !== "off";
+  if(siteStatusFilter.value==="custom")return savedSitePolicies.value.has(site.id)
+  if(!applied.value)return false
+  const enabled = site.settings.waf_enabled && applied.value.policy.mode !== "off" && mode !== "off";
   if (siteStatusFilter.value === "enabled") return enabled;
   if (siteStatusFilter.value === "disabled") return !enabled;
   return enabled && (savedSitePolicies.value.get(site.id)?.cc_enabled ?? applied.value?.policy.cc_enabled) === true;
@@ -1016,7 +1034,10 @@ onUnmounted(() => { disposed=true; headlineController?.abort(); if (reportInterv
         <el-tab-pane label="防护概览" name="overview">
           <p v-if="reportScopeChanged" role="status">筛选已修改；概览仍显示上次核对的范围。</p>
           <template v-if="!apache">
-            <div class="waf-overview-cards" aria-label="当前范围防护统计">
+            <div v-if="airy&&applied" class="runtime-list protection-links" aria-label="按已保存的策略查看站点">
+             <button v-for="item in ([['all','全部站点'],['enabled','已配置防护'],['disabled','防护关闭'],['cc','已配置 CC'],['custom','独立策略']] as const)" :key="item[0]" @click="showProtection(item[0])"><span>{{item[1]}}</span><strong>{{protectionGroups[item[0]]}}</strong></button>
+           </div>
+           <div class="waf-overview-cards" aria-label="当前范围防护统计">
               <article v-for="item in overviewMetrics" :key="item.label" class="waf-dashboard-panel">
                 <span>{{ item.label }}</span><strong>{{ item.count?.toLocaleString() ?? '—' }}</strong>
               </article>
@@ -1100,10 +1121,11 @@ onUnmounted(() => { disposed=true; headlineController?.abort(); if (reportInterv
                 <el-input v-model="siteSearch" clearable placeholder="搜索域名或站点名称" aria-label="搜索防护站点"/>
                 <el-select v-model="siteStatusFilter" aria-label="站点防护状态筛选">
                   <el-option value="all" label="全部站点"/><el-option value="enabled" label="防护已开启"/>
-                  <el-option value="disabled" label="防护已关闭"/><el-option value="cc" label="CC 已开启"/>
+                  <el-option value="disabled" label="防护已关闭"/><el-option value="cc" label="CC 已开启"/><el-option v-if="airy" value="custom" label="独立策略"/>
                 </el-select>
               </div>
             </div>
+            <p v-if="airy" class="waf-muted">命中 {{scopedSites.length}} / {{sites.length}} 个站点，按已保存策略筛选。实际运行结果请核对防护日志。</p>
             <el-table :data="siteInventory" row-key="id" size="small" stripe max-height="480" :empty-text="siteSearch ? '没有匹配的站点' : '暂无受管 Nginx 站点'">
               <el-table-column label="网站" min-width="190" show-overflow-tooltip>
                 <template #default="{ row }">

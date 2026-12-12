@@ -294,7 +294,13 @@ const storeDesignBytes=readFileSync(new URL('./store-workspace-design-baseline.j
 assert.equal(createHash('sha256').update(storeDesignBytes).digest('hex'),"7bb94c39ed0de46bad70711a051a7fc7178022398544421000136c08087a3347");
 export const storeWorkspaceDesignBaseline=JSON.parse(storeDesignBytes);
 export const panelShellBaseline = JSON.parse(readFileSync(new URL('./panel-shell-1045-baseline.json', import.meta.url), 'utf8'));
+export const qingyaShell = JSON.parse(readFileSync(new URL('./qingya-shell-baseline.json', import.meta.url),'utf8'));
+export function beforeQingya(file,text) {
+ if(file!==qingyaShell.file || !text.includes('import ThemeCenter from'))return text;
+ return beforeExactStoreChange(file,text,qingyaShell);
+}
 export function beforePanelShell(file, text) {
+ text=beforeQingya(file,text);
  if (!text.includes('function startRefresh(epoch: number, forceRegistry: boolean, background: boolean)')) return text;
  return beforeExactStoreChange(file, text, panelShellBaseline);
 }

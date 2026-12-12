@@ -8,6 +8,7 @@ import {
   Tickets,
   User,
 } from "@element-plus/icons-vue";
+defineProps<{grouped:boolean;allowed:(id:string)=>boolean}>()
 const emit = defineEmits<{ (event: "open", value: string): void }>();
 const tools = [
   {
@@ -50,9 +51,10 @@ const tools = [
 </script>
 
 <template>
-  <div class="system-tools-grid">
+  <div class="system-tools-grid" :class="{'qy-tools':grouped}">
+    <template v-for="(group,i) in (grouped?['网站与数据','任务与记录','安全与访问']:[''])" :key="i"><h2 v-if="group && tools.slice(i*2,i*2+2).some(item=>allowed(item.key))">{{group}}</h2>
     <button
-      v-for="item in tools"
+      v-for="item in (grouped?tools.slice(i*2,i*2+2):tools).filter(t=>allowed(t.key))"
       :key="item.key"
       class="panel-card tool-card"
       @click="emit('open', item.key)"
@@ -65,7 +67,7 @@ const tools = [
         ><small>{{ item.text }}</small></span
       >
       <el-icon class="tool-arrow"><ArrowRight /></el-icon>
-    </button>
+    </button></template>
   </div>
 </template>
 

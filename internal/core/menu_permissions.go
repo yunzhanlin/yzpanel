@@ -1,7 +1,7 @@
 package core
 
 import (
- "context"
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -75,12 +75,12 @@ func parseMenuIDs(role, raw string) ([]string, error) {
 }
 
 type accessReader interface {
- QueryRow(string,...any)*sql.Row
- QueryRowContext(context.Context,string,...any)*sql.Row
+	QueryRow(string, ...any) *sql.Row
+	QueryRowContext(context.Context, string, ...any) *sql.Row
 }
 
-func readUserAccess(db accessReader,id string)(UserAccess,error){
- return readUserAccessContext(context.Background(),db,id)
+func readUserAccess(db accessReader, id string) (UserAccess, error) {
+	return readUserAccessContext(context.Background(), db, id)
 }
 func (s *Store) UserAccess(id string) (UserAccess, error) { return readUserAccess(s.DB, id) }
 func containsMenu(ids []string, id string) bool {
@@ -159,6 +159,12 @@ func requestMenus(r *http.Request) ([]string, bool) {
 			return []string{menu}, false
 		}
 		return nil, false
+	}
+	if root == "themes" {
+		if r.Method == "GET" {
+			return []string{"runtimes", "panel-access"}, true
+		}
+		return []string{"runtimes"}, false
 	}
 	if root == "software" || root == "app-registry" {
 		ids := []string{"runtimes"}
@@ -239,7 +245,9 @@ func completeAdminCount(tx *sql.Tx) (int, error) {
 	return count, rows.Err()
 }
 
-func readUserAccessContext(ctx context.Context, db interface { QueryRowContext(context.Context,string,...any)*sql.Row }, id string) (UserAccess, error) {
+func readUserAccessContext(ctx context.Context, db interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, id string) (UserAccess, error) {
 	var access UserAccess
 	var sites, menus string
 	err := db.QueryRowContext(ctx, `SELECT COALESCE(r.role,'admin'),COALESCE(r.site_ids,'[]'),COALESCE(m.menu_ids,'null'),COALESCE(m.revision,1) FROM users u LEFT JOIN app_user_roles r ON r.user_id=u.id LEFT JOIN app_user_menus m ON m.user_id=u.id WHERE u.id=?`, id).Scan(&access.Role, &sites, &menus, &access.Revision)

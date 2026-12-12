@@ -1,0 +1,155 @@
+{
+  "file": "web/src/App.vue",
+  "current_sha256": "efe69f4e94fc3e7ebe29812994130a9e6812a1ab54e26f3577e511b1c7d2cddf",
+  "previous_sha256": "c284f36cda1ccd26ac9af0b267ccc458c539426e84bb233e4d4cad36163c99ec",
+  "changes": [
+    {
+      "current": "<script setup lang=\"ts\">\nimport {panelVersionLabel} from \"./panelUpdateReminder\";\nimport ThemeCenter from './ThemeCenter.vue'\nimport MetricTrend from './MetricTrend.vue'\nimport OverviewTrend from './OverviewTrend.vue'\nimport {airy,verifyAppearance,classic} from './appearance'\nimport {MostlyCloudy} from '@element-plus/icons-vue'\n\nimport { resourcePercent, resourceSeries } from \"./resourceMetrics\";\n",
+      "previous": "<script setup lang=\"ts\">\nimport { resourcePercent, resourceSeries } from \"./resourceMetrics\";\n"
+    },
+    {
+      "current": "  days: SiteTrafficDay[];\n  sites: { id: string; today_bytes: number; log_available?:boolean;days?:SiteTrafficDay[] }[];\n  partial: boolean;\n",
+      "previous": "  days: SiteTrafficDay[];\n  sites: { id: string; today_bytes: number }[];\n  partial: boolean;\n"
+    },
+    {
+      "current": "}\nconst auditTerm=ref(''),auditResult=ref(''),auditActor=ref('')\nconst auditResults=computed(()=>Array.from(new Set(audits.value.map(a=>a.result))))\nconst auditActors=computed(()=>Array.from(new Set(audits.value.map(a=>a.actor))))\nconst visibleAudits=computed(()=>audits.value.filter(a=>(!auditActor.value||a.actor===auditActor.value)&&(!auditResult.value||a.result===auditResult.value)&&[a.action,auditActionLabel(a.action),a.target].join(' ').toLowerCase().includes(auditTerm.value.trim().toLowerCase())))\nconst auditJob=(a:Audit)=>jobs.value.find(j=>j.id===a.target)\ninterface PanelNotification {\n",
+      "previous": "}\ninterface PanelNotification {\n"
+    },
+    {
+      "current": "  sites.value = []; jobs.value = []; audits.value = []; siteCertificates.value = [];\n  auditTerm.value=auditActor.value=auditResult.value=\"\";\n  siteTraffic.value = null; overview.value = null; samples.value = [];\n",
+      "previous": "  sites.value = []; jobs.value = []; audits.value = []; siteCertificates.value = [];\n  siteTraffic.value = null; overview.value = null; samples.value = [];\n"
+    },
+    {
+      "current": "}\nconst overviewTrend=ref<InstanceType<typeof OverviewTrend>>()\nconst samples = ref<{ cpu: number | null; memory: number | null; time: number }[]>([]),\n",
+      "previous": "}\nconst samples = ref<{ cpu: number | null; memory: number | null; time: number }[]>([]),\n"
+    },
+    {
+      "current": "const storeSort = ref(\"recommended\");\nconst themeMarket=ref(false)\nconst storeView = ref<\"browse\" | \"installed\">(\"browse\");\n",
+      "previous": "const storeSort = ref(\"recommended\");\nconst storeView = ref<\"browse\" | \"installed\">(\"browse\");\n"
+    },
+    {
+      "current": "  const record = siteTraffic.value?.sites.find((item) => item.id === site.id);\n  return record && record.log_available!==false ? `${formatTrafficBytes(record.today_bytes, 1)}${siteTrafficError.value ? '（上次）' : ''}` : \"—\";\n};\n",
+      "previous": "  const record = siteTraffic.value?.sites.find((item) => item.id === site.id);\n  return record ? `${formatTrafficBytes(record.today_bytes, 1)}${siteTrafficError.value ? '（上次）' : ''}` : \"—\";\n};\n"
+    },
+    {
+      "current": "};\nconst label = (s: string) => states[s] || (s==='pending'?'已提交':s);\nconst rebootAuditActions: Record<string, string> = {\n",
+      "previous": "};\nconst label = (s: string) => states[s] || s;\nconst rebootAuditActions: Record<string, string> = {\n"
+    },
+    {
+      "current": "};\nconst themeActions:Record<string,string>={'theme.install':'安装主题','theme.update':'更新主题','theme.rollback':'回退主题','theme.uninstall':'卸载主题'}\nconst auditActionLabel = (action: string) => themeActions[action]||rebootAuditActions[action] || action;\nconst statusType = (s: string): \"success\" | \"warning\" | \"danger\" | \"info\" =>\n",
+      "previous": "};\nconst auditActionLabel = (action: string) => rebootAuditActions[action] || action;\nconst statusType = (s: string): \"success\" | \"warning\" | \"danger\" | \"info\" =>\n"
+    },
+    {
+      "current": "  if (!canOpenView(accessPlan.value, key)) return;\n  themeMarket.value=false; const previousView = view.value;\n  if (key === \"nginx-waf\") wafPageVisited.value = true;\n",
+      "previous": "  if (!canOpenView(accessPlan.value, key)) return;\n  const previousView = view.value;\n  if (key === \"nginx-waf\") wafPageVisited.value = true;\n"
+    },
+    {
+      "current": "onMounted(async () => {\n  void verifyAppearance();\n  setTheme(localStorage.getItem(\"panel-theme\") === \"dark\" ? \"dark\" : \"light\");\n",
+      "previous": "onMounted(async () => {\n  setTheme(localStorage.getItem(\"panel-theme\") === \"dark\" ? \"dark\" : \"light\");\n"
+    },
+    {
+      "current": "  <main v-else-if=\"!user\" class=\"auth-page\">\n    <button v-if=\"airy\" class=\"qy-recover\" type=\"button\" @click=\"classic\">恢复经典界面</button>\n    <section class=\"auth-box\" aria-labelledby=\"auth-title\">\n      <header class=\"wordmark\">\n        <span class=\"brand-mark\" aria-hidden=\"true\"><el-icon v-if=\"airy\"><MostlyCloudy/></el-icon><PanelIcon v-else name=\"brand\" /></span>\n        <h1 id=\"auth-title\">云栈面板</h1>\n",
+      "previous": "  <main v-else-if=\"!user\" class=\"auth-page\">\n    <section class=\"auth-box\" aria-labelledby=\"auth-title\">\n      <header class=\"wordmark\">\n        <span class=\"brand-mark\" aria-hidden=\"true\"><PanelIcon name=\"brand\" /></span>\n        <h1 id=\"auth-title\">云栈面板</h1>\n"
+    },
+    {
+      "current": "      </el-alert>\n      <h2 v-if=\"!initialized\">创建管理员</h2><h2 v-else-if=\"airy\">登录工作台</h2>\n      <form @submit.prevent=\"login\">\n",
+      "previous": "      </el-alert>\n      <h2 v-if=\"!initialized\">创建管理员</h2>\n      <form @submit.prevent=\"login\">\n"
+    },
+    {
+      "current": "        <span class=\"brand-mark\"\n          ><el-icon v-if=\"airy\"><MostlyCloudy/></el-icon><PanelIcon v-else name=\"brand\" /></span\n        ><span class=\"brand-copy\"\n",
+      "previous": "        <span class=\"brand-mark\"\n          ><PanelIcon name=\"brand\" /></span\n        ><span class=\"brand-copy\"\n"
+    },
+    {
+      "current": "          </button>\n          <div v-if=\"airy\" class=\"qy-host\"><strong :title=\"healthState.label\">{{overview?.hostname||'云栈面板'}}</strong><span>{{overview?.os}}</span></div><div v-else class=\"breadcrumb\">\n            <span>首页</span><span class=\"slash\">/</span\n",
+      "previous": "          </button>\n          <div class=\"breadcrumb\">\n            <span>首页</span><span class=\"slash\">/</span\n"
+    },
+    {
+      "current": "          </div>\n          <span v-if=\"!airy\" :class=\"['health-badge', healthState.kind]\"\n            ><span class=\"live-dot\"></span>{{ healthState.label }}</span\n",
+      "previous": "          </div>\n          <span :class=\"['health-badge', healthState.kind]\"\n            ><span class=\"live-dot\"></span>{{ healthState.label }}</span\n"
+    },
+    {
+      "current": "        </div>\n        <div class=\"qy-mobile-brand\" v-if=\"airy\"><el-icon><MostlyCloudy/></el-icon>云栈面板</div>\n        <div class=\"topbar-right\">\n",
+      "previous": "        </div>\n        <div class=\"topbar-right\">\n"
+    },
+    {
+      "current": "          <el-button\n            v-else-if=\"(view === 'overview' || (airy && view === 'sites')) && canManageSites\"\n            type=\"primary\"\n",
+      "previous": "          <el-button\n            v-else-if=\"view === 'overview' && canManageSites\"\n            type=\"primary\"\n"
+    },
+    {
+      "current": "        <template v-if=\"view === 'overview'\">\n          <div v-if=\"!airy\" class=\"summary-strip\">\n            <div>\n",
+      "previous": "        <template v-if=\"view === 'overview'\">\n          <div class=\"summary-strip\">\n            <div>\n"
+    },
+    {
+      "current": "          </div>\n          <small v-if=\"airy\" class=\"qy-status\" :class=\"healthState.kind\">{{healthState.label}} · {{overview ? uptime : '等待采样'}}</small>\n          <div class=\"metric-grid\">\n",
+      "previous": "          </div>\n          <div class=\"metric-grid\">\n"
+    },
+    {
+      "current": "                <span>CPU 使用率</span><el-icon><Odometer /></el-icon>\n                <MetricTrend v-if=\"airy&&overviewTrend\" :points=\"overviewTrend.list\" field=\"cpu_percent\"/>\n              </div>\n",
+      "previous": "                <span>CPU 使用率</span><el-icon><Odometer /></el-icon>\n              </div>\n"
+    },
+    {
+      "current": "              <el-progress\n                v-if=\"(!airy||!overviewTrend?.list?.length)&&overviewMetric('cpu_percent')!==null\"\n                :percentage=\"overviewMetric('cpu_percent')!\"\n",
+      "previous": "              <el-progress\n                v-if=\"overviewMetric('cpu_percent')!==null\"\n                :percentage=\"overviewMetric('cpu_percent')!\"\n"
+    },
+    {
+      "current": "                <span>内存使用</span><el-icon><Box /></el-icon>\n                <MetricTrend v-if=\"airy&&overviewTrend\" :points=\"overviewTrend.list\" field=\"memory_percent\"/>\n              </div>\n",
+      "previous": "                <span>内存使用</span><el-icon><Box /></el-icon>\n              </div>\n"
+    },
+    {
+      "current": "              <el-progress\n                v-if=\"(!airy||!overviewTrend?.list?.length)&&overviewMetric('memory_percent')!==null\"\n                :percentage=\"overviewMetric('memory_percent')!\"\n",
+      "previous": "              <el-progress\n                v-if=\"overviewMetric('memory_percent')!==null\"\n                :percentage=\"overviewMetric('memory_percent')!\"\n"
+    },
+    {
+      "current": "              <div class=\"metric-number\">\n                {{ overview?.counts?.sites ?? \"—\" }}<span>个</span>\n              </div>\n              <div v-if=\"canReadPath(accessPlan,'/sites')\" class=\"site-count-detail\">\n                <span class=\"live-dot\"></span\n",
+      "previous": "              <div class=\"metric-number\">\n                {{ overview?.counts?.sites || 0 }}<span>个</span>\n              </div>\n              <div class=\"site-count-detail\">\n                <span class=\"live-dot\"></span\n"
+    },
+    {
+      "current": "          <div class=\"dashboard-grid\">\n            <OverviewTrend ref=\"overviewTrend\" v-if=\"airy\" :key=\"accessEpoch\" :api=\"timedPanelRead\" :samples=\"samples\" :history-allowed=\"canReadPath(accessPlan,'/monitor')\"/>\n            <section v-else class=\"panel-card resource-chart\">\n              <div class=\"card-heading\">\n",
+      "previous": "          <div class=\"dashboard-grid\">\n            <section class=\"panel-card resource-chart\">\n              <div class=\"card-heading\">\n"
+    },
+    {
+      "current": "              <div class=\"service-row\">\n                <span class=\"software-icon panel-icon\"><el-icon v-if=\"airy\"><MostlyCloudy/></el-icon><PanelIcon v-else name=\"brand\" /></span>\n                <div>\n",
+      "previous": "              <div class=\"service-row\">\n                <span class=\"software-icon panel-icon\"><PanelIcon name=\"brand\" /></span>\n                <div>\n"
+    },
+    {
+      "current": "              </div>\n              <template v-if=\"airy&&canReadPath(accessPlan,'/runtimes')\">\n                <div v-for=\"rt in runtimes.installed.filter(r=>['php','mysql','redis'].includes(r.family)).slice(0,4)\" :key=\"rt.id\" class=\"service-row\">\n                  <SoftwareLogo :family=\"rt.family\"/><div><strong>{{rt.family==='php'?'PHP':rt.family==='mysql'?'MySQL':'Redis'}} {{rt.version}}</strong></div>\n                  <button class=\"text-link\" :disabled=\"rt.family==='mysql'&&!canOpenView(accessPlan,'databases')\" @click=\"go('runtimes');openRuntimeSettings(rt.family,rt.id)\">{{rt.status==='installed'||rt.status==='verified_base'?'已安装':'待核对'}}</button>\n                </div>\n              </template>\n              <div class=\"network-box\">\n",
+      "previous": "              </div>\n              <div class=\"network-box\">\n"
+    },
+    {
+      "current": "            :nginx=\"runtimes.installed.find(r => r.id === runtimes.active_nginx)?.version || runtimes.installed.find(r => r.family === 'nginx')?.version || ''\"\n            :traffic=\"siteTodayBytes\" :traffic-summary=\"siteTraffic\" :traffic-stale=\"siteTrafficError?date(siteTraffic?.updated_at||''):''\" :state=\"siteRuntimeLabel\" :state-class=\"siteRuntimeClass\" :tls=\"siteTLSState\"\n            @create=\"createOpen = true\" @refresh=\"refresh(); loadSiteTraffic(true)\" @settings=\"openSiteSettings\"\n",
+      "previous": "            :nginx=\"runtimes.installed.find(r => r.id === runtimes.active_nginx)?.version || runtimes.installed.find(r => r.family === 'nginx')?.version || ''\"\n            :traffic=\"siteTodayBytes\" :state=\"siteRuntimeLabel\" :state-class=\"siteRuntimeClass\" :tls=\"siteTLSState\"\n            @create=\"createOpen = true\" @refresh=\"refresh(); loadSiteTraffic(true)\" @settings=\"openSiteSettings\"\n"
+    },
+    {
+      "current": "          <RuntimeInstallRequests ref=\"runtimeInstallRequests\" :actor=\"user\" :csrf=\"csrf\" :api=\"api\" @registered=\"runtimeInstallRegistered\" @showjobs=\"go('jobs')\" />\n          <SoftwareStorePage v-model:market=\"themeMarket\" v-model:mode=\"storeView\" v-model:search=\"storeSearch\" v-model:installed-search=\"storeInstalledSearch\"\n            v-model:category=\"storeCategory\" v-model:filter=\"storeStatus\" :categories=\"storeCategoryCounts\" :updates=\"registryUpdates\"\n",
+      "previous": "          <RuntimeInstallRequests ref=\"runtimeInstallRequests\" :actor=\"user\" :csrf=\"csrf\" :api=\"api\" @registered=\"runtimeInstallRegistered\" @showjobs=\"go('jobs')\" />\n          <SoftwareStorePage v-model:mode=\"storeView\" v-model:search=\"storeSearch\" v-model:installed-search=\"storeInstalledSearch\"\n            v-model:category=\"storeCategory\" v-model:filter=\"storeStatus\" :categories=\"storeCategoryCounts\" :updates=\"registryUpdates\"\n"
+    },
+    {
+      "current": "            :can-install-stack=\"!runtimeInstallBlocked\" @refresh=\"refreshStoreView\" @install-stack=\"installBundle('LNMP', ['nginx', 'php', 'mysql'])\">\n            <template #themes><ThemeCenter market :api=\"api\" :admin=\"accessPlan?.host_admin===true\" can-store/></template>\n            <template #notices>\n",
+      "previous": "            :can-install-stack=\"!runtimeInstallBlocked\" @refresh=\"refreshStoreView\" @install-stack=\"installBundle('LNMP', ['nginx', 'php', 'mysql'])\">\n            <template #notices>\n"
+    },
+    {
+      "current": "                  <div class=\"runtime-card-head\">\n                    <span class=\"software-icon panel-icon\"><el-icon v-if=\"airy\"><MostlyCloudy/></el-icon><PanelIcon v-else name=\"brand\" /></span>\n                    <div class=\"runtime-product\">\n                      <h2>云栈面板</h2>\n                      <span class=\"runtime-panel-version\" :title=\"panelVersion\" :aria-label=\"`当前面板版本：${panelVersionLabel(panelVersion)}`\" tabindex=\"0\">{{ panelVersionLabel(panelVersion) }}</span>\n                    </div>\n",
+      "previous": "                  <div class=\"runtime-card-head\">\n                    <span class=\"software-icon panel-icon\"><PanelIcon name=\"brand\" /></span>\n                    <div class=\"runtime-product\">\n                      <h2>云栈面板</h2>\n                      <span class=\"runtime-panel-version\" :title=\"panelVersion\" :aria-label=\"`当前面板版本：${panelVersion}`\" tabindex=\"0\">{{ panelVersion }}</span>\n                    </div>\n"
+    },
+    {
+      "current": "          </el-drawer>\n          <details v-if=\"!themeMarket && storeView === 'browse'\" class=\"software-store-extra panel-card\">\n            <summary>安装任务与常用组合</summary>\n",
+      "previous": "          </el-drawer>\n          <details v-if=\"storeView === 'browse'\" class=\"software-store-extra panel-card\">\n            <summary>安装任务与常用组合</summary>\n"
+    },
+    {
+      "current": "                    <dt>面板版本</dt>\n                    <dd><PanelUpdateManager v-if=\"canManagePanelUpdates\" :key=\"csrf\" ref=\"panelUpdateManager\" :api=\"api\" :version=\"panelVersion\" /><span v-else>{{ panelVersionLabel(panelVersion) }}</span></dd>\n                    <dt>操作系统</dt>\n",
+      "previous": "                    <dt>面板版本</dt>\n                    <dd><PanelUpdateManager v-if=\"canManagePanelUpdates\" :key=\"csrf\" ref=\"panelUpdateManager\" :api=\"api\" :version=\"panelVersion\" /><span v-else>{{ panelVersion }}</span></dd>\n                    <dt>操作系统</dt>\n"
+    },
+    {
+      "current": "            </div>\n            <ThemeCenter :api=\"api\" :admin=\"accessPlan?.host_admin===true\" :can-store=\"canOpenView(accessPlan,'runtimes')\" @store=\"go('runtimes');themeMarket=true\"/>\n            <div class=\"theme-preview\" role=\"group\" aria-label=\"色彩模式\">\n              <span v-if=\"airy\">色彩模式</span>\n              <button type=\"button\" :class=\"{ active: theme === 'light' }\" aria-label=\"浅色主题\" :aria-pressed=\"theme === 'light'\" @click=\"setTheme('light')\"><img class=\"theme-thumb light\" :src=\"themeLightPreview\" alt=\"\" :draggable=\"false\" /><strong>浅色主题</strong></button>\n",
+      "previous": "            </div>\n            <div class=\"theme-preview\" role=\"group\" aria-label=\"界面主题\">\n              <button type=\"button\" :class=\"{ active: theme === 'light' }\" aria-label=\"浅色主题\" :aria-pressed=\"theme === 'light'\" @click=\"setTheme('light')\"><img class=\"theme-thumb light\" :src=\"themeLightPreview\" alt=\"\" :draggable=\"false\" /><strong>浅色主题</strong></button>\n"
+    },
+    {
+      "current": "        />\n        <SystemToolsManager :grouped=\"airy\" :allowed=\"(id:string)=>canOpenView(accessPlan,id)\" v-if=\"view === 'system-tools'\" @open=\"go\" />\n        <AccountManager\n",
+      "previous": "        />\n        <SystemToolsManager v-if=\"view === 'system-tools'\" @open=\"go\" />\n        <AccountManager\n"
+    },
+    {
+      "current": "          </div>\n          <div v-if=\"airy\" class=\"runtime-shortcuts\"><el-input aria-label=\"搜索操作或对象\" placeholder=\"搜索最近 200 条中的操作或对象\" v-model=\"auditTerm\" clearable/>\n            <el-select v-model=\"auditActor\" clearable placeholder=\"全部操作者\" aria-label=\"操作者\"><el-option v-for=\"actor in auditActors\" :key=\"actor\" :label=\"actor\" :value=\"actor\"/></el-select>\n            <el-select v-model=\"auditResult\" clearable placeholder=\"全部结果\" aria-label=\"结果\"><el-option v-for=\"s in auditResults\" :key=\"s\" :label=\"label(s)\" :value=\"s\"/></el-select>\n            <el-button @click=\"auditTerm=auditActor=auditResult=''\">重置</el-button></div>\n          <el-table :data=\"airy?visibleAudits:audits\" empty-text=\"暂无记录\"\n            ><el-table-column v-if=\"airy\" type=\"expand\"><template #default=\"{row}\"><div class=\"audit-inspect\">{{row.action}} · {{row.target}} · {{label(row.result)}}<p v-if=\"auditJob(row)?.error\">{{auditJob(row)?.error}}</p><el-button v-if=\"auditJob(row)\" type=\"primary\" link @click=\"openJob(auditJob(row)!)\">查看任务</el-button><small v-else>本次返回的任务中无直接关联记录</small></div></template></el-table-column><el-table-column\n              prop=\"actor\"\n",
+      "previous": "          </div>\n          <el-table :data=\"audits\" empty-text=\"暂无记录\"\n            ><el-table-column\n              prop=\"actor\"\n"
+    }
+  ]
+}

@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import ManagerSummary from './ManagerSummary.vue'
+import {airy} from './appearance'
+
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { ElMessageBox } from "element-plus";
 import { formatPanelDateTime } from "./panelTime";
@@ -60,6 +63,12 @@ let loadTimer: ReturnType<typeof setTimeout> | undefined;
 const diagnosticsTab = computed(() => tab.value === "load" || tab.value === "logs");
 const loadAutoRefresh = ref(false);
 const loadCPU = ref<number>();
+const directive = ref('')
+const matchedConfig = computed(()=>{
+ const text=info.value?.config_content||''
+ if(!directive.value.trim())return text
+ return text.split('\n').map((line,i)=>({line,n:i+1})).filter(x=>x.line.toLowerCase().includes(directive.value.trim().toLowerCase())).map(x=>x.n+'  '+x.line).join('\n')
+})
 const logKeyword = ref("");
 const logSources = computed(() => {
   const snapshot = diagnostics.value;
@@ -277,14 +286,15 @@ async function openReload() {
   await inspect();
   await reloadService();
 }
-function close() { ++request; loading.value = false; resetDiagnostics(); }
+function close() { directive.value=""; ++request; loading.value = false; resetDiagnostics(); }
 watch(() => props.activeNginx, () => { if (open.value && !serviceBusy.value) void refresh(); });
 onBeforeUnmount(() => { open.value = false; close(); });
 defineExpose({ inspect, openReload });
 </script>
 
 <template>
-  <el-dialog v-model="open" title="Nginx · 设置" width="880px" class="nginx-settings-dialog app-management-surface" :close-on-click-modal="false" :close-on-press-escape="!serviceBusy || !!serviceJob" :show-close="!serviceBusy || !!serviceJob" @closed="close">
+  <el-dialog v-model="open" title="Nginx · 设置" width="880px" class="runtime-console nginx-settings-dialog app-management-surface" :close-on-click-modal="false" :close-on-press-escape="!serviceBusy || !!serviceJob" :show-close="!serviceBusy || !!serviceJob" @closed="close">
+    <ManagerSummary v-if="airy" name="Nginx" family="nginx" :facts="[['入口版本',info?.version],['服务状态',info?(stateLabels[info.service_state]||info.service_state):undefined],['配置检查',!info||info.config_restricted?undefined:info.config_check_ok?'通过':'检查失败']]"/>
     <div class="nginx-settings-toolbar"><span>管理全机网站入口</span><el-button :disabled="serviceBusy" :loading="diagnosticsTab ? diagnosticsLoading : loading" @click="diagnosticsTab ? refreshDiagnostics() : refresh()">{{ tab === 'config' ? '重新校验配置' : tab === 'logs' ? '刷新日志' : tab === 'load' ? '刷新负载' : '刷新状态' }}</el-button></div>
     <el-alert v-if="diagnosticsTab ? diagnosticsError : error" :title="diagnosticsTab ? diagnosticsError : error" type="error" :closable="false" />
     <el-tabs v-model="tab">
@@ -320,7 +330,8 @@ defineExpose({ inspect, openReload });
           <template v-else-if="info">
             <el-alert :title="info.config_check_ok ? '当前配置检查通过' : '当前配置检查失败'" :type="info.config_check_ok ? 'success' : 'error'" :closable="false" />
             <p class="nginx-config-path">{{ info.config_path }}</p>
-            <pre class="nginx-config-code">{{ info.config_content }}</pre>
+            <el-input v-if="airy" v-model="directive" clearable maxlength="100" aria-label="查找配置指令" placeholder="按指令或路径筛选已读取的配置，显示原始行号"/>
+            <pre class="nginx-config-code">{{ airy ? matchedConfig || '没有匹配的配置行' : info.config_content }}</pre>
             <details><summary>配置检查输出与摘要</summary><pre class="nginx-config-code">{{ info.config_check_output }}
 SHA-256: {{ info.config_sha256 }}</pre></details>
             <p class="nginx-settings-help">网站配置通过网站设置生成；修改域名、伪静态、反向代理或 SSL 时，先预览再应用。</p>
@@ -361,6 +372,7 @@ SHA-256: {{ info.config_sha256 }}</pre></details>
         <section v-loading="diagnosticsLoading" class="nginx-status-body">
           <el-alert v-if="diagnostics?.log_restricted" title="全机错误日志限完整主机管理员查看" type="info" :closable="false" />
           <template v-else-if="diagnostics">
+            <div v-if="airy" class="runtime-shortcuts"><span>筛选已读取的日志</span><el-button v-for="level in ['error','warn','crit','alert']" :key="level" :plain="logKeyword!==level" type="primary" @click="logKeyword=logKeyword===level?'':level">{{level}}</el-button></div>
             <div class="nginx-log-toolbar">
               <el-input v-model="logKeyword" aria-label="筛选 Nginx 日志" placeholder="按关键字筛选已读取的日志" maxlength="160" clearable />
             </div>

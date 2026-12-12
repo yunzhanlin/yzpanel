@@ -60,11 +60,11 @@ func summarizeSiteTraffic(base string, ids []string, now time.Time) (core.SiteTr
 	start := now.In(trafficZone).AddDate(0, 0, -6)
 	start = time.Date(start.Year(), start.Month(), start.Day(), 0, 0, 0, 0, trafficZone)
 	today := now.In(trafficZone).Format("2006-01-02")
-	byDate := map[string]*core.SiteTrafficDay{}
+	byDate := map[string]int{}
 	for offset := 0; offset < 7; offset++ {
 		date := start.AddDate(0, 0, offset).Format("2006-01-02")
 		result.Days[offset].Date = date
-		byDate[date] = &result.Days[offset]
+		byDate[date] = offset
 	}
 	root, err := os.OpenRoot(base)
 	if errors.Is(err, os.ErrNotExist) {
@@ -100,7 +100,10 @@ func summarizeSiteTraffic(base string, ids []string, now time.Time) (core.SiteTr
 		if !core.ValidID(id) {
 			return result, errors.New("站点标识无效")
 		}
-		site := core.SiteTrafficSite{ID: id}
+		site := core.SiteTrafficSite{ID: id, Days: make([]core.SiteTrafficDay, len(result.Days))}
+		for i, day := range result.Days {
+			site.Days[i].Date = day.Date
+		}
 		activeLog := "panel-" + id + ".access.log"
 		pattern := regexp.MustCompile(`^` + regexp.QuoteMeta(activeLog) + `(?:\.[0-9]{8}-[0-9]{6}(?:\.gz)?)?$`)
 		for _, name := range names {
@@ -164,7 +167,10 @@ func summarizeSiteTraffic(base string, ids []string, now time.Time) (core.SiteTr
 					continue
 				}
 				day := stamp.In(trafficZone).Format("2006-01-02")
-				if aggregate := byDate[day]; aggregate != nil {
+				if i, ok := byDate[day]; ok {
+					aggregate := &result.Days[i]
+					site.Days[i].Bytes += line.Bytes
+					site.Days[i].Requests++
 					aggregate.Bytes += line.Bytes
 					aggregate.Requests++
 					if day == today {

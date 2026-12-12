@@ -25,6 +25,20 @@ type Config struct {
 	DataDir, WebDir, Origin, Socket, Listen string
 	WebhookLoopbackAllowlist                string
 }
+
+// Derive the API version from the running binary, including while the
+// current symlink is being switched to a new release.
+var panelBuildVersion = func() string {
+	executable, err := os.Executable()
+	if err == nil {
+		release := filepath.Dir(filepath.Dir(executable))
+		if filepath.Dir(release) == "/opt/panel/releases" && panelReleaseVersion.MatchString(filepath.Base(release)) {
+			return filepath.Base(release)
+		}
+	}
+	return "0.1.0-dev"
+}()
+
 type Server struct {
 	Store              *Store
 	Executor           *ExecutorClient
@@ -88,6 +102,7 @@ func NewServer(s *Store, c Config) (*Server, error) {
 	}
 	m := http.NewServeMux()
 	a.recoveryProgressRoutes(m)
+	a.themeRoutes(m)
 	m.HandleFunc("GET /api/ready", func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 		defer cancel()
@@ -156,7 +171,7 @@ func NewServer(s *Store, c Config) (*Server, error) {
 	a.analyticsRoutes(m)
 	m.HandleFunc("GET /api/platform/agent", a.platformAgent)
 	m.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) {
-		send(w, 200, map[string]any{"status": "ok", "version": "0.1.0-dev", "environment": "debian-vm-development"})
+		send(w, 200, map[string]any{"status": "ok", "version": panelBuildVersion, "environment": "debian-vm-development"})
 	})
 	m.HandleFunc("GET /api/bootstrap", func(w http.ResponseWriter, r *http.Request) {
 		send(w, 200, map[string]bool{"initialized": s.UserCount() > 0})
@@ -169,7 +184,7 @@ func NewServer(s *Store, c Config) (*Server, error) {
 			fail(w, 403, "账户授权不可用")
 			return
 		}
-		send(w, 200, map[string]any{"user_id": u.ID, "username": u.Username, "csrf": u.CSRF, "version": "0.1.0-dev", "role": access.Role, "menu_ids": access.MenuIDs, "menu_catalog": MenuPermissionCatalog(), "permission_revision": access.Revision, "host_admin": fullAdministrator(access) && len(access.SiteIDs) == 0})
+		send(w, 200, map[string]any{"user_id": u.ID, "username": u.Username, "csrf": u.CSRF, "version": panelBuildVersion, "role": access.Role, "menu_ids": access.MenuIDs, "menu_catalog": MenuPermissionCatalog(), "permission_revision": access.Revision, "host_admin": fullAdministrator(access) && len(access.SiteIDs) == 0})
 	}))
 	m.HandleFunc("POST /api/logout", a.authorize(func(w http.ResponseWriter, r *http.Request, u identity) {
 		c, _, err := a.sessionCookie(r)

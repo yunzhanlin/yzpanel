@@ -1,4 +1,8 @@
 <script setup lang="ts">
+import {airy} from './appearance'
+import qyLight from './assets/preview-qingya.jpg'
+import qyDark from './assets/preview-night.jpg'
+
 import { panelTimeZone, setPanelTimeZone } from "./panelTime";
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { ElMessage } from "element-plus";
@@ -440,10 +444,10 @@ onBeforeUnmount(() => { accountPassword.value = ""; accountNewPassword.value = "
           </div>
         </div>
         <div class="theme-setting-row">
-          <span class="theme-setting-label">面板主题</span>
+          <span class="theme-setting-label">色彩模式</span>
           <div class="mini-theme-preview">
-          <button type="button" :class="['theme-choice', 'light', { active: props.theme === 'light' }]" :aria-pressed="props.theme === 'light'" aria-label="切换浅色主题" @click="emit('theme', 'light')"><img class="theme-mini-screen" :src="themeLightPreview" alt="" :draggable="false" /><small><span class="theme-choice-indicator" aria-hidden="true"></span>浅色主题</small></button>
-          <button type="button" :class="['theme-choice', 'dark', { active: props.theme === 'dark' }]" :aria-pressed="props.theme === 'dark'" aria-label="切换深色主题" @click="emit('theme', 'dark')"><img class="theme-mini-screen" :src="themeDarkPreview" alt="" :draggable="false" /><small><span class="theme-choice-indicator" aria-hidden="true"></span>深色主题</small></button>
+          <button type="button" :class="['theme-choice', 'light', { active: props.theme === 'light' }]" :aria-pressed="props.theme === 'light'" aria-label="切换浅色主题" @click="emit('theme', 'light')"><img class="theme-mini-screen" :src="airy?qyLight:themeLightPreview" alt="" :draggable="false" /><small><span class="theme-choice-indicator" aria-hidden="true"></span>浅色主题</small></button>
+          <button type="button" :class="['theme-choice', 'dark', { active: props.theme === 'dark' }]" :aria-pressed="props.theme === 'dark'" aria-label="切换深色主题" @click="emit('theme', 'dark')"><img class="theme-mini-screen" :src="airy?qyDark:themeDarkPreview" alt="" :draggable="false" /><small><span class="theme-choice-indicator" aria-hidden="true"></span>深色主题</small></button>
           </div>
         </div>
         <div class="setting-line theme-option-line"><span>侧边栏样式</span><el-select :model-value="props.sidebarStyle" aria-label="侧边栏样式" @change="emit('sidebarStyle', $event)"><el-option value="default" label="默认样式"/><el-option value="compact" label="紧凑图标栏"/></el-select></div>

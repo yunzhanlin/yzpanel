@@ -4,7 +4,7 @@ import { ElMessageBox } from 'element-plus';
 import { randomId } from './randomId';
 import { panelBase } from './panelBase';
 import { PanelResponseError } from './readJSONResponse';
-import { validUpdateRelease, type UpdateRelease as Release } from './panelUpdateReminder';
+import { panelVersionLabel, validUpdateRelease, type UpdateRelease as Release } from './panelUpdateReminder';
 type Job={id:string;phase:string;release:Release;error?:string};
 type Status={current:string;job:Job|null};
 type Intent={request_id:string;version:string;current:string};
@@ -38,7 +38,7 @@ async function update() {
  confirming.value = true;
  try {
   await ElMessageBox.confirm(
-   `将面板从 ${candidate.current} 更新至 ${candidate.version}，保留网站和业务数据库。`,
+   `将面板从 ${panelVersionLabel(candidate.current)} 更新至 ${panelVersionLabel(candidate.version)}，保留网站和业务数据库。`,
    '更新面板', { confirmButtonText: '立即更新', cancelButtonText: '取消', type: 'warning' });
  } catch { return; }
  finally { confirming.value = false; }
@@ -60,10 +60,10 @@ onBeforeUnmount(()=>{stopped=true;if(timer)clearTimeout(timer)});
 </script>
 <template>
  <div class="panel-update-manager" data-testid="panel-update-manager">
-  <div class="panel-update-version"><span>{{ current }}</span><el-button link type="primary" :loading="checking" :disabled="active||busy||confirming" @click="check">检查更新</el-button></div>
-  <div v-if="release" class="panel-update-result"><span>{{ release.update_available?`新版本 ${release.version}`:'已是最新版本' }}</span><el-button v-if="release.update_available" type="primary" size="small" :disabled="active||busy||confirming||!!release.blocked_reason" @click="update">一键在线更新</el-button></div>
+  <div class="panel-update-version"><span>{{ panelVersionLabel(current) }}</span><el-button link type="primary" :loading="checking" :disabled="active||busy||confirming" @click="check">检查更新</el-button></div>
+  <div v-if="release" class="panel-update-result"><span>{{ release.update_available?`新版本 ${panelVersionLabel(release.version)}`:'已是最新版本' }}</span><el-button v-if="release.update_available" type="primary" size="small" :disabled="active||busy||confirming||!!release.blocked_reason" @click="update">一键在线更新</el-button></div>
   <div v-if="release?.blocked_reason" class="panel-update-error" role="status">{{ release.blocked_reason }}</div>
-  <div v-if="phase" class="panel-update-phase" role="status"><span :class="{'update-dot':active}"></span>{{ phase }}<span v-if="job"> · {{ job.release.version }}</span></div>
+  <div v-if="phase" class="panel-update-phase" role="status"><span :class="{'update-dot':active}"></span>{{ phase }}<span v-if="job"> · {{ panelVersionLabel(job.release.version) }}</span></div>
   <div v-if="error" class="panel-update-error" role="alert">{{ error }}<el-button v-if="pending&&uncertain&&!job" link type="primary" @click="remember(null);check()">重新检查</el-button><el-button v-if="pending&&uncertain" link type="primary" :loading="busy" @click="dispatch">重试原请求</el-button><el-button v-else link type="primary" @click="readStatus">刷新状态</el-button></div>
  </div>
 </template>

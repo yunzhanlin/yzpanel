@@ -56,6 +56,32 @@ func (a *Server) hydrateScheduleDatabaseTarget(ctx context.Context, v *Schedule)
 }
 
 func (a *Server) scheduleRoutes(m *http.ServeMux) {
+	// Preview uses the exact scheduler calendar, including DST gaps and skipped
+	// month days. It takes no script, backup target or credentials.
+	m.HandleFunc("POST /api/schedules/preview", a.authorize(func(w http.ResponseWriter, r *http.Request, u identity) {
+		var cadence struct {
+			Type    string `json:"schedule_type"`
+			Zone    string `json:"timezone"`
+			Hour    int    `json:"hour"`
+			Minute  int    `json:"minute"`
+			Weekday int    `json:"weekday"`
+			Day     int    `json:"day_of_month"`
+		}
+		if !decode(w, r, &cadence) {
+			return
+		}
+		if cadence.Zone == "" || len(cadence.Zone) > 80 {
+			fail(w, 400, "请选择有效时区")
+			return
+		}
+		spec := Schedule{Name: "preview", Kind: "site_backup", TargetID: "00000000000000000000000000000000", RetentionCount: 1, ScheduleType: cadence.Type, Timezone: cadence.Zone, Hour: cadence.Hour, Minute: cadence.Minute, Weekday: cadence.Weekday, DayOfMonth: cadence.Day}
+		next, err := nextScheduleTime(spec, time.Now())
+		if err != nil {
+			fail(w, 400, err.Error())
+			return
+		}
+		send(w, 200, map[string]int64{"next": next.Unix()})
+	}))
 	m.HandleFunc("GET /api/schedules/statistics", a.authorize(func(w http.ResponseWriter, r *http.Request, u identity) {
 		values := r.URL.Query()
 		for key, items := range values {

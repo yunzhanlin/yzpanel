@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import {airy} from './appearance'
+
 import { formatPanelDate, formatPanelDateTime } from "./panelTime";
 import SSHConfigurationManager from "./SSHConfigurationManager.vue";
 import PanelIcon from "./PanelIcon.vue";
@@ -438,6 +440,11 @@ onMounted(refresh);
       >
     </el-alert>
 
+    <div v-if="airy" class="security-priority">
+      <div><strong>{{adviceRead.title}}</strong><p>{{suggestions[0]||adviceRead.detail}}</p></div>
+      <el-button @click="suggestionListOpen=true">{{adviceRead.header}}</el-button>
+      <el-button type="primary" :loading="scanBusy" @click="scanNow">立即扫描</el-button>
+    </div>
     <section class="security-summary">
       <article class="panel-card summary-card good">
         <span class="summary-icon"><PanelIcon name="firewall-status" /></span>

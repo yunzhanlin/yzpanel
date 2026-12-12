@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import ManagerSummary from './ManagerSummary.vue'
+import {airy} from './appearance'
+
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { ElMessageBox } from "element-plus";
 import MySQLTuningManager from "./MySQLTuningManager.vue";
@@ -44,6 +47,13 @@ const observation = computed(() => inventory.value?.actual.servers.find(item => 
 const service = computed(() => current.value ? databaseServiceView(current.value, observation.value, !!inventory.value) : undefined);
 const connection = computed(() => connections.value?.connections.find(item => item.server_id === selected.value));
 const stateNames = {running:"运行正常",stopped:"已停止",creating:"创建中",attention:"需核对"};
+const connectionsUsed=computed(()=>{
+ const d=diagnostics.value
+ if(!d||d.sample_state!=='ready'||d.server_id!==current.value?.id)return null
+ const limit=Number(d.settings.max_connections),used=Number(d.counters.threads_connected)
+ if(!Number.isSafeInteger(limit)||limit<=0||!Number.isSafeInteger(used)||used<0||!d.counters.threads_connected)return null
+ return {used,limit,percent:Math.round(1000*used/limit)/10}
+})
 const diagnosticSettings = {
   max_connections: "最大连接数", innodb_buffer_pool_size: "InnoDB 缓冲池（字节）",
   innodb_redo_log_capacity: "Redo 日志容量（字节）", table_open_cache: "表缓存",
@@ -251,7 +261,8 @@ defineExpose({ inspect });
 </script>
 
 <template>
-  <el-dialog v-model="visible" title="MySQL · 实例管理" width="min(860px, 95vw)" class="app-management-surface" :close-on-click-modal="false" @close="close">
+  <el-dialog v-model="visible" title="MySQL · 实例管理" width="min(860px, 95vw)" class="app-management-surface runtime-console" :close-on-click-modal="false" @close="close">
+    <ManagerSummary v-if="airy" name="MySQL" family="mysql" :facts="[['实际版本',observation?.version],['实例状态',service?stateNames[service.state]:undefined],['监听端口',current?.port||undefined]]"/>
     <div class="mysql-runtime-toolbar">
       <el-select v-model="selected" aria-label="MySQL 实例" placeholder="选择 MySQL 实例" filterable :disabled="busy || actionBusy">
         <el-option v-for="row in inventory?.servers || []" :key="row.id" :value="row.id" :label="`${row.name} · ${row.release_id}`" />
@@ -312,7 +323,13 @@ defineExpose({ inspect });
               <p>采样时间 {{ formatPanelDateTime(diagnostics.sampled_at) }}</p>
               <el-alert v-if="diagnostics.sample_state !== 'ready'"
                 :title="sampleMessages[diagnostics.sample_state] || '实时状态待核对'" type="warning" :closable="false" />
-              <div v-else class="mysql-diagnostic-columns">
+              <section v-else-if="airy && connectionsUsed" class="mysql-usage">
+                <strong>连接占用 {{connectionsUsed.used}} / {{connectionsUsed.limit}}</strong>
+                <el-progress :percentage="Math.min(100,connectionsUsed.percent)" :status="connectionsUsed.percent>=85?'warning':undefined"/>
+                <span>{{connectionsUsed.percent>=85?'接近连接上限，建议核对连接来源及峰值':'剩余连接额度 '+Math.max(0,connectionsUsed.limit-connectionsUsed.used)}}</span>
+                <el-button link type="primary" @click="tab='connections'">查看连接状态</el-button>
+              </section>
+              <div v-if="diagnostics.sample_state==='ready'" class="mysql-diagnostic-columns">
                 <section aria-label="生效参数">
                   <h3>生效参数</h3>
                   <dl class="mysql-runtime-properties">

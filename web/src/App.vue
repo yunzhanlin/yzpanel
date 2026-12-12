@@ -1,4 +1,11 @@
 <script setup lang="ts">
+import {panelVersionLabel} from "./panelUpdateReminder";
+import ThemeCenter from './ThemeCenter.vue'
+import MetricTrend from './MetricTrend.vue'
+import OverviewTrend from './OverviewTrend.vue'
+import {airy,verifyAppearance,classic} from './appearance'
+import {MostlyCloudy} from '@element-plus/icons-vue'
+
 import { resourcePercent, resourceSeries } from "./resourceMetrics";
 
 import { panelHealthState, panelSampleIsCurrent } from "./panelHealth";
@@ -190,7 +197,7 @@ interface SiteCertificate {
 }
 interface SiteTraffic {
   days: SiteTrafficDay[];
-  sites: { id: string; today_bytes: number }[];
+  sites: { id: string; today_bytes: number; log_available?:boolean;days?:SiteTrafficDay[] }[];
   partial: boolean;
   updated_at: string;
 }
@@ -202,6 +209,11 @@ interface Audit {
   result: string;
   created_at: string;
 }
+const auditTerm=ref(''),auditResult=ref(''),auditActor=ref('')
+const auditResults=computed(()=>Array.from(new Set(audits.value.map(a=>a.result))))
+const auditActors=computed(()=>Array.from(new Set(audits.value.map(a=>a.actor))))
+const visibleAudits=computed(()=>audits.value.filter(a=>(!auditActor.value||a.actor===auditActor.value)&&(!auditResult.value||a.result===auditResult.value)&&[a.action,auditActionLabel(a.action),a.target].join(' ').toLowerCase().includes(auditTerm.value.trim().toLowerCase())))
+const auditJob=(a:Audit)=>jobs.value.find(j=>j.id===a.target)
 interface PanelNotification {
   id: string;
   kind: string;
@@ -357,6 +369,7 @@ function clearAccessData(preserveRegistryRequests = false) {
   if (!preserveRegistryRequests) registryRequestIdentity.clear();
   registryReviewing.value = [];
   sites.value = []; jobs.value = []; audits.value = []; siteCertificates.value = [];
+  auditTerm.value=auditActor.value=auditResult.value="";
   siteTraffic.value = null; overview.value = null; samples.value = [];
   overviewReadError.value = ""; overviewReceivedAt.value = null;
   notifications.value = []; notificationUnread.value = 0;
@@ -492,6 +505,7 @@ function saveRegistrySecurityRequests(){
   sessionStorage.setItem(registrySecurityStorageKey(),raw);
   if(sessionStorage.getItem(registrySecurityStorageKey())!==raw)throw Error("安全软件原请求记录无法读回，未继续提交");
 }
+const overviewTrend=ref<InstanceType<typeof OverviewTrend>>()
 const samples = ref<{ cpu: number | null; memory: number | null; time: number }[]>([]),
   query = ref(""),
   siteStatusFilter = ref("all"),
@@ -536,6 +550,7 @@ function rememberRuntimeVersion(family: string) {
 
 const storeCategory = ref("all"), storeSearch = ref(""), storeStatus = ref("all");
 const storeSort = ref("recommended");
+const themeMarket=ref(false)
 const storeView = ref<"browse" | "installed">("browse");
 const storeInstalledSearch = ref("");
 const storeDetailsID = ref("");
@@ -1811,7 +1826,7 @@ function filterSiteSummary(mode: "all" | "running" | "paused" | "expiring") {
 const siteDate = (value: string) => value ? formatPanelDate(value, { year: "numeric", month: "2-digit", day: "2-digit" }).replaceAll("/", "-") : "—";
 const siteTodayBytes = (site: Site) => {
   const record = siteTraffic.value?.sites.find((item) => item.id === site.id);
-  return record ? `${formatTrafficBytes(record.today_bytes, 1)}${siteTrafficError.value ? '（上次）' : ''}` : "—";
+  return record && record.log_available!==false ? `${formatTrafficBytes(record.today_bytes, 1)}${siteTrafficError.value ? '（上次）' : ''}` : "—";
 };
 const siteTrafficDays = computed(() => siteTraffic.value?.days || []);
 const siteTrafficFocus = ref<number | null>(null);
@@ -2016,13 +2031,14 @@ const states: Record<string, string> = {
   submitted: "已提交",
   uncertain: "结果未确认",
 };
-const label = (s: string) => states[s] || s;
+const label = (s: string) => states[s] || (s==='pending'?'已提交':s);
 const rebootAuditActions: Record<string, string> = {
   "host.reboot.authorize": "重启授权",
   "host.reboot.request": "请求重启服务器",
   "host.reboot.command": "发送重启命令",
 };
-const auditActionLabel = (action: string) => rebootAuditActions[action] || action;
+const themeActions:Record<string,string>={'theme.install':'安装主题','theme.update':'更新主题','theme.rollback':'回退主题','theme.uninstall':'卸载主题'}
+const auditActionLabel = (action: string) => themeActions[action]||rebootAuditActions[action] || action;
 const statusType = (s: string): "success" | "warning" | "danger" | "info" =>
   ["running", "succeeded", "success"].includes(s)
     ? "success"
@@ -2076,7 +2092,7 @@ const sampleIsCurrent = computed(() => panelSampleIsCurrent(healthInput.value));
 const series = (field: "cpu" | "memory") => resourceSeries(samples.value.map(s=>s[field]));
 const go = (key: string) => {
   if (!canOpenView(accessPlan.value, key)) return;
-  const previousView = view.value;
+  themeMarket.value=false; const previousView = view.value;
   if (key === "nginx-waf") wafPageVisited.value = true;
   else if (previousView === "nginx-waf") wafInitialTarget.value = "";
   view.value = key;
@@ -2765,6 +2781,7 @@ function onSessionActivity() {
   });
 }
 onMounted(async () => {
+  void verifyAppearance();
   setTheme(localStorage.getItem("panel-theme") === "dark" ? "dark" : "light");
   setSidebarStyle(localStorage.getItem("panel-sidebar-style") === "compact" ? "compact" : "default");
   setDisplayDensity(localStorage.getItem("panel-display-density") === "compact" ? "compact" : "comfortable");
@@ -2814,16 +2831,17 @@ onUnmounted(() => {
     <p>正在连接面板…</p>
   </div>
   <main v-else-if="!user" class="auth-page">
+    <button v-if="airy" class="qy-recover" type="button" @click="classic">恢复经典界面</button>
     <section class="auth-box" aria-labelledby="auth-title">
       <header class="wordmark">
-        <span class="brand-mark" aria-hidden="true"><PanelIcon name="brand" /></span>
+        <span class="brand-mark" aria-hidden="true"><el-icon v-if="airy"><MostlyCloudy/></el-icon><PanelIcon v-else name="brand" /></span>
         <h1 id="auth-title">云栈面板</h1>
       </header>
       <el-alert v-if="frontendReleaseStatus.kind === 'updated'" title="面板界面已有新版" type="warning" :closable="false" role="status" data-testid="frontend-release-notice">
         <p>刷新后继续登录。</p>
         <el-button type="primary" @click="reloadFrontend">加载新版界面</el-button>
       </el-alert>
-      <h2 v-if="!initialized">创建管理员</h2>
+      <h2 v-if="!initialized">创建管理员</h2><h2 v-else-if="airy">登录工作台</h2>
       <form @submit.prevent="login">
         <label v-if="!initialized" for="bootstrap">初始化令牌</label
         ><input
@@ -2882,7 +2900,7 @@ onUnmounted(() => {
       <button class="sidebar-close" type="button" aria-label="关闭导航" @click="closeNavigation">关闭导航 <span aria-hidden="true">×</span></button>
       <div class="wordmark">
         <span class="brand-mark"
-          ><PanelIcon name="brand" /></span
+          ><el-icon v-if="airy"><MostlyCloudy/></el-icon><PanelIcon v-else name="brand" /></span
         ><span class="brand-copy"
           ><strong>云栈面板</strong><small>服务器运维面板</small></span
         >
@@ -2933,14 +2951,15 @@ onUnmounted(() => {
           >
             <PanelIcon name="navigation" />
           </button>
-          <div class="breadcrumb">
+          <div v-if="airy" class="qy-host"><strong :title="healthState.label">{{overview?.hostname||'云栈面板'}}</strong><span>{{overview?.os}}</span></div><div v-else class="breadcrumb">
             <span>首页</span><span class="slash">/</span
             ><strong :title="title">{{ title }}</strong>
           </div>
-          <span :class="['health-badge', healthState.kind]"
+          <span v-if="!airy" :class="['health-badge', healthState.kind]"
             ><span class="live-dot"></span>{{ healthState.label }}</span
           ><span v-if="canReadPath(accessPlan, '/overview')" class="uptime-text" :title="`${sampleIsCurrent ? '运行时间：' : '最近记录的运行时间：'}${overview ? uptime : '等待核对'}`">{{ sampleIsCurrent ? "运行时间：" : "最近记录的运行时间：" }}{{ overview ? uptime : "等待核对" }}</span>
         </div>
+        <div class="qy-mobile-brand" v-if="airy"><el-icon><MostlyCloudy/></el-icon>云栈面板</div>
         <div class="topbar-right">
           <button class="global-search" type="button" aria-label="全局搜索" @click="openSearch">
             <span>搜索功能、站点、文件或命令...</span
@@ -3040,7 +3059,7 @@ onUnmounted(() => {
             <el-button :icon="User" @click="databaseManager?.openPermissions()">权限管理</el-button>
           </div>
           <el-button
-            v-else-if="view === 'overview' && canManageSites"
+            v-else-if="(view === 'overview' || (airy && view === 'sites')) && canManageSites"
             type="primary"
             :icon="Plus"
             @click="createOpen = true"
@@ -3080,7 +3099,7 @@ onUnmounted(() => {
           show-icon
         />
         <template v-if="view === 'overview'">
-          <div class="summary-strip">
+          <div v-if="!airy" class="summary-strip">
             <div>
               <span :class="['server-status', healthState.kind]"
                 ><span class="live-dot"></span
@@ -3091,16 +3110,18 @@ onUnmounted(() => {
             </div>
             <small>{{ sampleIsCurrent ? "已运行" : "最近记录已运行" }} {{ overview ? uptime : "等待核对" }}</small>
           </div>
+          <small v-if="airy" class="qy-status" :class="healthState.kind">{{healthState.label}} · {{overview ? uptime : '等待采样'}}</small>
           <div class="metric-grid">
             <article class="metric">
               <div class="metric-title">
                 <span>CPU 使用率</span><el-icon><Odometer /></el-icon>
+                <MetricTrend v-if="airy&&overviewTrend" :points="overviewTrend.list" field="cpu_percent"/>
               </div>
               <div class="metric-number">
                 {{ percent(overviewMetric('cpu_percent')) }}<span v-if="overviewMetric('cpu_percent')!==null">%</span>
               </div>
               <el-progress
-                v-if="overviewMetric('cpu_percent')!==null"
+                v-if="(!airy||!overviewTrend?.list?.length)&&overviewMetric('cpu_percent')!==null"
                 :percentage="overviewMetric('cpu_percent')!"
                 :show-text="false"
                 :stroke-width="5"
@@ -3113,12 +3134,13 @@ onUnmounted(() => {
             <article class="metric">
               <div class="metric-title">
                 <span>内存使用</span><el-icon><Box /></el-icon>
+                <MetricTrend v-if="airy&&overviewTrend" :points="overviewTrend.list" field="memory_percent"/>
               </div>
               <div class="metric-number">
                 {{ percent(overviewMetric('memory_percent')) }}<span v-if="overviewMetric('memory_percent')!==null">%</span>
               </div>
               <el-progress
-                v-if="overviewMetric('memory_percent')!==null"
+                v-if="(!airy||!overviewTrend?.list?.length)&&overviewMetric('memory_percent')!==null"
                 :percentage="overviewMetric('memory_percent')!"
                 :show-text="false"
                 :stroke-width="5"
@@ -3153,9 +3175,9 @@ onUnmounted(() => {
                 <span>托管网站</span><el-icon><Monitor /></el-icon>
               </div>
               <div class="metric-number">
-                {{ overview?.counts?.sites || 0 }}<span>个</span>
+                {{ overview?.counts?.sites ?? "—" }}<span>个</span>
               </div>
-              <div class="site-count-detail">
+              <div v-if="canReadPath(accessPlan,'/sites')" class="site-count-detail">
                 <span class="live-dot"></span
                 >{{ runningSiteCount }} 个运行中<span v-if="unknownSiteCount"> · {{ unknownSiteCount }} 个待检查</span>
               </div>
@@ -3165,7 +3187,8 @@ onUnmounted(() => {
             </article>
           </div>
           <div class="dashboard-grid">
-            <section class="panel-card resource-chart">
+            <OverviewTrend ref="overviewTrend" v-if="airy" :key="accessEpoch" :api="timedPanelRead" :samples="samples" :history-allowed="canReadPath(accessPlan,'/monitor')"/>
+            <section v-else class="panel-card resource-chart">
               <div class="card-heading">
                 <h2>资源趋势</h2>
                 <div class="legend">
@@ -3245,7 +3268,7 @@ onUnmounted(() => {
                 >
               </div>
               <div class="service-row">
-                <span class="software-icon panel-icon"><PanelIcon name="brand" /></span>
+                <span class="software-icon panel-icon"><el-icon v-if="airy"><MostlyCloudy/></el-icon><PanelIcon v-else name="brand" /></span>
                 <div>
                   <strong>Panel API</strong><small>管理服务与任务队列</small>
                 </div>
@@ -3253,6 +3276,12 @@ onUnmounted(() => {
                   >已连接</el-tag
                 >
               </div>
+              <template v-if="airy&&canReadPath(accessPlan,'/runtimes')">
+                <div v-for="rt in runtimes.installed.filter(r=>['php','mysql','redis'].includes(r.family)).slice(0,4)" :key="rt.id" class="service-row">
+                  <SoftwareLogo :family="rt.family"/><div><strong>{{rt.family==='php'?'PHP':rt.family==='mysql'?'MySQL':'Redis'}} {{rt.version}}</strong></div>
+                  <button class="text-link" :disabled="rt.family==='mysql'&&!canOpenView(accessPlan,'databases')" @click="go('runtimes');openRuntimeSettings(rt.family,rt.id)">{{rt.status==='installed'||rt.status==='verified_base'?'已安装':'待核对'}}</button>
+                </div>
+              </template>
               <div class="network-box">
                 <span
                   >累计接收
@@ -3307,7 +3336,7 @@ onUnmounted(() => {
         <template v-if="view === 'sites'">
           <WebsiteWorkspace :key="securityWorkspaceEpoch" :access="accessPlan" :sites="sites" v-model:selected="selectedSiteIDs" :busy="siteBusy" :api="api"
             :nginx="runtimes.installed.find(r => r.id === runtimes.active_nginx)?.version || runtimes.installed.find(r => r.family === 'nginx')?.version || ''"
-            :traffic="siteTodayBytes" :state="siteRuntimeLabel" :state-class="siteRuntimeClass" :tls="siteTLSState"
+            :traffic="siteTodayBytes" :traffic-summary="siteTraffic" :traffic-stale="siteTrafficError?date(siteTraffic?.updated_at||''):''" :state="siteRuntimeLabel" :state-class="siteRuntimeClass" :tls="siteTLSState"
             @create="createOpen = true" @refresh="refresh(); loadSiteTraffic(true)" @settings="openSiteSettings"
             @files="siteCommand($event as Site, 'files')" @php="choosePHP($event as Site)" @backup="openSiteBackup"
             @toggle="action($event as Site)" @archive="archiveSite($event as Site)" @overview="websiteOverviewOpen = true"
@@ -3360,10 +3389,11 @@ onUnmounted(() => {
             :busy="runtimeBusy"
           />
           <RuntimeInstallRequests ref="runtimeInstallRequests" :actor="user" :csrf="csrf" :api="api" @registered="runtimeInstallRegistered" @showjobs="go('jobs')" />
-          <SoftwareStorePage v-model:mode="storeView" v-model:search="storeSearch" v-model:installed-search="storeInstalledSearch"
+          <SoftwareStorePage v-model:market="themeMarket" v-model:mode="storeView" v-model:search="storeSearch" v-model:installed-search="storeInstalledSearch"
             v-model:category="storeCategory" v-model:filter="storeStatus" :categories="storeCategoryCounts" :updates="registryUpdates"
             :checked-at="storeCheckedAt" :stale="appRegistry.source.stale" :refreshing="registryChecking"
             :can-install-stack="!runtimeInstallBlocked" @refresh="refreshStoreView" @install-stack="installBundle('LNMP', ['nginx', 'php', 'mysql'])">
+            <template #themes><ThemeCenter market :api="api" :admin="accessPlan?.host_admin===true" can-store/></template>
             <template #notices>
               <div class="software-store-notice">
               <section v-if="registrySecurityError || registrySecuritySubmissions.size" class="store-pending" aria-label="签名软件原请求">
@@ -3561,10 +3591,10 @@ onUnmounted(() => {
                 </article>
                 <article v-if="showPanelRuntime" class="panel-card runtime-card panel-runtime-card">
                   <div class="runtime-card-head">
-                    <span class="software-icon panel-icon"><PanelIcon name="brand" /></span>
+                    <span class="software-icon panel-icon"><el-icon v-if="airy"><MostlyCloudy/></el-icon><PanelIcon v-else name="brand" /></span>
                     <div class="runtime-product">
                       <h2>云栈面板</h2>
-                      <span class="runtime-panel-version" :title="panelVersion" :aria-label="`当前面板版本：${panelVersion}`" tabindex="0">{{ panelVersion }}</span>
+                      <span class="runtime-panel-version" :title="panelVersion" :aria-label="`当前面板版本：${panelVersionLabel(panelVersion)}`" tabindex="0">{{ panelVersionLabel(panelVersion) }}</span>
                     </div>
                     <el-tag disable-transitions type="success" size="small"
                       >已安装</el-tag
@@ -3660,7 +3690,7 @@ onUnmounted(() => {
               <el-button v-else type="primary" :disabled="storeInstallDisabled(storeDetailsApp)" @click="storeDetailsOpen = false; installRegistryApp(storeDetailsApp)">验签并安装</el-button>
             </template>
           </el-drawer>
-          <details v-if="storeView === 'browse'" class="software-store-extra panel-card">
+          <details v-if="!themeMarket && storeView === 'browse'" class="software-store-extra panel-card">
             <summary>安装任务与常用组合</summary>
             <aside class="store-side">
               <section class="panel-card store-queue">
@@ -3941,7 +3971,7 @@ onUnmounted(() => {
                   </div>
                   <dl>
                     <dt>面板版本</dt>
-                    <dd><PanelUpdateManager v-if="canManagePanelUpdates" :key="csrf" ref="panelUpdateManager" :api="api" :version="panelVersion" /><span v-else>{{ panelVersion }}</span></dd>
+                    <dd><PanelUpdateManager v-if="canManagePanelUpdates" :key="csrf" ref="panelUpdateManager" :api="api" :version="panelVersion" /><span v-else>{{ panelVersionLabel(panelVersion) }}</span></dd>
                     <dt>操作系统</dt>
                     <dd>{{ overview?.os || "—" }}</dd>
                     <dt>内核版本</dt>
@@ -3987,7 +4017,9 @@ onUnmounted(() => {
               <el-icon><Brush /></el-icon>
               <h2>主题与显示</h2>
             </div>
-            <div class="theme-preview" role="group" aria-label="界面主题">
+            <ThemeCenter :api="api" :admin="accessPlan?.host_admin===true" :can-store="canOpenView(accessPlan,'runtimes')" @store="go('runtimes');themeMarket=true"/>
+            <div class="theme-preview" role="group" aria-label="色彩模式">
+              <span v-if="airy">色彩模式</span>
               <button type="button" :class="{ active: theme === 'light' }" aria-label="浅色主题" :aria-pressed="theme === 'light'" @click="setTheme('light')"><img class="theme-thumb light" :src="themeLightPreview" alt="" :draggable="false" /><strong>浅色主题</strong></button>
               <button type="button" :class="{ active: theme === 'dark' }" aria-label="深色主题" :aria-pressed="theme === 'dark'" @click="setTheme('dark')"><img class="theme-thumb dark" :src="themeDarkPreview" alt="" :draggable="false" /><strong>深色主题</strong></button>
             </div>
@@ -4021,7 +4053,7 @@ onUnmounted(() => {
           :refresh-environment="loadOverview"
           @open="go"
         />
-        <SystemToolsManager v-if="view === 'system-tools'" @open="go" />
+        <SystemToolsManager :grouped="airy" :allowed="(id:string)=>canOpenView(accessPlan,id)" v-if="view === 'system-tools'" @open="go" />
         <AccountManager
           ref="accountManager"
           v-if="view === 'account'"
@@ -4085,8 +4117,12 @@ onUnmounted(() => {
             </div>
             <small class="muted">最近 200 条</small>
           </div>
-          <el-table :data="audits" empty-text="暂无记录"
-            ><el-table-column
+          <div v-if="airy" class="runtime-shortcuts"><el-input aria-label="搜索操作或对象" placeholder="搜索最近 200 条中的操作或对象" v-model="auditTerm" clearable/>
+            <el-select v-model="auditActor" clearable placeholder="全部操作者" aria-label="操作者"><el-option v-for="actor in auditActors" :key="actor" :label="actor" :value="actor"/></el-select>
+            <el-select v-model="auditResult" clearable placeholder="全部结果" aria-label="结果"><el-option v-for="s in auditResults" :key="s" :label="label(s)" :value="s"/></el-select>
+            <el-button @click="auditTerm=auditActor=auditResult=''">重置</el-button></div>
+          <el-table :data="airy?visibleAudits:audits" empty-text="暂无记录"
+            ><el-table-column v-if="airy" type="expand"><template #default="{row}"><div class="audit-inspect">{{row.action}} · {{row.target}} · {{label(row.result)}}<p v-if="auditJob(row)?.error">{{auditJob(row)?.error}}</p><el-button v-if="auditJob(row)" type="primary" link @click="openJob(auditJob(row)!)">查看任务</el-button><small v-else>本次返回的任务中无直接关联记录</small></div></template></el-table-column><el-table-column
               prop="actor"
               label="操作者"
               width="115"

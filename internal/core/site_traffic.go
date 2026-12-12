@@ -13,10 +13,11 @@ type SiteTrafficDay struct {
 }
 
 type SiteTrafficSite struct {
-	ID            string `json:"id"`
-	TodayBytes    int64  `json:"today_bytes"`
-	TodayRequests int64  `json:"today_requests"`
-	LogAvailable  bool   `json:"log_available"`
+	Days          []SiteTrafficDay `json:"days,omitempty"`
+	ID            string           `json:"id"`
+	TodayBytes    int64            `json:"today_bytes"`
+	TodayRequests int64            `json:"today_requests"`
+	LogAvailable  bool             `json:"log_available"`
 }
 
 type SiteTrafficSummary struct {

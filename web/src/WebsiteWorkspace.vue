@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import SiteTrafficChart from './SiteTrafficChart.vue'
+import {readSiteTrafficDays,type SiteTrafficSummary} from './siteTrafficChart'
+import {airy} from './appearance'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { Search, Refresh, Setting, ArrowDown, VideoPlay, Sort } from '@element-plus/icons-vue';
 import SoftwareLogo from './SoftwareLogo.vue';
@@ -8,7 +11,7 @@ import { sortWebsiteRows, websiteProjectMatches, websiteRootPath, type WebsitePr
 const props = defineProps<{
   access: AccessPlan | null; sites: WebsiteRow[]; selected: string[]; busy: (s: WebsiteRow) => boolean;
   api: <T>(path: string, method?: string, body?: unknown) => Promise<T>;
-  nginx: string; traffic: (s: WebsiteRow) => string;
+  nginx: string; trafficSummary?:SiteTrafficSummary|null; trafficStale?:string; traffic: (s: WebsiteRow) => string;
   state: (s: WebsiteRow) => string; stateClass: (s: WebsiteRow) => string;
   tls: (s: WebsiteRow) => { label: string; kind: string };
 }>();
@@ -18,10 +21,17 @@ const emit = defineEmits<{
   backup: [id?: string]; toggle: [site: WebsiteRow]; archive: [site: WebsiteRow];
   overview: []; security: []; runtimes: []; archives: []; jobs: []; certificates: []; node: [];
 }>();
+const detailID=ref('')
+const detail=computed(()=>props.sites.find(site=>site.id===detailID.value))
+const detailDays=computed(()=>{
+ const site=props.trafficSummary?.sites.find(s=>s.id===detailID.value)
+ if(!site?.log_available||!site.days)return []
+ try{return readSiteTrafficDays(site.days)}catch{return []}
+})
 const project = ref<WebsiteProject>('php'), query = ref(''), status = ref('all'), php = ref('all');
 const page = ref(1), size = ref(10), jump = ref('1');
 const sort = ref<WebsiteSort>('created'), direction = ref(-1), bulk = ref('');
-const columns = ref(['status', 'backup', 'root', 'traffic', 'created', 'remark', 'php', 'tls']);
+const columns = ref(airy.value?['status','php','tls']:['status', 'backup', 'root', 'traffic', 'created', 'remark', 'php', 'tls']);
 const columnOptions = [{id:'status',label:'状态'},{id:'backup',label:'备份'},{id:'root',label:'根目录'},{id:'traffic',label:'日流量'},{id:'created',label:'添加时间'},{id:'remark',label:'备注'},{id:'php',label:'PHP'},{id:'tls',label:'SSL证书'}];
 const capabilities = computed(() => websiteCapabilities(props.access));
 const visibleColumns = computed(() => columns.value.filter(id => (id !== 'backup' || capabilities.value.backups) && (id !== 'traffic' || capabilities.value.overview)));
@@ -68,19 +78,19 @@ function bulkAction(){if(!capabilities.value.certificates||bulkDisabled.value)re
   <section class="website-workspace" aria-label="网站管理工作区">
     <div class="website-project-tabs" role="tablist" aria-label="网站项目类型">
       <button type="button" role="tab" :aria-selected="project==='php'" :class="{active:project==='php'}" @click="project='php'">PHP项目</button>
-      <button type="button" role="tab" disabled title="Java 进程管理尚未接入">Java项目</button>
+      <button v-if="!airy" type="button" role="tab" disabled title="Java 进程管理尚未接入">Java项目</button>
       <button v-if="capabilities.node" type="button" @click="emit('node')">Node项目</button>
-      <button type="button" role="tab" disabled title="Go 进程管理尚未接入">Go项目</button>
-      <button type="button" role="tab" disabled title="Python 进程管理尚未接入">Python项目</button>
-      <button type="button" role="tab" disabled title=".NET 进程管理尚未接入">.Net项目</button>
+      <button v-if="!airy" type="button" role="tab" disabled title="Go 进程管理尚未接入">Go项目</button>
+      <button v-if="!airy" type="button" role="tab" disabled title="Python 进程管理尚未接入">Python项目</button>
+      <button v-if="!airy" type="button" role="tab" disabled title=".NET 进程管理尚未接入">.Net项目</button>
       <button type="button" role="tab" :aria-selected="project==='proxy'" :class="{active:project==='proxy'}" @click="project='proxy'">反向代理</button>
       <button type="button" role="tab" :aria-selected="project==='html'" :class="{active:project==='html'}" @click="project='html'">HTML项目</button>
-      <button type="button" role="tab" disabled title="自定义进程管理尚未接入">其他项目</button>
+      <button v-if="!airy" type="button" role="tab" disabled title="自定义进程管理尚未接入">其他项目</button>
     </div>
     <section class="website-list-panel">
       <div class="website-toolbar">
         <div class="website-toolbar-main">
-          <el-button v-if="capabilities.create" type="primary" @click="emit('create')">添加站点</el-button>
+          <el-button v-if="capabilities.create&&!airy" type="primary" @click="emit('create')">添加站点</el-button>
           <el-dropdown v-if="advancedAvailable" trigger="click" @command="advanced"><el-button>高级设置<el-icon><ArrowDown/></el-icon></el-button><template #dropdown><el-dropdown-menu>
             <el-dropdown-item v-if="capabilities.certificates" command="certificates">批量部署 SSL</el-dropdown-item>
             <el-dropdown-item v-if="capabilities.backups" command="backup">网站备份</el-dropdown-item>
@@ -101,6 +111,7 @@ function bulkAction(){if(!capabilities.value.certificates||bulkDisabled.value)re
         </div>
       </div>
       <p v-if="capabilities.backups && backupError" class="website-data-warning" role="status">备份状态读取失败：{{backupError}} <button type="button" @click="loadBackups">重试</button></p>
+      <div class="site-split" :class="{'site-split-open':airy&&detail}">
       <div class="website-table-scroll" role="region" aria-label="网站列表" tabindex="0"><table class="website-table">
         <thead><tr>
           <th v-if="capabilities.certificates" class="website-check"><input type="checkbox" class="list-selection-checkbox" aria-label="选择当前页网站" :disabled="!rows.length" :checked="!!rows.length&&selectedCount===rows.length" :indeterminate.prop="selectedCount>0&&selectedCount<rows.length" @change="selectPage(($event.target as HTMLInputElement).checked)"/></th>
@@ -112,7 +123,7 @@ function bulkAction(){if(!capabilities.value.certificates||bulkDisabled.value)re
         </tr></thead>
         <tbody><tr v-for="site in rows" :key="site.id">
           <td v-if="capabilities.certificates" class="website-check"><input type="checkbox" class="list-selection-checkbox" :checked="selected.includes(site.id)" :aria-label="'选择 '+site.domain" @change="select(site.id,($event.target as HTMLInputElement).checked)"/></td>
-          <td><a v-if="publicSiteURL(site)" class="website-link" :title="siteAddressHint(site)" :href="publicSiteURL(site)" target="_blank" rel="noopener noreferrer">{{site.domain}}</a><span v-else-if="!capabilities.settings" :title="siteAddressHint(site)">{{site.domain}}</span><button v-else type="button" class="website-link" :disabled="busy(site)||site.status==='provisioning'" :title="siteAddressHint(site)" @click="emit('settings',site.id)">{{site.domain}}</button></td>
+          <td><button v-if="airy" class="website-link" :aria-expanded="detailID===site.id" @click="detailID=detailID===site.id?'':site.id">{{site.domain}}</button><a v-else-if="publicSiteURL(site)" class="website-link" :title="siteAddressHint(site)" :href="publicSiteURL(site)" target="_blank" rel="noopener noreferrer">{{site.domain}}</a><span v-else-if="!capabilities.settings" :title="siteAddressHint(site)">{{site.domain}}</span><button v-else type="button" class="website-link" :disabled="busy(site)||site.status==='provisioning'" :title="siteAddressHint(site)" @click="emit('settings',site.id)">{{site.domain}}</button></td>
           <td v-if="visibleColumns.includes('status')"><span v-if="!capabilities.toggle" :class="stateClass(site)" :title="site.runtime?.detail">{{state(site)}}</span><button v-else class="website-link website-state" :class="stateClass(site)" :title="site.runtime?.detail||'网站服务状态未确认'" :disabled="busy(site)||!['running','stopped'].includes(site.status)" @click="emit('toggle',site)">{{state(site)}}<el-icon v-if="state(site)==='运行中'"><VideoPlay/></el-icon></button></td>
           <td v-if="visibleColumns.includes('backup')"><button class="website-link" :class="{'website-orange':!backupCount(site.id)}" :disabled="busy(site)||site.status==='provisioning'" @click="emit('backup',site.id)">{{readingBackups?'读取中':backupError?'待核对':backupCount(site.id)?backupCount(site.id)+' 份':'无备份'}}</button></td>
           <td v-if="visibleColumns.includes('root')" class="website-root"><span v-if="!capabilities.files" :title="websiteRootPath(site)">{{websiteRootPath(site)}}</span><button v-else class="website-link" :title="websiteRootPath(site)" :disabled="site.status==='provisioning'" @click="emit('files',site)">{{websiteRootPath(site)}}</button></td>
@@ -124,6 +135,20 @@ function bulkAction(){if(!capabilities.value.certificates||bulkDisabled.value)re
           <td v-if="operationsAvailable" class="website-operations"><div class="website-row-operations"><button v-if="capabilities.overview" @click="emit('overview')">统计</button><button v-if="capabilities.waf" :disabled="busy(site)||site.status==='provisioning'" @click="emit('settings',site.id,'waf')">WAF</button><button v-if="capabilities.settings" :disabled="busy(site)||site.status==='provisioning'" @click="emit('settings',site.id)">设置</button><button v-if="capabilities.archive" :disabled="busy(site)||site.status==='provisioning'" title="归档网站，可从高级设置恢复" @click="emit('archive',site)">删除</button></div></td>
         </tr><tr v-if="!rows.length"><td :colspan="visibleColumns.length+1+Number(capabilities.certificates)+Number(operationsAvailable)" class="website-empty">{{sites.length ? '没有匹配的网站' : capabilities.create ? '暂无网站' : '暂无可管理的网站'}}</td></tr></tbody>
       </table></div>
+      <aside v-if="airy&&detail" class="site-inspect"><header><h2>{{detail.domain}}</h2><el-button @click="detailID=''">关闭</el-button></header>
+        <p>{{detail.name}} · {{state(detail)}}</p>
+        <p>SSL 证书 · {{tls(detail).label}}</p>
+        <p v-if="capabilities.overview">今日流量 · {{traffic(detail)}}</p>
+        <template v-if="capabilities.overview"><h3>近 7 日流量与请求 · UTC+8</h3>
+        <SiteTrafficChart v-if="detailDays.length===7" :days="detailDays" :partial="trafficSummary?.partial" :stale-label="trafficStale"/>
+        <small v-else>暂无可用的站点日志统计</small></template>
+        <a v-if="publicSiteURL(detail)" :href="publicSiteURL(detail)" target="_blank" rel="noopener noreferrer">访问网站</a>
+        <button v-if="capabilities.settings" @click="emit('settings',detail.id)">网站设置</button>
+        <button v-if="capabilities.files" @click="emit('files',detail)">根目录</button>
+        <button v-if="capabilities.settings&&capabilities.jobs" @click="emit('settings',detail.id,'logs')">访问日志</button>
+        <button v-if="capabilities.waf" @click="emit('settings',detail.id,'waf')">WAF 防护</button>
+        <button v-if="capabilities.overview" @click="emit('overview')">全部网站近 7 日流量</button>
+      </aside></div>
       <footer class="website-list-footer">
         <div v-if="capabilities.certificates" class="website-bulk"><input type="checkbox" class="list-selection-checkbox" aria-label="选择本页网站进行批量操作" :checked="!!rows.length&&selectedCount===rows.length" :disabled="!rows.length" @change="selectPage(($event.target as HTMLInputElement).checked)"/><el-select v-model="bulk" placeholder="选择批量操作" aria-label="网站批量操作" :disabled="!selectedSites.length"><el-option label="部署 SSL 证书" value="ssl"/></el-select><el-button type="primary" :disabled="bulkDisabled" @click="bulkAction">批量操作</el-button><span v-if="selectedSites.length">已选 {{selectedSites.length}} 项</span></div>
         <div class="website-pagination"><el-pagination v-model:current-page="page" :page-size="size" :total="filtered.length" :pager-count="5" layout="prev,pager,next" background/><select v-model.number="size" aria-label="网站每页数量"><option v-for="n in [10,20,50,100]" :key="n" :value="n">{{n}}条/页</option></select><span>共 {{filtered.length}} 条</span><form @submit.prevent="jumpPage"><button type="submit">前往</button><input v-model="jump" aria-label="前往网站页码" inputmode="numeric" maxlength="8"/><span>页</span></form></div>

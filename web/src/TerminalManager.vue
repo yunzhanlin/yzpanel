@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { airy } from "./appearance";
 import { apiURL } from "./panelBase";
 import { fetchPanelResponse, readJSONResponse } from "./readJSONResponse";
 import { createHostRebootAttempt, hostRebootPurpose, type RebootProof } from "./hostReboot";
@@ -207,10 +208,19 @@ function decode(value: string) {
 function dimensions() {
   return terminalSize(terminal?.cols || 100, terminal?.rows || 32);
 }
+const visibleGrid = ref("");
 function fitTerminal() {
+  // Keep the PTY's minimum 40 columns. Never overwrite a user's saved size.
+  const available = terminalHost.value?.clientWidth || 0;
+  if (terminal && available) {
+    const compact = airy.value && available < 338 && terminalFontSize.value === 13;
+    const fontSize = compact ? 11 : terminalFontSize.value;
+    if (terminal.options.fontSize !== fontSize) terminal.options.fontSize = fontSize;
+  }
   const proposed = fitAddon?.proposeDimensions();
   if (!terminal || !proposed || !Number.isFinite(proposed.cols) || !Number.isFinite(proposed.rows)) return false;
   const size = terminalSize(proposed.cols, proposed.rows);
+  visibleGrid.value = size.cols + " × " + size.rows;
   if (terminal.cols === size.cols && terminal.rows === size.rows) return false;
   terminal.resize(size.cols, size.rows);
   return true;
@@ -764,6 +774,10 @@ const uptime = computed(() => {
           <el-button type="primary" @click="start()">新建会话</el-button>
         </div>
       </div>
+      <footer v-if="airy && sessionID" class="terminal-live-status">
+        <strong>{{ connecting ? '连接中' : connected ? '已连接' : '已断开' }} · {{ terminalUser === 'root' ? 'Root' : '受限会话' }}</strong>
+        <span>UTF-8 · {{ visibleGrid }}</span>
+      </footer>
     </section>
 
     <aside class="terminal-side">
@@ -962,6 +976,10 @@ const uptime = computed(() => {
 </template>
 
 <style scoped>
+.terminal-live-status{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px;color:#eef5ff;padding:8px 12px;background:#1e2835}
+.terminal-live-status strong{font-weight:500}
+@media(max-width:370px){.terminal-workspace:has(.terminal-live-status) .xterm-host{inset:8px 4px}}
+
 :global(.host-reboot-dialog) {
   display: flex;
   flex-direction: column;

@@ -1,6 +1,7 @@
 <script setup lang="ts">
+import {airy} from './appearance'
 import { computed } from "vue";
-import { Lock, View } from "@element-plus/icons-vue";
+import { Coin, DataAnalysis, Histogram, Lock, View } from "@element-plus/icons-vue";
 import wafIcon from "./assets/bootstrap-icons/shield-fill-check.svg?raw";
 import {
   siApache,
@@ -32,6 +33,9 @@ const icon = computed(() => icons[family.value as keyof typeof icons]);
   <span :class="['software-icon', 'software-logo', family]" aria-hidden="true">
     <img v-if="family === 'mysql' || family === 'redis'" :src="family === 'mysql' ? mysqlLogo : redisLogo" alt="" />
     <span v-else-if="family === 'waf'" class="software-security-icon" v-html="wafIcon"></span>
+    <el-icon v-else-if="airy && family === 'phpmyadmin'"><Coin/></el-icon>
+    <el-icon v-else-if="airy && family === 'website-analytics'"><DataAnalysis/></el-icon>
+    <el-icon v-else-if="airy && family === 'website-statistics-v2'"><Histogram/></el-icon>
     <el-icon v-else-if="family === 'hardening'"><Lock /></el-icon>
     <el-icon v-else-if="family === 'intrusion'"><View /></el-icon>
     <svg v-else-if="icon" viewBox="0 0 24 24" focusable="false">

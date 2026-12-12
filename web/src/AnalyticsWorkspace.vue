@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import {inject} from "vue"
+const airy=inject("panel.appearance.airy",ref(false))
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import AnalyticsTrend from "./AnalyticsTrend.vue";
 import AnalyticsRetention from "./AnalyticsRetention.vue";
@@ -68,9 +70,12 @@ const inventoryFilter = ref("");
 const modes: Record<string, string> = {
   off: "未开启", manual: "手动接入", automatic: "自动接入", inconsistent: "需核对", unknown: "未知",
 };
+function perVisitor(pv?:number,uv?:number){return pv!=null&&uv!=null&&uv>0?(pv/uv).toFixed(2):'—'}
+const inventoryMode=ref('')
+const collectionGroups=computed(()=>Object.entries(modes).map(([id,label])=>({id,label,count:inventory.value.filter(v=>v.mode===id).length})))
 const filteredInventory = computed(() => {
   const term = inventoryFilter.value.trim().toLocaleLowerCase();
-  return term ? inventory.value.filter(row => `${row.name} ${row.domain}`.toLocaleLowerCase().includes(term)) : inventory.value;
+  return inventory.value.filter(row=>(!airy.value||!inventoryMode.value||row.mode===inventoryMode.value)&&(!term||(row.name+' '+row.domain).toLocaleLowerCase().includes(term)));
 });
 let inventoryRequest = 0;
 async function loadInventory() {
@@ -538,7 +543,10 @@ const pageRows = computed(() => {
           </template>
           <p v-else-if="!fleetError && !fleetQuery.problem && !fleetLoading" class="analytics-query-status">应用所选日期后查看全部站点汇总。</p>
         </section>
-        <div class="analytics-site-list-actions">
+        <div v-if="airy&&!inventoryError" class="runtime-list protection-links" aria-label="按采集状态筛选">
+          <button v-for="item in collectionGroups" :key="item.id" :aria-pressed="inventoryMode===item.id" @click="inventoryMode=inventoryMode===item.id?'':item.id"><span>{{item.label}}</span><strong>{{item.count}}</strong></button>
+          </div>
+          <div class="analytics-site-list-actions">
           <el-input v-model="inventoryFilter" clearable placeholder="搜索网站名称或域名" aria-label="搜索统计网站" />
           <el-button :loading="inventoryLoading" @click="loadInventory">刷新网站列表</el-button>
           <el-button v-if="!selected" :disabled="!fleet || fleetLoading" @click="exportFleetCSV">导出全站统计 CSV</el-button>
@@ -547,6 +555,9 @@ const pageRows = computed(() => {
         <el-table v-else v-loading="inventoryLoading" :data="rangeInventory" row-key="id" max-height="500" empty-text="没有匹配的网站">
           <el-table-column label="网站" min-width="180">
             <template #default="{row}"><strong>{{ row.name }}</strong><small class="analytics-site-domain">{{ row.domain }}</small></template>
+          </el-table-column>
+          <el-table-column v-if="airy" label="人均浏览" min-width="108">
+            <template #default="{row}">{{ perVisitor(selected?row.pv_24h:row.range_pv,selected?row.uv_24h:row.range_uv) }}</template>
           </el-table-column>
           <el-table-column v-if="selected" key="pv24" prop="pv_24h" label="近 24 小时 PV" min-width="122" sortable>
             <template #default="{row}">{{ row.pv_24h ?? '—' }}</template>

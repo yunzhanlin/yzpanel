@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import {airy} from './appearance'
 import { formatPanelDateTime, panelTimeZone } from "./panelTime";
 import { validAccessPlan, menuPermissionIDs, type AccessPlan } from "./menuPermissions";
 import { apiURL } from "./panelBase";
@@ -165,7 +166,7 @@ const folderSizes = ref<Record<string, number>>({});
 const folderSizeBusy = ref("");
 const selectedPaths = ref<string[]>([]);
 const inspectedPath = ref("");
-const showStructure = ref(false), showDetails = ref(false), gridView = ref(false);
+const showStructure = ref(airy.value && innerWidth>=1024), showDetails = ref(airy.value && innerWidth>=1250), gridView = ref(false);
 const showTabs = ref(true);
 const propertiesOpen = ref(false);
 function toggleDetails() {
@@ -2019,6 +2020,7 @@ onBeforeUnmount(() => {
     <aside v-if="showDetails" class="file-info-column">
       <section class="panel-card file-info-card">
         <div class="file-side-title file-info-title">文件信息<FileToolsMenu :items="fileTools" @command="toolbarMore" /></div>
+        <el-button v-if="airy&&inspectedEntry&&canPreviewImage(inspectedEntry)" @click="previewImage(inspectedEntry)">预览图片</el-button>
         <div class="file-info-folder">
           <span class="el-icon file-entry-icon" :class="inspectedEntry ? fileIconClass(inspectedEntry) : 'folder'" aria-hidden="true" v-html="fileIcon(inspectedEntry)" /><strong>{{ inspectionName }}</strong>
         </div>

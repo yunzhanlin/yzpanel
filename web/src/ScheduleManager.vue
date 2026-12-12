@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import {airy} from './appearance'
+
 import { Calendar, VideoPlay } from "@element-plus/icons-vue";
 
 import { scheduleText, scheduleCron, schedulePayload, weekdayLabels as weekdays, type ScheduleCadence } from "./scheduleCadence";
@@ -297,6 +299,23 @@ const freshDraft = (): Schedule => ({
   updated_at: "",
 });
 const draft = ref<Schedule>(freshDraft());
+const previewTime=ref("")
+watch(()=> {
+ const {schedule_type,timezone,hour,minute,weekday,day_of_month}=draft.value
+ return airy.value&&dialogOpen.value&&draft.value.enabled?{schedule_type,timezone,hour,minute,weekday,day_of_month:schedule_type==='monthly'?day_of_month:0}:null
+},(payload,_,cleanup)=>{
+ previewTime.value=''
+ if(!payload)return
+ let current=true
+ const timer=window.setTimeout(async()=>{
+  try{
+   if(Object.values(payload).some(v=>v===undefined||v===null))throw Error()
+   const {next}=await props.api<{next:number}>('/schedules/preview','POST',payload)
+   if(current)previewTime.value=new Intl.DateTimeFormat('zh-CN',{timeZone:payload.timezone,dateStyle:'medium',timeStyle:'short',hourCycle:'h23'}).format(next*1000)
+  }catch{if(current)previewTime.value='无法计算，请检查周期与时区'}
+ },200)
+ cleanup(()=>{current=false;window.clearTimeout(timer)})
+})
 const logParametersLocked = computed(() => editing.value &&
     runs.value.some((run) => run.schedule_id === draft.value.id && (run.state === "queued" || run.state === "running")) &&
     (draft.value.kind === "log_cleanup" || schedules.value.find((item) => item.id === draft.value.id)?.kind === "log_cleanup"));
@@ -1231,6 +1250,7 @@ defineExpose({ refresh, createSchedule, canRunNow, openRunPicker: () => { if (ca
             日志，并删除早于保留天数的受管轮转文件。</small
           >
         </el-form-item>
+        <p v-if="airy&&draft.enabled" class="schedule-next" role="status">预计下次执行 · {{previewTime||'计算中…'}}（{{draft.timezone}}）</p>
         <el-form-item label="启用状态"
           ><el-switch v-model="draft.enabled" active-text="创建后自动执行"
         /></el-form-item>

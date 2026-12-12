@@ -1,4 +1,5 @@
 <script setup lang="ts" generic="T extends InstalledSoftwareRow">
+import {airy} from './appearance'
 import { computed, ref } from "vue";
 import { Setting } from "@element-plus/icons-vue";
 import SoftwareLogo from "./SoftwareLogo.vue";
@@ -22,6 +23,11 @@ const stateLabels = { running: "运行中", stopped: "已停止", installed: "�
 
 <template>
   <section class="software-installed" aria-label="已安装软件">
+    <div v-if="airy&&rows.length" class="runtime-list" aria-label="常用应用">
+      <button v-for="row in rows.filter(r=>['php','mysql','nginx','phpmyadmin','nginx-waf','website-analytics','website-statistics-v2','redis'].includes(r.family))" :key="row.id" :data-runtime="row.family" @click="emit('settings',row.id)">
+      <SoftwareLogo :family="row.family"/><strong>{{row.name}}</strong><span>{{row.version}}</span><small>{{stateLabels[row.state]}} {{row.listen}}</small>
+      </button>
+    </div>
     <nav class="software-installed-filters" aria-label="已安装状态筛选">
       <button v-for="[id, label] in tabs" :key="id" type="button" :aria-pressed="active === id" @click="active = id">{{ label }} {{ counts[id] }}</button>
     </nav>

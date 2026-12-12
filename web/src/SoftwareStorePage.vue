@@ -3,6 +3,7 @@ import { ArrowUp, Box, Coin, Grid, Monitor, Refresh, Search, Setting, Tools } fr
 import { computed, ref } from "vue";
 
 type Category = { id: string; label: string; count: number };
+const market=defineModel<boolean>("market")
 const mode = defineModel<"browse" | "installed">("mode", { required: true });
 const search = defineModel<string>("search", { required: true });
 const installedSearch = defineModel<string>("installedSearch", { required: true });
@@ -44,18 +45,19 @@ function selectFilter(id: string) {
 
 <template>
   <section class="software-store" aria-labelledby="software-store-title">
-    <h1 id="software-store-title">{{ mode === "browse" ? "应用商店" : "已安装管理" }}</h1>
+    <h1 id="software-store-title">{{ market ? "软件商店" : mode === "browse" ? "应用商店" : "已安装管理" }}</h1>
     <div class="software-store-toolbar">
       <nav aria-label="软件视图">
-        <button type="button" :aria-pressed="mode === 'browse'" @click="mode = 'browse'">应用商店</button>
-        <button type="button" :aria-pressed="mode === 'installed'" @click="mode = 'installed'">已安装管理</button>
+        <button type="button" :aria-pressed="!market && mode === 'browse'" @click="market=false; mode = 'browse'">应用商店</button>
+        <button type="button" :aria-pressed="!market && mode === 'installed'" @click="market=false; mode = 'installed'">已安装管理</button>
+        <button type="button" :aria-pressed="market" @click="market=true">主题市场</button>
       </nav>
-      <nav v-if="mode === 'browse'" class="software-store-filters" aria-label="快捷筛选">
+      <nav v-if="!market && mode === 'browse'" class="software-store-filters" aria-label="快捷筛选">
         <button v-for="[id, label] in quickFilters" :key="id" type="button"
           :aria-pressed="category === 'recommended' ? id === 'recommended' : filter === id"
           @click="selectFilter(id)">{{ label }}</button>
       </nav>
-      <div class="software-store-tools">
+      <div v-if="!market" class="software-store-tools">
         <label class="software-store-search">
           <el-icon><Search /></el-icon>
           <input v-model="currentSearch" type="search" aria-label="搜索软件"
@@ -65,7 +67,7 @@ function selectFilter(id: string) {
         <el-button v-if="mode === 'browse'" :icon="Box" :disabled="!canInstallStack" @click="emit('installStack')">安装 LNMP</el-button>
       </div>
     </div>
-    <slot name="notices" />
+    <slot v-if="market" name="themes"/><template v-else><slot name="notices" />
     <div v-if="mode === 'browse'" class="software-store-body">
       <button type="button" class="software-store-mobile-category" :aria-expanded="mobileCategories" aria-controls="software-store-categories"
         @click="mobileCategories = !mobileCategories">{{ categoryTitle }}</button>
@@ -86,6 +88,6 @@ function selectFilter(id: string) {
         <slot />
       </div>
     </div>
-    <slot v-else name="installed" />
+    <slot v-else name="installed" /></template>
   </section>
 </template>
