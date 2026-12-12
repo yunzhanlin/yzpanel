@@ -237,3 +237,29 @@ test("窄屏计划任务执行记录只显示一次空状态", async ({ page }) 
   const dialog = page.getByRole("dialog", { name: /网站备份.*执行日志/ });
   await expect(dialog.getByText("暂无执行记录", { exact: true }).filter({ visible: true })).toHaveCount(1);
 });
+
+test("清雅立即启用，慢速背景不会清除偏好，损坏背景恢复经典", async ({ page }) => {
+  await mockPanel(page);
+  await page.addInitScript(() => localStorage.setItem("panel-appearance", "qingya"));
+  await page.route("**/api/appearance", route => route.fulfill({ json: {
+    id: "qingya", tokens: { layout: "airy", accent: "jade", icons: "outline", typography: "sans", login: "mist" },
+  } }));
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/api/appearance/mist.jpg", async route => {
+    await held;
+    await route.fulfill({ contentType: "image/jpeg", body: "broken" });
+  });
+  const requested = page.waitForRequest("**/api/appearance/mist.jpg");
+  await page.goto("/", { waitUntil: "domcontentloaded" });
+  await requested;
+  try {
+    await expect(page.locator("html")).toHaveAttribute("data-appearance", "qingya");
+    await page.waitForTimeout(4200);
+    expect(await page.evaluate(() => localStorage.getItem("panel-appearance"))).toBe("qingya");
+  } finally {
+    release();
+  }
+  await expect(page.locator("html")).not.toHaveAttribute("data-appearance", "qingya");
+  expect(await page.evaluate(() => localStorage.getItem("panel-appearance"))).toBeNull();
+});
