@@ -91,7 +91,7 @@ func TestDelegatedSiteProxySettingsAndActivation(t *testing.T) {
 	})}}
 	sessions := map[string]accountSession{}
 	for _, user := range []identity{admin, limited, operator} {
-		session, err := store.authenticateAccount(user.Username, "access-test-password-long", "", server.accountSecretKey, time.Now())
+		session, err := store.authenticateAccount(user.Username, "access-test-password-long", "", server.accountSecretKey, time.Now(), "")
 		if err != nil {
 			t.Fatal(err)
 		}

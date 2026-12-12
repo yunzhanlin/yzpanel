@@ -25,7 +25,7 @@ func TestSessionIdleExpiryAndPolicyRevision(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Now().Truncate(time.Second)
-	session, err := s.authenticateAccount("admin", "test-password-long", "", key, now)
+	session, err := s.authenticateAccount("admin", "test-password-long", "", key, now, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -174,7 +174,7 @@ func TestSessionPolicyMigrationPreservesActiveLogin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	session, err := s.authenticateAccount("admin", "test-password-long", "", key, time.Now())
+	session, err := s.authenticateAccount("admin", "test-password-long", "", key, time.Now(), "")
 	if err != nil {
 		t.Fatal(err)
 	}

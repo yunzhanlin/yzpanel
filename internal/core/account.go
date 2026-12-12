@@ -184,7 +184,7 @@ func consumeAccountFactor(tx *sql.Tx, a accountProof, key []byte, code string, n
 	}
 	return nil
 }
-func issueAccountSession(tx *sql.Tx, a accountProof, now time.Time, rotate bool) (accountSession, error) {
+func issueAccountSession(tx *sql.Tx, a accountProof, now time.Time, rotate bool, tokenPrefix string) (accountSession, error) {
 	var e error
 	if rotate {
 		_, e = tx.Exec(`DELETE FROM sessions WHERE user_id=?`, a.ID)
@@ -195,11 +195,11 @@ func issueAccountSession(tx *sql.Tx, a accountProof, now time.Time, rotate bool)
 	if _, e = tx.Exec(`DELETE FROM sessions WHERE expires_at<=?`, now.Unix()); e != nil {
 		return accountSession{}, e
 	}
-	session := accountSession{Username: a.Username, Token: Token(), CSRF: Token()}
+	session := accountSession{Username: a.Username, Token: tokenPrefix + Token(), CSRF: Token()}
 	_, e = tx.Exec(`INSERT INTO sessions(token_hash,user_id,csrf,expires_at,last_activity_at) VALUES(?,?,?,?,?)`, Hash(session.Token), a.ID, session.CSRF, now.Add(12*time.Hour).Unix(), now.Unix())
 	return session, e
 }
-func (s *Store) authenticateAccount(username, password, code string, key []byte, now time.Time) (accountSession, error) {
+func (s *Store) authenticateAccount(username, password, code string, key []byte, now time.Time, tokenPrefix string) (accountSession, error) {
 	checked, e := s.authenticatePassword(username, password)
 	if e != nil {
 		return accountSession{}, e
@@ -216,7 +216,7 @@ func (s *Store) authenticateAccount(username, password, code string, key []byte,
 	if e = consumeAccountFactor(tx, a, key, code, now); e != nil {
 		return accountSession{}, errCredentials
 	}
-	result, e := issueAccountSession(tx, a, now, false)
+	result, e := issueAccountSession(tx, a, now, false, tokenPrefix)
 	if e != nil {
 		return result, e
 	}
@@ -239,7 +239,7 @@ func newRecoveryCodes(tx *sql.Tx, id string) ([]string, error) {
 	}
 	return out, nil
 }
-func (s *Store) changeAccount(action, sessionHash, csrf string, in accountInput, key []byte, now time.Time) (accountResult, error) {
+func (s *Store) changeAccount(action, sessionHash, csrf string, in accountInput, key []byte, now time.Time, tokenPrefix string) (accountResult, error) {
 	var result accountResult
 	if action == "password" && (len(in.NewPassword) < 12 || len(in.NewPassword) > 72) || action == "profile" && in.NewPassword != "" && (len(in.NewPassword) < 12 || len(in.NewPassword) > 72) {
 		return result, errors.New("新密码需为 12–72 字节")
@@ -364,7 +364,7 @@ func (s *Store) changeAccount(action, sessionHash, csrf string, in accountInput,
 		return result, errors.New("不支持的账户操作")
 	}
 	if action != "setup" {
-		result.accountSession, e = issueAccountSession(tx, a, now, true)
+		result.accountSession, e = issueAccountSession(tx, a, now, true, tokenPrefix)
 		if e != nil {
 			return result, e
 		}
@@ -394,7 +394,7 @@ func (a *Server) accountRoutes(m *http.ServeMux) {
 			return
 		}
 		cookie, _, _ := a.sessionCookie(r)
-		out, e := a.Store.changeAccount(r.PathValue("action"), Hash(cookie.Value), u.CSRF, in, a.accountSecretKey, time.Now())
+		out, e := a.Store.changeAccount(r.PathValue("action"), Hash(cookie.Value), u.CSRF, in, a.accountSecretKey, time.Now(), publicHTTPFromRequest(r).tokenPrefix)
 		if e != nil {
 			_ = a.Store.Audit(u.Username, "account.change", "account", "denied")
 			fail(w, 400, e.Error())

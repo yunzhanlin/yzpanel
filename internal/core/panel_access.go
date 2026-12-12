@@ -138,6 +138,7 @@ func (s *Store) PanelAccess() (PanelAccess, error) {
 }
 
 var panelHTTPEntryPattern = regexp.MustCompile(`^[A-Za-z0-9]{8,10}$`)
+var legacyPanelHTTPEntryPattern = regexp.MustCompile(`^[a-f0-9]{32,64}$`)
 
 func normalizePanelAccess(v PanelAccess) (PanelAccess, error) {
 	v.Domain = strings.ToLower(strings.TrimSpace(v.Domain))

@@ -366,21 +366,18 @@ func (a *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'")
 	if r.Header.Get("X-Panel-Connection") == "public-http" {
 		w.Header().Set("Cache-Control", "no-store")
-		if r.Method == http.MethodGet || r.Method == http.MethodHead {
-			switch r.URL.Path {
-			case "/":
-				w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-				if r.Method == http.MethodGet {
-					_, _ = io.WriteString(w, "面板管理请使用 HTTPS 或 SSH 隧道。\n")
-				}
-				return
-			case "/api/health":
-				a.mux.ServeHTTP(w, r)
+		access, ok := a.publicHTTPAccess(r)
+		if !ok {
+			fail(w, http.StatusForbidden, "公网 HTTP 管理入口不可用")
+			return
+		}
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			if r.URL.Path == "/api/bootstrap" || r.Header.Get("Origin") != access.origin {
+				fail(w, http.StatusForbidden, "公网 HTTP 请求未通过来源或初始化校验")
 				return
 			}
 		}
-		fail(w, http.StatusForbidden, "面板管理请使用 HTTPS 或 SSH 隧道")
-		return
+		r = r.WithContext(context.WithValue(r.Context(), publicHTTPKey{}, access))
 	}
 	// Only the two explicit public telemetry endpoints have their own origin and
 	// payload policy. This does not relax the admin API or its CSRF checks.
@@ -430,6 +427,9 @@ func decode(w http.ResponseWriter, r *http.Request, x any) bool {
 	return true
 }
 func (a *Server) originAllowed(r *http.Request, origin string) bool {
+	if access := publicHTTPFromRequest(r); access.origin != "" {
+		return access.origin == origin
+	}
 	for _, allowed := range strings.Split(a.Config.Origin, ",") {
 		if strings.TrimSpace(allowed) == origin {
 			return true
@@ -455,7 +455,11 @@ func (a *Server) originAllowed(r *http.Request, origin string) bool {
 }
 func (a *Server) cookie(w http.ResponseWriter, r *http.Request, value string, maxAge int) {
 	secure := r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https"
-	http.SetCookie(w, &http.Cookie{Name: a.sessionCookieName(), Value: value, Path: "/", HttpOnly: true, Secure: secure, SameSite: http.SameSiteStrictMode, MaxAge: maxAge})
+	name, path := a.sessionCookieName(), "/"
+	if access := publicHTTPFromRequest(r); access.origin != "" {
+		name, path = name+"_http", access.path
+	}
+	http.SetCookie(w, &http.Cookie{Name: name, Value: value, Path: path, HttpOnly: true, Secure: secure, SameSite: http.SameSiteStrictMode, MaxAge: maxAge})
 }
 func (a *Server) allowed(r *http.Request) bool {
 	return a.allowedScope(r, "login")
@@ -577,7 +581,7 @@ func (a *Server) login(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusTooManyRequests, "登录验证繁忙，请稍后再试")
 		return
 	}
-	session, e := a.Store.authenticateAccount(v.Username, v.Password, v.Code, a.accountSecretKey, time.Now())
+	session, e := a.Store.authenticateAccount(v.Username, v.Password, v.Code, a.accountSecretKey, time.Now(), publicHTTPFromRequest(r).tokenPrefix)
 	if e != nil {
 		if errors.Is(e, errCredentials) {
 			_ = a.Store.RecordLoginEvent(v.Username, clientRemoteIP(r), "denied")

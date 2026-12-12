@@ -96,7 +96,7 @@ func accountFixture(t *testing.T) (*Store, []byte, accountSession, time.Time) {
 		t.Fatal(e)
 	}
 	now := time.Unix(1788849000, 0)
-	session, e := s.authenticateAccount("admin", "test-password-long", "", key, now)
+	session, e := s.authenticateAccount("admin", "test-password-long", "", key, now, "")
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -105,11 +105,11 @@ func accountFixture(t *testing.T) (*Store, []byte, accountSession, time.Time) {
 func TestAccountProfileEmailAndPasswordAreAtomic(t *testing.T) {
 	s, key, session, now := accountFixture(t)
 	for _, invalid := range []string{"name <admin@example.com>", "invalid", strings.Repeat("a", 256) + "@example.com"} {
-		if _, e := s.changeAccount("profile", Hash(session.Token), session.CSRF, accountInput{Password: "test-password-long", Email: invalid}, key, now); e == nil {
+		if _, e := s.changeAccount("profile", Hash(session.Token), session.CSRF, accountInput{Password: "test-password-long", Email: invalid}, key, now, ""); e == nil {
 			t.Fatalf("accepted invalid email %q", invalid)
 		}
 	}
-	result, e := s.changeAccount("profile", Hash(session.Token), session.CSRF, accountInput{Password: "test-password-long", NewPassword: "new-password-long", Email: "admin@example.com"}, key, now)
+	result, e := s.changeAccount("profile", Hash(session.Token), session.CSRF, accountInput{Password: "test-password-long", NewPassword: "new-password-long", Email: "admin@example.com"}, key, now, "")
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -117,13 +117,13 @@ func TestAccountProfileEmailAndPasswordAreAtomic(t *testing.T) {
 	if e = s.DB.QueryRow(`SELECT email FROM account_profiles`).Scan(&email); e != nil || email != "admin@example.com" {
 		t.Fatalf("email not saved: %q %v", email, e)
 	}
-	if _, e = s.authenticateAccount("admin", "test-password-long", "", key, now); e == nil {
+	if _, e = s.authenticateAccount("admin", "test-password-long", "", key, now, ""); e == nil {
 		t.Fatal("old password remained valid")
 	}
-	if _, e = s.authenticateAccount("admin", "new-password-long", "", key, now); e != nil {
+	if _, e = s.authenticateAccount("admin", "new-password-long", "", key, now, ""); e != nil {
 		t.Fatal(e)
 	}
-	if _, e = s.changeAccount("profile", Hash(session.Token), session.CSRF, accountInput{Password: "new-password-long", Email: ""}, key, now); e == nil {
+	if _, e = s.changeAccount("profile", Hash(session.Token), session.CSRF, accountInput{Password: "new-password-long", Email: ""}, key, now, ""); e == nil {
 		t.Fatal("previous session remained valid")
 	}
 	if result.Token == "" || result.CSRF == "" {
@@ -133,7 +133,7 @@ func TestAccountProfileEmailAndPasswordAreAtomic(t *testing.T) {
 func TestAccountMFARecoveryAndSessionTransactions(t *testing.T) {
 	s, key, session, now := accountFixture(t)
 	change := func(action string, sess accountSession, code, newPassword string) (accountResult, error) {
-		return s.changeAccount(action, Hash(sess.Token), sess.CSRF, accountInput{Password: "test-password-long", Code: code, NewPassword: newPassword}, key, now)
+		return s.changeAccount(action, Hash(sess.Token), sess.CSRF, accountInput{Password: "test-password-long", Code: code, NewPassword: newPassword}, key, now, "")
 	}
 	setup, e := change("setup", session, "", "")
 	if e != nil {
@@ -147,7 +147,7 @@ func TestAccountMFARecoveryAndSessionTransactions(t *testing.T) {
 		t.Fatal("setup expiry")
 	}
 	// Pending setup must not alter password-only login.
-	second, e := s.authenticateAccount("admin", "test-password-long", "", key, now)
+	second, e := s.authenticateAccount("admin", "test-password-long", "", key, now, "")
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -158,21 +158,21 @@ func TestAccountMFARecoveryAndSessionTransactions(t *testing.T) {
 	if _, e = change("disable", second, "", ""); e == nil {
 		t.Fatal("prior session survived MFA activation")
 	}
-	if _, e = s.authenticateAccount("admin", "test-password-long", "", key, now); e == nil {
+	if _, e = s.authenticateAccount("admin", "test-password-long", "", key, now, ""); e == nil {
 		t.Fatal("password bypassed MFA")
 	}
-	if _, e = s.authenticateAccount("admin", "test-password-long", hotp(raw, uint64(now.Unix()/30), 6), key, now); e == nil {
+	if _, e = s.authenticateAccount("admin", "test-password-long", hotp(raw, uint64(now.Unix()/30), 6), key, now, ""); e == nil {
 		t.Fatal("setup OTP reused for login")
 	}
 	firstCode := enabled.RecoveryCodes[0]
-	if _, e = s.authenticateAccount("admin", "wrong password", firstCode, key, now); e == nil {
+	if _, e = s.authenticateAccount("admin", "wrong password", firstCode, key, now, ""); e == nil {
 		t.Fatal("wrong password accepted")
 	}
 	var wins atomic.Int32
 	var wg sync.WaitGroup
 	for range 2 {
 		wg.Go(func() {
-			if _, e := s.authenticateAccount("admin", "test-password-long", firstCode, key, now); e == nil {
+			if _, e := s.authenticateAccount("admin", "test-password-long", firstCode, key, now, ""); e == nil {
 				wins.Add(1)
 			}
 		})
@@ -183,11 +183,11 @@ func TestAccountMFARecoveryAndSessionTransactions(t *testing.T) {
 	}
 	now = now.Add(30 * time.Second)
 	otp := hotp(raw, uint64(now.Unix()/30), 6)
-	logged, e := s.authenticateAccount("admin", "test-password-long", otp, key, now)
+	logged, e := s.authenticateAccount("admin", "test-password-long", otp, key, now, "")
 	if e != nil {
 		t.Fatal(e)
 	}
-	if _, e = s.authenticateAccount("admin", "test-password-long", otp, key, now); !errors.Is(e, errCredentials) {
+	if _, e = s.authenticateAccount("admin", "test-password-long", otp, key, now, ""); !errors.Is(e, errCredentials) {
 		t.Fatal("OTP reused", e)
 	}
 	changed, e := change("password", logged, enabled.RecoveryCodes[1], "changed-password-long")
@@ -197,22 +197,22 @@ func TestAccountMFARecoveryAndSessionTransactions(t *testing.T) {
 	if _, e = change("disable", logged, enabled.RecoveryCodes[2], ""); e == nil {
 		t.Fatal("old session changed security")
 	}
-	if _, e = s.authenticateAccount("admin", "test-password-long", enabled.RecoveryCodes[2], key, now); e == nil {
+	if _, e = s.authenticateAccount("admin", "test-password-long", enabled.RecoveryCodes[2], key, now, ""); e == nil {
 		t.Fatal("old password still accepted")
 	}
 	// This recovery code remains valid because the wrong password never consumes it.
-	final, e := s.authenticateAccount("admin", "changed-password-long", enabled.RecoveryCodes[2], key, now)
+	final, e := s.authenticateAccount("admin", "changed-password-long", enabled.RecoveryCodes[2], key, now, "")
 	if e != nil {
 		t.Fatal(e)
 	}
-	out, e := s.changeAccount("disable", Hash(final.Token), final.CSRF, accountInput{Password: "changed-password-long", Code: enabled.RecoveryCodes[3]}, key, now)
+	out, e := s.changeAccount("disable", Hash(final.Token), final.CSRF, accountInput{Password: "changed-password-long", Code: enabled.RecoveryCodes[3]}, key, now, "")
 	if e != nil {
 		t.Fatal(e)
 	}
 	if out.Token == changed.Token {
 		t.Fatal("session not rotated")
 	}
-	if _, e = s.authenticateAccount("admin", "changed-password-long", "", key, now); e != nil {
+	if _, e = s.authenticateAccount("admin", "changed-password-long", "", key, now, ""); e != nil {
 		t.Fatal(e)
 	}
 	rows, e := s.DB.Query(`SELECT action,result FROM audit_logs`)
@@ -236,7 +236,7 @@ func TestAccountMFARecoveryAndSessionTransactions(t *testing.T) {
 func TestAccountExpiredSetupRescueAndRecoveryRotation(t *testing.T) {
 	s, key, session, now := accountFixture(t)
 	call := func(action string, sess accountSession, code string, when time.Time) (accountResult, error) {
-		return s.changeAccount(action, Hash(sess.Token), sess.CSRF, accountInput{Password: "test-password-long", Code: code}, key, when)
+		return s.changeAccount(action, Hash(sess.Token), sess.CSRF, accountInput{Password: "test-password-long", Code: code}, key, when, "")
 	}
 	setup, e := call("setup", session, "", now)
 	if e != nil {
@@ -260,10 +260,10 @@ func TestAccountExpiredSetupRescueAndRecoveryRotation(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	if _, e = s.authenticateAccount("admin", "test-password-long", enabled.RecoveryCodes[1], key, expired); e == nil {
+	if _, e = s.authenticateAccount("admin", "test-password-long", enabled.RecoveryCodes[1], key, expired, ""); e == nil {
 		t.Fatal("old recovery set survived regeneration")
 	}
-	if _, e = s.authenticateAccount("admin", "test-password-long", rotated.RecoveryCodes[0], key, expired); e != nil {
+	if _, e = s.authenticateAccount("admin", "test-password-long", rotated.RecoveryCodes[0], key, expired, ""); e != nil {
 		t.Fatal(e)
 	}
 	if e = s.RecoverAccount("unknown", "local-reset-password"); e == nil {
@@ -279,7 +279,7 @@ func TestAccountExpiredSetupRescueAndRecoveryRotation(t *testing.T) {
 			t.Fatal("rescue retained state", table, n)
 		}
 	}
-	if _, e = s.authenticateAccount("admin", "local-reset-password", "", key, expired); e != nil {
+	if _, e = s.authenticateAccount("admin", "local-reset-password", "", key, expired, ""); e != nil {
 		t.Fatal(e)
 	}
 }

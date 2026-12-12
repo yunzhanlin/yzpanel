@@ -156,7 +156,7 @@ def print_login_guidance():
     print("在自己的电脑执行 SSH 转发（替换 SSH_USER、SERVER_IP；SSH_PORT 为实际 SSH 端口）：")
     print("ssh -p " + port + " -N -L 127.0.0.1:19110:127.0.0.1:19100 SSH_USER@SERVER_IP")
     print("保持转发连接，然后在自己的电脑打开：http://127.0.0.1:19110/")
-    print("公网 HTTP 提示路径：/" + entry + "/；远程管理可继续使用 SSH 隧道，或登录后配置 HTTPS。")
+    print("启用公网 HTTP 时，登录路径：/" + entry + "/；登录后可在面板设置中选用 HTTPS。")
 
 
 def main():

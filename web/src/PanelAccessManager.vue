@@ -337,7 +337,7 @@ onBeforeUnmount(() => { accountPassword.value = ""; accountNewPassword.value = "
           class="access-form compact-access-form basic-access-form"
           @submit.prevent="save"
         >
-          <el-form-item :label="showHTTPBasics ? '面板端口' : 'HTTPS 端口'"><el-input-number v-model="basicPort" :min="1024" :max="65535" controls-position="right" :aria-label="showHTTPBasics ? '面板 HTTP 端口' : '面板 HTTPS 端口'" /><div class="form-help">{{ showHTTPBasics ? (draft.http_enabled ? 'HTTP 公网入口仅显示访问提示' : 'HTTP 入口尚未启用，可在入口设置中开启') : 'HTTPS 监听端口，仅在本机网关内使用' }}</div></el-form-item>
+          <el-form-item :label="showHTTPBasics ? '面板端口' : 'HTTPS 端口'"><el-input-number v-model="basicPort" :min="1024" :max="65535" controls-position="right" :aria-label="showHTTPBasics ? '面板 HTTP 端口' : '面板 HTTPS 端口'" /><div class="form-help">{{ showHTTPBasics ? (draft.http_enabled ? '可通过公网 HTTP 登录，HTTPS 可另行启用' : 'HTTP 入口尚未启用，可在入口设置中开启') : 'HTTPS 监听端口，仅在本机网关内使用' }}</div></el-form-item>
           <el-form-item label="面板地址"><el-input v-if="showHTTPBasics" v-model="draft.http_ip" aria-label="面板 HTTP 地址" placeholder="服务器公网 IPv4 地址" /><el-input v-else :model-value="draft.domain" readonly aria-label="面板 HTTPS 地址" placeholder="请填写管理域名" /><div class="form-help">{{ showHTTPBasics ? '填写安装服务器的 IPv4 地址' : '通过绑定域名访问 HTTPS 面板' }}</div></el-form-item>
           <el-form-item label="面板域名" :required="draft.https_enabled">
             <el-input
@@ -499,7 +499,7 @@ onBeforeUnmount(() => { accountPassword.value = ""; accountNewPassword.value = "
             <span v-else class="http-entry-disabled">未启用</span>
             <button v-if="publicHTTPURL" type="button" class="http-entry-copy" aria-label="复制公网面板入口" @click.stop.prevent="copyPublicHTTPURL">复制</button>
           </summary>
-          <div class="setting-line"><span>启用公网访问提示</span><el-switch v-model="draft.http_enabled" aria-label="启用公网 HTTP 入口" /></div>
+          <div class="setting-line"><span>允许公网 HTTP 登录</span><el-switch v-model="draft.http_enabled" aria-label="启用公网 HTTP 入口" /></div>
           <el-form label-position="left" label-width="96px" class="access-form compact-access-form">
             <el-form-item label="服务器 IP"><el-input v-model="draft.http_ip" aria-label="公网入口 IPv4" placeholder="192.0.2.10" :disabled="!draft.http_enabled" /></el-form-item>
             <el-form-item label="访问端口"><el-input-number v-model="draft.http_port" :min="1024" :max="65535" aria-label="公网 HTTP 端口" :disabled="!draft.http_enabled" /></el-form-item>
