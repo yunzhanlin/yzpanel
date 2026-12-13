@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import FpmPerformance from "./FpmPerformance.vue"
 import MetricStrip from "./MetricStrip.vue";
-import { processColumns, sampleProcess, type ProcessSample } from "./serviceSamples";
+import { phpColumns, sampleProcess, type ProcessSample } from "./serviceSamples";
 import ServiceWindow from './ServiceWindow.vue'
 
 import { Download, Setting, Delete } from "@element-plus/icons-vue";
@@ -29,7 +29,7 @@ interface PoolDiagnostics {
   service_invocation?: string;
   state: "running" | "failed" | "stopped" | "unknown";
   sampled_at: string;
-  metrics: { tasks?: number; memory_bytes?: number; cpu_nanoseconds?: number };
+  metrics: { listen_queue?: number; listen_queue_len?: number; workers?: number; tasks?: number; memory_bytes?: number; cpu_nanoseconds?: number };
   journal?: string;
   journal_state: "ready" | "restricted" | "unavailable";
   log_truncated?: boolean;
@@ -295,6 +295,10 @@ function downloadPoolText(text: string, filename: string) {
 }
 
 const poolSamples = ref<ProcessSample[]>([]);
+const queuePeak = computed(() => {
+  const depths = poolSamples.value.map(row => row.values[3]).filter(v => v !== null);
+  return depths.length ? Math.max(...depths) : undefined;
+});
 const autoPool = ref(false);
 let poolTimer: ReturnType<typeof setInterval> | undefined;
 watch([tab, release, poolSiteID, visible], () => {
@@ -327,7 +331,8 @@ async function refreshPool() {
     poolReport.value = report;
     if (tab.value === "diagnostics") {
       const generation = serviceInvocationValid(report.service_invocation) ? report.service_invocation : undefined;
-      poolSamples.value = report.state === "running" ? sampleProcess(poolSamples.value, report.sampled_at, generation, report.metrics) : [];
+      poolSamples.value = report.state === "running" ? sampleProcess(poolSamples.value, report.sampled_at, generation, report.metrics,
+        [report.metrics.listen_queue, report.metrics.workers]) : [];
     }
   } catch (cause) {
     if (current === poolRequest) {
@@ -769,14 +774,16 @@ defineExpose({ inspect });
           <el-button v-if="canEditSite && poolSiteID" link type="primary" class="php-pool-settings" @click="openSiteParameters(poolSiteID)">调整站点 PHP 参数</el-button>
           <div v-if="view.name === 'diagnostics'" class="svc-tools">
             <el-checkbox v-model="autoPool">每 5 秒采样</el-checkbox>
-            <span class="svc-tip">仅统计所选网站。CPU 按同次启动的两个样本计算，单核为 100%。</span>
+            <span class="svc-tip">仅统计所选网站。队列为等待接收的请求数，峰值取最近 60 次采样。CPU 单核为 100%。</span>
           </div>
           <div v-loading="poolLoading && !currentPoolReport" class="php-pool-diagnostics">
-            <MetricStrip v-if="view.name === 'diagnostics'" title="PHP-FPM" :columns="processColumns" :samples="poolSamples"/>
+            <MetricStrip v-if="view.name === 'diagnostics'" title="PHP-FPM" :columns="phpColumns" :samples="poolSamples"/>
             <el-alert v-if="poolError" :title="poolError" type="error" :closable="false" />
             <template v-if="currentPoolReport">
               <dl v-if="view.name === 'diagnostics'" class="php-runtime-details">
                 <dt>服务状态</dt><dd>{{ poolStates[currentPoolReport.state] }}</dd>
+                <dt>队列监听上限</dt><dd>{{ currentPoolReport.metrics.listen_queue_len ?? '—' }}</dd>
+                <dt>队列采样峰值</dt><dd>{{ queuePeak ?? '—' }}</dd>
                 <dt>进程管理方式</dt><dd>{{ selectedPool?.settings?.php?.process_manager || '继承配置' }}</dd>
                 <dt>最大子进程数</dt><dd>{{ selectedPool?.settings?.php?.max_children ?? '继承配置' }}</dd>
                 <dt>回收请求数</dt><dd>{{ selectedPool?.settings?.php?.max_requests ?? '继承配置' }}</dd>

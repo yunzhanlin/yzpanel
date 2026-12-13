@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -26,6 +27,65 @@ func systemdPoolCounter(value string) *uint64 {
 	return &n
 }
 
+// Read the kernel queue without opening a FastCGI connection or waking an idle pool.
+func parsePHPQueue(raw, path string) (depth, limit, inode uint64, ok bool) {
+	for _, line := range strings.Split(raw, "\n") {
+		f := strings.Fields(line)
+		if len(f) < 5 || f[4] != path {
+			continue
+		}
+		if ok || len(f) != 8 || f[0] != "u_str" || f[1] != "LISTEN" || f[6] != "*" || f[7] != "0" {
+			return 0, 0, 0, false
+		}
+		a, e1 := strconv.ParseUint(f[2], 10, 32)
+		b, e2 := strconv.ParseUint(f[3], 10, 32)
+		id, e3 := strconv.ParseUint(f[5], 10, 64)
+		if e1 != nil || e2 != nil || e3 != nil || id == 0 {
+			return 0, 0, 0, false
+		}
+		depth, limit, inode, ok = a, b, id, true
+	}
+	return
+}
+
+func (s *Service) samplePHPQueue(ctx context.Context, path, master, group string, m *core.PHPPoolMetrics) {
+	pid, err := strconv.ParseUint(master, 10, 31)
+	if err != nil || pid < 2 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+	defer cancel()
+	raw, err := s.Config.Run(ctx, "/usr/bin/ss", "-H", "-x", "-l", "-n", "src", path)
+	if err != nil {
+		return
+	}
+	depth, limit, inode, ok := parsePHPQueue(raw, path)
+	if !ok {
+		return
+	}
+	proc := "/proc/" + master
+	cg, err := os.ReadFile(proc + "/cgroup")
+	if err != nil || strings.TrimSpace(string(cg)) != "0::"+group {
+		return
+	}
+	children, childErr := os.ReadFile(proc + "/task/" + master + "/children")
+	fds, err := os.ReadDir(proc + "/fd")
+	if err != nil || len(fds) > 128 {
+		return
+	}
+	want := fmt.Sprintf("socket:[%d]", inode)
+	for _, fd := range fds {
+		if target, _ := os.Readlink(proc + "/fd/" + fd.Name()); target == want {
+			m.ListenQueue, m.ListenQueueLen = &depth, &limit
+			if childErr == nil {
+				n := uint64(len(bytes.Fields(children)))
+				m.Workers = &n
+			}
+			return
+		}
+	}
+}
+
 func (s *Service) samplePHPPool(ctx context.Context, instance string, readJournal, readSlowLog, readConfig bool) (core.PHPPoolDiagnostics, error) {
 	out := core.PHPPoolDiagnostics{JournalState: "restricted"}
 	unit, err := monitoredUnit(monitoredServiceRequest{Kind: "php", ResourceID: instance})
@@ -42,7 +102,7 @@ func (s *Service) samplePHPPool(ctx context.Context, instance string, readJourna
 		return out, err
 	}
 	out.SiteID, out.ReleaseID, out.InstanceID = site.ID, site.PHPVersionID, instance
-	raw, err := s.Config.Run(ctx, "/usr/bin/systemctl", "show", unit, "--property=Id,LoadState,ActiveState,SubState,ControlGroup,TasksCurrent,MemoryCurrent,CPUUsageNSec,Job,InvocationID")
+	raw, err := s.Config.Run(ctx, "/usr/bin/systemctl", "show", unit, "--property=Id,LoadState,ActiveState,SubState,ControlGroup,TasksCurrent,MemoryCurrent,CPUUsageNSec,Job,InvocationID,MainPID")
 	if err != nil {
 		return out, err
 	}
@@ -56,6 +116,9 @@ func (s *Service) samplePHPPool(ctx context.Context, instance string, readJourna
 		out.Metrics = core.PHPPoolMetrics{
 			Tasks: systemdPoolCounter(p["TasksCurrent"]), MemoryBytes: systemdPoolCounter(p["MemoryCurrent"]),
 			CPUNanoseconds: systemdPoolCounter(p["CPUUsageNSec"]),
+		}
+		if out.ServiceInvocation != "" && !readJournal && !readSlowLog && !readConfig && s.Config.SystemRoot == "/" {
+			s.samplePHPQueue(ctx, poolSocket(site), p["MainPID"], p["ControlGroup"], &out.Metrics)
 		}
 	case p["LoadState"] == "loaded" && p["ActiveState"] == "failed":
 		out.State = "failed"

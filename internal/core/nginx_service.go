@@ -125,9 +125,13 @@ func (a *Server) nginxRuntimeDiagnostics(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	if !canReadLogs {
+		connections := out["connections"]
 		out = map[string]any{
 			"metrics": out["metrics"], "checked_at": out["checked_at"],
 			"metrics_error": out["metrics_error"], "sample_generation": out["sample_generation"], "log_restricted": true,
+		}
+		if metricsOnly && fullAdministrator(access) && len(access.SiteIDs) == 0 && connections != nil {
+			out["connections"] = connections
 		}
 	}
 	w.Header().Set("Cache-Control", "no-store")

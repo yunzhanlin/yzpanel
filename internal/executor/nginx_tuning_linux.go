@@ -167,6 +167,10 @@ func (s *Service) applyNginxTuning(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	settings, err := nginxWorkerSettingsFromConfig(config)
+	if !in.EditStatus && settings.StatusSocket != in.Settings.StatusSocket {
+		refuse("请刷新页面后再修改连接采集设置")
+		return
+	}
 	if !in.EditHTTP && settings.HTTP != in.Settings.HTTP {
 		refuse("旧版页面不能覆盖 HTTP 参数，请刷新后再保存")
 		return
@@ -181,6 +185,10 @@ func (s *Service) applyNginxTuning(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	data, err := settings.render(config, in.Settings)
+	if err == nil && in.Settings.StatusSocket && !settings.StatusSocket && !s.prepareStatusSocket() {
+		refuse("连接采集目录不可用或套接字已占用")
+		return
+	}
 	if err != nil || s.validateNginxTuningCandidate(ctx, binary, data) != nil {
 		refuse("Nginx 候选配置未通过原生校验或超过可用文件描述符限制")
 		return
@@ -218,6 +226,10 @@ func (s *Service) applyNginxTuning(w http.ResponseWriter, r *http.Request) {
 	}
 	after, err := s.reloadNginxTuningGeneration(handoff, before)
 	if err != nil {
+		fail()
+		return
+	}
+	if in.Settings.StatusSocket && s.nginxConnections(handoff) == nil {
 		fail()
 		return
 	}

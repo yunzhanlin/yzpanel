@@ -1,5 +1,6 @@
 <script setup lang="ts">
 
+import { responseTimes } from "./serviceSamples"
 import ServiceWindow from './ServiceWindow.vue'
 
 import { computed, onBeforeUnmount, ref, watch } from "vue";
@@ -119,10 +120,7 @@ watch([autoProbe, tab], ([enabled, page]) => {
     if (!document.hidden && running.value && !loading.value && !props.busy && !changingHTTPS.value) void refresh();
   }, 10000);
 });
-const recentMean = computed(() => {
-  const samples = probes.value.filter(p => p.code >= 200 && p.code < 400);
-  return samples.length ? Math.round(samples.reduce((sum,p) => sum+p.elapsed,0) / samples.length) + " ms" : "—";
-});
+const latency = computed(() => responseTimes(probes.value));
 function downloadChecks() {
   if (!displayed.value.length) return;
   const data = displayed.value.map(p => [new Date(p.time).toISOString(), p.code, p.elapsed, p.db].join(","));
@@ -616,7 +614,9 @@ onBeforeUnmount(() => { stopProbes(); ++request; clearHTTPSProof(); });
         <div class="svc-kpis">
          <div>最近 5 次 HTTP<strong>{{lastFive.filter(x=>x.code>=200&&x.code<400).length}} / {{lastFive.length}} 正常</strong></div>
          <div>最近响应耗时<strong>{{report ? report.listener.elapsed_ms + " ms" : "—"}}</strong></div>
-         <div>成功响应均值<strong>{{recentMean}}</strong></div>
+         <div>成功响应均值<strong>{{latency ? latency.mean + " ms" : "—"}}</strong></div>
+         <div>成功响应 P95<strong>{{latency ? latency.p95 + " ms" : "—"}}</strong></div>
+         <div>成功响应峰值<strong>{{latency ? latency.peak + " ms" : "—"}}</strong></div>
          <div>数据库连接<strong>{{probes[0]?.db || '未采集'}}</strong></div>
         </div>
         <div class="svc-tools">
@@ -624,7 +624,7 @@ onBeforeUnmount(() => { stopProbes(); ++request; clearHTTPSProof(); });
           <el-button :disabled="!displayed.length" @click="downloadChecks">导出检查记录</el-button>
           <span>本次会话 {{probes.length}} / 20 条</span>
         </div>
-        <p class="svc-tip">隐藏页面时暂停采样，离开诊断页后停止。HTTP 响应和数据库连通性分别记录。</p>
+        <p class="svc-tip">隐藏页面时暂停采样，离开诊断页后停止。耗时统计取本次会话最近 20 次检查中的成功响应，数据库连通性单独记录。</p>
         <nav class="svc-filter" aria-label="连接诊断筛选">
           <button v-for="[key,label,items] in probeFilters" type="button" :key="key" :aria-pressed="probeFilter===key" @click="probeFilter=key">{{label}} {{items.length}}</button>
         </nav>

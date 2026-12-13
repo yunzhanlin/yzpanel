@@ -6,6 +6,9 @@ import (
 )
 
 type PHPPoolMetrics struct {
+	ListenQueue    *uint64 `json:"listen_queue,omitempty"`
+	ListenQueueLen *uint64 `json:"listen_queue_len,omitempty"`
+	Workers        *uint64 `json:"workers,omitempty"`
 	Tasks          *uint64 `json:"tasks,omitempty"`
 	MemoryBytes    *uint64 `json:"memory_bytes,omitempty"`
 	CPUNanoseconds *uint64 `json:"cpu_nanoseconds,omitempty"`

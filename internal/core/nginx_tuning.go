@@ -8,9 +8,10 @@ import (
 )
 
 type NginxWorkerSettings struct {
-	HTTP        NginxHTTPSettings `json:"http"`
-	Processes   string            `json:"processes"`
-	Connections uint32            `json:"connections"`
+	StatusSocket bool              `json:"status_socket,omitempty"`
+	HTTP         NginxHTTPSettings `json:"http"`
+	Processes    string            `json:"processes"`
+	Connections  uint32            `json:"connections"`
 }
 
 func (v NginxWorkerSettings) Valid() bool {
@@ -25,6 +26,7 @@ func (v NginxWorkerSettings) Valid() bool {
 }
 
 type NginxTuningRequest struct {
+	EditStatus       bool                `json:"edit_status,omitempty"`
 	EditHTTP         bool                `json:"edit_http,omitempty"`
 	ExpectedRevision string              `json:"expected_revision"`
 	Settings         NginxWorkerSettings `json:"settings"`

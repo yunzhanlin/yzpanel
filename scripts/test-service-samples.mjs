@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {sampleProcess, processColumns, sampleCSV, kibRate, sqlCount, transactionRate, nginxLogRows} from "../web/src/serviceSamples.ts";
+import {counterRate, responseTimes, phpColumns, nginxColumns, sampleProcess, processColumns, sampleCSV, kibRate, sqlCount, transactionRate, nginxLogRows} from "../web/src/serviceSamples.ts";
 
 const at = (n) => new Date(1797100000000 + n*1000).toISOString();
 const samples = sampleProcess([],at(0),"a",{cpu_nanoseconds:12,memory_bytes:0,tasks:2});
@@ -43,4 +43,24 @@ test("Nginx levels are classified from the prefix, independently from the keywor
   assert.deepEqual(nginxLogRows(log,"").map(i=>i.level),["warn","error","其他","emerg"]);
   assert.deepEqual(nginxLogRows(log," FIRST ").map(i=>i.level),["warn"]);
   assert.deepEqual(nginxLogRows("",""),[]);
+});
+
+test("queue and connection series retain zero and leave unavailable samples blank",()=>{
+  const php=sampleProcess([],at(0),"a",{},[0,1]);
+  assert.equal(php[0].values.length,phpColumns.length);
+  assert.deepEqual(php[0].values.slice(3),[0,1]);
+  const ng=sampleProcess([],at(0),"a",{},[3,0,-1,undefined]);
+  assert.equal(ng[0].values.length,nginxColumns.length);
+  assert.ok(sampleCSV(nginxColumns,ng).endsWith(",3,0,,"));
+});
+test("connection attempts require a consistent interval and monotonic totals",()=>{
+  assert.equal(counterRate("8","10",5),.4);
+  assert.equal(counterRate("8","7",5),null);
+  assert.equal(counterRate("0","1",0),null);
+});
+test("response statistics exclude failures and use the nearest rank",()=>{
+  const failed={code:500,elapsed:5000};
+  assert.equal(responseTimes([failed]),undefined);
+  const probes=Array.from({length:20},(_,i)=>({code:200,elapsed:19-i}));
+  assert.deepEqual(responseTimes([...probes,failed]),{mean:10,p95:18,peak:19});
 });

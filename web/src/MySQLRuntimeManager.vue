@@ -2,7 +2,7 @@
 
 import {mysqlHealth} from './runtimeParameters'
 import {mysqlTrend,parseSlowQueries} from './serviceMetrics'
-import { kibRate, sqlCount, sqlColumns, transactionRate, type Sample } from "./serviceSamples";
+import { counterRate, kibRate, sqlCount, sqlColumns, transactionRate, type Sample } from "./serviceSamples";
 import MetricStrip from './MetricStrip.vue'
 import ServiceWindow from './ServiceWindow.vue'
 
@@ -185,6 +185,8 @@ watch([visible, tab, selected, busy, transportRevision, diagnosticsRevision], as
         diff?.qps ?? null, sqlCount(result.counters.threads_connected), sqlCount(result.counters.threads_running),
         rate("bytes_received"), rate("bytes_sent"),
         prev && diff ? transactionRate(prev.counters, result.counters, diff.elapsed) : null,
+        prev && diff ? counterRate(prev.counters.connections, result.counters.connections, diff.elapsed) : null,
+        diff?.aborted === undefined ? null : diff.aborted / diff.elapsed,
       ] }] : [];
       trend.value = diff;
       lastSample.value = ready ? result : undefined;

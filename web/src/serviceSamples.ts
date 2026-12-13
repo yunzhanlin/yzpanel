@@ -2,7 +2,9 @@ export type Sample = { at: number; values: (number | null)[] };
 export type Column = readonly [string, string];
 type Counters = { tasks?: number; memory_bytes?: number; cpu_nanoseconds?: number };
 export const processColumns = [["内存", "MiB"], ["CPU", "%"], ["服务任务", "个"]] as const;
-export const sqlColumns = [["每秒查询", "QPS"], ["连接线程", "个"], ["活跃线程", "个"], ["接收", "KiB/s"], ["发送", "KiB/s"], ["提交与回滚", "次/s"]] as const;
+export const phpColumns = [...processColumns, ["请求队列", "个"], ["子进程", "个"]] as const;
+export const nginxColumns = [...processColumns, ["活动连接", "个"], ["读取请求头", "个"], ["写入响应", "个"], ["空闲等待", "个"]] as const;
+export const sqlColumns = [["每秒查询", "QPS"], ["连接线程", "个"], ["活跃线程", "个"], ["接收", "KiB/s"], ["发送", "KiB/s"], ["提交与回滚", "次/s"], ["连接尝试", "次/s"], ["失败连接", "次/s"]] as const;
 
 function count(value: unknown) {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
@@ -10,10 +12,24 @@ function count(value: unknown) {
 export function sqlCount(value: unknown) {
   return typeof value === "string" && /^\d+$/.test(value) ? count(Number(value)) : null;
 }
-export function kibRate(before: unknown, after: unknown, elapsed: number) {
+export function counterRate(before: unknown, after: unknown, elapsed: number) {
   const a = sqlCount(before), b = sqlCount(after);
   return a !== null && b !== null && b >= a && Number.isFinite(elapsed) && elapsed >= 1 && elapsed <= 300
-    ? (b - a) / 1024 / elapsed : null;
+    ? (b - a) / elapsed : null;
+}
+export function kibRate(before: unknown, after: unknown, elapsed: number) {
+  const rate = counterRate(before, after, elapsed);
+  return rate === null ? null : rate / 1024;
+}
+export function responseTimes(probes: { elapsed: number; code: number }[]) {
+  const times = probes.filter(p => p.code >= 200 && p.code < 400 && count(p.elapsed) !== null)
+    .map(p => p.elapsed).sort((a,b) => a-b);
+  if (!times.length) return;
+  return {
+    mean: Math.round(times.reduce((sum,v) => sum+v,0) / times.length),
+    p95: times[Math.ceil(times.length * .95)-1],
+    peak: times[times.length-1],
+  };
 }
 export function transactionRate(before: Record<string,string>, after: Record<string,string>, elapsed: number) {
   if (!Number.isFinite(elapsed) || elapsed < 1 || elapsed > 300) return null;
@@ -26,7 +42,7 @@ export function transactionRate(before: Record<string,string>, after: Record<str
   return Number.isSafeInteger(total) ? total / elapsed : null;
 }
 export type ProcessSample = Sample & { generation?: string; cpu: number | null };
-export function sampleProcess(history: ProcessSample[], timestamp: string, generation: string | undefined, metrics?: Counters): ProcessSample[] {
+export function sampleProcess(history: ProcessSample[], timestamp: string, generation: string | undefined, metrics?: Counters, extra: unknown[] = []): ProcessSample[] {
   const at = Date.parse(timestamp);
   if (!Number.isFinite(at) || !metrics) return [];
   const prev = history.at(-1);
@@ -37,7 +53,7 @@ export function sampleProcess(history: ProcessSample[], timestamp: string, gener
     (cpu === null || prev.cpu === null || cpu >= prev.cpu);
   const usage = continuous && ms >= 1000 && cpu !== null && prev.cpu !== null ? (cpu - prev.cpu) / (ms * 10000) : null;
   return [...(continuous ? history.slice(-59) : []), {
-    at, generation, cpu, values: [memory === null ? null : memory / 1048576, usage, count(metrics.tasks)],
+    at, generation, cpu, values: [memory === null ? null : memory / 1048576, usage, count(metrics.tasks), ...extra.map(count)],
   }];
 }
 

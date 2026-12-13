@@ -45,6 +45,9 @@ func (s *Service) nginxDiagnostics(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if r.URL.RawQuery == "metrics=1" {
+		if counters := s.nginxConnections(ctx); counters != nil {
+			out["connections"] = counters
+		}
 		out["log_restricted"] = true
 		respond(w, 200, out)
 		return

@@ -8,6 +8,7 @@ type Http=Record<string,string>
 const http=ref<Http>({})
 interface Settings {
   http?:Http;
+  status_socket?: boolean;
   processes: string;
   connections: number;
 }
@@ -27,6 +28,8 @@ const props = defineProps<{ api: <T>(path: string, method?: string, body?: unkno
 const emit = defineEmits<{ busy: [value: boolean];saved:[] }>();
 const endpoint = "/runtimes/nginx/tuning";
 const current = ref<TuningStatus>();
+const statusSocket = ref(false);
+const statusChanged = computed(() => statusSocket.value !== !!current.value?.settings.status_socket);
 const mode = ref<"auto" | "fixed">("auto"), processes = ref<number>(), connections = ref<number>();
 const error = ref(""), notice = ref(""), operation = ref<"read" | "save" | "recover">();
 let sequence = 0;
@@ -48,7 +51,7 @@ const draft = computed<Settings | undefined>(() => {
   const fixed = processes.value, available = connections.value;
   if (available === undefined || !Number.isInteger(available) || available < 16 || available > 65536) return;
   if(httpError.value)return
-  const extra=current.value?.settings.http?{http:{...http.value}}:{}
+  const extra = { status_socket: statusSocket.value, ...(current.value?.settings.http ? {http:{...http.value}} : {}) };
   if (mode.value === "auto") return { ...extra,processes: "auto", connections: available };
   if (fixed === undefined || !Number.isInteger(fixed) || fixed < 1 || fixed > 32) return;
   return { ...extra,processes: String(fixed), connections: available };
@@ -78,7 +81,7 @@ function useDraft(){
  editing.value=false
 }
 const dirty = computed(() => current.value && draft.value &&
-  (httpChanges.value.length>0 || current.value.settings.connections !== draft.value.connections || current.value.settings.processes !== draft.value.processes));
+  (statusChanged.value || httpChanges.value.length>0 || current.value.settings.connections !== draft.value.connections || current.value.settings.processes !== draft.value.processes));
 
 function accept(status: TuningStatus) {
   if (status.recovery_pending) { current.value = status; return; }
@@ -91,6 +94,7 @@ function accept(status: TuningStatus) {
   mode.value = status.settings.processes === "auto" ? "auto" : "fixed";
   processes.value = mode.value === "fixed" ? Number(status.settings.processes) : 1;
   connections.value = status.settings.connections;
+  statusSocket.value = !!status.settings.status_socket;
 }
 
 async function refresh() {
@@ -119,7 +123,7 @@ async function apply(recover = false) {
   try {
     const request = recover
       ? "核对待处理记录，保留备份，并确认恢复后的 Nginx 配置。"
-      : `工作进程 ${settings!.processes === "auto" ? "自动" : settings!.processes}，每个进程最多 ${settings!.connections} 个连接。改动 ${httpChanges.value.length} 项 HTTP 参数。保存会备份主配置并平滑重载。`;
+      : `工作进程 ${settings!.processes === "auto" ? "自动" : settings!.processes}，每个进程最多 ${settings!.connections} 个连接。改动 ${httpChanges.value.length} 项 HTTP 参数。${statusChanged.value ? (statusSocket.value ? "开启" : "关闭") + "本机连接采集。" : ""}保存会备份主配置并平滑重载。`;
     const confirmed = await ElMessageBox.confirm(request, title, {
       confirmButtonText: recover ? "核对并恢复" : "备份并应用", cancelButtonText: "取消", type: "warning",
     }).then(() => true, () => false);
@@ -131,11 +135,11 @@ async function apply(recover = false) {
       notice.value = "已核对原配置恢复结果。";
       await refresh();
     } else {
-      const out = await props.api<TuningResult>(endpoint, "POST", { expected_revision: status.revision, settings,edit_http:!!settings?.http });
+      const out = await props.api<TuningResult>(endpoint, "POST", { expected_revision: status.revision, settings, edit_status: true, edit_http:!!settings?.http });
       if (generation !== sequence) return;
       if (out.previous_revision !== status.revision || out.status.revision === status.revision ||
         !/^[a-f0-9]{32}$/.test(out.backup_id) || out.status.recovery_pending ||
-        httpFields.some(([k])=>out.status.settings.http?.[k]!==settings!.http?.[k]) || out.status.settings.processes !== settings!.processes || out.status.settings.connections !== settings!.connections) {
+        httpFields.some(([k])=>out.status.settings.http?.[k]!==settings!.http?.[k]) || !!out.status.settings.status_socket !== !!settings!.status_socket || out.status.settings.processes !== settings!.processes || out.status.settings.connections !== settings!.connections) {
         throw new Error("性能配置回执无法核对，请刷新");
       }
       accept(out.status);
@@ -197,6 +201,10 @@ void refresh();
             <el-input-number v-model="connections" :min="16" :max="65536" :precision="0" aria-label="worker_connections" />
           </el-form-item>
         </div>
+        <el-form-item label="本机连接采集">
+          <el-switch v-model="statusSocket" aria-label="本机连接采集"/>
+          <span>使用专用 Unix 套接字读取 stub_status，不开放 TCP 端口</span>
+        </el-form-item>
       </el-form>
       <el-form v-if="current.settings.http" class="svc-fields" label-width="252px" label-position="left" :disabled="!!operation">
         <el-form-item v-for="[key,label,hint] in httpFields" :key="key" :label="key" :class="{'tune-edited':http[key]!==current.settings.http[key]}">
@@ -222,7 +230,7 @@ worker_connections　{{current.settings.connections}} → {{draft.connections}}<
       </template>
     </template>
     <div class="nginx-performance-actions">
-      <span v-if="!editing && draft && dirty">待应用 {{ httpChanges.length + Number(current?.settings.processes !== draft.processes) + Number(current?.settings.connections !== draft.connections) }} 项</span>
+      <span v-if="!editing && draft && dirty">待应用 {{ Number(statusChanged) + httpChanges.length + Number(current?.settings.processes !== draft.processes) + Number(current?.settings.connections !== draft.connections) }} 项</span>
       <el-button :disabled="!!operation" @click="refresh">刷新配置</el-button>
       <el-button v-if="current && !current.recovery_pending" type="primary" :disabled="!!operation || editing || !dirty || !draft" @click="apply()">保存并重载</el-button>
     </div>

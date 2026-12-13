@@ -16,6 +16,10 @@ type httpParam struct {
 
 var errHTTPDirective = errors.New("HTTP 参数的作用域、格式或原始配置无法核对")
 
+const nginxStatusDir = "/var/lib/panel-executor/nginx-status"
+const nginxStatusSocket = nginxStatusDir + "/metrics.sock"
+const nginxStatusBlock = "\n    server {\n        listen unix:" + nginxStatusSocket + ";\n        server_name localhost;\n        access_log off;\n        location = /status { stub_status; }\n        location / { return 404; }\n    } # yzpanel private counters"
+
 const addedSuffix = "; # managed by yzpanel"
 
 func managedHTTPLine(key, value string) string { return "\n    " + key + " " + value + addedSuffix }
@@ -71,6 +75,9 @@ func (s *nginxWorkerSettings) scanHTTP(data []byte, tokens []statisticsNginxToke
 	}
 	if blocks != 1 {
 		s.httpStart = 0
+	} else if bytes.HasPrefix(data[s.httpStart:], []byte(nginxStatusBlock+"\n")) {
+		s.StatusSocket = true
+		s.httpStart += len(nginxStatusBlock)
 	}
 }
 func (s nginxWorkerSettings) limits() (locked, removable []string) {
@@ -117,17 +124,28 @@ func (s nginxWorkerSettings) render(data []byte, next core.NginxWorkerSettings) 
 			added = append(added, managedHTTPLine(key, *v))
 		}
 	}
-	if len(added) > 0 {
+	if len(added) > 0 || s.StatusSocket != next.StatusSocket {
 		sort.Strings(added)
 		// Mark only complete lines owned by the panel. Never swallow adjacent content.
-		if s.httpStart >= len(data) || data[s.httpStart] != '\n' {
+		if s.httpStart == 0 || s.httpStart >= len(data) || data[s.httpStart] != '\n' {
 			return nil, errHTTPDirective
 		}
+		start := s.httpStart
 		var lines string
+		if s.StatusSocket != next.StatusSocket {
+			if next.StatusSocket {
+				if bytes.Contains(data, []byte(nginxStatusSocket)) {
+					return nil, errHTTPDirective
+				}
+				lines = nginxStatusBlock
+			} else {
+				start -= len(nginxStatusBlock)
+			}
+		}
 		for _, line := range added {
 			lines += line
 		}
-		patches = append(patches, patch{s.httpStart, s.httpStart, lines})
+		patches = append(patches, patch{start, s.httpStart, lines})
 	}
 	sort.Slice(patches, func(i, j int) bool {
 		if patches[i].start == patches[j].start {

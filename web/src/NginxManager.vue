@@ -1,7 +1,7 @@
 <script setup lang="ts">
 
 import ConfigBrowser from './ConfigBrowser.vue'
-import { logLevels, nginxLogRows, processColumns, sampleProcess, type LogLevel, type ProcessSample } from "./serviceSamples";
+import { logLevels, nginxLogRows, nginxColumns, sampleProcess, type LogLevel, type ProcessSample } from "./serviceSamples";
 import MetricStrip from './MetricStrip.vue'
 import ServiceWindow from './ServiceWindow.vue'
 
@@ -44,6 +44,7 @@ const tuningBusy = ref(false);
 const serviceBusy = computed(() => reloading.value || changingService.value || tuningBusy.value);
 const reloadMessage = ref<{ text: string; type: "success" | "warning" }>();
 interface Diagnostics {
+  connections?: { active: number; reading: number; writing: number; waiting: number; accepts: number; handled: number; requests: number };
   metrics: { tasks?: number; memory_bytes?: number; cpu_nanoseconds?: number };
   checked_at: string;
   sample_generation?: string;
@@ -131,7 +132,8 @@ async function refreshDiagnostics() {
       if (load && (!result.metrics || !Number.isFinite(Date.parse(result.checked_at)))) throw Error("负载样本不完整");
       diagnostics.value = result;
       history.value = load && !result.metrics_error
-        ? sampleProcess(history.value, result.checked_at, result.sample_generation, result.metrics) : [];
+        ? sampleProcess(history.value, result.checked_at, result.sample_generation, result.metrics,
+          [result.connections?.active, result.connections?.reading, result.connections?.writing, result.connections?.waiting]) : [];
     }
   } catch (cause) {
     if (current === diagnosticsRequest) {
@@ -370,11 +372,21 @@ SHA-256: {{ info.config_sha256 }}</pre></details>
       </el-tab-pane>
       <el-tab-pane label="负载状态" name="load" lazy>
         <el-checkbox v-model="loadAutoRefresh">每 5 秒更新负载</el-checkbox>
-        <MetricStrip title="Nginx" :samples="history" :columns="processColumns"/>
+        <MetricStrip title="Nginx" :samples="history" :columns="nginxColumns"/>
         <section v-loading="diagnosticsLoading && !diagnostics" class="nginx-status-body">
           <template v-if="diagnostics">
             <el-alert v-if="diagnostics.metrics_error" :title="diagnostics.metrics_error" type="warning" :closable="false" />
-            <dl v-else class="nginx-status-grid">
+            <p v-else-if="diagnostics.connections" class="svc-tip">全机连接数包含本次状态查询。读取、写入、等待分别对应 Reading、Writing、Waiting。</p>
+            <p v-else-if="info && !info.config_restricted && (!selected || selected === info.selected_id)" class="svc-tip">
+              未取得连接计数。<el-button link type="primary" @click="tab='tuning'">检查本机连接采集</el-button>
+            </p>
+            <p v-else class="svc-tip">全机连接计数不可用或权限受限。</p>
+            <dl v-if="!diagnostics.metrics_error" class="nginx-status-grid">
+              <template v-if="diagnostics.connections">
+                <dt>累计接受连接</dt><dd>{{ metric(diagnostics.connections.accepts) }}</dd>
+                <dt>累计处理连接</dt><dd>{{ metric(diagnostics.connections.handled) }}</dd>
+                <dt>累计请求</dt><dd>{{ metric(diagnostics.connections.requests) }}</dd>
+              </template>
               <dt>服务任务数</dt><dd>{{ metric(diagnostics.metrics.tasks) }}</dd>
               <dt>当前入口</dt><dd>{{ info?.selection_matches_process ? shortVersion : "待核对" }}</dd>
               <dt>CPU 使用率</dt><dd>{{ loadCPU === undefined ? '等待同次启动的两次采样' : metric(loadCPU, 1, '%') + '（单核为 100%）' }}</dd>
