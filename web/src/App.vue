@@ -2090,6 +2090,11 @@ const healthState = computed(() => panelHealthState(healthInput.value));
 const sampleIsCurrent = computed(() => panelSampleIsCurrent(healthInput.value));
 
 const series = (field: "cpu" | "memory") => resourceSeries(samples.value.map(s=>s[field]));
+const overviewStatus = computed(() => {
+  if (!healthInput.value.permitted) return "未授权";
+  if (overviewReadError.value) return "读取失败";
+  return sampleIsCurrent.value ? "已连接" : "待核对";
+});
 const go = (key: string) => {
   if (!canOpenView(accessPlan.value, key)) return;
   themeMarket.value=false; const previousView = view.value;
@@ -3175,11 +3180,10 @@ onUnmounted(() => {
                 <span>托管网站</span><el-icon><Monitor /></el-icon>
               </div>
               <div class="metric-number">
-                {{ overview?.counts?.sites ?? "—" }}<span>个</span>
+                {{ overview?.counts?.sites ?? "—" }}<span v-if="overview?.counts?.sites != null">个</span>
               </div>
               <div v-if="canReadPath(accessPlan,'/sites')" class="site-count-detail">
-                <span class="live-dot"></span
-                >{{ runningSiteCount }} 个运行中<span v-if="unknownSiteCount"> · {{ unknownSiteCount }} 个待检查</span>
+                <span v-if="runningSiteCount" class="live-dot"></span>{{ runningSiteCount }} 个运行中<span v-if="unknownSiteCount"> · {{ unknownSiteCount }} 个待检查</span>
               </div>
               <button v-if="canOpenView(accessPlan, 'sites')" class="text-link metric-footer" @click="go('sites')">
                 查看全部网站 <el-icon><ArrowRight /></el-icon>
@@ -3233,14 +3237,14 @@ onUnmounted(() => {
                     stroke-width="2.5"
                   />
                   <text
-                    v-if="samples.length < 2"
+                    v-if="!series('cpu').length && !series('memory').length"
                     x="360"
                     y="105"
                     text-anchor="middle"
                     fill="#8c9993"
                     font-size="13"
                   >
-                    正在收集采样数据
+                    {{ overviewReadError ? "采样读取失败" : samples.length < 2 ? "等待采样" : "暂无连续采样" }}
                   </text>
                 </svg>
               </div>
@@ -3261,20 +3265,20 @@ onUnmounted(() => {
                 <div><strong>Nginx</strong><small>网站入口</small></div>
                 <el-tag
                   disable-transitions
-                  :type="overview?.nginx_active ? 'success' : 'danger'"
+                  :type="!sampleIsCurrent ? 'info' : overview?.nginx_active ? 'success' : 'warning'"
                   effect="light"
                   round
-                  >{{ overview?.nginx_active ? "运行中" : "待检查" }}</el-tag
+                  >{{ !sampleIsCurrent ? "待核对" : overview?.nginx_active ? "运行中" : "待检查" }}</el-tag
                 >
               </div>
               <div class="service-row">
                 <span class="software-icon panel-icon"><el-icon v-if="airy"><MostlyCloudy/></el-icon><PanelIcon v-else name="brand" /></span>
                 <div>
-                  <strong>Panel API</strong><small>管理服务与任务队列</small>
+                  <strong>面板 API</strong><small>总览数据读取</small>
                 </div>
-                <el-tag disable-transitions type="success" effect="light" round
-                  >已连接</el-tag
-                >
+                <el-tag disable-transitions :type="sampleIsCurrent ? 'success' : overviewReadError ? 'danger' : 'info'" effect="light" round>
+                  {{ overviewStatus }}
+                </el-tag>
               </div>
               <template v-if="airy&&canReadPath(accessPlan,'/runtimes')">
                 <div v-for="rt in runtimes.installed.filter(r=>['php','mysql','redis'].includes(r.family)).slice(0,4)" :key="rt.id" class="service-row">
@@ -3644,7 +3648,7 @@ onUnmounted(() => {
                 </el-empty>
               </div>
             <template #installed>
-              <InstalledSoftwareTable :rows="storeInstalledRows" @reset-search="storeInstalledSearch = ''" @settings="openInstalledSoftware">
+              <InstalledSoftwareTable :rows="storeInstalledRows" :searching="!!storeInstalledSearch.trim()" @reset-search="storeInstalledSearch = ''" @settings="openInstalledSoftware">
                 <template #action="{ row }">
                   <el-button v-if="row.app?.update" size="small" type="warning" :icon="Top"
                     :disabled="storeUpdateDisabled(row.app.entry)" @click="submitStoreUpdate(row.app.entry)">升级</el-button>

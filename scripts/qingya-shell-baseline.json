@@ -1,6 +1,6 @@
 {
   "file": "web/src/App.vue",
-  "current_sha256": "efe69f4e94fc3e7ebe29812994130a9e6812a1ab54e26f3577e511b1c7d2cddf",
+  "current_sha256": "86d09c5df51445f6c69260d66dfb4a7a09db0dbf98dbc66c4773870a453882ca",
   "previous_sha256": "c284f36cda1ccd26ac9af0b267ccc458c539426e84bb233e4d4cad36163c99ec",
   "changes": [
     {
@@ -40,8 +40,8 @@
       "previous": "};\nconst auditActionLabel = (action: string) => rebootAuditActions[action] || action;\nconst statusType = (s: string): \"success\" | \"warning\" | \"danger\" | \"info\" =>\n"
     },
     {
-      "current": "  if (!canOpenView(accessPlan.value, key)) return;\n  themeMarket.value=false; const previousView = view.value;\n  if (key === \"nginx-waf\") wafPageVisited.value = true;\n",
-      "previous": "  if (!canOpenView(accessPlan.value, key)) return;\n  const previousView = view.value;\n  if (key === \"nginx-waf\") wafPageVisited.value = true;\n"
+      "current": "const series = (field: \"cpu\" | \"memory\") => resourceSeries(samples.value.map(s=>s[field]));\nconst overviewStatus = computed(() => {\n  if (!healthInput.value.permitted) return \"未授权\";\n  if (overviewReadError.value) return \"读取失败\";\n  return sampleIsCurrent.value ? \"已连接\" : \"待核对\";\n});\nconst go = (key: string) => {\n  if (!canOpenView(accessPlan.value, key)) return;\n  themeMarket.value=false; const previousView = view.value;\n  if (key === \"nginx-waf\") wafPageVisited.value = true;\n",
+      "previous": "const series = (field: \"cpu\" | \"memory\") => resourceSeries(samples.value.map(s=>s[field]));\nconst go = (key: string) => {\n  if (!canOpenView(accessPlan.value, key)) return;\n  const previousView = view.value;\n  if (key === \"nginx-waf\") wafPageVisited.value = true;\n"
     },
     {
       "current": "onMounted(async () => {\n  void verifyAppearance();\n  setTheme(localStorage.getItem(\"panel-theme\") === \"dark\" ? \"dark\" : \"light\");\n",
@@ -100,20 +100,28 @@
       "previous": "              <el-progress\n                v-if=\"overviewMetric('memory_percent')!==null\"\n                :percentage=\"overviewMetric('memory_percent')!\"\n"
     },
     {
-      "current": "              <div class=\"metric-number\">\n                {{ overview?.counts?.sites ?? \"—\" }}<span>个</span>\n              </div>\n              <div v-if=\"canReadPath(accessPlan,'/sites')\" class=\"site-count-detail\">\n                <span class=\"live-dot\"></span\n",
-      "previous": "              <div class=\"metric-number\">\n                {{ overview?.counts?.sites || 0 }}<span>个</span>\n              </div>\n              <div class=\"site-count-detail\">\n                <span class=\"live-dot\"></span\n"
+      "current": "              <div class=\"metric-number\">\n                {{ overview?.counts?.sites ?? \"—\" }}<span v-if=\"overview?.counts?.sites != null\">个</span>\n              </div>\n              <div v-if=\"canReadPath(accessPlan,'/sites')\" class=\"site-count-detail\">\n                <span v-if=\"runningSiteCount\" class=\"live-dot\"></span>{{ runningSiteCount }} 个运行中<span v-if=\"unknownSiteCount\"> · {{ unknownSiteCount }} 个待检查</span>\n              </div>\n",
+      "previous": "              <div class=\"metric-number\">\n                {{ overview?.counts?.sites || 0 }}<span>个</span>\n              </div>\n              <div class=\"site-count-detail\">\n                <span class=\"live-dot\"></span\n                >{{ runningSiteCount }} 个运行中<span v-if=\"unknownSiteCount\"> · {{ unknownSiteCount }} 个待检查</span>\n              </div>\n"
     },
     {
       "current": "          <div class=\"dashboard-grid\">\n            <OverviewTrend ref=\"overviewTrend\" v-if=\"airy\" :key=\"accessEpoch\" :api=\"timedPanelRead\" :samples=\"samples\" :history-allowed=\"canReadPath(accessPlan,'/monitor')\"/>\n            <section v-else class=\"panel-card resource-chart\">\n              <div class=\"card-heading\">\n",
       "previous": "          <div class=\"dashboard-grid\">\n            <section class=\"panel-card resource-chart\">\n              <div class=\"card-heading\">\n"
     },
     {
-      "current": "              <div class=\"service-row\">\n                <span class=\"software-icon panel-icon\"><el-icon v-if=\"airy\"><MostlyCloudy/></el-icon><PanelIcon v-else name=\"brand\" /></span>\n                <div>\n",
-      "previous": "              <div class=\"service-row\">\n                <span class=\"software-icon panel-icon\"><PanelIcon name=\"brand\" /></span>\n                <div>\n"
+      "current": "                  <text\n                    v-if=\"!series('cpu').length && !series('memory').length\"\n                    x=\"360\"\n",
+      "previous": "                  <text\n                    v-if=\"samples.length < 2\"\n                    x=\"360\"\n"
     },
     {
-      "current": "              </div>\n              <template v-if=\"airy&&canReadPath(accessPlan,'/runtimes')\">\n                <div v-for=\"rt in runtimes.installed.filter(r=>['php','mysql','redis'].includes(r.family)).slice(0,4)\" :key=\"rt.id\" class=\"service-row\">\n                  <SoftwareLogo :family=\"rt.family\"/><div><strong>{{rt.family==='php'?'PHP':rt.family==='mysql'?'MySQL':'Redis'}} {{rt.version}}</strong></div>\n                  <button class=\"text-link\" :disabled=\"rt.family==='mysql'&&!canOpenView(accessPlan,'databases')\" @click=\"go('runtimes');openRuntimeSettings(rt.family,rt.id)\">{{rt.status==='installed'||rt.status==='verified_base'?'已安装':'待核对'}}</button>\n                </div>\n              </template>\n              <div class=\"network-box\">\n",
-      "previous": "              </div>\n              <div class=\"network-box\">\n"
+      "current": "                  >\n                    {{ overviewReadError ? \"采样读取失败\" : samples.length < 2 ? \"等待采样\" : \"暂无连续采样\" }}\n                  </text>\n",
+      "previous": "                  >\n                    正在收集采样数据\n                  </text>\n"
+    },
+    {
+      "current": "                  disable-transitions\n                  :type=\"!sampleIsCurrent ? 'info' : overview?.nginx_active ? 'success' : 'warning'\"\n                  effect=\"light\"\n                  round\n                  >{{ !sampleIsCurrent ? \"待核对\" : overview?.nginx_active ? \"运行中\" : \"待检查\" }}</el-tag\n                >\n",
+      "previous": "                  disable-transitions\n                  :type=\"overview?.nginx_active ? 'success' : 'danger'\"\n                  effect=\"light\"\n                  round\n                  >{{ overview?.nginx_active ? \"运行中\" : \"待检查\" }}</el-tag\n                >\n"
+    },
+    {
+      "current": "              <div class=\"service-row\">\n                <span class=\"software-icon panel-icon\"><el-icon v-if=\"airy\"><MostlyCloudy/></el-icon><PanelIcon v-else name=\"brand\" /></span>\n                <div>\n                  <strong>面板 API</strong><small>总览数据读取</small>\n                </div>\n                <el-tag disable-transitions :type=\"sampleIsCurrent ? 'success' : overviewReadError ? 'danger' : 'info'\" effect=\"light\" round>\n                  {{ overviewStatus }}\n                </el-tag>\n              </div>\n              <template v-if=\"airy&&canReadPath(accessPlan,'/runtimes')\">\n                <div v-for=\"rt in runtimes.installed.filter(r=>['php','mysql','redis'].includes(r.family)).slice(0,4)\" :key=\"rt.id\" class=\"service-row\">\n                  <SoftwareLogo :family=\"rt.family\"/><div><strong>{{rt.family==='php'?'PHP':rt.family==='mysql'?'MySQL':'Redis'}} {{rt.version}}</strong></div>\n                  <button class=\"text-link\" :disabled=\"rt.family==='mysql'&&!canOpenView(accessPlan,'databases')\" @click=\"go('runtimes');openRuntimeSettings(rt.family,rt.id)\">{{rt.status==='installed'||rt.status==='verified_base'?'已安装':'待核对'}}</button>\n                </div>\n              </template>\n              <div class=\"network-box\">\n",
+      "previous": "              <div class=\"service-row\">\n                <span class=\"software-icon panel-icon\"><PanelIcon name=\"brand\" /></span>\n                <div>\n                  <strong>Panel API</strong><small>管理服务与任务队列</small>\n                </div>\n                <el-tag disable-transitions type=\"success\" effect=\"light\" round\n                  >已连接</el-tag\n                >\n              </div>\n              <div class=\"network-box\">\n"
     },
     {
       "current": "            :nginx=\"runtimes.installed.find(r => r.id === runtimes.active_nginx)?.version || runtimes.installed.find(r => r.family === 'nginx')?.version || ''\"\n            :traffic=\"siteTodayBytes\" :traffic-summary=\"siteTraffic\" :traffic-stale=\"siteTrafficError?date(siteTraffic?.updated_at||''):''\" :state=\"siteRuntimeLabel\" :state-class=\"siteRuntimeClass\" :tls=\"siteTLSState\"\n            @create=\"createOpen = true\" @refresh=\"refresh(); loadSiteTraffic(true)\" @settings=\"openSiteSettings\"\n",
@@ -130,6 +138,10 @@
     {
       "current": "                  <div class=\"runtime-card-head\">\n                    <span class=\"software-icon panel-icon\"><el-icon v-if=\"airy\"><MostlyCloudy/></el-icon><PanelIcon v-else name=\"brand\" /></span>\n                    <div class=\"runtime-product\">\n                      <h2>云栈面板</h2>\n                      <span class=\"runtime-panel-version\" :title=\"panelVersion\" :aria-label=\"`当前面板版本：${panelVersionLabel(panelVersion)}`\" tabindex=\"0\">{{ panelVersionLabel(panelVersion) }}</span>\n                    </div>\n",
       "previous": "                  <div class=\"runtime-card-head\">\n                    <span class=\"software-icon panel-icon\"><PanelIcon name=\"brand\" /></span>\n                    <div class=\"runtime-product\">\n                      <h2>云栈面板</h2>\n                      <span class=\"runtime-panel-version\" :title=\"panelVersion\" :aria-label=\"`当前面板版本：${panelVersion}`\" tabindex=\"0\">{{ panelVersion }}</span>\n                    </div>\n"
+    },
+    {
+      "current": "            <template #installed>\n              <InstalledSoftwareTable :rows=\"storeInstalledRows\" :searching=\"!!storeInstalledSearch.trim()\" @reset-search=\"storeInstalledSearch = ''\" @settings=\"openInstalledSoftware\">\n                <template #action=\"{ row }\">\n",
+      "previous": "            <template #installed>\n              <InstalledSoftwareTable :rows=\"storeInstalledRows\" @reset-search=\"storeInstalledSearch = ''\" @settings=\"openInstalledSoftware\">\n                <template #action=\"{ row }\">\n"
     },
     {
       "current": "          </el-drawer>\n          <details v-if=\"!themeMarket && storeView === 'browse'\" class=\"software-store-extra panel-card\">\n            <summary>安装任务与常用组合</summary>\n",

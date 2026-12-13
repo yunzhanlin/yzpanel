@@ -1146,7 +1146,7 @@ const uptime = computed(() => {
   flex: 1;
   min-height: 0;
   padding: 0;
-  background: radial-gradient(circle at 70% 30%, #1b252c, #11191f 72%);
+  background: #11191f;
   color: #e7edf0;
   font:
     13px/1.45 ui-monospace,

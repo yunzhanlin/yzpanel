@@ -294,3 +294,75 @@ test("下载清雅背景时刷新，不清除新页面的偏好", async ({ page 
     release();
   }
 });
+
+test("概览读取失败和过期时不沿用上次的连接状态", async ({ page }) => {
+  await page.clock.install();
+  await mockPanel(page, { signedIn: true });
+  let state = "normal";
+  await page.route("**/api/overview", route => state === "failed"
+    ? route.fulfill({ status: 503, json: { error: "暂时无法采样" } })
+    : route.fulfill({ json: {
+        sampled_at: new Date(state === "stale" ? 0 : Date.now()).toISOString(),
+        nginx_active: state !== "inactive", uptime_seconds: 7200, counts: { sites: 0 },
+      } }));
+  await page.goto("/");
+  const status = (name: string) => page.locator(".service-row").filter({ hasText: name }).locator(".el-tag");
+  await expect(status("面板 API")).toHaveText("已连接");
+  await expect(status("Nginx")).toHaveText("运行中");
+  for (const [next, api, nginx] of [
+    ["failed", "读取失败", "待核对"], ["stale", "待核对", "待核对"], ["inactive", "已连接", "待检查"],
+  ]) {
+    state = next;
+    await page.clock.runFor(5_000);
+    await expect(status("面板 API")).toHaveText(api);
+    await expect(status("Nginx")).toHaveText(nginx);
+  }
+});
+
+test("清雅忽略异常历史数据，保留会话采样", async ({ page }) => {
+  await page.clock.install();
+  await mockPanel(page, { signedIn: true });
+  await page.addInitScript(() => localStorage.setItem("panel-appearance", "qingya"));
+  await page.route("**/api/appearance", route => route.fulfill({ json: {
+    id: "qingya", tokens: { layout: "airy", accent: "jade", icons: "outline", typography: "sans", login: "plain" },
+  } }));
+  await page.route("**/api/monitor/history?range=1h", route => route.fulfill({ json: {
+    points: [null, { sampled_at: 1, samples: 1, failures: 0, cpu_percent: 101, memory_percent: -1 }],
+  } }));
+  const history = page.waitForResponse("**/api/monitor/history?range=1h");
+  await page.goto("/");
+  await history;
+  await expect(page.locator(".qy-trend")).toContainText("会话采样");
+  await expect(page.locator(".services")).toContainText("已连接");
+  await page.clock.runFor(5_000);
+  const chart = page.locator(".qy-trend .history-canvas");
+  await expect(chart).toBeVisible();
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 900 });
+    const axis = await page.locator(".qy-trend .history-y-axis").boundingBox();
+    const plot = await chart.boundingBox();
+    expect(axis?.height).toBe(plot?.height);
+    expect(axis?.y).toBe(plot?.y);
+  }
+});
+
+test("已安装管理区分待核对、空筛选和搜索重置", async ({ page }) => {
+  await mockPanel(page, { signedIn: true });
+  await page.route("**/api/runtimes", route => route.fulfill({ json: { catalog: [], installed: [
+    { family: "php", id: "php-82", version: "8.2", status: "installed" },
+    { family: "redis", id: "redis-7", version: "7", status: "unknown" },
+  ] } }));
+  await page.goto("/");
+  await page.locator(".sidebar nav").getByRole("button", { name: "软件商店" }).click();
+  await page.getByRole("button", { name: "已安装管理", exact: true }).click();
+  const list = page.locator(".software-installed");
+  await list.getByRole("button", { name: "待核对 1" }).click();
+  await expect(list.locator("tbody tr")).toHaveCount(1);
+  await expect(list.locator("tbody")).toContainText("redis");
+  await list.locator(".software-logo.redis img").dispatchEvent("error");
+  await expect(list.locator(".software-logo.redis svg")).toBeVisible();
+  await page.getByRole("searchbox", { name: "搜索软件" }).fill("php");
+  await expect(list).toContainText("没有符合条件的软件");
+  await list.getByRole("button", { name: "重置筛选条件" }).click();
+  await expect(list.locator("tbody tr")).toHaveCount(2);
+});

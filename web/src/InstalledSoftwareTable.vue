@@ -5,26 +5,30 @@ import { Setting } from "@element-plus/icons-vue";
 import SoftwareLogo from "./SoftwareLogo.vue";
 
 import type { InstalledSoftwareRow } from "./installedSoftware";
-const props = defineProps<{ rows: readonly T[] }>();
+const props = defineProps<{ rows: readonly T[]; searching?: boolean }>();
 const emit = defineEmits<{ settings: [id: string]; resetSearch: [] }>();
 defineSlots<{ action(props: { row: T }): unknown; more(props: { row: T }): unknown }>();
 const active = ref("all");
-const tabs = [["all", "全部"], ["running", "运行中"], ["stopped", "已停止"], ["updates", "可更新"]] as const;
+const tabs = [["all", "全部"], ["running", "运行中"], ["stopped", "已停止"], ["unknown", "待核对"], ["updates", "可更新"]] as const;
 const counts = computed(() => ({
   all: props.rows.length,
   running: props.rows.filter(row => row.state === "running").length,
   stopped: props.rows.filter(row => row.state === "stopped").length,
+  unknown: props.rows.filter(row => row.state === "unknown").length,
   updates: props.rows.filter(row => row.update).length,
 }));
 const rows = computed(() => props.rows.filter(row => active.value === "all" ||
   (active.value === "updates" ? row.update : active.value === row.state)));
+const shortcuts = new Set(['php','mysql','nginx','phpmyadmin','nginx-waf','website-analytics','website-statistics-v2','redis']);
+const frequent = computed(() => rows.value.filter(row => shortcuts.has(row.family)));
+const filtered = computed(() => props.searching || active.value !== "all");
 const stateLabels = { running: "运行中", stopped: "已停止", installed: "已安装", unknown: "待核对" };
 </script>
 
 <template>
   <section class="software-installed" aria-label="已安装软件">
-    <div v-if="airy&&rows.length" class="runtime-list" aria-label="常用应用">
-      <button v-for="row in rows.filter(r=>['php','mysql','nginx','phpmyadmin','nginx-waf','website-analytics','website-statistics-v2','redis'].includes(r.family))" :key="row.id" :data-runtime="row.family" @click="emit('settings',row.id)">
+    <div v-if="airy && frequent.length" class="runtime-list" aria-label="常用应用">
+      <button v-for="row in frequent" :key="row.id" :data-runtime="row.family" @click="emit('settings',row.id)">
       <SoftwareLogo :family="row.family"/><strong>{{row.name}}</strong><span>{{row.version}}</span><small>{{stateLabels[row.state]}} {{row.listen}}</small>
       </button>
     </div>
@@ -45,8 +49,8 @@ const stateLabels = { running: "运行中", stopped: "已停止", installed: "�
           </tr>
         </tbody>
       </table>
-      <el-empty v-else description="没有符合条件的已安装软件" :image-size="56">
-        <el-button @click="active = 'all'; emit('resetSearch')">重置筛选条件</el-button>
+      <el-empty v-else :description="filtered ? '没有符合条件的软件' : '暂无已安装软件'" :image-size="56">
+        <el-button v-if="filtered" @click="active = 'all'; emit('resetSearch')">重置筛选条件</el-button>
       </el-empty>
     </div>
     <p v-if="rows.length" class="software-table-count" role="status">共 {{ rows.length }} 项</p>

@@ -166,10 +166,12 @@ html.dark :is(.software-store,.software-module,.software-manager-drawer),
   background: var(--store-surface);
   border: 1px solid var(--store-border);
   border-radius: 8px;
-  box-shadow: 0 1px 2px #0000000a;
+  box-shadow: none;
   cursor: pointer;
 }
-.software-store .registry-runtime-card:hover { border-color: var(--store-border-hover); box-shadow: 0 4px 12px #0000000f; }
+.software-store .registry-runtime-card:is(:hover,:focus-within) { border-color: var(--store-border-hover); }
+.software-store :is(button, input):focus-visible { outline: 2px solid var(--store-accent); outline-offset: 2px; }
+.software-store :is(.runtime-product h2,.registry-runtime-card .software-version,.registry-runtime-card .software-state) { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 .software-store .registry-runtime-card .runtime-card-head { display: flex; align-items: flex-start; gap: 10px; margin: 0; }
 .software-store .registry-runtime-card .software-logo { width: 50px; height: 50px; flex: 0 0 50px; }
 .software-store .registry-runtime-card .runtime-product { flex: 1; min-width: 0; }
@@ -208,13 +210,13 @@ html.dark :is(.software-store,.software-module,.software-manager-drawer),
 }
 .software-version { background: var(--store-subtle); border: 1px solid var(--store-border); font-family: var(--store-code); }
 .software-state { background: var(--store-subtle); color: var(--store-secondary); }
-.software-state.is-running, .software-state.is-installed { background: var(--store-selected); color: var(--store-accent); }
+.software-state.is-running { background: var(--store-selected); color: var(--store-accent); }
 .software-state.is-stopped { background: var(--store-danger-bg); color: var(--store-danger); }
-.software-state.is-update { background: var(--store-warning-bg); color: var(--store-warning); }
+.software-state.is-unknown, .software-state.is-update { background: var(--store-warning-bg); color: var(--store-warning); }
 .software-state:is(.is-running,.is-stopped)::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
 .software-installed { padding: 12px; min-width: 0; }
 .software-installed-filters { border-bottom: 1px solid var(--store-border); margin-bottom: 14px; }
-.software-installed-filters button { padding: 5px 10px 9px; font: inherit; }
+.software-installed-filters button { padding: 5px 10px 9px; font: inherit; font-variant-numeric: tabular-nums; }
 .software-installed-table-wrap, .software-manager-table-wrap { overflow-x: auto; }
 .software-data-table { border-collapse: collapse; width: 100%; table-layout: auto; text-align: left; min-width: 665px; }
 .software-data-table :is(th,td) { padding: 11px 10px; border-bottom: 1px solid var(--store-border); }

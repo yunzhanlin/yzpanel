@@ -613,6 +613,9 @@ button {
   background: #f2f3e9;
   color: #9a9b6a;
 }
+.metric, .network-box, .uptime-text, .software-data-table, .el-table .cell {
+  font-variant-numeric: tabular-nums;
+}
 .service-row strong {
   display: block;
   font-size: 12px;
@@ -621,25 +624,27 @@ button {
 .service-row small {
   display: block;
   margin-top: 5px;
-  font-size: 10px;
-  color: #9ba89c;
+  font-size: 12px;
+  color: var(--panel-muted);
 }
 .service-row > .el-tag {
   margin-left: auto;
-  font-size: 9px;
+  font-size: 12px;
   height: 20px;
 }
 .network-box {
   display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
   justify-content: space-between;
   padding: 17px 23px;
-  font-size: 9px;
-  color: #a0ada0;
+  font-size: 12px;
+  color: var(--panel-muted);
 }
 .network-box strong {
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 500;
-  color: #708771;
+  color: var(--panel-text);
   margin-left: 6px;
 }
 .services > .text-link {
@@ -1740,9 +1745,9 @@ a:focus-visible {
   white-space: nowrap;
 }
 .health-badge.warning { background: #fff5e9; color: #b76e17; }
-.health-badge.warning .live-dot { background: #e99526; }
+:is(.health-badge,.server-status).warning .live-dot { background: #e99526; }
 .health-badge.error { background: #ffefee; color: #c1423b; }
-.health-badge.error .live-dot { background: #e64d42; }
+:is(.health-badge,.server-status).error .live-dot { background: #e64d42; }
 
 .live-dot {
   width: 8px;
