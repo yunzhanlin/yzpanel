@@ -4032,7 +4032,6 @@ onUnmounted(() => {
           <SecurityManager
             v-else-if="settingsTab === 'security'"
             ref="securityManager"
-            :host-admin="accessPlan?.host_admin === true"
             :api="api"
             :ban-policy-loading="banPolicyOpening"
             @edit-ssh-ban-policy="openSSHBanPolicy"
@@ -4066,7 +4065,6 @@ onUnmounted(() => {
         <SecurityManager
           v-if="view === 'security'"
           ref="securityManager"
-          :host-admin="accessPlan?.host_admin === true"
           :api="api"
           :ban-policy-loading="banPolicyOpening"
           @edit-ssh-ban-policy="openSSHBanPolicy"

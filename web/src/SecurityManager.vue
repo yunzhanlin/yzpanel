@@ -77,7 +77,6 @@ const sshConfigurationManager=ref<InstanceType<typeof SSHConfigurationManager>>(
 const props = defineProps<{
   api: <T>(path: string, method?: string, body?: unknown) => Promise<T>;
   banPolicyLoading?: boolean;
-  hostAdmin?: boolean;
 }>();
 const emit = defineEmits<{ navigate: [view: string]; "edit-ssh-ban-policy": [] }>();
 const page = ref<Page | null>(null),
@@ -121,11 +120,12 @@ const draft = ref<Config>({
   revision: 1,
   updated_at: "",
 });
+const hostAdmin = ref(false);
 const section = ref("overview");
 const sections = computed(() => [
   ["overview","安全概览"], ["firewall","系统防火墙"],
-  ...(props.hostAdmin ? [["forward","端口转发"],["regions","地区封禁"]] : []), ["bans","IP 封禁"],
-  ...(props.hostAdmin ? [["ssh","SSH 管理"]] : []), ["login","面板登录"], ["scan","网站扫描"],
+  ...(hostAdmin.value ? [["forward","端口转发"],["regions","地区封禁"]] : []), ["bans","IP 封禁"],
+  ...(hostAdmin.value ? [["ssh","SSH 管理"]] : []), ["login","面板登录"], ["scan","网站扫描"],
 ]);
 watch(sections, items => { if (!items.some(([key]) => key === section.value)) section.value = "overview"; });
 const search = ref(""), category = ref("");
@@ -302,12 +302,14 @@ async function refresh() {
   const scanRead = readSiteScan();
   readError.value = "";
   try {
-    const [f, s, c, events] = await Promise.allSettled([
+    const [f, s, c, events, account] = await Promise.allSettled([
       props.api<Page>("/security/firewall"),
       props.api<SSH>("/security/ssh"),
       props.api<Certificate[]>("/certificates"),
       props.api<LoginEvent[]>("/security/login-events"),
+      props.api<{host_admin?: boolean}>("/me"),
     ]);
+    hostAdmin.value = account.status === "fulfilled" && account.value?.host_admin === true;
     const unavailable: string[] = [];
     if (f.status === "fulfilled" && f.value?.status && Array.isArray(f.value.config?.rules)) {
       page.value = f.value;
@@ -325,6 +327,7 @@ async function refresh() {
     if (!loginEventsReady.value) unavailable.push("登录记录");
     sourceErrors.value = unavailable;
   } catch (e) {
+    hostAdmin.value = false;
     page.value = null;
     ssh.value = null;
     certificatesReady.value = loginEventsReady.value = false;
