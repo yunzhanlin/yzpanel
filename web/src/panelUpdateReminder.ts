@@ -15,5 +15,6 @@ export function resetLoginUpdateReminder(actor:string){try{sessionStorage.remove
 
 // Keep the machine-readable identifier intact in updater requests and receipts.
 export function panelVersionLabel(version: string) {
+  if (version === "1.1.0-dev.20261213-m814") return "1.1.beta.20261213.1";
   return version.replace(/^(\d+)\.(\d+)\.0-dev\.(20\d{6})-m8(?:0[89]|1[0-3])$/, '$1.$2.beta.$3');
 }

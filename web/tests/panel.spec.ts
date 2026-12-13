@@ -366,3 +366,68 @@ test("已安装管理区分待核对、空筛选和搜索重置", async ({ page 
   await list.getByRole("button", { name: "重置筛选条件" }).click();
   await expect(list.locator("tbody tr")).toHaveCount(2);
 });
+
+async function balanceStore(page: Page, hostAdmin = true) {
+  await mockPanel(page, { signedIn: true });
+  await page.route("**/api/me", route => route.fulfill({ json: {
+    username: "admin", csrf: "test-session", user_id: "a".repeat(32), role: "admin",
+    permission_revision: 1, host_admin: hostAdmin, menu_ids: [...menuPermissionIDs],
+  } }));
+  const app = { id: "load-balance", target: "load-balance", provider: "panel-module", name: "负载均衡",
+    version: "1.9.0", category: "professional", summary: "入口管理", stage: "ready", capabilities: [] };
+  const receipt = { id: app.id, state_known: true, installed: true, healthy: false, health_pending: true,
+    version_known: true, installed_version: app.version, supported: true };
+  await page.route("**/api/app-registry*", route => route.fulfill({ json: {
+    catalog: { schema_version: 1, apps: [app] }, source: { source: "test", stale: false }, status: [receipt],
+  } }));
+  const observation = { id: app.id, installed: true, healthy: true, enabled: true, version: app.version };
+  await page.route("**/api/software", route => route.fulfill({ json: { catalog: [], status: [observation] } }));
+  return observation;
+}
+
+test("负载均衡按需核对 TCP/UDP，入口状态不替代安装状态", async ({ page }) => {
+  await balanceStore(page);
+  const methods: string[] = [];
+  await page.route("**/api/app-registry/load-balance/stream/workspace", route => {
+    methods.push(route.request().method());
+    return route.fulfill({ json: methods.length > 1 ? { state: "running" } : {
+      format: 1, version: "1.9.0", available: true, state: "stopped", detail: "已停止",
+      bind_address: "127.0.0.1", configuration_verified: true, generation: 4,
+      request_id: "a".repeat(32), configuration_sha256: "b".repeat(64), entries: [],
+      available_memory_bytes: 0, memory_high_bytes: 134217728, memory_max_bytes: 134217728, retiring_workers: 0,
+    } });
+  });
+  await page.goto("/");
+  await page.locator(".sidebar nav").getByRole("button", { name: "软件商店" }).click();
+  const card = page.locator(".registry-runtime-card").filter({ hasText: "负载均衡" });
+  await expect(card.locator(".software-state")).toHaveText("已安装");
+  expect(methods).toEqual([]);
+  await card.getByRole("button", { name: "核对 TCP/UDP" }).click();
+  await card.getByRole("button", { name: "TCP/UDP · 已停止" }).click();
+  await expect(card).toContainText("TCP/UDP · 读取失败");
+  await page.getByRole("button", { name: "已安装管理", exact: true }).click();
+  const row = page.locator(".software-installed tbody tr").filter({ hasText: "负载均衡" });
+  await expect(row.locator(".software-state")).toHaveText("已安装");
+  await expect(row.getByRole("button", { name: "核对 TCP/UDP" })).toBeVisible();
+  expect(methods).toEqual(["GET", "GET"]);
+});
+
+test("状态读取失败、版本不一致和权限不足时保留核对边界", async ({ page }) => {
+  const observed = await balanceStore(page, false);
+  await page.goto("/");
+  await page.locator(".sidebar nav").getByRole("button", { name: "软件商店" }).click();
+  const card = page.locator(".registry-runtime-card").filter({ hasText: "负载均衡" });
+  const state = card.locator(".software-state");
+  await expect(state).toHaveText("已安装");
+  await expect(card.getByRole("button", { name: "核对 TCP/UDP" })).toHaveCount(0);
+  const refresh = page.locator(".software-store-tools").getByRole("button", { name: "刷新" });
+  await page.route("**/api/software", route => route.fulfill({ status: 503, json: { error: "读取失败" } }));
+  await refresh.click();
+  await expect(state).toContainText("待核对");
+  await page.route("**/api/software", route => route.fulfill({ json: { catalog: [], status: [observed] } }));
+  await refresh.click();
+  await expect(state).toHaveText("已安装");
+  observed.version = "1.8.0";
+  await refresh.click();
+  await expect(state).toContainText("待核对");
+});

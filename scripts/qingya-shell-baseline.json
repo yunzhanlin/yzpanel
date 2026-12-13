@@ -1,11 +1,15 @@
 {
   "file": "web/src/App.vue",
-  "current_sha256": "86d09c5df51445f6c69260d66dfb4a7a09db0dbf98dbc66c4773870a453882ca",
+  "current_sha256": "8c178cf73123bf41169dd4c1fc890e8eb35958bb4b0869f064573923a8e7d970",
   "previous_sha256": "c284f36cda1ccd26ac9af0b267ccc458c539426e84bb233e4d4cad36163c99ec",
   "changes": [
     {
       "current": "<script setup lang=\"ts\">\nimport {panelVersionLabel} from \"./panelUpdateReminder\";\nimport ThemeCenter from './ThemeCenter.vue'\nimport MetricTrend from './MetricTrend.vue'\nimport OverviewTrend from './OverviewTrend.vue'\nimport {airy,verifyAppearance,classic} from './appearance'\nimport {MostlyCloudy} from '@element-plus/icons-vue'\n\nimport { resourcePercent, resourceSeries } from \"./resourceMetrics\";\n",
       "previous": "<script setup lang=\"ts\">\nimport { resourcePercent, resourceSeries } from \"./resourceMetrics\";\n"
+    },
+    {
+      "current": "import InstalledSoftwareTable from \"./InstalledSoftwareTable.vue\";\nimport StoreStreamCheck from \"./StoreStreamCheck.vue\";\nimport { streamFullAdmin, streamVersion } from \"./loadBalanceStream\";\nimport { MoreFilled, Download, Top } from \"@element-plus/icons-vue\";\n",
+      "previous": "import InstalledSoftwareTable from \"./InstalledSoftwareTable.vue\";\nimport { MoreFilled, Download, Top } from \"@element-plus/icons-vue\";\n"
     },
     {
       "current": "  days: SiteTrafficDay[];\n  sites: { id: string; today_bytes: number; log_available?:boolean;days?:SiteTrafficDay[] }[];\n  partial: boolean;\n",
@@ -14,6 +18,10 @@
     {
       "current": "}\nconst auditTerm=ref(''),auditResult=ref(''),auditActor=ref('')\nconst auditResults=computed(()=>Array.from(new Set(audits.value.map(a=>a.result))))\nconst auditActors=computed(()=>Array.from(new Set(audits.value.map(a=>a.actor))))\nconst visibleAudits=computed(()=>audits.value.filter(a=>(!auditActor.value||a.actor===auditActor.value)&&(!auditResult.value||a.result===auditResult.value)&&[a.action,auditActionLabel(a.action),a.target].join(' ').toLowerCase().includes(auditTerm.value.trim().toLowerCase())))\nconst auditJob=(a:Audit)=>jobs.value.find(j=>j.id===a.target)\ninterface PanelNotification {\n",
       "previous": "}\ninterface PanelNotification {\n"
+    },
+    {
+      "current": "  accessEpoch++;\n  verifiedBalance.value = undefined;\n  pendingDockerOpen.value = undefined;\n",
+      "previous": "  accessEpoch++;\n  pendingDockerOpen.value = undefined;\n"
     },
     {
       "current": "  sites.value = []; jobs.value = []; audits.value = []; siteCertificates.value = [];\n  auditTerm.value=auditActor.value=auditResult.value=\"\";\n  siteTraffic.value = null; overview.value = null; samples.value = [];\n",
@@ -26,6 +34,22 @@
     {
       "current": "const storeSort = ref(\"recommended\");\nconst themeMarket=ref(false)\nconst storeView = ref<\"browse\" | \"installed\">(\"browse\");\n",
       "previous": "const storeSort = ref(\"recommended\");\nconst storeView = ref<\"browse\" | \"installed\">(\"browse\");\n"
+    },
+    {
+      "current": "const registryStatus = (id: string) => appRegistry.value.status.find((item) => item.id === id);\n// The catalog reads an installation receipt only. Pair it with the full\n// software observation from this refresh, never a previous successful poll.\nconst verifiedBalance = shallowRef<RegistryStatus>();\nconst balanceReceipt = computed(() => {\n  const status = registryStatus(\"load-balance\");\n  if (appRegistry.value.source.stale === false && status?.state_known === true && status.installed === true &&\n      status.health_pending === true && status.installed_version === streamVersion &&\n      appRegistry.value.status.filter(row => row.id === \"load-balance\").length === 1) return status;\n});\nconst canCheckStream = computed(() => {\n  const access = accessPlan.value as (AccessPlan & { user_id?: string }) | null;\n  return !!balanceReceipt.value && !accountChanging.value && access?.host_admin === true &&\n    streamFullAdmin(access, access.user_id || \"\");\n});\nconst registryName = (app: RegistryApp) => registryModuleName(app, softwareApps.value.catalog);\n",
+      "previous": "const registryStatus = (id: string) => appRegistry.value.status.find((item) => item.id === id);\nconst registryName = (app: RegistryApp) => registryModuleName(app, softwareApps.value.catalog);\n"
+    },
+    {
+      "current": "  if (status?.installed) {\n    if (status.healthy || status === verifiedBalance.value) return '已安装';\n    if (status.health_pending) return '已安装 · 运行待核对';\n",
+      "previous": "  if (status?.installed) {\n    if (status.healthy) return '已安装';\n    if (status.health_pending) return '已安装 · 运行待核对';\n"
+    },
+    {
+      "current": "        return false;\n    verifiedBalance.value = undefined;\n    appRegistry.value = accepted;\n",
+      "previous": "        return false;\n    appRegistry.value = accepted;\n"
+    },
+    {
+      "current": "  const state = registryStatus(app.id);\n  if (state && state === verifiedBalance.value) return \"installed\";\n  if (state?.state_known === false || state?.health_pending) return \"unknown\";\n",
+      "previous": "  const state = registryStatus(app.id);\n  if (state?.state_known === false || state?.health_pending) return \"unknown\";\n"
     },
     {
       "current": "  const record = siteTraffic.value?.sites.find((item) => item.id === site.id);\n  return record && record.log_available!==false ? `${formatTrafficBytes(record.today_bytes, 1)}${siteTrafficError.value ? '（上次）' : ''}` : \"—\";\n};\n",
@@ -42,6 +66,18 @@
     {
       "current": "const series = (field: \"cpu\" | \"memory\") => resourceSeries(samples.value.map(s=>s[field]));\nconst overviewStatus = computed(() => {\n  if (!healthInput.value.permitted) return \"未授权\";\n  if (overviewReadError.value) return \"读取失败\";\n  return sampleIsCurrent.value ? \"已连接\" : \"待核对\";\n});\nconst go = (key: string) => {\n  if (!canOpenView(accessPlan.value, key)) return;\n  themeMarket.value=false; const previousView = view.value;\n  if (key === \"nginx-waf\") wafPageVisited.value = true;\n",
       "previous": "const series = (field: \"cpu\" | \"memory\") => resourceSeries(samples.value.map(s=>s[field]));\nconst go = (key: string) => {\n  if (!canOpenView(accessPlan.value, key)) return;\n  const previousView = view.value;\n  if (key === \"nginx-waf\") wafPageVisited.value = true;\n"
+    },
+    {
+      "current": "  if (registryTicket?.kind === \"check\") registryChecking.value = true;\n  let observedBalance: SecurityAppStatus | undefined;\n  const inventoryErrors: string[] = [];\n",
+      "previous": "  if (registryTicket?.kind === \"check\") registryChecking.value = true;\n  const inventoryErrors: string[] = [];\n"
+    },
+    {
+      "current": "      permittedRead<SoftwareApps>(\"/software\")\n        .then(value => {\n          if (!value || epoch !== accessEpoch) return;\n          softwareApps.value = value;\n          if (Array.isArray(value.status)) observedBalance = uniqueSoftwareStatus(value.status, \"load-balance\");\n        })\n        .catch((cause: Error) => { inventoryFailed = true; inventoryErrors.push(cause.message); })\n",
+      "previous": "      permittedRead<SoftwareApps>(\"/software\")\n        .then(value => { if (value && epoch === accessEpoch) softwareApps.value = value; })\n        .catch((cause: Error) => { inventoryFailed = true; inventoryErrors.push(cause.message); })\n"
+    },
+    {
+      "current": "        .then(value => {\n          if (!value || !registryTicket || epoch !== accessEpoch || !applyRegistryRead(registryTicket, value)) return;\n          verifiedBalance.value = observedBalance?.healthy === true && observedBalance.enabled === true &&\n            softwareInstallState(observedBalance) === \"installed\" && observedBalance.version === streamVersion\n            ? balanceReceipt.value : undefined;\n          if (registryTicket.kind !== \"check\") return;\n          if (value.source.stale) ElMessage.warning(\"仓库检查失败，当前显示已验签缓存；尚未确认最新版本\");\n",
+      "previous": "        .then(value => {\n          if (!value || !registryTicket || epoch !== accessEpoch ||\n              !applyRegistryRead(registryTicket, value) || registryTicket.kind !== \"check\") return;\n          if (value.source.stale) ElMessage.warning(\"仓库检查失败，当前显示已验签缓存；尚未确认最新版本\");\n"
     },
     {
       "current": "onMounted(async () => {\n  void verifyAppearance();\n  setTheme(localStorage.getItem(\"panel-theme\") === \"dark\" ? \"dark\" : \"light\");\n",
@@ -136,12 +172,16 @@
       "previous": "            :can-install-stack=\"!runtimeInstallBlocked\" @refresh=\"refreshStoreView\" @install-stack=\"installBundle('LNMP', ['nginx', 'php', 'mysql'])\">\n            <template #notices>\n"
     },
     {
+      "current": "                    @click=\"installRegistryApp(app)\">{{ registryStoreInstallLabel(app) }}</el-button>\n                  <StoreStreamCheck v-if=\"app.id === 'load-balance' && canCheckStream\" :receipt=\"balanceReceipt\" :read=\"permittedRead\" />\n                  <el-button v-if=\"!registryStoreInstalled(app)\" size=\"small\" :icon=\"InfoFilled\" @click=\"showStoreDetails(app)\">详情</el-button>\n",
+      "previous": "                    @click=\"installRegistryApp(app)\">{{ registryStoreInstallLabel(app) }}</el-button>\n                  <el-button v-if=\"!registryStoreInstalled(app)\" size=\"small\" :icon=\"InfoFilled\" @click=\"showStoreDetails(app)\">详情</el-button>\n"
+    },
+    {
       "current": "                  <div class=\"runtime-card-head\">\n                    <span class=\"software-icon panel-icon\"><el-icon v-if=\"airy\"><MostlyCloudy/></el-icon><PanelIcon v-else name=\"brand\" /></span>\n                    <div class=\"runtime-product\">\n                      <h2>云栈面板</h2>\n                      <span class=\"runtime-panel-version\" :title=\"panelVersion\" :aria-label=\"`当前面板版本：${panelVersionLabel(panelVersion)}`\" tabindex=\"0\">{{ panelVersionLabel(panelVersion) }}</span>\n                    </div>\n",
       "previous": "                  <div class=\"runtime-card-head\">\n                    <span class=\"software-icon panel-icon\"><PanelIcon name=\"brand\" /></span>\n                    <div class=\"runtime-product\">\n                      <h2>云栈面板</h2>\n                      <span class=\"runtime-panel-version\" :title=\"panelVersion\" :aria-label=\"`当前面板版本：${panelVersion}`\" tabindex=\"0\">{{ panelVersion }}</span>\n                    </div>\n"
     },
     {
-      "current": "            <template #installed>\n              <InstalledSoftwareTable :rows=\"storeInstalledRows\" :searching=\"!!storeInstalledSearch.trim()\" @reset-search=\"storeInstalledSearch = ''\" @settings=\"openInstalledSoftware\">\n                <template #action=\"{ row }\">\n",
-      "previous": "            <template #installed>\n              <InstalledSoftwareTable :rows=\"storeInstalledRows\" @reset-search=\"storeInstalledSearch = ''\" @settings=\"openInstalledSoftware\">\n                <template #action=\"{ row }\">\n"
+      "current": "            <template #installed>\n              <InstalledSoftwareTable :rows=\"storeInstalledRows\" :searching=\"!!storeInstalledSearch.trim()\" @reset-search=\"storeInstalledSearch = ''\" @settings=\"openInstalledSoftware\">\n                <template #action=\"{ row }\">\n                  <StoreStreamCheck v-if=\"row.id === 'app:load-balance' && canCheckStream\" :receipt=\"balanceReceipt\" :read=\"permittedRead\" />\n                  <el-button v-if=\"row.app?.update\" size=\"small\" type=\"warning\" :icon=\"Top\"\n",
+      "previous": "            <template #installed>\n              <InstalledSoftwareTable :rows=\"storeInstalledRows\" @reset-search=\"storeInstalledSearch = ''\" @settings=\"openInstalledSoftware\">\n                <template #action=\"{ row }\">\n                  <el-button v-if=\"row.app?.update\" size=\"small\" type=\"warning\" :icon=\"Top\"\n"
     },
     {
       "current": "          </el-drawer>\n          <details v-if=\"!themeMarket && storeView === 'browse'\" class=\"software-store-extra panel-card\">\n            <summary>安装任务与常用组合</summary>\n",

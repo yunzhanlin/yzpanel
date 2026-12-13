@@ -45,6 +45,8 @@ import { fetchPanelResponse, PanelResponseError, readJSONResponse } from "./read
 import SoftwareLogo from "./SoftwareLogo.vue";
 import SoftwareStorePage from "./SoftwareStorePage.vue";
 import InstalledSoftwareTable from "./InstalledSoftwareTable.vue";
+import StoreStreamCheck from "./StoreStreamCheck.vue";
+import { streamFullAdmin, streamVersion } from "./loadBalanceStream";
 import { MoreFilled, Download, Top } from "@element-plus/icons-vue";
 import { databaseServiceView, type DatabaseServiceObservation, type DatabaseServiceRecord } from "./databaseServiceState";
 import "./softwareStore.css";
@@ -350,6 +352,7 @@ const panelUpdateManager = ref<InstanceType<typeof PanelUpdateManager> | null>(n
 const canManagePanelUpdates = computed(() => accessPlan.value?.role === "admin" && canOpenView(accessPlan.value, "panel-access"));
 function clearAccessData(preserveRegistryRequests = false) {
   accessEpoch++;
+  verifiedBalance.value = undefined;
   pendingDockerOpen.value = undefined;
   pendingMySQLOpen.value = undefined;
   pendingRedisOpen.value = null;
@@ -924,13 +927,27 @@ const filteredSoftwareApps = computed(() => {
   return storeSort.value === "recommended" ? sortStoreSearchResults(items, term, app => [app.name, app.id, app.family]) : items;
 });
 const registryStatus = (id: string) => appRegistry.value.status.find((item) => item.id === id);
+// The catalog reads an installation receipt only. Pair it with the full
+// software observation from this refresh, never a previous successful poll.
+const verifiedBalance = shallowRef<RegistryStatus>();
+const balanceReceipt = computed(() => {
+  const status = registryStatus("load-balance");
+  if (appRegistry.value.source.stale === false && status?.state_known === true && status.installed === true &&
+      status.health_pending === true && status.installed_version === streamVersion &&
+      appRegistry.value.status.filter(row => row.id === "load-balance").length === 1) return status;
+});
+const canCheckStream = computed(() => {
+  const access = accessPlan.value as (AccessPlan & { user_id?: string }) | null;
+  return !!balanceReceipt.value && !accountChanging.value && access?.host_admin === true &&
+    streamFullAdmin(access, access.user_id || "");
+});
 const registryName = (app: RegistryApp) => registryModuleName(app, softwareApps.value.catalog);
 function registryCardLabel(app: RegistryApp) {
   const status = registryStatus(app.id);
   if (securityRecoveryBlocked(app.target)) return securityRecoveryLabel(app.target);
   if (status?.state_known === false) return '状态待核对';
   if (status?.installed) {
-    if (status.healthy) return '已安装';
+    if (status.healthy || status === verifiedBalance.value) return '已安装';
     if (status.health_pending) return '已安装 · 运行待核对';
     return status.compose_stopped ? '已停止' : '待核对';
   }
@@ -956,6 +973,7 @@ function failRegistryRead(ticket: RegistryReadTicket, message: string): boolean 
     const accepted = registryFreshness.failure(ticket, appRegistry.value, message);
     if (!accepted)
         return false;
+    verifiedBalance.value = undefined;
     appRegistry.value = accepted;
     registryLastCheck.value = registryFreshness.lastSuccessfulCheck();
     return true;
@@ -1453,6 +1471,7 @@ function storeAppState(app: RegistryApp): StoreState {
   const rt = storeAppRuntime(app);
   if (rt) return runtimeServiceInfo(rt).state;
   const state = registryStatus(app.id);
+  if (state && state === verifiedBalance.value) return "installed";
   if (state?.state_known === false || state?.health_pending) return "unknown";
   if (app.provider === "compose" && state?.compose_stopped) return "stopped";
   if (app.provider === "compose" && state?.compose_ready && state.healthy) return "running";
@@ -2474,6 +2493,7 @@ async function refreshData(epoch: number, forceRegistry: boolean, background: bo
   const registryTicket = includeInventory && canReadPath(accessPlan.value, "/app-registry")
     ? registryFreshness.begin(forceRegistry ? "check" : "poll") : undefined;
   if (registryTicket?.kind === "check") registryChecking.value = true;
+  let observedBalance: SecurityAppStatus | undefined;
   const inventoryErrors: string[] = [];
   let inventoryFailed = false;
 
@@ -2529,15 +2549,22 @@ async function refreshData(epoch: number, forceRegistry: boolean, background: bo
         inventoryErrors.push(cause.message);
       }),
       permittedRead<SoftwareApps>("/software")
-        .then(value => { if (value && epoch === accessEpoch) softwareApps.value = value; })
+        .then(value => {
+          if (!value || epoch !== accessEpoch) return;
+          softwareApps.value = value;
+          if (Array.isArray(value.status)) observedBalance = uniqueSoftwareStatus(value.status, "load-balance");
+        })
         .catch((cause: Error) => { inventoryFailed = true; inventoryErrors.push(cause.message); })
         // Both endpoints share the executor's software inventory lock.
         .then(() => epoch === accessEpoch && registryTicket
           ? permittedRead<AppRegistry>(forceRegistry ? "/app-registry?refresh=1" : "/app-registry")
           : undefined)
         .then(value => {
-          if (!value || !registryTicket || epoch !== accessEpoch ||
-              !applyRegistryRead(registryTicket, value) || registryTicket.kind !== "check") return;
+          if (!value || !registryTicket || epoch !== accessEpoch || !applyRegistryRead(registryTicket, value)) return;
+          verifiedBalance.value = observedBalance?.healthy === true && observedBalance.enabled === true &&
+            softwareInstallState(observedBalance) === "installed" && observedBalance.version === streamVersion
+            ? balanceReceipt.value : undefined;
+          if (registryTicket.kind !== "check") return;
           if (value.source.stale) ElMessage.warning("仓库检查失败，当前显示已验签缓存；尚未确认最新版本");
           else ElMessage.success(`已检查 GitHub 应用目录，${registryUpdates.value} 个应用有新版`);
         })
@@ -3467,6 +3494,7 @@ onUnmounted(() => {
                   <el-button v-else-if="registryStoreInstalled(app)" size="small" :icon="Setting" aria-label="打开管理" @click="openRegistryApp(app)">设置</el-button>
                   <el-button v-else size="small" type="primary" :icon="Download" :disabled="storeInstallDisabled(app)"
                     @click="installRegistryApp(app)">{{ registryStoreInstallLabel(app) }}</el-button>
+                  <StoreStreamCheck v-if="app.id === 'load-balance' && canCheckStream" :receipt="balanceReceipt" :read="permittedRead" />
                   <el-button v-if="!registryStoreInstalled(app)" size="small" :icon="InfoFilled" @click="showStoreDetails(app)">详情</el-button>
                   <el-button v-else-if="app.id === 'nginx' && storeNginx?.reload_revision && storeAppState(app) === 'running'"
                     size="small" :icon="Refresh" :loading="storeNginxReloading" @click="reloadStoreNginx">重载</el-button>
@@ -3650,6 +3678,7 @@ onUnmounted(() => {
             <template #installed>
               <InstalledSoftwareTable :rows="storeInstalledRows" :searching="!!storeInstalledSearch.trim()" @reset-search="storeInstalledSearch = ''" @settings="openInstalledSoftware">
                 <template #action="{ row }">
+                  <StoreStreamCheck v-if="row.id === 'app:load-balance' && canCheckStream" :receipt="balanceReceipt" :read="permittedRead" />
                   <el-button v-if="row.app?.update" size="small" type="warning" :icon="Top"
                     :disabled="storeUpdateDisabled(row.app.entry)" @click="submitStoreUpdate(row.app.entry)">升级</el-button>
                   <el-button v-else-if="row.runtime?.id === storeNginx?.selected_id && row.state === 'running' && storeNginx?.reload_revision"
