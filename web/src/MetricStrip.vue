@@ -76,6 +76,10 @@ svg {display:block;width:100%;height:96px;color:var(--accent);margin:10px 0;curs
 figcaption {display:flex;flex-wrap:wrap;align-items:center;gap:4px 14px;font-size:12px;color:var(--mute)}
 figcaption button {margin-left:auto}
 p {font-size:12px;margin:8px 0;color:var(--mute)}
+@media(min-width:761px){
+ .series:has(> button:nth-child(8)){grid-template-columns:repeat(4,minmax(0,1fr))}
+ .series:has(> button:nth-child(9)){grid-template-columns:repeat(5,minmax(0,1fr))}
+}
 @media(max-width:760px){
  .series{grid-template-columns:repeat(3,minmax(0,1fr))}
  strong{font-size:15px}

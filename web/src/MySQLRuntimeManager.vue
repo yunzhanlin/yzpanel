@@ -77,7 +77,7 @@ const connectionsUsed=computed(()=>{
  if(!d||d.sample_state!=='ready'||d.server_id!==current.value?.id)return null
  const limit=Number(d.settings.max_connections),used=Number(d.counters.threads_connected)
  if(!Number.isSafeInteger(limit)||limit<=0||!Number.isSafeInteger(used)||used<0||!d.counters.threads_connected)return null
- return {used,limit,percent:Math.round(1000*used/limit)/10}
+ return {used,limit,peak:sqlCount(d.counters.max_used_connections),percent:Math.round(1000*used/limit)/10}
 })
 const diagnosticSettings = {
   key_buffer_size:"MyISAM 索引缓存（字节）",innodb_log_buffer_size:"InnoDB 日志缓存（字节）",thread_stack:"线程栈（字节）",
@@ -384,14 +384,14 @@ defineExpose({ inspect });
             </div>
             <el-alert v-if="diagnosticsError" :title="diagnosticsError" type="error" :closable="false" />
             <MetricStrip title="MySQL" :columns="sqlColumns" :samples="samples"/>
-            <div v-if="trend" class="svc-kpis"><div>采样间隔<strong>{{trend.elapsed.toFixed(1)}} 秒</strong></div><div>新增慢查询<strong>{{trend.slow??'—'}}</strong></div><div>新增失败连接<strong>{{trend.aborted??'—'}}</strong></div></div>
+            <div v-if="trend" class="svc-kpis"><div>采样间隔<strong>{{trend.elapsed.toFixed(1)}} 秒</strong></div><div>每秒慢查询<strong>{{trend.slow === undefined ? '—' : (trend.slow / trend.elapsed).toFixed(2)}}</strong></div><div>新增慢查询<strong>{{trend.slow??'—'}}</strong></div><div>新增失败连接<strong>{{trend.aborted??'—'}}</strong></div></div>
             <p v-if="samples.length" class="svc-tip">速率按相邻两次采样计算。提交与回滚仅统计 COMMIT、ROLLBACK 命令。</p>
             <template v-if="diagnostics">
               <p v-if="!samples.length">采样时间 {{ formatPanelDateTime(diagnostics.sampled_at) }}</p>
               <el-alert v-if="diagnostics.sample_state !== 'ready'"
                 :title="sampleMessages[diagnostics.sample_state] || '实时状态待核对'" type="warning" :closable="false" />
               <section v-else-if="connectionsUsed" class="mysql-usage">
-                <strong>连接占用 {{connectionsUsed.used}} / {{connectionsUsed.limit}}</strong>
+                <strong>连接占用 {{connectionsUsed.used}} / {{connectionsUsed.limit}} · 峰值 {{connectionsUsed.peak ?? '—'}}</strong>
                 <el-progress :percentage="Math.min(100,connectionsUsed.percent)" :status="connectionsUsed.percent>=85?'warning':undefined"/>
                 <span>{{connectionsUsed.percent>=85?'接近连接上限，建议核对连接来源及峰值':'剩余连接额度 '+Math.max(0,connectionsUsed.limit-connectionsUsed.used)}}</span>
                 <el-button link type="primary" @click="tab='connections'">查看连接状态</el-button>

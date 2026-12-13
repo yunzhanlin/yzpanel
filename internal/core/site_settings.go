@@ -145,6 +145,12 @@ func ValidateSiteSettings(in SiteSettings, primary, php string) error {
 	if PHPSessionRedisInstance(in.PHP) != "" && (php == "" || in.Mode != "files") {
 		return errors.New("Redis 会话存储仅用于 PHP-FPM 文件站点")
 	}
+	if in.PHP != nil && in.PHP.FPMStatus {
+		release, ok := runtimecatalog.Find(php)
+		if !ok || !PHP8Release(release) || in.Mode != "files" {
+			return errors.New("独立 FPM 状态采集仅支持 PHP 8 文件站点")
+		}
+	}
 	if e := ValidatePHPSettings(in.PHP); e != nil {
 		return e
 	}

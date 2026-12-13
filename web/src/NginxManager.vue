@@ -1,7 +1,7 @@
 <script setup lang="ts">
 
 import ConfigBrowser from './ConfigBrowser.vue'
-import { logLevels, nginxLogRows, nginxColumns, sampleProcess, type LogLevel, type ProcessSample } from "./serviceSamples";
+import { logLevels, nginxLogRows, nginxColumns, requestRate, sampleProcess, type LogLevel, type ProcessSample } from "./serviceSamples";
 import MetricStrip from './MetricStrip.vue'
 import ServiceWindow from './ServiceWindow.vue'
 
@@ -69,6 +69,7 @@ const loadAutoRefresh = ref(false);
 const loadCPU = computed(() => history.value.at(-1)?.values[1] ?? undefined);
 const shortVersion=computed(()=>info.value?.version.replace(/^nginx version: nginx\//i,''))
 const history = ref<ProcessSample[]>([]);
+const requestsPerSecond = ref<number | null>(null);
 const pages=computed(()=>[
  ['status','服务','运行管理'],['versions','版本切换'],['load','负载状态'],
  ['config','配置文件','参数配置'],
@@ -130,6 +131,10 @@ async function refreshDiagnostics() {
     const result = await props.api<Diagnostics>(load ? "/runtimes/nginx/diagnostics?scope=metrics" : "/runtimes/nginx/diagnostics");
     if (current === diagnosticsRequest) {
       if (load && (!result.metrics || !Number.isFinite(Date.parse(result.checked_at)))) throw Error("负载样本不完整");
+      const prev = diagnostics.value;
+      requestsPerSecond.value = load && prev && !prev.metrics_error && !result.metrics_error
+        ? requestRate({ at: Date.parse(prev.checked_at), generation: prev.sample_generation, requests: prev.connections?.requests },
+            Date.parse(result.checked_at), result.sample_generation, result.connections?.requests) : null;
       diagnostics.value = result;
       history.value = load && !result.metrics_error
         ? sampleProcess(history.value, result.checked_at, result.sample_generation, result.metrics,
@@ -385,6 +390,7 @@ SHA-256: {{ info.config_sha256 }}</pre></details>
               <template v-if="diagnostics.connections">
                 <dt>累计接受连接</dt><dd>{{ metric(diagnostics.connections.accepts) }}</dd>
                 <dt>累计处理连接</dt><dd>{{ metric(diagnostics.connections.handled) }}</dd>
+                <dt>每秒请求</dt><dd>{{ requestsPerSecond === null ? '等待同次启动的两次采样' : metric(requestsPerSecond, 1, ' 次/秒') }}</dd>
                 <dt>累计请求</dt><dd>{{ metric(diagnostics.connections.requests) }}</dd>
               </template>
               <dt>服务任务数</dt><dd>{{ metric(diagnostics.metrics.tasks) }}</dd>

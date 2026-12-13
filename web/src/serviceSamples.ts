@@ -3,6 +3,7 @@ export type Column = readonly [string, string];
 type Counters = { tasks?: number; memory_bytes?: number; cpu_nanoseconds?: number };
 export const processColumns = [["内存", "MiB"], ["CPU", "%"], ["服务任务", "个"]] as const;
 export const phpColumns = [...processColumns, ["请求队列", "个"], ["子进程", "个"]] as const;
+export const fpmColumns = [...phpColumns, ["空闲进程", "个"], ["活跃进程", "个"], ["累计请求", "次"], ["慢请求", "次"]] as const;
 export const nginxColumns = [...processColumns, ["活动连接", "个"], ["读取请求头", "个"], ["写入响应", "个"], ["空闲等待", "个"]] as const;
 export const sqlColumns = [["每秒查询", "QPS"], ["连接线程", "个"], ["活跃线程", "个"], ["接收", "KiB/s"], ["发送", "KiB/s"], ["提交与回滚", "次/s"], ["连接尝试", "次/s"], ["失败连接", "次/s"]] as const;
 
@@ -55,6 +56,12 @@ export function sampleProcess(history: ProcessSample[], timestamp: string, gener
   return [...(continuous ? history.slice(-59) : []), {
     at, generation, cpu, values: [memory === null ? null : memory / 1048576, usage, count(metrics.tasks), ...extra.map(count)],
   }];
+}
+
+export function requestRate(prev: {at: number; generation?: string; requests?: number} | undefined, at: number, generation: string | undefined, total?: number) {
+  if (!prev || !generation || prev.generation !== generation) return null;
+  const a = count(prev.requests), b = count(total), elapsed = (at - prev.at) / 1000;
+  return a !== null && b !== null && b >= a && elapsed >= 1 && elapsed <= 300 ? (b - a) / elapsed : null;
 }
 
 export function sampleCSV(columns: readonly Column[], samples: Sample[]) {

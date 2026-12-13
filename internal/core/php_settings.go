@@ -24,6 +24,7 @@ type PHPSessionCookies struct {
 }
 
 type PHPSettings struct {
+	FPMStatus             bool                     `json:"fpm_status,omitempty"`
 	Extensions            []string                 `json:"extensions,omitempty"`
 	MemoryMB              int                      `json:"memory_mb"`
 	MaxExecutionSeconds   int                      `json:"max_execution_seconds"`

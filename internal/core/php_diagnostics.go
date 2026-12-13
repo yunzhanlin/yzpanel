@@ -5,13 +5,26 @@ import (
 	"time"
 )
 
+type FPMStatus struct {
+	Idle               uint64 `json:"idle"`
+	Active             uint64 `json:"active"`
+	Total              uint64 `json:"total"`
+	Accepted           uint64 `json:"accepted"`
+	Slow               uint64 `json:"slow"`
+	PeakActive         uint64 `json:"peak_active"`
+	MaxChildrenReached uint64 `json:"max_children_reached"`
+	StartedAt          uint64 `json:"started_at"`
+}
+
 type PHPPoolMetrics struct {
-	ListenQueue    *uint64 `json:"listen_queue,omitempty"`
-	ListenQueueLen *uint64 `json:"listen_queue_len,omitempty"`
-	Workers        *uint64 `json:"workers,omitempty"`
-	Tasks          *uint64 `json:"tasks,omitempty"`
-	MemoryBytes    *uint64 `json:"memory_bytes,omitempty"`
-	CPUNanoseconds *uint64 `json:"cpu_nanoseconds,omitempty"`
+	FPM            *FPMStatus `json:"fpm,omitempty"`
+	StatusEnabled  bool       `json:"status_enabled,omitempty"`
+	ListenQueue    *uint64    `json:"listen_queue,omitempty"`
+	ListenQueueLen *uint64    `json:"listen_queue_len,omitempty"`
+	Workers        *uint64    `json:"workers,omitempty"`
+	Tasks          *uint64    `json:"tasks,omitempty"`
+	MemoryBytes    *uint64    `json:"memory_bytes,omitempty"`
+	CPUNanoseconds *uint64    `json:"cpu_nanoseconds,omitempty"`
 }
 
 type PHPPoolDiagnostics struct {

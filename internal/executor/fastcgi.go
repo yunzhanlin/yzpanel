@@ -36,6 +36,16 @@ func fastCGIOnce(ctx context.Context, socket, script, expected string) error {
 	}
 	defer conn.Close()
 	_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
+	return fastCGIExchange(conn, [][2]string{{"SCRIPT_FILENAME", script}, {"SCRIPT_NAME", "/panel-probe.php"}, {"REQUEST_METHOD", "GET"}, {"QUERY_STRING", ""}, {"SERVER_PROTOCOL", "HTTP/1.1"}, {"SERVER_NAME", "localhost"}, {"SERVER_PORT", "19101"}, {"REMOTE_ADDR", "127.0.0.1"}, {"GATEWAY_INTERFACE", "CGI/1.1"}}, func(_ string, body string) error {
+		if strings.TrimSpace(body) != expected {
+			return fmt.Errorf("PHP 候选进程返回异常，期望版本 %s", expected)
+		}
+		return nil
+	})
+}
+
+func fastCGIExchange(conn net.Conn, fields [][2]string, response func(string, string) error) error {
+	var e error
 	write := func(kind byte, b []byte) error {
 		if len(b) > 65535 {
 			return errors.New("FastCGI request too large")
@@ -57,7 +67,7 @@ func fastCGIOnce(ctx context.Context, socket, script, expected string) error {
 			params.Write(b)
 		}
 	}
-	for _, p := range [][2]string{{"SCRIPT_FILENAME", script}, {"SCRIPT_NAME", "/panel-probe.php"}, {"REQUEST_METHOD", "GET"}, {"QUERY_STRING", ""}, {"SERVER_PROTOCOL", "HTTP/1.1"}, {"SERVER_NAME", "localhost"}, {"SERVER_PORT", "19101"}, {"REMOTE_ADDR", "127.0.0.1"}, {"GATEWAY_INTERFACE", "CGI/1.1"}} {
+	for _, p := range fields {
 		length(len(p[0]))
 		length(len(p[1]))
 		params.WriteString(p[0])
@@ -96,11 +106,11 @@ func fastCGIOnce(ctx context.Context, socket, script, expected string) error {
 			}
 		}
 		if header[1] == 3 {
-			_, body, ok := strings.Cut(output.String(), "\r\n\r\n")
-			if !ok || strings.TrimSpace(body) != expected {
-				return fmt.Errorf("PHP 候选进程返回异常，期望版本 %s", expected)
+			headers, body, ok := strings.Cut(output.String(), "\r\n\r\n")
+			if !ok {
+				return errors.New("invalid FastCGI headers")
 			}
-			return nil
+			return response(headers, body)
 		}
 	}
 	return errors.New("FastCGI response exceeded record limit")

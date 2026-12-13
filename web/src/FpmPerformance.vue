@@ -10,6 +10,8 @@ type Pool = {
   max_children: number;
   max_requests: number;
   memory_mb: number;
+  fpm_status?: boolean;
+  slow_log_seconds?: number;
   process_manager?: "dynamic" | "ondemand";
   dynamic_spare?: {
     start_servers: number;
@@ -27,6 +29,7 @@ const props = defineProps<{
   release: string;
   sites: { name: string; id: string; domain: string }[];
   site: string;
+  canManageLogs?: boolean;
   api: <T>(path: string, method?: string, body?: unknown) => Promise<T>;
 }>();
 const emit = defineEmits<{
@@ -53,6 +56,8 @@ const changes = computed(() => {
   if (!a || !b) return [];
   const rows = fields.map(key => ({ key: "pm." + key, before: String(setting(a, key)), after: String(setting(b, key) ?? "未填写") }));
   rows.unshift({key: "pm", before: a.process_manager || "ondemand", after: b.process_manager || "ondemand"});
+  rows.push({key: "独立状态采集", before: a.fpm_status ? "开启" : "关闭", after: b.fpm_status ? "开启" : "关闭"});
+  rows.push({key: "慢请求阈值", before: (a.slow_log_seconds || 0) + " 秒", after: (b.slow_log_seconds || 0) + " 秒"});
   return rows.filter(row => row.before !== row.after);
 });
 async function copyPool() {
@@ -189,8 +194,13 @@ async function save() {
           if (!current() || typeof out.php_candidate !== "string" || !out.php_candidate.trim())
             throw Error("站点已变更或未生成 FPM 配置，未提交。");
           const lines = out.php_candidate.split(/\r?\n/).filter(line =>
-            /^\s*pm(?:\.(?:max_children|max_requests|start_servers|min_spare_servers|max_spare_servers))?\s*=/.test(line));
-          const message = (inherited.value?"该站点正在继承 PHP 参数。本次将首次写入独立配置，包含内存 128 MiB、执行 60 秒、上传 2 MiB、POST 8 MiB、UTC 时区和关闭错误显示。":"")+"将更新 " +
+            /^\s*pm(?:\.(?:max_children|max_requests|start_servers|min_spare_servers|max_spare_servers|status_listen))?\s*=/.test(line));
+          if (!!settings.php.fpm_status !== lines.some(line => line.startsWith("pm.status_listen = ")))
+            throw Error("状态采集设置与候选配置不符，请刷新后核对。");
+          const statusNote = settings.php.fpm_status ? "独立状态采集按需启动辅助进程。" : old.settings.php.fpm_status ? "关闭独立状态采集。" : "";
+          const slowNote = (settings.php.slow_log_seconds || 0) === (old.settings.php.slow_log_seconds || 0) ? "" :
+            settings.php.slow_log_seconds ? "慢请求阈值调整为 " + settings.php.slow_log_seconds + " 秒，将记录调用栈。" : "关闭慢请求日志。";
+          const message = statusNote + slowNote + (inherited.value?"该站点正在继承 PHP 参数。本次将首次写入独立配置，包含内存 128 MiB、执行 60 秒、上传 2 MiB、POST 8 MiB、UTC 时区和关闭错误显示。":"")+"将更新 " +
               actual.value!.domain +
               " 的 PHP-FPM，最多 " +
               settings.php.max_children +
@@ -305,6 +315,15 @@ onBeforeUnmount(() => {
                 label="动态 · dynamic"
               /> </el-select
             ><span>本站独立 Unix 套接字</span>
+          </el-form-item>
+          <el-form-item v-if="release.startsWith('php-8.')" label="独立状态采集">
+            <el-switch v-model="draft.fpm_status" aria-label="独立状态采集"/>
+            <span>按需启动辅助进程，单独读取业务池计数</span>
+          </el-form-item>
+          <el-form-item v-if="canManageLogs" label="慢请求阈值">
+            <el-input-number :model-value="draft.slow_log_seconds || 0" :min="0" :max="300" :precision="0"
+              aria-label="慢请求阈值秒" @update:model-value="(n: number | undefined) => { if (draft) draft.slow_log_seconds = n || 0; }"/>
+            <span>秒，0 关闭慢日志，启用后记录调用栈</span>
           </el-form-item>
           <el-form-item label="max_children"
             ><el-input-number

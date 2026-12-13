@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import FpmPerformance from "./FpmPerformance.vue"
 import MetricStrip from "./MetricStrip.vue";
-import { phpColumns, sampleProcess, type ProcessSample } from "./serviceSamples";
+import { fpmColumns, phpColumns, sampleProcess, type ProcessSample } from "./serviceSamples";
 import ServiceWindow from './ServiceWindow.vue'
 
 import { Download, Setting, Delete } from "@element-plus/icons-vue";
@@ -29,7 +29,10 @@ interface PoolDiagnostics {
   service_invocation?: string;
   state: "running" | "failed" | "stopped" | "unknown";
   sampled_at: string;
-  metrics: { listen_queue?: number; listen_queue_len?: number; workers?: number; tasks?: number; memory_bytes?: number; cpu_nanoseconds?: number };
+  metrics: {
+    status_enabled?: boolean;
+    fpm?: { idle: number; active: number; total: number; accepted: number; slow: number; peak_active: number; max_children_reached: number; started_at: number };
+    listen_queue?: number; listen_queue_len?: number; workers?: number; tasks?: number; memory_bytes?: number; cpu_nanoseconds?: number };
   journal?: string;
   journal_state: "ready" | "restricted" | "unavailable";
   log_truncated?: boolean;
@@ -331,8 +334,10 @@ async function refreshPool() {
     poolReport.value = report;
     if (tab.value === "diagnostics") {
       const generation = serviceInvocationValid(report.service_invocation) ? report.service_invocation : undefined;
-      poolSamples.value = report.state === "running" ? sampleProcess(poolSamples.value, report.sampled_at, generation, report.metrics,
-        [report.metrics.listen_queue, report.metrics.workers]) : [];
+      const m = report.metrics, fpm = m.fpm;
+      const extra = [m.listen_queue, m.workers];
+      if (m.status_enabled) extra.push(fpm?.idle, fpm?.active, fpm?.accepted, report.slow_log_seconds ? fpm?.slow : undefined);
+      poolSamples.value = report.state === "running" ? sampleProcess(poolSamples.value, report.sampled_at, generation, m, extra) : [];
     }
   } catch (cause) {
     if (current === poolRequest) {
@@ -346,7 +351,7 @@ async function refreshPool() {
   }
 }
 
-watch([poolView, release, () => poolSites.value.map(site => site.id).join(",")], () => {
+watch([tab, poolView, release, () => poolSites.value.map(site => site.id).join(",")], () => {
   if (!poolSites.value.some(site => site.id === poolSiteID.value)) poolSiteID.value = poolSites.value[0]?.id || "";
   void refreshPool();
 });
@@ -527,7 +532,7 @@ defineExpose({ inspect });
         </section>
       </el-tab-pane>
       <el-tab-pane v-if="canEditSite" label="性能调整" name="tuning" lazy>
-        <FpmPerformance v-if="tab==='tuning' && visible" :sites="poolSites" :site="poolSiteID" :release="release" :api="api" @choose="selectPool" @busy="tuningBusy=$event" @submitted="savedPool"/>
+        <FpmPerformance :can-manage-logs="canReadConfiguration" v-if="tab==='tuning' && visible" :sites="poolSites" :site="poolSiteID" :release="release" :api="api" @choose="selectPool" @busy="tuningBusy=$event" @submitted="savedPool"/>
       </el-tab-pane>
       <el-tab-pane label="运行环境" name="overview">
         <div class="svc-kpis">
@@ -777,10 +782,23 @@ defineExpose({ inspect });
             <span class="svc-tip">仅统计所选网站。队列为等待接收的请求数，峰值取最近 60 次采样。CPU 单核为 100%。</span>
           </div>
           <div v-loading="poolLoading && !currentPoolReport" class="php-pool-diagnostics">
-            <MetricStrip v-if="view.name === 'diagnostics'" title="PHP-FPM" :columns="phpColumns" :samples="poolSamples"/>
+            <MetricStrip v-if="view.name === 'diagnostics'" title="PHP-FPM" :key="poolSamples.at(-1)?.values.length" :columns="poolSamples.at(-1)?.values.length === fpmColumns.length ? fpmColumns : phpColumns" :samples="poolSamples"/>
             <el-alert v-if="poolError" :title="poolError" type="error" :closable="false" />
             <template v-if="currentPoolReport">
+              <div v-if="view.name === 'diagnostics' && currentPoolReport.state === 'running'" class="svc-tools">
+                <span v-if="currentPoolReport.metrics.fpm" class="svc-tip">
+                  业务池计数不含采集进程。{{ currentPoolReport.slow_log_seconds ? '慢请求阈值 ' + currentPoolReport.slow_log_seconds + ' 秒。' : '慢日志未开启，慢请求计数不可用。' }}
+                </span>
+                <span v-else class="svc-tip">{{ currentPoolReport.metrics.status_enabled ? '状态套接字暂不可用，保留队列与系统读数。' :
+                  release.startsWith('php-8.') ? '独立状态采集未开启。开启后可查看空闲、活跃进程和累计请求。' : '独立状态采集仅支持 PHP 8。' }}</span>
+                <el-button v-if="canEditSite && release.startsWith('php-8.')" link type="primary" @click="tab='tuning'">采集设置</el-button>
+              </div>
               <dl v-if="view.name === 'diagnostics'" class="php-runtime-details">
+                <template v-if="currentPoolReport.metrics.fpm">
+                  <dt>业务池启动时间</dt><dd>{{ formatPanelDateTime(currentPoolReport.metrics.fpm.started_at * 1000) }}</dd>
+                  <dt>最大活跃进程</dt><dd>{{ currentPoolReport.metrics.fpm.peak_active }}</dd>
+                  <dt>达到进程上限次数</dt><dd>{{ currentPoolReport.metrics.fpm.max_children_reached }}</dd>
+                </template>
                 <dt>服务状态</dt><dd>{{ poolStates[currentPoolReport.state] }}</dd>
                 <dt>队列监听上限</dt><dd>{{ currentPoolReport.metrics.listen_queue_len ?? '—' }}</dd>
                 <dt>队列采样峰值</dt><dd>{{ queuePeak ?? '—' }}</dd>

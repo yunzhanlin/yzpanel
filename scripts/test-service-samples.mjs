@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {counterRate, responseTimes, phpColumns, nginxColumns, sampleProcess, processColumns, sampleCSV, kibRate, sqlCount, transactionRate, nginxLogRows} from "../web/src/serviceSamples.ts";
+import {requestRate, fpmColumns, counterRate, responseTimes, phpColumns, nginxColumns, sampleProcess, processColumns, sampleCSV, kibRate, sqlCount, transactionRate, nginxLogRows} from "../web/src/serviceSamples.ts";
 
 const at = (n) => new Date(1797100000000 + n*1000).toISOString();
 const samples = sampleProcess([],at(0),"a",{cpu_nanoseconds:12,memory_bytes:0,tasks:2});
@@ -63,4 +63,20 @@ test("response statistics exclude failures and use the nearest rank",()=>{
   assert.equal(responseTimes([failed]),undefined);
   const probes=Array.from({length:20},(_,i)=>({code:200,elapsed:19-i}));
   assert.deepEqual(responseTimes([...probes,failed]),{mean:10,p95:18,peak:19});
+});
+
+test("FPM samples and CSV preserve zero, unavailable slow logs and worker counts",()=>{
+  const rows=sampleProcess([],at(1),"a",{},[0,2,1,1,4,undefined]);
+  assert.equal(rows[0].values.length,fpmColumns.length);
+  assert.ok(sampleCSV(fpmColumns,rows).endsWith(",0,2,1,1,4,"));
+  const stopped=sampleProcess(rows,at(5),"b",{},[0,1,1,0,0,0]);
+  assert.equal(stopped.length,1);
+  assert.ok(sampleCSV(fpmColumns,stopped).endsWith(",0,1,1,0,0,0"));
+});
+test("Nginx rate ignores restart, counter reset and stale samples",()=>{
+  const prev={at:1000,generation:"old",requests:12};
+  assert.equal(requestRate(prev,6000,"old",19),1.4);
+  assert.equal(requestRate(prev,6000,"old",12),0);
+  for (const args of [[6000,"new",20],[6000,"old",8],[6000,undefined,17],[1500,"old",13],[302000,"old",15]])
+    assert.equal(requestRate(prev,...args),null);
 });

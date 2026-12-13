@@ -210,3 +210,30 @@ func TestPHPSessionCookiePolicyUsesVerifiedFPMOnly(t *testing.T) {
 		t.Fatal("cleared cookie options did not restore inherited pool settings")
 	}
 }
+
+func TestFPMStatusOptIn(t *testing.T) {
+	settings := core.DefaultPHPSettings()
+	site := core.Site{ID: core.ID(), PHPVersionID: "php-8.2.36", Settings: core.DefaultSiteSettings(core.SiteSettings{PHP: &settings})}
+	dir := "/srv/panel/sites/" + site.ID
+	old := phpPoolConfiguration(site, dir)
+	id := core.PHPInstanceID(site)
+	if strings.Contains(old, "pm.status") {
+		t.Fatal("legacy listener changed")
+	}
+	settings.FPMStatus = true
+	if err := core.ValidateSiteSettings(site.Settings, "status.example.test", site.PHPVersionID); err != nil {
+		t.Fatal(err)
+	}
+	if core.ValidateSiteSettings(site.Settings, "status.example.test", "php-7.4.33") == nil {
+		t.Fatal("unsupported release allowed")
+	}
+	conf := phpPoolConfiguration(site, dir)
+	path := fpmStatusDir(core.PHPInstanceID(site)) + "/fpm.sock"
+	if id == core.PHPInstanceID(site) || len(path) > 107 || !strings.Contains(conf, "pm.status_listen = "+path+"\n") || strings.Contains(conf, "request_slowlog_timeout") {
+		t.Fatal("invalid independent status configuration")
+	}
+	settings.FPMStatus = false
+	if core.PHPInstanceID(site) != id || phpPoolConfiguration(site, dir) != old {
+		t.Fatal("old settings were not restored")
+	}
+}

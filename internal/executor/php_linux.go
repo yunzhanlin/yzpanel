@@ -70,6 +70,14 @@ func ServePHP(instance string) error {
 	if e != nil {
 		return e
 	}
+	if settings != nil && settings.FPMStatus {
+		if !core.PHP8Release(r) {
+			return errors.New("当前 PHP 版本不支持独立状态采集")
+		}
+		if err := prepareFPMStatus(fpmStatusDir(instance)); err != nil {
+			return err
+		}
+	}
 	if e := validatePHPSessionRedis(instance[:32], settings); e != nil {
 		return e
 	}

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 
+import MetricStrip from "./MetricStrip.vue"
 import { responseTimes } from "./serviceSamples"
 import ServiceWindow from './ServiceWindow.vue'
 
@@ -121,6 +122,9 @@ watch([autoProbe, tab], ([enabled, page]) => {
   }, 10000);
 });
 const latency = computed(() => responseTimes(probes.value));
+const latencySeries = computed(() => probes.value.map(p => ({
+  at: Date.parse(p.time), values: [failedHTTP(p) ? null : p.elapsed],
+})).filter(p => Number.isFinite(p.at)).sort((a,b) => a.at-b.at));
 function downloadChecks() {
   if (!displayed.value.length) return;
   const data = displayed.value.map(p => [new Date(p.time).toISOString(), p.code, p.elapsed, p.db].join(","));
@@ -625,6 +629,7 @@ onBeforeUnmount(() => { stopProbes(); ++request; clearHTTPSProof(); });
           <span>本次会话 {{probes.length}} / 20 条</span>
         </div>
         <p class="svc-tip">隐藏页面时暂停采样，离开诊断页后停止。耗时统计取本次会话最近 20 次检查中的成功响应，数据库连通性单独记录。</p>
+        <MetricStrip v-if="latencySeries.length > 1" title="phpMyAdmin" :columns="[['成功响应耗时', 'ms']]" :samples="latencySeries"/>
         <nav class="svc-filter" aria-label="连接诊断筛选">
           <button v-for="[key,label,items] in probeFilters" type="button" :key="key" :aria-pressed="probeFilter===key" @click="probeFilter=key">{{label}} {{items.length}}</button>
         </nav>

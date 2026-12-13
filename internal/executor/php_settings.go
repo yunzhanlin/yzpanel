@@ -127,6 +127,12 @@ func phpProbeExpected(site core.Site) string {
 
 const phpSlowLogRoot = "/var/lib/panel-executor/php-slow"
 
+const fpmStatusURI = "/yzpanel-fpm-status"
+
+func fpmStatusDir(instance string) string {
+	return "/run/panel-php-" + instance + "/metrics"
+}
+
 func phpPoolConfiguration(site core.Site, dir string) string {
 	// The unset form stays byte-for-byte compatible with existing pools.
 	settings := core.DefaultPHPSettings()
@@ -165,6 +171,9 @@ func phpPoolConfiguration(site core.Site, dir string) string {
 	}
 	if site.Settings.PHP != nil && len(site.Settings.PHP.Extensions) > 0 {
 		pool += "; startup extensions: " + strings.Join(site.Settings.PHP.Extensions, ", ") + "\n"
+	}
+	if settings.FPMStatus {
+		pool += "pm.status_path = " + fpmStatusURI + "\npm.status_listen = " + fpmStatusDir(core.PHPInstanceID(site)) + "/fpm.sock\n"
 	}
 	if settings.SlowLogSeconds > 0 {
 		pool += fmt.Sprintf("request_slowlog_timeout = %ds\nrequest_slowlog_trace_depth = 12\nslowlog = %s/%s.log\n", settings.SlowLogSeconds, phpSlowLogRoot, site.ID)

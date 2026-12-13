@@ -117,8 +117,18 @@ func (s *Service) samplePHPPool(ctx context.Context, instance string, readJourna
 			Tasks: systemdPoolCounter(p["TasksCurrent"]), MemoryBytes: systemdPoolCounter(p["MemoryCurrent"]),
 			CPUNanoseconds: systemdPoolCounter(p["CPUUsageNSec"]),
 		}
+		out.Metrics.StatusEnabled = site.Settings.PHP != nil && site.Settings.PHP.FPMStatus
 		if out.ServiceInvocation != "" && !readJournal && !readSlowLog && !readConfig && s.Config.SystemRoot == "/" {
 			s.samplePHPQueue(ctx, poolSocket(site), p["MainPID"], p["ControlGroup"], &out.Metrics)
+			if out.Metrics.StatusEnabled {
+				// /proc children includes the independent status pool.
+				out.Metrics.Workers = nil
+				status := readFPMStatus(ctx, fpmStatusDir(instance), p["MainPID"])
+				if status != nil {
+					out.Metrics.FPM = status
+					out.Metrics.Workers = &status.Total
+				}
+			}
 		}
 	case p["LoadState"] == "loaded" && p["ActiveState"] == "failed":
 		out.State = "failed"
