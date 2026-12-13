@@ -538,6 +538,9 @@ func (s *Service) prepareCoordinatedSSHChange(ctx context.Context, id, actor str
 		return empty, err
 	}
 	defer lock.Close()
+	if err = s.networkPortGuard(desired.Ports...); err != nil {
+		return empty, err
+	}
 	security, err := s.lockSecurityRecovery(true)
 	if err != nil {
 		return empty, err

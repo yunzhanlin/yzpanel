@@ -211,6 +211,9 @@ func (s *Service) checkPanelAccessRecoveryState() error {
 
 // Caller owns admission and the cross-process Nginx lock. Arm recovery before publishing.
 func (s *Service) preparePanelAccess(ctx context.Context, in core.PanelAccessApplyRequest) error {
+	if err := s.networkPortGuard(in.Config.Port, in.Config.HTTPPort); err != nil {
+		return err
+	}
 	if !core.ValidID(in.OperationID) {
 		return errors.New("面板访问操作标识无效，请刷新面板后重试")
 	}

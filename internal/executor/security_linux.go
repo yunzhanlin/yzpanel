@@ -23,10 +23,14 @@ const firewallConfigPath = "/etc/panel/firewall.nft"
 const firewallGuardDir = "/var/lib/panel-executor/firewall-changes"
 
 type firewallGuard struct {
-	ChangeID string `json:"change_id"`
-	Old      string `json:"old_config"`
-	New      string `json:"new_config"`
-	State    string `json:"state"`
+	Network    bool   `json:"network,omitempty"`
+	Actor      string `json:"actor,omitempty"`
+	Connection string `json:"connection,omitempty"`
+	Deadline   int64  `json:"deadline,omitempty"`
+	ChangeID   string `json:"change_id"`
+	Old        string `json:"old_config"`
+	New        string `json:"new_config"`
+	State      string `json:"state"`
 }
 
 func renderFirewall(v core.FirewallConfig, table string, sshPorts ...int) (string, error) {
@@ -207,6 +211,13 @@ func restoreFirewallGuard(ctx context.Context, run Command, g firewallGuard) err
 	if g.State != "pending" {
 		return nil
 	}
+	if g.Network {
+		if e := restoreNetwork(ctx, run, g.Old); e != nil {
+			return e
+		}
+		g.State = "rolled_back"
+		return saveFirewallGuard(g)
+	}
 	if e := nftLoad(ctx, run, g.Old); e != nil {
 		return e
 	}
@@ -250,7 +261,7 @@ func RecoverFirewall() error {
 			return e
 		}
 	}
-	return nil
+	return recoverNetwork()
 }
 
 func (s *Service) previewFirewall(ctx context.Context, v core.FirewallConfig) (core.FirewallApplyResult, error) {
@@ -313,6 +324,9 @@ func (s *Service) applyFirewall(ctx context.Context, in core.FirewallApplyReques
 	for _, path := range paths {
 		oldGuard, re := readFirewallGuard(strings.TrimSuffix(filepath.Base(path), ".json"))
 		if re == nil && oldGuard.State == "pending" {
+			if oldGuard.Network {
+				return result, errors.New("请先确认或恢复网络策略")
+			}
 			if re = restoreFirewallGuard(ctx, s.Config.Run, oldGuard); re != nil {
 				return result, re
 			}
@@ -359,7 +373,7 @@ func (s *Service) finishFirewall(ctx context.Context, id string, commit bool) er
 	if e != nil {
 		return e
 	}
-	if g.State != "pending" {
+	if g.Network || g.State != "pending" {
 		return errors.New("防火墙变更已经结束")
 	}
 	timer := "panel-firewall-rollback@" + id + ".timer"
@@ -431,6 +445,7 @@ func uniquePorts(values []int) []int {
 }
 
 func (s *Service) securityRoutes(m *http.ServeMux) {
+	s.networkRoutes(m)
 	m.HandleFunc("GET /v1/security/ssh/auth-events", sshAuthEventsRoute)
 	s.sshConfigurationRoutes(m)
 	m.HandleFunc("GET /v1/security/firewall", func(w http.ResponseWriter, r *http.Request) {

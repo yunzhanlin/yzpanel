@@ -6,6 +6,7 @@ import SSHConfigurationManager from "./SSHConfigurationManager.vue";
 import PanelIcon from "./PanelIcon.vue";
 import { securityReadSummary } from "./securityReadState";
 import { rootLoginLabel, authenticationLabel, sshBanSummary, type SSHJailPolicy } from "./serverSummary";
+import NetworkPolicyManager from "./NetworkPolicyManager.vue";
 import FirewallRules from "./FirewallRules.vue";
 import SSHAuthJournal from "./SSHAuthJournal.vue";
 import { firstOverlap, ruleDiff, ruleProblem, type Rule } from "./firewallRules";
@@ -122,7 +123,8 @@ const draft = ref<Config>({
 });
 const section = ref("overview");
 const sections = computed(() => [
-  ["overview","安全概览"], ["firewall","系统防火墙"], ["bans","IP 封禁"],
+  ["overview","安全概览"], ["firewall","系统防火墙"],
+  ...(props.hostAdmin ? [["forward","端口转发"],["regions","地区封禁"]] : []), ["bans","IP 封禁"],
   ...(props.hostAdmin ? [["ssh","SSH 管理"]] : []), ["login","面板登录"], ["scan","网站扫描"],
 ]);
 watch(sections, items => { if (!items.some(([key]) => key === section.value)) section.value = "overview"; });
@@ -492,7 +494,7 @@ onMounted(refresh);
       >
     </el-alert>
 
-    <el-alert v-else-if="page?.status.pending" title="存在待确认的防火墙变更，请在原操作页面核对，或等待自动恢复后刷新。" type="warning" :closable="false"/>
+    <el-alert v-else-if="page?.status.pending && section!=='forward' && section!=='regions'" title="存在待确认的防火墙变更，请在原操作页面核对，或等待自动恢复后刷新。" type="warning" :closable="false"/>
     <nav class="security-nav panel-card" aria-label="安全功能">
       <button v-for="[key,label] in sections" :key="key" type="button" :aria-pressed="section===key" @click="section=key">{{label}}</button>
     </nav>
@@ -503,6 +505,7 @@ onMounted(refresh);
           :locked="locked" @edit="openEditor" @batch="batchRules" @add="openEditor(); addRule()"/>
         <p v-else>防火墙状态暂不可用</p>
       </template>
+      <NetworkPolicyManager v-else-if="hostAdmin && (section==='forward' || section==='regions')" :key="section" :api="api" :kind="section" @changed="refresh"/>
       <template v-else-if="section === 'ssh' && hostAdmin">
         <div class="security-tools">
           <strong>SSH {{ ssh?.active ? '运行中' : ssh?.available ? '未运行' : '暂不可用' }}</strong>
