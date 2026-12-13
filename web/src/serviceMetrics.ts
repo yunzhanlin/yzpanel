@@ -86,7 +86,7 @@ export function nginxCapacity(processes: number, connections: number) {
   return Number.isSafeInteger(value) ? value : undefined;
 }
 
-// Accept only the two directives for which the executor has transactional writes.
+// The worker section requires both directives in their original order.
 export function parseWorkerDraft(raw: string) {
   const lines = raw
     .split(/\r?\n/)

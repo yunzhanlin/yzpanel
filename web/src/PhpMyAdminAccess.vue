@@ -7,6 +7,7 @@ import { ElMessageBox } from "element-plus";
 import ComposeServiceControls from "./ComposeServiceControls.vue";
 import PhpMyAdminPortalSetup from "./PhpMyAdminPortalSetup.vue";
 import { isComposeHostPort, isPhpMyAdminTemplate } from "./composeHostPorts";
+import { localForwardCommand } from "./localForwardCommand";
 import { formatPanelDateTime } from "./panelTime";
 
 interface HTTPSCandidate {
@@ -63,11 +64,53 @@ const pmaPages=computed(()=>report.value?[
 const probes=ref<{time:string;elapsed:number;code:number;db:string}[]>([])
 const lastFive=computed(()=>probes.value.slice(0,5))
 const tunnelHost=ref('')
-const tunnelCommand=computed(()=>{
- const h=tunnelHost.value.trim()
- if(!/^[a-zA-Z0-9][a-zA-Z0-9.-]{0,252}$/.test(h)||!browserURL.value||!report.value)return ''
- return 'ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:'+localPort.value+':127.0.0.1:'+report.value.listener.port+' '+h
-})
+const tunnelUser = ref("");
+const tunnelPort = ref<number>();
+const commandBox = ref<HTMLTextAreaElement>();
+const copyStatus = ref("");
+const tunnelCommand = computed(() => browserURL.value && report.value
+  ? localForwardCommand(tunnelHost.value, tunnelUser.value, tunnelPort.value, localPort.value, report.value.listener.port)
+  : "");
+async function copyForward() {
+  const value = tunnelCommand.value;
+  if (!value) return;
+  try {
+    await navigator.clipboard.writeText(value);
+    if (value === tunnelCommand.value) copyStatus.value = "已复制";
+  } catch {
+    if (value !== tunnelCommand.value) return;
+    commandBox.value?.focus();
+    commandBox.value?.select();
+    copyStatus.value = "已选中命令，请手动复制";
+  }
+}
+const autoProbe = ref(false);
+let probeTimer: ReturnType<typeof setInterval> | undefined;
+function stopProbes() {
+  clearInterval(probeTimer);
+  probeTimer = undefined;
+}
+watch([autoProbe, tab], ([enabled, page]) => {
+  stopProbes();
+  if (!enabled || page !== "diagnose") { autoProbe.value = false; return; }
+  probeTimer = setInterval(() => {
+    if (!document.hidden && running.value && !loading.value && !props.busy && !changingHTTPS.value) void refresh();
+  }, 10000);
+});
+const recentMean = computed(() => {
+  const samples = probes.value.filter(p => p.code >= 200 && p.code < 400);
+  return samples.length ? Math.round(samples.reduce((sum,p) => sum+p.elapsed,0) / samples.length) + " ms" : "—";
+});
+function downloadChecks() {
+  if (!probes.value.length) return;
+  const data = probes.value.map(p => [new Date(p.time).toISOString(), p.code, p.elapsed, p.db].join(","));
+  const url = URL.createObjectURL(new Blob(["\uFEFF检查时间 UTC,HTTP 状态,响应毫秒,数据库连接\r\n",data.join("\r\n")], {type:"text/csv;charset=utf-8"}));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = "phpmyadmin-checks.csv";
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
 const loading = ref(false);
 const report = ref<AccessReport>();
 const error = ref("");
@@ -94,6 +137,7 @@ const browserURL = computed(() => {
   return `http://127.0.0.1:${port}/`;
 });
 
+watch(tunnelCommand, () => { copyStatus.value = ""; });
 const safeDomain = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 function clearHTTPSProof() {
   httpsSequence++;
@@ -109,11 +153,10 @@ function clearHTTPSProof() {
 
 async function verifyHTTPS() {
   const site = report.value?.https_candidates?.find(item => item.site_id === selectedHTTPS.value);
-  if (!site || !responding.value || !running.value || HTTPSLoading.value) return;
-  const project = props.project.id, ticket = ++httpsSequence;
+  if (!site || !responding.value || !running.value || HTTPSLoading.value || changingHTTPS.value) return;
+  clearHTTPSProof();
+  const project = props.project.id, ticket = httpsSequence;
   HTTPSLoading.value = true;
-  HTTPSProof.value = undefined;
-  HTTPSError.value = "";
   try {
     const result = await props.api<HTTPSReport>(`/docker/projects/${project}/phpmyadmin-https/${site.site_id}`);
     if (ticket !== httpsSequence) return;
@@ -299,7 +342,7 @@ async function refresh() {
   clearHTTPSProof();
   loading.value = true;
   error.value = "";
-  report.value = undefined;
+  if (tab.value !== "diagnose" || !running.value || report.value?.project_id !== id) report.value = undefined;
   if (props.project.state && !running.value) {
     loading.value = false;
     tab.value = "service";
@@ -337,19 +380,22 @@ async function refresh() {
       if (current === request && HTTPSProof.value?.site_id === props.movedSite) HTTPSNotice.value = "已切换并核对 HTTPS 入口";
     }
   } catch (cause) {
-    if (current === request) { error.value = (cause as Error).message;tab.value='service' }
+    if (current === request) { report.value = undefined; error.value = (cause as Error).message; tab.value = 'service'; }
   } finally {
     if (current === request) loading.value = false;
   }
 }
 
 watch(() => props.project.id, () => {
+  autoProbe.value = setupHTTPS.value = false;
+  tunnelUser.value = extensionFilter.value = selectedHTTPS.value = "";
+  tunnelPort.value = undefined;
   probes.value=[];tunnelHost.value="";forwardedPort.value = undefined;
   tab.value = "service";
 });
 watch(() => props.project, () => { void refresh(); }, { immediate: true });
 watch(selectedHTTPS, clearHTTPSProof, { flush: "sync" });
-onBeforeUnmount(() => { ++request; clearHTTPSProof(); });
+onBeforeUnmount(() => { stopProbes(); ++request; clearHTTPSProof(); });
 </script>
 
 <template>
@@ -358,7 +404,7 @@ onBeforeUnmount(() => { ++request; clearHTTPSProof(); });
     <ServiceWindow family="phpmyadmin" name="phpMyAdmin" :version="project.name" :tab="tab" :items="pmaPages" @select="tab=$event"
       :status="running?'运行中':project.state==='stopped'?'已停止':'待核对'" :healthy="running" :locked="changingHTTPS||loading">
       <template #tools>
-       <el-button v-if="responding && tab!=='access'" type="primary" @click="tab='access'">访问入口</el-button>
+       <el-button v-if="responding && tab!=='access'" :disabled="changingHTTPS || loading" type="primary" @click="tab='access'">访问入口</el-button>
        <el-button :loading="loading" :disabled="busy || changingHTTPS || (project.state !== undefined && !running)" @click="refresh">刷新检查</el-button>
       </template>
     <p v-if="loading" role="status">正在核对 phpMyAdmin 容器…</p>
@@ -405,9 +451,16 @@ onBeforeUnmount(() => { ++request; clearHTTPSProof(); });
           </el-link>
           <details class="svc-tip"><summary>生成 SSH 本地转发命令</summary>
             <p>在使用浏览器的电脑上运行。使用已配置的 SSH 别名或服务器主机名，仅监听本机。</p>
-            <el-input v-model="tunnelHost" maxlength="253" aria-label="SSH 主机名" placeholder="例如 db.example.com"/>
-            <pre v-if="tunnelCommand">{{tunnelCommand}}</pre>
-            <p v-else-if="tunnelHost">请核对主机名与本机端口。</p>
+            <div class="pma-tunnel">
+              <label>SSH 主机名<el-input v-model="tunnelHost" maxlength="253" aria-label="SSH 主机名" placeholder="例如 db.example.com"/></label>
+              <label>SSH 用户<el-input v-model="tunnelUser" maxlength="32" aria-label="SSH 用户" placeholder="使用本机配置"/></label>
+              <label>SSH 端口<el-input-number v-model="tunnelPort" aria-label="SSH 端口" :min="1" :max="65535" :precision="0" :controls="false" placeholder="使用本机配置"/></label>
+            </div>
+            <template v-if="tunnelCommand">
+              <textarea ref="commandBox" class="pma-command" rows="3" aria-label="本地转发命令" readonly :value="tunnelCommand"/>
+              <div class="svc-actions"><el-button @click="copyForward">复制命令</el-button><span role="status">{{ copyStatus }}</span></div>
+            </template>
+            <p v-else-if="tunnelHost" role="alert">请核对 SSH 主机、用户和端口。</p>
           </details>
           <section v-if="report.https_candidates !== undefined" class="phpmyadmin-https" aria-label="HTTPS 访问">
             <h4>HTTPS 访问</h4>
@@ -496,16 +549,29 @@ onBeforeUnmount(() => { ++request; clearHTTPSProof(); });
           <div>HTTPS 入口<strong>{{report.https_candidates?.length??'未采集'}}</strong></div>
           <div>面板授权入口<strong>{{report.https_candidates?.filter(v=>v.panel_only).length??'未采集'}}</strong></div>
         </div>
-        <div v-if="report.https_candidates?.length" class="svc-tools">
-         <el-select aria-label="安全设置入口" v-model="selectedHTTPS" :disabled="HTTPSLoading||changingHTTPS">
-          <el-option v-for="v in report.https_candidates" :label="v.domain" :value="v.site_id" :key="v.site_id"/>
-         </el-select>
-         <el-button @click="verifyHTTPS" :loading="HTTPSLoading" :disabled="!responding||changingHTTPS">检查证书与入口</el-button>
-         <el-button v-if="HTTPSProof" :disabled="changingHTTPS||HTTPSLoading" @click="changeHTTPSPolicy">{{HTTPSProof.panel_only?'恢复直接 HTTPS 访问':'要求面板授权'}}</el-button>
+        <h4>HTTPS 与访问授权</h4>
+        <template v-if="report.https_candidates?.length">
+          <div v-for="site in report.https_candidates" :key="site.site_id" class="pma-route">
+            <div><strong>{{site.domain}}</strong><br>
+              <span>{{site.panel_only ? '面板授权后登录' : '直接访问登录页'}}</span>
+            </div>
+            <span>{{HTTPSProof?.site_id === site.site_id ? '证书与入口已核对' : '待核对'}}</span>
+            <el-button :loading="HTTPSLoading && selectedHTTPS === site.site_id" :disabled="changingHTTPS || HTTPSLoading || !responding"
+              @click="selectedHTTPS = site.site_id; verifyHTTPS()">检查证书与入口</el-button>
+          </div>
+        </template>
+        <div v-else-if="report.https_candidates" class="svc-tools">
+          <span>尚未配置 HTTPS 入口</span>
+          <el-button :disabled="busy || !responding" type="primary" plain @click="tab='access'; setupHTTPS=true">配置专用 HTTPS 入口</el-button>
+        </div>
+        <p v-else>未取得 HTTPS 入口清单</p>
+        <div v-if="HTTPSProof" class="svc-tools">
+         <span>{{ HTTPSProof.domain }} · {{formatPanelDateTime(HTTPSProof.observed_at)}}</span>
+         <el-button :disabled="changingHTTPS||HTTPSLoading" @click="changeHTTPSPolicy">{{HTTPSProof.panel_only?'恢复直接 HTTPS 访问':'要求面板授权'}}</el-button>
         </div>
         <el-alert v-if="HTTPSError" :title="HTTPSError" type="error" :closable="false"/>
         <el-alert v-if="HTTPSNotice" :title="HTTPSNotice" type="success" :closable="false"/>
-        <div class="svc-actions"><el-button type="primary" @click="tab='access'">设置 HTTPS 及面板授权</el-button><el-button @click="tab='diagnose'">核对数据库连接</el-button></div>
+        <div class="svc-actions"><el-button @click="tab='diagnose'">核对数据库连接</el-button></div>
         <dl class="phpmyadmin-access">
           <dt>容器监听范围</dt><dd>仅服务器回环接口</dd>
           <dt>自选数据库主机</dt><dd>{{ report.database_mode === 'local_socket' ? '已关闭' : '已启用' }}</dd>
@@ -519,9 +585,15 @@ onBeforeUnmount(() => { ++request; clearHTTPSProof(); });
         <div class="svc-kpis">
          <div>最近 5 次检查<strong>{{lastFive.filter(x=>x.code>=200&&x.code<400).length}} / {{lastFive.length}} 正常</strong></div>
          <div>最近响应耗时<strong>{{report?.listener.elapsed_ms??'—'}} ms</strong></div>
-         <div>数据库连接<strong>{{probes[0]?.db}}</strong></div>
+         <div>成功响应均值<strong>{{recentMean}}</strong></div>
+         <div>数据库连接<strong>{{probes[0]?.db || '未采集'}}</strong></div>
         </div>
-        <p class="svc-tip">点击「刷新检查」重新读取容器状态。保留本窗口最近 20 次检查，HTTP 响应与数据库连通性分别记录。</p>
+        <div class="svc-tools">
+          <el-checkbox v-model="autoProbe">每 10 秒检查</el-checkbox>
+          <el-button :disabled="!probes.length" @click="downloadChecks">导出检查记录</el-button>
+          <span>本次会话 {{probes.length}} / 20 条</span>
+        </div>
+        <p class="svc-tip">隐藏页面时暂停采样，离开诊断页后停止。HTTP 响应和数据库连通性分别记录。</p>
         <el-table :data="probes"><el-table-column label="检查时间" min-width="175"><template #default="{row}">{{formatPanelDateTime(row.time)}}</template></el-table-column><el-table-column label="HTTP" min-width="95"><template #default="{row}">{{row.code||'未响应'}}</template></el-table-column><el-table-column prop="elapsed" label="耗时 (ms)" min-width="116" sortable/><el-table-column prop="db" label="数据库" min-width="117"/></el-table>
       </el-tab-pane>
     </el-tabs>
@@ -530,6 +602,17 @@ onBeforeUnmount(() => { ++request; clearHTTPSProof(); });
 </template>
 
 <style scoped>
+.pma-route { display:grid; grid-template-columns:minmax(0,1fr) auto auto; align-items:center; gap:14px; padding:10px 0; border-bottom:1px solid var(--line); }
+.pma-route span {color:var(--mute)}
+.pma-tunnel { display:grid; grid-template-columns:2fr 1fr 1fr; gap:10px; margin-bottom:8px; }
+.pma-tunnel label {display:grid;gap:4px;min-width:0}
+.pma-tunnel :deep(.el-input-number) {width:100%}
+.pma-command {box-sizing:border-box;width:100%;padding:10px;color:var(--ink);border:1px solid var(--line);background:var(--soft);font:13px/1.5 ui-monospace,monospace;resize:vertical;}
+@media(max-width:760px){
+ .pma-route,.pma-tunnel{grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px}
+ .pma-route > div,.pma-tunnel label:first-child{grid-column:1/-1}
+}
+
 .phpmyadmin-access { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 12px 16px; }
 .phpmyadmin-access dt, .access-help { color: var(--el-text-color-secondary); }
 .phpmyadmin-access dd { margin: 0; overflow-wrap: anywhere; }

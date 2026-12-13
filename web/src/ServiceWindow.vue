@@ -30,6 +30,20 @@ watch(
     }
   },
 );
+function navigate(event: KeyboardEvent) {
+  if (props.locked || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+  const menu = event.currentTarget as HTMLElement;
+  const buttons = Array.from(menu.querySelectorAll<HTMLButtonElement>("button[data-page]"));
+  const index = buttons.indexOf(event.target as HTMLButtonElement);
+  if (index < 0) return;
+  const horizontal = getComputedStyle(menu).display === "flex";
+  const next = event.key === "Home" ? 0 : event.key === "End" ? buttons.length - 1 :
+    event.key === (horizontal ? "ArrowRight" : "ArrowDown") ? index + 1 :
+    event.key === (horizontal ? "ArrowLeft" : "ArrowUp") ? index - 1 : undefined;
+  if (next === undefined) return;
+  event.preventDefault();
+  buttons[(next + buttons.length) % buttons.length].focus();
+}
 function select(id: string) {
   if (!props.locked && id !== props.tab) emit("select", id);
 }
@@ -39,7 +53,7 @@ function select(id: string) {
     <header class="svc-head">
       <SoftwareLogo :family="family" />
       <strong>{{ name }} 管理</strong
-      ><span v-if="version" class="svc-ver">{{ version }}</span>
+      ><span v-if="version" class="svc-ver" :title="version">{{ version }}</span>
       <span v-if="status" class="svc-state" :class="{ ok: healthy }">{{
         status
       }}</span>
@@ -54,7 +68,7 @@ function select(id: string) {
         /></el-icon>
       </button>
     </header>
-    <nav class="svc-nav" :aria-label="name + ' 管理菜单'">
+    <nav class="svc-nav" @keydown="navigate" :aria-label="name + ' 管理菜单'">
       <template v-for="[id, label, group] in items" :key="id">
         <small v-if="group">{{ group }}</small>
         <button

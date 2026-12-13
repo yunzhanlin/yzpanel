@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from "vue";
+import { computed, h, onBeforeUnmount, ref, watch } from "vue";
 import { ElMessageBox } from "element-plus";
 import {
   saveWebsiteConfiguration,
@@ -35,6 +35,54 @@ const emit = defineEmits<{
   busy: [value: boolean];
 }>();
 const inherited=ref(false)
+const budget = ref<number>();
+const custom = computed(() => budget.value && draft.value ? fpmPlan(budget.value, draft.value.memory_mb) : undefined);
+const source = ref("");
+const sources = computed(() => props.sites.filter(s => s.id !== props.site));
+const sourceLoading = ref(false);
+const copiedFrom = ref("");
+const sourceError = ref("");
+const budgets = [256, 512, 1024, 2048, 4096, 8192, 16384];
+const fields = ["max_children", "max_requests", "start_servers", "min_spare_servers", "max_spare_servers"] as const;
+function setting(pool: Pool, key: typeof fields[number]) {
+  if (key === "max_children" || key === "max_requests") return pool[key];
+  return pool.process_manager === "dynamic" ? pool.dynamic_spare?.[key] ?? "自动" : "—";
+}
+const changes = computed(() => {
+  const a = snapshot.value?.settings.php, b = draft.value;
+  if (!a || !b) return [];
+  const rows = fields.map(key => ({ key: "pm." + key, before: String(setting(a, key)), after: String(setting(b, key) ?? "未填写") }));
+  rows.unshift({key: "pm", before: a.process_manager || "ondemand", after: b.process_manager || "ondemand"});
+  return rows.filter(row => row.before !== row.after);
+});
+async function copyPool() {
+  const from = sources.value.find(s => s.id === source.value);
+  if (!from || busy.value || sourceLoading.value || !draft.value) return;
+  const seq = epoch, previous = JSON.stringify(draft.value);
+  sourceError.value = copiedFrom.value = "";
+  sourceLoading.value = true;
+  try {
+    const record = await props.api<Site>("/sites/" + from.id + "/settings");
+    if (seq !== epoch || !draft.value || source.value !== from.id) return;
+    if (previous !== JSON.stringify(draft.value)) throw Error("目标参数已更改，请重新读取来源。");
+    const php = record.settings?.php;
+    if (!sources.value.some(s => s.id === from.id) || record.id !== from.id || record.php_version_id !== props.release ||
+        (record.settings?.mode && record.settings.mode !== "files") || !php || fpmError(php) ||
+        !["dynamic", "ondemand"].includes(php.process_manager || "ondemand")) throw Error("来源站点无可用的独立 FPM 设置。");
+    // 只复制进程参数，目标站点的内存、会话、扩展与路径保持不变。
+    const spare = php.dynamic_spare;
+    Object.assign(draft.value, {
+      max_children: php.max_children, max_requests: php.max_requests, process_manager: php.process_manager || "ondemand",
+      dynamic_spare: spare && { start_servers: spare.start_servers, min_spare_servers: spare.min_spare_servers, max_spare_servers: spare.max_spare_servers },
+    });
+    plan.value = 0;
+    copiedFrom.value = from.domain;
+  } catch (e) {
+    if (seq === epoch) sourceError.value = (e as Error).message;
+  } finally {
+    if (seq === epoch) sourceLoading.value = false;
+  }
+}
 const snapshot = ref<Site>(),
   draft = ref<Pool>();
 const loading = ref(false),
@@ -44,20 +92,18 @@ const loading = ref(false),
 let epoch = 0;
 const actual = computed(() => props.sites.find((s) => s.id === props.site));
 const problem = computed(() => (draft.value ? fpmError(draft.value) : ""));
-const changed = computed(
-  () =>
-    draft.value &&
-    snapshot.value &&
-    JSON.stringify(draft.value) !== JSON.stringify(snapshot.value.settings.php),
-);
+const changed = computed(() => changes.value.length > 0);
 function reset() {
+  source.value = copiedFrom.value = sourceError.value = "";
   plan.value = 0;
+  budget.value = undefined;
   if (snapshot.value)
     draft.value = JSON.parse(JSON.stringify(snapshot.value.settings.php));
 }
 async function read() {
   const seq = ++epoch;
   const { site, release } = props;
+  sourceLoading.value = false;
   snapshot.value = undefined;
   draft.value = undefined;
   loading.value = false;
@@ -89,14 +135,12 @@ async function read() {
   }
 }
 function applyPlan(amount: number) {
-  if (!draft.value || busy.value) return;
-  if (!amount) {
-    reset();
-    return;
-  }
+  if (!draft.value || busy.value || sourceLoading.value) return;
+  if (!amount) { plan.value = 0; return; }
   const next = fpmPlan(amount, draft.value.memory_mb);
   if (!next) return;
-  plan.value = amount;
+  copiedFrom.value = sourceError.value = "";
+  plan.value = budgets.includes(amount) ? amount : 0;
   Object.assign(draft.value, next);
 }
 function spare(enabled: unknown) {
@@ -111,6 +155,7 @@ async function save() {
   if (
     !draft.value ||
     !old ||
+    sourceLoading.value ||
     problem.value ||
     !changed.value ||
     busy.value ||
@@ -141,16 +186,19 @@ async function save() {
           const out = await props.api<
             WebsitePreviewReceipt & { php_candidate?: string }
           >(path + "/preview", "POST", body);
-          if (!current() || !out.php_candidate)
+          if (!current() || typeof out.php_candidate !== "string" || !out.php_candidate.trim())
             throw Error("站点已变更或未生成 FPM 配置，未提交。");
-          const confirmed = await ElMessageBox.confirm(
-            (inherited.value?"该站点正在继承 PHP 参数。本次将首次写入独立配置，包含内存 128 MiB、执行 60 秒、上传 2 MiB、POST 8 MiB、UTC 时区和关闭错误显示。":"")+"将更新 " +
+          const lines = out.php_candidate.split(/\r?\n/).filter(line =>
+            /^\s*pm(?:\.(?:max_children|max_requests|start_servers|min_spare_servers|max_spare_servers))?\s*=/.test(line));
+          const message = (inherited.value?"该站点正在继承 PHP 参数。本次将首次写入独立配置，包含内存 128 MiB、执行 60 秒、上传 2 MiB、POST 8 MiB、UTC 时区和关闭错误显示。":"")+"将更新 " +
               actual.value!.domain +
               " 的 PHP-FPM，最多 " +
               settings.php.max_children +
               " 个子进程，每个处理 " +
               settings.php.max_requests +
-              " 次请求后回收。仅影响该站点，应用时可能短暂中断请求。",
+              " 次请求后回收。仅影响该站点，应用时可能短暂中断请求。";
+          const confirmed = await ElMessageBox.confirm(
+            h("div", [h("p", message), lines.length ? h("pre", { class: "fpm-preview" }, lines.join("\n")) : null]),
             "应用站点进程设置",
             {
               type: "warning",
@@ -212,18 +260,18 @@ onBeforeUnmount(() => {
         <el-form
           label-position="left"
           label-width="178px"
-          :disabled="busy"
+          :disabled="busy || sourceLoading"
           class="svc-fields"
         >
           <el-form-item label="并发方案">
             <el-select
               :model-value="plan"
               aria-label="并发方案"
-              @change="applyPlan"
+              @change="(value: number) => { budget = undefined; applyPlan(value) }"
             >
-              <el-option :value="0" label="自定义 / 恢复原值" />
+              <el-option :value="0" label="自定义" />
               <el-option
-                v-for="v of [256, 512, 1024, 2048, 4096, 8192, 16384]"
+                v-for="v of budgets"
                 :key="v"
                 :label="'本站预算 ' + v + ' MiB'"
                 :value="v"
@@ -231,6 +279,20 @@ onBeforeUnmount(() => {
               /> </el-select
             ><span>按本站单次脚本内存上限估算</span>
           </el-form-item>
+          <el-form-item label="自定预算">
+            <el-input-number v-model="budget" aria-label="本站内存预算 MiB" :min="1" :max="1048576" :precision="0" placeholder="MiB" />
+            <span v-if="budget">{{ custom ? '动态模式 · ' + custom.max_children + ' 个子进程' : '预算低于单次脚本上限' }}</span>
+            <el-button :disabled="!custom" @click="applyPlan(budget!)">按预算预填</el-button>
+          </el-form-item>
+          <el-form-item v-if="sources.length" label="复用进程参数">
+            <el-select v-model="source" aria-label="来源网站" placeholder="选择同版本网站" filterable @change="sourceError = copiedFrom = ''">
+              <el-option v-for="item in sources" :key="item.id" :value="item.id" :label="item.domain" />
+            </el-select>
+            <el-button :loading="sourceLoading" :disabled="!source" @click="copyPool">读取并预填</el-button>
+            <span>仅复制 pm 参数</span>
+          </el-form-item>
+          <p v-if="sourceError" role="alert">{{sourceError}}</p>
+          <p v-else-if="copiedFrom" role="status">已从 {{copiedFrom}} 预填，尚未保存。</p>
           <el-form-item label="运行模式">
             <el-select
               v-model="draft.process_manager"
@@ -309,14 +371,17 @@ onBeforeUnmount(() => {
           }}
           MiB。实际用量还受扩展和系统开销影响，请为其他站点及数据库留出内存。
         </p>
-        <div class="svc-actions">
+        <div v-if="changes.length" class="svc-review" aria-label="FPM 参数变化">
+          <div v-for="row in changes" :key="row.key"><code>{{ row.key }}</code><span>{{ row.before }}</span><span>→ {{ row.after }}</span></div>
+        </div>
+        <div class="svc-actions svc-save">
           <el-button
             type="primary"
             :loading="busy"
-            :disabled="!!problem || !changed"
+            :disabled="!!problem || !changed || sourceLoading"
             @click="save"
             >校验并保存</el-button
-          ><el-button :disabled="busy || !changed" @click="reset"
+          ><el-button :disabled="busy || sourceLoading || !changed" @click="reset"
             >撤销更改</el-button
           >
         </div>
