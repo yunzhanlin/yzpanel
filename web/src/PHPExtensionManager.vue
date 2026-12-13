@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import FpmPerformance from "./FpmPerformance.vue"
+import MetricStrip from "./MetricStrip.vue";
+import { processColumns, sampleProcess, type ProcessSample } from "./serviceSamples";
 import ServiceWindow from './ServiceWindow.vue'
 
 import { Download, Setting, Delete } from "@element-plus/icons-vue";
@@ -165,6 +167,7 @@ const modules=computed(()=>information.value?.php_modules.filter(x=>x.toLowerCas
 const sites = computed(() => props.sites.filter(site => site.php_version_id === release.value));
 const poolSites = computed(() => sites.value.filter(hasPool));
 const poolSiteID = ref("");
+const selectedPool = computed(() => poolSites.value.find(site => site.id === poolSiteID.value));
 const poolReport = ref<PoolDiagnostics>();
 const poolLoading = ref(false);
 const poolError = ref("");
@@ -183,7 +186,7 @@ interface RuntimeInformation {
 const information = ref<RuntimeInformation>();
 const infoLoading = ref(false), infoError = ref("");
 let infoRequest = 0;
-const informationOpen = computed(() => visible.value && (tab.value === "information"||tab.value==="extensions"));
+const informationOpen = computed(() => visible.value && ["overview","information","extensions"].includes(tab.value));
 async function refreshInformation() {
   const current = ++infoRequest, id = release.value;
   information.value = undefined;
@@ -194,7 +197,8 @@ async function refreshInformation() {
   try {
     const out = await props.api<RuntimeInformation>(`/php/runtime/${id}/information`);
     if (current !== infoRequest) return;
-    if (out.release_id !== id || out.version !== runtime.value?.version || out.sapi !== "fpm-fcgi") {
+    if (out.release_id !== id || out.version !== runtime.value?.version || out.sapi !== "fpm-fcgi" ||
+        ![out.php_modules,out.zend_modules].every(list => Array.isArray(list) && list.every(item => typeof item === "string"))) {
       throw new Error("返回的程序信息与所选 PHP 版本不一致");
     }
     information.value = out;
@@ -290,9 +294,25 @@ function downloadPoolText(text: string, filename: string) {
   window.setTimeout(() => URL.revokeObjectURL(href), 1000);
 }
 
+const poolSamples = ref<ProcessSample[]>([]);
+const autoPool = ref(false);
+let poolTimer: ReturnType<typeof setInterval> | undefined;
+watch([tab, release, poolSiteID, visible], () => {
+  clearInterval(poolTimer);
+  autoPool.value = false;
+  poolSamples.value = [];
+}, { flush: "sync" });
+watch(autoPool, enabled => {
+  clearInterval(poolTimer);
+  if (enabled && tab.value === "diagnostics" && visible.value) {
+    poolTimer = setInterval(() => {
+      if (!document.hidden && !poolLoading.value && !restartingPool.value) void refreshPool();
+    }, 5000);
+  }
+});
 async function refreshPool() {
   const current = ++poolRequest;
-  poolReport.value = undefined;
+  if (!autoPool.value || poolReport.value?.site_id !== poolSiteID.value) poolReport.value = undefined;
   poolError.value = "";
   poolLoading.value = false;
   const id = poolSiteID.value, expectedRelease = release.value;
@@ -303,9 +323,19 @@ async function refreshPool() {
     const report = await props.api<PoolDiagnostics>(`/sites/${id}/php/diagnostics?scope=${view.scope}`);
     if (current !== poolRequest) return;
     if (report.site_id !== id || report.release_id !== expectedRelease) throw new Error("PHP-FPM 结果与所选站点或版本不一致");
+    if (!report.metrics || !Number.isFinite(Date.parse(report.sampled_at))) throw new Error("站点采样数据不完整");
     poolReport.value = report;
+    if (tab.value === "diagnostics") {
+      const generation = serviceInvocationValid(report.service_invocation) ? report.service_invocation : undefined;
+      poolSamples.value = report.state === "running" ? sampleProcess(poolSamples.value, report.sampled_at, generation, report.metrics) : [];
+    }
   } catch (cause) {
-    if (current === poolRequest) poolError.value = (cause as Error).message;
+    if (current === poolRequest) {
+      poolError.value = (cause as Error).message;
+      poolReport.value = undefined;
+      poolSamples.value = [];
+      autoPool.value = false;
+    }
   } finally {
     if (current === poolRequest) poolLoading.value = false;
   }
@@ -387,6 +417,9 @@ function poolMetric(value: number | undefined, scale = 1, suffix = "") {
 }
 
 function close() {
+  clearInterval(poolTimer);
+  autoPool.value = false;
+  poolSamples.value = [];
   extensionQuery.value="";extensionState.value="all";
   ++infoRequest;
   information.value = undefined;
@@ -494,10 +527,12 @@ defineExpose({ inspect });
       <el-tab-pane label="运行环境" name="overview">
         <div class="svc-kpis">
          <button @click="tab='sites'">关联网站<strong>{{sites.length}} 个</strong></button>
-         <button @click="tab='extensions'">已安装扩展<strong>{{loading||error?'—':rows.filter(r=>r.status==='installed').length}}</strong></button>
-         <button @click="tab='diagnostics'">FPM 任务数<strong>{{currentPoolReport?.metrics.tasks??'—'}}</strong></button>
-         <button @click="tab='diagnostics'">当前内存<strong>{{currentPoolReport?poolMetric(currentPoolReport.metrics.memory_bytes,1048576,' MiB'):'—'}}</strong></button>
+         <button @click="tab='extensions'">独立扩展<strong>{{loading||error?'—':rows.filter(r=>r.status==='installed').length}}</strong></button>
+         <button @click="tab='information'">内置模块<strong>{{ information?.php_modules.length ?? '—' }}</strong></button>
+         <button v-if="poolSites.length" @click="tab='diagnostics'">FPM 任务数<strong>{{currentPoolReport?.metrics.tasks??'—'}}</strong></button>
+         <button v-if="poolSites.length" @click="tab='diagnostics'">当前内存<strong>{{currentPoolReport?poolMetric(currentPoolReport.metrics.memory_bytes,1048576,' MiB'):'—'}}</strong></button>
         </div>
+        <el-alert v-if="infoError" :title="infoError" type="warning" :closable="false"/>
         <h4>PHP-FPM 服务</h4>
         <div class="svc-tools" v-if="poolSites.length">
           <el-select aria-label="服务所属网站" :model-value="poolSiteID" :disabled="restartingPool" @update:model-value="selectPool">
@@ -514,6 +549,10 @@ defineExpose({ inspect });
         <dl v-if="runtime" class="php-runtime-details">
           <dt>版本</dt><dd>{{ runtime.version }}</dd>
           <dt>安装标识</dt><dd>{{ runtime.id }}</dd>
+          <template v-if="information">
+            <dt>运行接口</dt><dd>{{information.sapi}} · {{information.architecture}} {{information.thread_safety || ''}}</dd>
+            <dt>核对时间</dt><dd>{{formatPanelDateTime(information.observed_at)}}</dd>
+          </template>
           <dt>程序</dt><dd>{{ runtime.binary }}</dd>
           <dt>安装状态</dt><dd>{{ runtime.status === 'installed' || runtime.status === 'verified_base' ? '已安装' : runtime.status }}</dd>
           <dt>绑定网站</dt><dd>{{ sites.length }} 个</dd>
@@ -719,22 +758,32 @@ defineExpose({ inspect });
         </el-table>
       </el-tab-pane>
       <el-tab-pane v-for="view in poolTabs" :key="view.name" :label="view.label" :name="view.name" lazy>
-        <el-empty v-if="tab === view.name && poolSites.length === 0" description="当前版本没有已绑定的 PHP-FPM 网站" :image-size="64" />
+        <el-empty v-if="tab === view.name && poolSites.length === 0" description="当前版本没有已绑定的 PHP-FPM 网站" :image-size="64">
+          <el-button @click="tab='information'">查看版本信息</el-button>
+          <el-button @click="tab='extensions'">管理扩展</el-button>
+        </el-empty>
         <section v-else-if="tab === view.name" :aria-label="view.label">
           <el-select aria-label="PHP-FPM 站点" class="php-release-select" :model-value="poolSiteID" @update:model-value="selectPool">
             <el-option v-for="site in poolSites" :key="site.id" :value="site.id" :label="`${site.name} · ${site.domain}`" />
           </el-select>
           <el-button v-if="canEditSite && poolSiteID" link type="primary" class="php-pool-settings" @click="openSiteParameters(poolSiteID)">调整站点 PHP 参数</el-button>
-          <div v-loading="poolLoading" class="php-pool-diagnostics">
+          <div v-if="view.name === 'diagnostics'" class="svc-tools">
+            <el-checkbox v-model="autoPool">每 5 秒采样</el-checkbox>
+            <span class="svc-tip">仅统计所选网站。CPU 按同次启动的两个样本计算，单核为 100%。</span>
+          </div>
+          <div v-loading="poolLoading && !currentPoolReport" class="php-pool-diagnostics">
+            <MetricStrip v-if="view.name === 'diagnostics'" title="PHP-FPM" :columns="processColumns" :samples="poolSamples"/>
             <el-alert v-if="poolError" :title="poolError" type="error" :closable="false" />
             <template v-if="currentPoolReport">
               <dl v-if="view.name === 'diagnostics'" class="php-runtime-details">
                 <dt>服务状态</dt><dd>{{ poolStates[currentPoolReport.state] }}</dd>
-                <dt>服务任务数</dt><dd>{{ poolMetric(currentPoolReport.metrics.tasks) }}</dd>
-                <dt>当前内存</dt><dd>{{ poolMetric(currentPoolReport.metrics.memory_bytes, 1024 * 1024, ' MiB') }}</dd>
+                <dt>进程管理方式</dt><dd>{{ selectedPool?.settings?.php?.process_manager || '继承配置' }}</dd>
+                <dt>最大子进程数</dt><dd>{{ selectedPool?.settings?.php?.max_children ?? '继承配置' }}</dd>
+                <dt>回收请求数</dt><dd>{{ selectedPool?.settings?.php?.max_requests ?? '继承配置' }}</dd>
                 <dt>累计 CPU 时间</dt><dd>{{ poolMetric(currentPoolReport.metrics.cpu_nanoseconds, 1e9, ' 秒') }}</dd>
                 <dt>采样时间</dt><dd>{{ formatPanelDateTime(currentPoolReport.sampled_at) }}</dd>
               </dl>
+              <el-button v-if="view.name === 'diagnostics' && canEditSite" @click="tab='tuning'" :disabled="restartingPool">性能调整</el-button>
               <el-button v-if="view.name === 'diagnostics' && canRestartPool" type="warning" plain
                 :loading="restartingPool" @click="restartPool">重启 PHP-FPM</el-button>
               <el-input v-if="view.name === 'service-log' && poolLogs.service || view.name === 'slow-log' && poolLogs.slow"
@@ -746,7 +795,7 @@ defineExpose({ inspect });
                     <h4>已核对的站点 FPM 配置</h4>
                     <el-button size="small" @click="downloadFPMConfig">下载配置</el-button>
                   </div>
-                  <pre class="php-pool-log" tabindex="0" aria-label="当前站点 FPM 配置">{{ currentPoolReport.fpm_config }}</pre>
+                  <ConfigBrowser :key="poolSiteID" :content="currentPoolReport.fpm_config" name="当前站点 FPM 配置" search-label="查找 FPM 指令"/>
                 </div>
                 <el-alert v-else-if="currentPoolReport.fpm_config_state === 'differs'" title="配置文件与本站受管设置有差异，请从服务器核对原文件" type="warning" :closable="false" />
                 <el-alert v-else-if="currentPoolReport.fpm_config_state === 'restricted'" title="配置文件仅完整主机管理员可查看" type="info" :closable="false" />

@@ -2,6 +2,7 @@
 
 import {mysqlHealth} from './runtimeParameters'
 import {mysqlTrend,parseSlowQueries} from './serviceMetrics'
+import { kibRate, sqlCount, sqlColumns, transactionRate, type Sample } from "./serviceSamples";
 import MetricStrip from './MetricStrip.vue'
 import ServiceWindow from './ServiceWindow.vue'
 
@@ -50,16 +51,19 @@ const mysqlPages=computed(()=>current.value?[
  ...(props.canManageTransport?[['configuration','配置文件'] as const,['memory-protection','内存保护'] as const]:[]),
  ['tuning','性能设置'],['transport','TLS 连接'],['error-log','错误日志','日志排查'],['slow-log','慢查询日志'],['binary-logs','二进制日志']
 ] as const:[['service','服务']] as const)
-const autoSample=ref(false), qps=ref<number[]>([]),lastSample=ref<Diagnostics>()
+const autoSample=ref(false), samples=ref<Sample[]>([]),lastSample=ref<Diagnostics>()
 const trend=ref<ReturnType<typeof mysqlTrend>>()
-const slowRows=computed(()=>parseSlowQueries(filteredLogs.value.slow))
+const minDuration = ref<number>(), minScanned = ref<number>();
+const slowFilter = computed(() => !!minDuration.value || !!minScanned.value);
+const slowRows = computed(() => matchingSlow.value.filter(item =>
+  item.duration >= (minDuration.value ?? 0) && item.examined >= (minScanned.value ?? 0)));
 let timer:ReturnType<typeof setTimeout>|undefined
 function schedule(){
  clearTimeout(timer)
  if(visible.value && tab.value==='diagnostics' && autoSample.value && !diagnosticsBusy.value && !busy.value && current.value)
-   timer=setTimeout(()=>{diagnosticsRevision.value++},5000)
+   timer=setTimeout(()=>{if(document.hidden) schedule(); else diagnosticsRevision.value++},5000)
 }
-watch([visible,tab,selected],()=>{autoSample.value=false;lastSample.value=undefined;qps.value=[];trend.value=undefined;clearTimeout(timer)},{flush:'sync'})
+watch([visible,tab,selected],()=>{autoSample.value=false;lastSample.value=undefined;samples.value=[];trend.value=undefined;clearTimeout(timer)},{flush:'sync'})
 watch([autoSample,diagnosticsBusy,busy],schedule)
 onBeforeUnmount(()=>clearTimeout(timer))
 let epoch = 0, diagnosticsEpoch = 0;
@@ -91,6 +95,7 @@ const slowLogMessages: Record<string, string> = {
   unavailable: "无法核对该实例的慢查询日志。",
 };
 const diagnosticCounters = {
+  com_commit:"显式提交次数", com_rollback:"显式回滚次数",
   connections:"总连接次数",bytes_sent:"发送字节数",bytes_received:"接收字节数",opened_tables:"累计打开表",open_tables:"当前打开表",select_full_join:"全表关联次数",select_scan:"全表扫描次数",sort_merge_passes:"排序合并次数",table_locks_waited:"等待表锁次数",
   uptime: "运行时长（秒）", threads_connected: "当前连接线程", threads_running: "正在运行线程",
   max_used_connections: "连接峰值", queries: "累计查询", slow_queries: "累计慢查询", aborted_connects: "累计连接失败",
@@ -120,14 +125,16 @@ const logSources = computed(() => {
     slow: snapshot?.slow_log_state === "ready" ? snapshot.slow_log || "" : "",
   };
 });
+const matchingSlow = computed(() => parseSlowQueries(logSources.value.slow)
+  .filter(row => row.block.toLowerCase().includes(logSearch.value.trim().toLowerCase())));
 const filteredLogs = computed(() => {
   const term = logSearch.value.trim().toLowerCase();
   const sources = logSources.value;
-  if (!term) return sources;
+  if (!term && !slowFilter.value) return sources;
   const matches = (entry: string) => entry.toLowerCase().includes(term);
   return {
     error: sources.error.split("\n").filter(matches).join("\n"),
-    slow: sources.slow.split(/(?=^# Time: )/m).filter(matches).join(""),
+    slow: slowFilter.value ? slowRows.value.map(row => row.block).join("") : sources.slow.split(/(?=^# Time: )/m).filter(matches).join(""),
   };
 });
 
@@ -146,11 +153,12 @@ function downloadLog(kind: keyof typeof logSources.value) {
   window.setTimeout(() => URL.revokeObjectURL(href), 1000);
 }
 
-watch([visible, selected, tab], () => { logSearch.value = ""; }, {flush: "sync"});
+watch([visible, selected, tab], () => { logSearch.value = ""; minDuration.value = minScanned.value = undefined; }, {flush: "sync"});
 
 watch([visible, tab, selected, busy, transportRevision, diagnosticsRevision], async () => {
   const request = ++diagnosticsEpoch;
-  diagnostics.value = undefined;
+  if (tab.value !== "diagnostics" || !autoSample.value || selected.value !== diagnostics.value?.server_id)
+    diagnostics.value = undefined;
   diagnosticsError.value = "";
   diagnosticsBusy.value = false;
   const server = current.value;
@@ -161,17 +169,33 @@ watch([visible, tab, selected, busy, transportRevision, diagnosticsRevision], as
     const result = await props.api<Diagnostics>(`/databases/instances/${server.id}/diagnostics?scope=${scope}`);
     if (request !== diagnosticsEpoch) return;
     if (server.id !== result.server_id || server.release_id !== result.release_id) {
-      diagnosticsError.value = "返回的诊断数据与当前实例不符。";
-      return;
+      throw Error("返回的诊断数据与当前实例不符。");
+    }
+    if (result.sample_state === "ready" && (!result.counters || !result.settings || !Number.isFinite(Date.parse(result.sampled_at)))) {
+      throw Error("实例采样数据不完整");
     }
     diagnostics.value = result
     if(tab.value==='diagnostics'){
-      trend.value=mysqlTrend(lastSample.value,result)
-      qps.value=trend.value?[...qps.value.slice(-59),trend.value.qps]:[]
-      lastSample.value=result
+      const prev = lastSample.value;
+      const at = Date.parse(result.sampled_at);
+      const ready = result.sample_state === "ready";
+      const diff = ready ? mysqlTrend(prev, result) : undefined;
+      const rate = (key: string) => prev && diff ? kibRate(prev.counters[key], result.counters[key], diff.elapsed) : null;
+      samples.value = ready ? [...(diff ? samples.value.slice(-59) : []), { at, values: [
+        diff?.qps ?? null, sqlCount(result.counters.threads_connected), sqlCount(result.counters.threads_running),
+        rate("bytes_received"), rate("bytes_sent"),
+        prev && diff ? transactionRate(prev.counters, result.counters, diff.elapsed) : null,
+      ] }] : [];
+      trend.value = diff;
+      lastSample.value = ready ? result : undefined;
     };
   } catch (cause) {
-    if (request === diagnosticsEpoch) { diagnosticsError.value = (cause as Error).message; autoSample.value=false; }
+    if (request === diagnosticsEpoch) {
+      diagnosticsError.value = (cause as Error).message;
+      diagnostics.value = lastSample.value = trend.value = undefined;
+      samples.value = [];
+      autoSample.value = false;
+    }
   } finally {
     if (request === diagnosticsEpoch) diagnosticsBusy.value = false;
   }
@@ -351,17 +375,17 @@ defineExpose({ inspect });
           <MySQLTuningManager :api="api" :instance="current.id" :release="current.release_id" :active="visible && tab === 'tuning' && !busy" />
         </el-tab-pane>
         <el-tab-pane name="diagnostics" label="当前状态">
-          <div v-loading="diagnosticsBusy" class="mysql-diagnostics">
+          <div v-loading="diagnosticsBusy && !diagnostics" class="mysql-diagnostics">
             <div class="mysql-runtime-toolbar">
               <el-checkbox v-model="autoSample">每 5 秒采样</el-checkbox>
               <el-button :disabled="busy || diagnosticsBusy" @click="diagnosticsRevision++">刷新状态数据</el-button>
             </div>
             <el-alert v-if="diagnosticsError" :title="diagnosticsError" type="error" :closable="false" />
-            <MetricStrip title="每秒查询数" unit="QPS" :values="qps"/>
+            <MetricStrip title="MySQL" :columns="sqlColumns" :samples="samples"/>
             <div v-if="trend" class="svc-kpis"><div>采样间隔<strong>{{trend.elapsed.toFixed(1)}} 秒</strong></div><div>新增慢查询<strong>{{trend.slow??'—'}}</strong></div><div>新增失败连接<strong>{{trend.aborted??'—'}}</strong></div></div>
-            <p v-else class="svc-tip">启用自动采样或间隔数秒再次刷新，即可按两次真实计数计算 QPS。</p>
+            <p v-if="samples.length" class="svc-tip">速率按相邻两次采样计算。提交与回滚仅统计 COMMIT、ROLLBACK 命令。</p>
             <template v-if="diagnostics">
-              <p>采样时间 {{ formatPanelDateTime(diagnostics.sampled_at) }}</p>
+              <p v-if="!samples.length">采样时间 {{ formatPanelDateTime(diagnostics.sampled_at) }}</p>
               <el-alert v-if="diagnostics.sample_state !== 'ready'"
                 :title="sampleMessages[diagnostics.sample_state] || '实时状态待核对'" type="warning" :closable="false" />
               <section v-else-if="connectionsUsed" class="mysql-usage">
@@ -425,6 +449,12 @@ defineExpose({ inspect });
                 </div>
                 <template v-if="diagnostics.slow_log_state === 'ready'">
                   <p v-if="diagnostics.slow_log_truncated">显示文件末尾最多 32 KiB 的内容。</p>
+                  <div class="svc-tools" v-if="logSources.slow">
+                    <el-input-number v-model="minDuration" :min="0" :precision="3" :step="0.1" placeholder="耗时 ≥ 秒" aria-label="最短耗时秒"/>
+                    <el-input-number v-model="minScanned" :min="0" :precision="0" placeholder="扫描行 ≥" aria-label="最少扫描行"/>
+                    <span>完整记录 {{slowRows.length}} / {{matchingSlow.length}}</span>
+                    <el-button v-if="slowFilter" link type="primary" @click="minDuration=minScanned=undefined">清除阈值</el-button>
+                  </div>
                   <el-table v-if="slowRows.length" :data="slowRows" max-height="300" :default-sort="{prop:'duration',order:'descending'}">
                     <el-table-column type="expand"><template #default="{row}"><pre>{{row.block}}</pre></template></el-table-column>
                     <el-table-column prop="time" label="时间" min-width="172"/>
@@ -433,7 +463,10 @@ defineExpose({ inspect });
                     <el-table-column prop="examined" sortable label="扫描行" min-width="106"/>
                     <el-table-column prop="sent" sortable label="返回行" min-width="106"/>
                   </el-table>
-                  <pre v-if="filteredLogs.slow"  tabindex="0">{{ filteredLogs.slow }}</pre>
+                  <details v-if="filteredLogs.slow" :open="!slowRows.length">
+                    <summary>查看筛选后的原始日志</summary>
+                    <pre tabindex="0">{{ filteredLogs.slow }}</pre>
+                  </details>
                   <p v-else>{{ logSources.slow ? "慢查询日志没有匹配项。" : "慢查询日志暂无记录。" }}</p>
                 </template>
                 <p v-else>{{ slowLogMessages[diagnostics.slow_log_state || "unavailable"] || slowLogMessages.unavailable }}</p>

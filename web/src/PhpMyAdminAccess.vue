@@ -63,6 +63,28 @@ const pmaPages=computed(()=>report.value?[
 ] as const:[['service','服务']] as const)
 const probes=ref<{time:string;elapsed:number;code:number;db:string}[]>([])
 const lastFive=computed(()=>probes.value.slice(0,5))
+type Probe = typeof probes.value[number];
+const probeFilter = ref<"all"|"http"|"database"|"slow">("all");
+const threshold = ref<number>(500);
+const failedHTTP = (item: Probe) => item.code < 200 || item.code >= 400;
+const failedDatabase = (item: Probe) => item.db === "未通过";
+const slowHTTP = (item: Probe) => !failedHTTP(item) && Number.isSafeInteger(threshold.value) && item.elapsed >= threshold.value;
+const probeFilters = computed(() => [
+  ["all","全部",probes.value], ["http","HTTP 异常",probes.value.filter(failedHTTP)],
+  ["database","数据库异常",probes.value.filter(failedDatabase)], ["slow","慢响应",probes.value.filter(slowHTTP)],
+] as const);
+const displayed = computed(() => probeFilters.value.find(item => item[0] === probeFilter.value)![2]);
+const extensionGroups = {
+  "数据库": ["mysqli","mysqlnd","pdo","pdo_mysql"],
+  "文本处理": ["mbstring","iconv","intl"],
+  "压缩": ["zip","zlib","bz2"],
+  "会话与加密": ["session","openssl","sodium"],
+};
+const extensionGroup = ref<keyof typeof extensionGroups>();
+const extensions = computed(() => (report.value?.php?.extensions ?? []).filter(name =>
+  (!extensionGroup.value || extensionGroups[extensionGroup.value].includes(name.toLowerCase())) &&
+  name.toLowerCase().includes(extensionFilter.value.trim().toLowerCase())));
+
 const tunnelHost=ref('')
 const tunnelUser = ref("");
 const tunnelPort = ref<number>();
@@ -102,8 +124,8 @@ const recentMean = computed(() => {
   return samples.length ? Math.round(samples.reduce((sum,p) => sum+p.elapsed,0) / samples.length) + " ms" : "—";
 });
 function downloadChecks() {
-  if (!probes.value.length) return;
-  const data = probes.value.map(p => [new Date(p.time).toISOString(), p.code, p.elapsed, p.db].join(","));
+  if (!displayed.value.length) return;
+  const data = displayed.value.map(p => [new Date(p.time).toISOString(), p.code, p.elapsed, p.db].join(","));
   const url = URL.createObjectURL(new Blob(["\uFEFF检查时间 UTC,HTTP 状态,响应毫秒,数据库连接\r\n",data.join("\r\n")], {type:"text/csv;charset=utf-8"}));
   const link = document.createElement("a");
   link.href = url;
@@ -390,6 +412,9 @@ watch(() => props.project.id, () => {
   autoProbe.value = setupHTTPS.value = false;
   tunnelUser.value = extensionFilter.value = selectedHTTPS.value = "";
   tunnelPort.value = undefined;
+  extensionGroup.value = undefined;
+  probeFilter.value = "all";
+  threshold.value = 500;
   probes.value=[];tunnelHost.value="";forwardedPort.value = undefined;
   tab.value = "service";
 });
@@ -537,10 +562,16 @@ onBeforeUnmount(() => { stopProbes(); ++request; clearHTTPSProof(); });
         </div>
         <div v-else-if="report.https_candidates" class="svc-tools"><el-button @click="tab='access'">先配置 HTTPS 入口</el-button></div>
         <el-alert v-if="HTTPSError" type="error" :title="HTTPSError" :closable="false" />
-        <el-input v-if="report.php" aria-label="筛选容器扩展" v-model="extensionFilter" placeholder="查找已加载扩展" clearable/>
-        <p v-if="report.php && !report.php.extensions.some(s=>s.toLowerCase().includes(extensionFilter.toLowerCase()))">没有匹配的扩展</p>
+        <template v-if="report.php">
+          <nav class="svc-filter" aria-label="容器扩展分类">
+            <button type="button" :aria-pressed="!extensionGroup" @click="extensionGroup=undefined">全部 {{ report.php.extensions.length }}</button>
+            <button v-for="(_,group) in extensionGroups" :key="group" type="button" :aria-pressed="extensionGroup===group" @click="extensionGroup=group">{{group}}</button>
+          </nav>
+          <el-input aria-label="筛选容器扩展" v-model="extensionFilter" placeholder="查找已加载扩展" clearable/>
+          <p v-if="!extensions.length">没有匹配的扩展 <el-button link @click="extensionFilter='';extensionGroup=undefined">清除筛选</el-button></p>
+        </template>
         <div v-if="report.php" class="phpmyadmin-extensions" aria-label="容器 PHP 已加载扩展">
-          <el-tag v-for="name in report.php.extensions.filter(s=>s.toLowerCase().includes(extensionFilter.toLowerCase()))" :key="name" type="info" effect="plain">{{ name }}</el-tag>
+          <el-tag v-for="name in extensions" :key="name" type="info" effect="plain">{{ name }}</el-tag>
         </div>
       </el-tab-pane>
       <el-tab-pane v-if="report" label="安全设置" name="security">
@@ -583,18 +614,25 @@ onBeforeUnmount(() => { stopProbes(); ++request; clearHTTPSProof(); });
       </el-tab-pane>
       <el-tab-pane name="diagnose" label="连接诊断">
         <div class="svc-kpis">
-         <div>最近 5 次检查<strong>{{lastFive.filter(x=>x.code>=200&&x.code<400).length}} / {{lastFive.length}} 正常</strong></div>
-         <div>最近响应耗时<strong>{{report?.listener.elapsed_ms??'—'}} ms</strong></div>
+         <div>最近 5 次 HTTP<strong>{{lastFive.filter(x=>x.code>=200&&x.code<400).length}} / {{lastFive.length}} 正常</strong></div>
+         <div>最近响应耗时<strong>{{report ? report.listener.elapsed_ms + " ms" : "—"}}</strong></div>
          <div>成功响应均值<strong>{{recentMean}}</strong></div>
          <div>数据库连接<strong>{{probes[0]?.db || '未采集'}}</strong></div>
         </div>
         <div class="svc-tools">
           <el-checkbox v-model="autoProbe">每 10 秒检查</el-checkbox>
-          <el-button :disabled="!probes.length" @click="downloadChecks">导出检查记录</el-button>
+          <el-button :disabled="!displayed.length" @click="downloadChecks">导出检查记录</el-button>
           <span>本次会话 {{probes.length}} / 20 条</span>
         </div>
         <p class="svc-tip">隐藏页面时暂停采样，离开诊断页后停止。HTTP 响应和数据库连通性分别记录。</p>
-        <el-table :data="probes"><el-table-column label="检查时间" min-width="175"><template #default="{row}">{{formatPanelDateTime(row.time)}}</template></el-table-column><el-table-column label="HTTP" min-width="95"><template #default="{row}">{{row.code||'未响应'}}</template></el-table-column><el-table-column prop="elapsed" label="耗时 (ms)" min-width="116" sortable/><el-table-column prop="db" label="数据库" min-width="117"/></el-table>
+        <nav class="svc-filter" aria-label="连接诊断筛选">
+          <button v-for="[key,label,items] in probeFilters" type="button" :key="key" :aria-pressed="probeFilter===key" @click="probeFilter=key">{{label}} {{items.length}}</button>
+        </nav>
+        <div class="svc-tools" v-if="probeFilter==='slow'">
+          <span>成功响应耗时 ≥</span>
+          <el-input-number aria-label="慢响应阈值毫秒" v-model="threshold" :min="1" :max="600000" :precision="0" :step="100"/> ms
+        </div>
+        <el-table :data="displayed" empty-text="没有匹配的检查记录"><el-table-column label="检查时间" min-width="175"><template #default="{row}">{{formatPanelDateTime(row.time)}}</template></el-table-column><el-table-column label="HTTP" min-width="95"><template #default="{row}"><span :class="{'pma-error':failedHTTP(row)}">{{row.code||'未响应'}}</span></template></el-table-column><el-table-column prop="elapsed" label="耗时 (ms)" min-width="116" sortable/><el-table-column prop="db" label="数据库" min-width="117"/></el-table>
       </el-tab-pane>
     </el-tabs>
     </ServiceWindow>
@@ -602,6 +640,7 @@ onBeforeUnmount(() => { stopProbes(); ++request; clearHTTPSProof(); });
 </template>
 
 <style scoped>
+.pma-error {color:var(--el-color-danger);font-weight:600}
 .pma-route { display:grid; grid-template-columns:minmax(0,1fr) auto auto; align-items:center; gap:14px; padding:10px 0; border-bottom:1px solid var(--line); }
 .pma-route span {color:var(--mute)}
 .pma-tunnel { display:grid; grid-template-columns:2fr 1fr 1fr; gap:10px; margin-bottom:8px; }

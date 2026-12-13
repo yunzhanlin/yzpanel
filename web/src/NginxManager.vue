@@ -1,6 +1,7 @@
 <script setup lang="ts">
 
 import ConfigBrowser from './ConfigBrowser.vue'
+import { logLevels, nginxLogRows, processColumns, sampleProcess, type LogLevel, type ProcessSample } from "./serviceSamples";
 import MetricStrip from './MetricStrip.vue'
 import ServiceWindow from './ServiceWindow.vue'
 
@@ -64,9 +65,9 @@ let diagnosticsRequest = 0;
 let loadTimer: ReturnType<typeof setTimeout> | undefined;
 const diagnosticsTab = computed(() => tab.value === "load" || tab.value === "logs");
 const loadAutoRefresh = ref(false);
-const loadCPU = ref<number>();
+const loadCPU = computed(() => history.value.at(-1)?.values[1] ?? undefined);
 const shortVersion=computed(()=>info.value?.version.replace(/^nginx version: nginx\//i,''))
-const history=ref<number[]>([])
+const history = ref<ProcessSample[]>([]);
 const pages=computed(()=>[
  ['status','服务','运行管理'],['versions','版本切换'],['load','负载状态'],
  ['config','配置文件','参数配置'],
@@ -82,12 +83,19 @@ const logSources = computed(() => {
     journal: snapshot.log_error ? "" : snapshot.journal || "",
   };
 });
+const logLevel = ref<LogLevel>("全部");
+const classified = computed(() => ({
+  error: nginxLogRows(logSources.value.error, logKeyword.value),
+  journal: nginxLogRows(logSources.value.journal, logKeyword.value),
+}));
+const counts = computed(() => {
+  const all = [...classified.value.error, ...classified.value.journal];
+  return logLevels.map(level => ({level, count: level === "全部" ? all.length : all.filter(row => row.level === level).length}));
+});
 const filteredLogs = computed(() => {
-  const needle = logKeyword.value.trim().toLowerCase();
-  const sources = logSources.value;
-  if (!needle) return sources;
-  const match = (text: string) => text.split("\n").filter(line => line.toLowerCase().includes(needle)).join("\n");
-  return { error: match(sources.error), journal: match(sources.journal) };
+  const show = (rows: ReturnType<typeof nginxLogRows>) => rows
+    .filter(row => logLevel.value === "全部" || row.level === logLevel.value).map(row => row.line).join("\n");
+  return { error: show(classified.value.error), journal: show(classified.value.journal) };
 });
 
 function downloadLog(source: keyof typeof logSources.value) {
@@ -105,18 +113,8 @@ function downloadLog(source: keyof typeof logSources.value) {
 function scheduleLoadSample() {
   clearTimeout(loadTimer);
   if (open.value && tab.value === "load" && loadAutoRefresh.value && !diagnosticsLoading.value) {
-    loadTimer = setTimeout(() => { void refreshDiagnostics(); }, 5000);
+    loadTimer = setTimeout(() => { if (document.hidden) scheduleLoadSample(); else void refreshDiagnostics(); }, 5000);
   }
-}
-
-function cpuUsage(previous: Diagnostics | undefined, next: Diagnostics) {
-  const generation = next.sample_generation;
-  if (!generation || generation !== previous?.sample_generation || previous.metrics_error || next.metrics_error) return;
-  const before = previous.metrics.cpu_nanoseconds, after = next.metrics.cpu_nanoseconds;
-  const ms = Date.parse(next.checked_at) - Date.parse(previous.checked_at);
-  if (before === undefined || after === undefined || !Number.isSafeInteger(before) || !Number.isSafeInteger(after) ||
-      before < 0 || after < before || !Number.isFinite(ms) || ms < 1000) return;
-  return (after - before) / (ms * 10_000);
 }
 
 async function refreshDiagnostics() {
@@ -124,24 +122,23 @@ async function refreshDiagnostics() {
   clearTimeout(loadTimer);
   const current = ++diagnosticsRequest;
   const load = tab.value === "load";
-  const previous = diagnostics.value;
   diagnosticsLoading.value = true;
   diagnosticsError.value = "";
   if (!load) diagnostics.value = undefined;
   try {
     const result = await props.api<Diagnostics>(load ? "/runtimes/nginx/diagnostics?scope=metrics" : "/runtimes/nginx/diagnostics");
     if (current === diagnosticsRequest) {
-      loadCPU.value = load ? cpuUsage(previous, result) : undefined;
-      diagnostics.value = result
-      if(load && result.sample_generation!==previous?.sample_generation)history.value=[]
-      if(load && !result.metrics_error && result.metrics.memory_bytes!==undefined)
-        history.value=[...history.value.slice(-59),result.metrics.memory_bytes/1048576];
+      if (load && (!result.metrics || !Number.isFinite(Date.parse(result.checked_at)))) throw Error("负载样本不完整");
+      diagnostics.value = result;
+      history.value = load && !result.metrics_error
+        ? sampleProcess(history.value, result.checked_at, result.sample_generation, result.metrics) : [];
     }
   } catch (cause) {
     if (current === diagnosticsRequest) {
       diagnosticsError.value = (cause as Error).message;
       diagnostics.value = undefined;
-      loadCPU.value = undefined;
+      history.value = [];
+      loadAutoRefresh.value = false;
     }
   } finally {
     if (current === diagnosticsRequest) {
@@ -158,7 +155,6 @@ function resetDiagnostics() {
   diagnosticsLoading.value = false;
   diagnosticsError.value = "";
   diagnostics.value = undefined;
-  loadCPU.value = undefined;
 }
 
 function metric(value: number | undefined, divisor = 1, suffix = "") {
@@ -167,6 +163,8 @@ function metric(value: number | undefined, divisor = 1, suffix = "") {
 watch([open, tab], () => {
   resetDiagnostics();
   logKeyword.value = "";
+  logLevel.value = "全部";
+  if (tab.value !== "load") loadAutoRefresh.value = false;
   if (open.value && diagnosticsTab.value) void refreshDiagnostics();
   else if (!open.value) loadAutoRefresh.value = false;
 });
@@ -372,13 +370,13 @@ SHA-256: {{ info.config_sha256 }}</pre></details>
       </el-tab-pane>
       <el-tab-pane label="负载状态" name="load" lazy>
         <el-checkbox v-model="loadAutoRefresh">每 5 秒更新负载</el-checkbox>
-        <MetricStrip title="内存占用" :values="history" unit="MiB"/>
+        <MetricStrip title="Nginx" :samples="history" :columns="processColumns"/>
         <section v-loading="diagnosticsLoading && !diagnostics" class="nginx-status-body">
           <template v-if="diagnostics">
             <el-alert v-if="diagnostics.metrics_error" :title="diagnostics.metrics_error" type="warning" :closable="false" />
             <dl v-else class="nginx-status-grid">
               <dt>服务任务数</dt><dd>{{ metric(diagnostics.metrics.tasks) }}</dd>
-              <dt>当前内存</dt><dd>{{ metric(diagnostics.metrics.memory_bytes, 1024 * 1024, ' MiB') }}</dd>
+              <dt>当前入口</dt><dd>{{ info?.selection_matches_process ? shortVersion : "待核对" }}</dd>
               <dt>CPU 使用率</dt><dd>{{ loadCPU === undefined ? '等待同次启动的两次采样' : metric(loadCPU, 1, '%') + '（单核为 100%）' }}</dd>
               <dt>累计 CPU 时间</dt><dd>{{ metric(diagnostics.metrics.cpu_nanoseconds, 1e9, ' 秒') }}</dd>
               <dt>采样时间</dt><dd>{{ formatPanelDateTime(diagnostics.checked_at) }}</dd>
@@ -393,14 +391,20 @@ SHA-256: {{ info.config_sha256 }}</pre></details>
         <section v-loading="diagnosticsLoading" class="nginx-status-body">
           <el-alert v-if="diagnostics?.log_restricted" title="全机错误日志限完整主机管理员查看" type="info" :closable="false" />
           <template v-else-if="diagnostics">
-            <div class="runtime-shortcuts"><span>筛选已读取的日志</span><el-button v-for="level in ['error','warn','crit','alert']" :key="level" :plain="logKeyword!==level" type="primary" @click="logKeyword=logKeyword===level?'':level">{{level}} · {{(logSources.error+'\n'+logSources.journal).split('\n').filter(line=>line.toLowerCase().includes(level)).length}}</el-button></div>
+            <nav class="svc-filter" aria-label="Nginx 日志级别">
+              <button v-for="item in counts" type="button" :key="item.level" :aria-pressed="logLevel===item.level" @click="logLevel=item.level">
+                {{item.level}} {{item.count}}
+              </button>
+            </nav>
             <div class="nginx-log-toolbar">
               <el-input v-model="logKeyword" aria-label="筛选 Nginx 日志" placeholder="按关键字筛选已读取的日志" maxlength="160" clearable />
+              <el-button v-if="logKeyword || logLevel!=='全部'" link @click="logKeyword='';logLevel='全部'">清除筛选</el-button>
             </div>
             <div class="nginx-log-toolbar">
               <h4>标准错误日志</h4>
               <el-button v-if="logSources.error" size="small" :disabled="!filteredLogs.error" @click="downloadLog('error')">下载错误日志</el-button>
             </div>
+            <p class="nginx-settings-help">按日志头的级别标记分类，无标记的服务日志归入「其他」。下载仅含筛选结果。</p>
             <p class="nginx-settings-help"><code>{{ diagnostics.error_log_path }}</code></p>
             <el-alert v-if="diagnostics.error_log_error" :title="diagnostics.error_log_error" type="warning" :closable="false" />
             <pre v-else-if="filteredLogs.error" class="nginx-config-code">{{ filteredLogs.error }}</pre>
