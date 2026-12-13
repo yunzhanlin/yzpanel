@@ -47,7 +47,7 @@ test('store opens Nginx directly and preserves permission-scoped Redis navigatio
   const clearStart=app.indexOf('function clearAccessData('),clearEnd=app.indexOf('  inventoryRefreshGate.reset()',clearStart);
   assert(start>=0&&redisWatchEnd>start&&routeStart>=0&&routeEnd>routeStart&&clearStart>=0&&clearEnd>clearStart);
   const pending=app.match(/^const pendingRedisOpen = ref<number \| null>\(null\);$/m)?.[0];assert(pending);
-  const body=`let accessEpoch=3;${pending}\nconst pendingDockerOpen=ref(), pendingPHPOpen=ref(), pendingMySQLOpen=ref();\n${app.slice(start,end)}\n${app.slice(routeStart,routeEnd)}\n${app.slice(clearStart,clearEnd)}}\nreturn {open:openRegistryApp,clear:clearAccessData,pending:pendingRedisOpen};`;
+  const body=`let accessEpoch=3;${pending}\nconst pendingDockerOpen=ref(), pendingPHPOpen=ref(), pendingMySQLOpen=ref(), verifiedBalance=ref({id:"load-balance"});\n${app.slice(start,end)}\n${app.slice(routeStart,routeEnd)}\n${app.slice(clearStart,clearEnd)}}\nreturn {open:openRegistryApp,clear:clearAccessData,pending:pendingRedisOpen,verifiedBalance};`;
   const code=ts.transpileModule(body,{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
   function make(allowed=true,initialView='software'){
     const scope=effectScope(),manager=ref(null),view=ref(initialView),access=ref({}),permitted=ref(allowed),navigation=[],opened=[],inspections=[],runtimeSettings=[];
@@ -63,7 +63,7 @@ test('store opens Nginx directly and preserves permission-scoped Redis navigatio
   c=make(true,'runtimes');try{c.open(target);c.view.value='sites';await nextTick();c.mount();await nextTick();assert.equal(c.opened.length,0);assert.equal(c.pending.value,null);}finally{c.stop();}
   c=make();try{c.open(target);await nextTick();c.view.value='sites';await nextTick();c.mount();await nextTick();assert.equal(c.opened.length,0);assert.equal(c.pending.value,null);}finally{c.stop();}
   c=make();try{c.open(target);await nextTick();c.permitted.value=false;await nextTick();c.mount();await nextTick();assert.equal(c.opened.length,0);assert.equal(c.pending.value,null);}finally{c.stop();}
-  c=make();try{c.open(target);await nextTick();c.clear();c.mount();await nextTick();assert.equal(c.opened.length,0);assert.equal(c.pending.value,null);}finally{c.stop();}
+  c=make();try{c.open(target);await nextTick();c.clear();assert.equal(c.verifiedBalance.value,undefined);c.mount();await nextTick();assert.equal(c.opened.length,0);assert.equal(c.pending.value,null);}finally{c.stop();}
   c=make(false);try{c.open(target);c.mount();await nextTick();assert.deepEqual(c.navigation,[]);assert.equal(c.opened.length,0);}finally{c.stop();}
   const nginx={id:'nginx',provider:'runtime',manage_route:'sites',version:'registry-version'};
   c=make(true,'runtimes');try{
