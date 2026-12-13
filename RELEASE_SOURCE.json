@@ -1,21 +1,21 @@
 {
   "format": 1,
-  "version": "1.1.0-dev.20261213-m815",
-  "source_commit": "f6315e4680706ec73380cfc954ccc52397f72d73",
+  "version": "1.1.0-dev.20261213-m816",
+  "source_commit": "90b0637d79ac29b25d82272b60c18b28cfb7819c",
   "source_archive": {
-    "name": "panel-1.1.0-dev.20261213-m815-source.tar.gz",
-    "bytes": 18943682,
-    "sha256": "8f74bbd778d124e0a8aa2a7e9379ca62b55366f828f27bf66cdc5358a5c56aa6",
-    "inputs_sha256": "ab0398106d3ffb01515ed78c32a55f61a5ca24537e6e6d9ec853a633d9f1cee9"
+    "name": "panel-1.1.0-dev.20261213-m816-source.tar.gz",
+    "bytes": 18949347,
+    "sha256": "529dfca39531ff54e80027c0c94fb1644a9f6942a1137c186efe96b1200ae92e",
+    "inputs_sha256": "9cf5604efe82221443298d2e23dcc9fb0a3b2bd3fa112f9f5e36303dc441be0b"
   },
   "programmes": [
     {
       "architecture": "amd64",
-      "name": "panel-1.1.0-dev.20261213-m815-linux-amd64.tar.gz",
-      "sha256": "397d648b3bcd8ab72b9efce1638a50ba2a8226b5a4782799243ade72d0f84f47",
-      "bytes": 44939811
+      "name": "panel-1.1.0-dev.20261213-m816-linux-amd64.tar.gz",
+      "sha256": "5511c1ed9d1c8b002e06577b4de658d13665ac29afb466a7b94a263e4c2878bb",
+      "bytes": 44945255
     }
   ],
-  "release_url": "https://github.com/yunzhanlin/yzpanel/releases/tag/v1.1.0-dev.20261213-m815",
+  "release_url": "https://github.com/yunzhanlin/yzpanel/releases/tag/v1.1.0-dev.20261213-m816",
   "application_catalogue_channel": "stable"
 }
