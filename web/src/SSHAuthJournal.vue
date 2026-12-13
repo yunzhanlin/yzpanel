@@ -10,6 +10,7 @@ const loading = ref(false);
 const error = ref("");
 const filter = ref("");
 const resultFilter = ref("");
+const method = ref("");
 let disposed = false;
 const labels = {
   publickey: "公钥", password: "密码", "keyboard-interactive": "键盘交互",
@@ -17,8 +18,10 @@ const labels = {
 } as const;
 const rows = computed(() => report.value?.events.filter(event =>
   (!resultFilter.value || event.result === resultFilter.value) &&
-  event.ip.includes(filter.value.trim().toLowerCase())) || []);
+  (!method.value || event.method === method.value) && event.ip.toLowerCase().includes(filter.value.trim().toLowerCase())) || []);
 
+const failures = computed(() => rows.value.filter(row => row.result === "failed").length);
+const sources = computed(() => new Set(rows.value.map(row => row.ip.toLowerCase())).size);
 async function refresh() {
   if (loading.value || disposed) return;
   loading.value = true;
@@ -51,16 +54,21 @@ onBeforeUnmount(() => { disposed = true; });
   <section class="ssh-auth-journal" aria-label="SSH 登录日志" :aria-busy="loading">
     <div class="ssh-auth-toolbar">
       <el-input v-model="filter" clearable aria-label="搜索来源地址" placeholder="搜索来源地址" maxlength="45" />
-      <el-select v-model="resultFilter" aria-label="筛选认证结果">
+      <el-select v-model="resultFilter" placeholder="全部结果" aria-label="筛选认证结果">
         <el-option value="" label="全部结果" />
         <el-option value="success" label="认证通过" />
         <el-option value="failed" label="认证失败" />
       </el-select>
+      <el-select v-model="method" placeholder="全部方式" aria-label="筛选认证方式">
+        <el-option value="" label="全部方式"/>
+        <el-option v-for="(label,key) in labels" :key="key" :value="key" :label="label"/>
+      </el-select>
+      <el-button @click="filter=resultFilter=method=''">重置</el-button>
       <el-button :loading="loading" @click="refresh">刷新登录日志</el-button>
     </div>
     <el-alert v-if="error" role="alert" type="error" :title="error" :closable="false" />
     <template v-else-if="report">
-      <p role="status">{{ formatPanelDateTime(report.from) }} 至 {{ formatPanelDateTime(report.to) }} · {{ rows.length }} 条匹配</p>
+      <p role="status">{{ formatPanelDateTime(report.from) }} 至 {{ formatPanelDateTime(report.to) }} · {{ rows.length }} 条匹配 · 通过 {{rows.length-failures}} · 失败 {{failures}} · 来源地址 {{sources}} 个</p>
       <el-alert v-if="report.truncated" type="info" title="已达到日志读取上限，显示最近 250 条 SSH 服务日志中匹配的认证事件。" :closable="false" />
       <el-table :data="rows" max-height="360" empty-text="本次读取没有匹配的 SSH 认证事件">
         <el-table-column label="时间" min-width="165"><template #default="{ row }">{{ formatPanelDateTime(row.time) }}</template></el-table-column>

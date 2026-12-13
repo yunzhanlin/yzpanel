@@ -6,19 +6,12 @@ import SSHConfigurationManager from "./SSHConfigurationManager.vue";
 import PanelIcon from "./PanelIcon.vue";
 import { securityReadSummary } from "./securityReadState";
 import { rootLoginLabel, authenticationLabel, sshBanSummary, type SSHJailPolicy } from "./serverSummary";
-import { computed, onMounted, ref } from "vue";
+import FirewallRules from "./FirewallRules.vue";
+import SSHAuthJournal from "./SSHAuthJournal.vue";
+import { firstOverlap, ruleDiff, ruleProblem, type Rule } from "./firewallRules";
+import { computed, nextTick, onMounted, ref, watch } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 
-interface Rule {
-  id: string;
-  name: string;
-  protocol: "tcp" | "udp";
-  source: string;
-  port_from: number;
-  port_to: number;
-  action: "accept" | "drop";
-  enabled: boolean;
-}
 interface Config {
   enabled: boolean;
   default_action: "accept" | "drop";
@@ -30,6 +23,7 @@ interface Status {
   available: boolean;
   active: boolean;
   pending: boolean;
+  change_id?: string;
   deadline?: number;
   detail: string;
 }
@@ -82,6 +76,7 @@ const sshConfigurationManager=ref<InstanceType<typeof SSHConfigurationManager>>(
 const props = defineProps<{
   api: <T>(path: string, method?: string, body?: unknown) => Promise<T>;
   banPolicyLoading?: boolean;
+  hostAdmin?: boolean;
 }>();
 const emit = defineEmits<{ navigate: [view: string]; "edit-ssh-ban-policy": [] }>();
 const page = ref<Page | null>(null),
@@ -124,6 +119,29 @@ const draft = ref<Config>({
   rules: [],
   revision: 1,
   updated_at: "",
+});
+const section = ref("overview");
+const sections = computed(() => [
+  ["overview","安全概览"], ["firewall","系统防火墙"], ["bans","IP 封禁"],
+  ...(props.hostAdmin ? [["ssh","SSH 管理"]] : []), ["login","面板登录"], ["scan","网站扫描"],
+]);
+watch(sections, items => { if (!items.some(([key]) => key === section.value)) section.value = "overview"; });
+const search = ref(""), category = ref("");
+watch(section, () => { search.value = category.value = ""; });
+const matches = (...values: string[]) => values.some(v => v.toLowerCase().includes(search.value.trim().toLowerCase()));
+const loginRows = computed(() => loginEvents.value.filter(r => matches(r.ip, r.username) && (!category.value || category.value === r.result)));
+const banRows = computed(() => allBannedAddresses.value.filter(r => matches(r.ip) && (!category.value || category.value === r.jail)));
+const scanRows = computed(() => scanReport.value.sites.filter(r => matches(r.domain) && (!category.value || (category.value === "findings" ? r.findings.length : ["partial","unavailable"].includes(r.status)))));
+const ruleList = ref<HTMLElement>();
+const locked = computed(() => !!pending.value || !!page.value?.status.pending || saving.value);
+const problem = computed(() => ruleProblem(draft.value.rules));
+const overlap = computed(() => problem.value ? undefined : firstOverlap(draft.value.rules));
+const changes = computed(() => {
+  const base = committedFirewall.value, next = draft.value;
+  const result = ruleDiff(base.rules, next.rules);
+  if (base.default_action !== next.default_action) result.unshift("未匹配流量改为" + (next.default_action === "drop" ? "拒绝" : "允许"));
+  if (base.enabled !== next.enabled) result.unshift(next.enabled ? "启用主机拦截" : "关闭主机拦截");
+  return result;
 });
 const deadlineText = computed(() =>
   pending.value
@@ -232,11 +250,33 @@ const pagedSecurityAlerts = computed(() => allSecurityAlerts.value.slice((alertL
 function clone(v: Config) {
   draft.value = JSON.parse(JSON.stringify(v));
 }
-function openEditor() {
-  if (page.value) clone(page.value.config);
+let focusIndex: number | undefined;
+function openEditor(index?: number) {
+  if (!page.value || locked.value) return;
+  clone(page.value.config);
+  focusIndex = index;
   editorOpen.value = true;
 }
+function locateRule(index?: number) {
+  if (index === undefined) return;
+  const row = ruleList.value?.querySelectorAll<HTMLElement>(".rule-row")[index];
+  row?.scrollIntoView({block:"nearest"});
+  row?.querySelector<HTMLInputElement>('input[aria-label="规则名称"]')?.focus({preventScroll:true});
+}
+function batchRules(indices: number[], enabled: boolean) {
+  if (!page.value || locked.value) return;
+  openEditor(indices[0]);
+  for (const i of indices) if (draft.value.rules[i]) draft.value.rules[i].enabled = enabled;
+}
+function moveRule(index: number, offset: number) {
+  const list = draft.value.rules;
+  const to = index + offset;
+  if (to < 0 || to >= list.length) return;
+  list.splice(to,0,...list.splice(index,1));
+  nextTick(() => locateRule(to));
+}
 function addRule() {
+  if (draft.value.rules.length >= 100) return;
   draft.value.rules.push({
     id: "",
     name: "新规则",
@@ -247,12 +287,14 @@ function addRule() {
     action: "accept",
     enabled: true,
   });
+  focusIndex = draft.value.rules.length - 1;
+  nextTick(() => locateRule(focusIndex));
 }
 function removeRule(index: number) {
   draft.value.rules.splice(index, 1);
 }
 async function refresh() {
-  if (loading.value) return;
+  if (loading.value || editorOpen.value) return;
   loading.value = true;
   const banRead = refreshFail2ban();
   const scanRead = readSiteScan();
@@ -265,7 +307,11 @@ async function refresh() {
       props.api<LoginEvent[]>("/security/login-events"),
     ]);
     const unavailable: string[] = [];
-    if (f.status === "fulfilled") { page.value = f.value; clone(f.value.config); }
+    if (f.status === "fulfilled" && f.value?.status && Array.isArray(f.value.config?.rules)) {
+      page.value = f.value;
+      clone(f.value.config);
+      if (!f.value.status.pending || pending.value?.change_id !== f.value.status.change_id) pending.value = null;
+    }
     else { page.value = null; unavailable.push("防火墙"); }
     if (s.status === "fulfilled") ssh.value = s.value;
     else { ssh.value = null; unavailable.push("SSH"); }
@@ -356,12 +402,15 @@ async function unban(jail: string, ip: string) {
   } catch (e) { ElMessage.error((e as Error).message); }
 }
 async function showPreview() {
+  if (problem.value || locked.value) return;
+  const snapshot = JSON.stringify(draft.value);
   try {
     const r = await props.api<Apply>(
       "/security/firewall/preview",
       "POST",
       draft.value,
     );
+    if (!editorOpen.value || snapshot !== JSON.stringify(draft.value)) return;
     preview.value = r.config;
     previewOpen.value = true;
   } catch (e) {
@@ -369,7 +418,8 @@ async function showPreview() {
   }
 }
 async function apply() {
-  if (saving.value) return;
+  if (locked.value || problem.value || !changes.value.length || !page.value?.status.available) return;
+  const snapshot = JSON.stringify(draft.value);
   try {
     await ElMessageBox.confirm(
       "规则应用后有 45 秒确认时间。请保持当前页面打开，并从新连接确认可访问。",
@@ -383,6 +433,7 @@ async function apply() {
   } catch {
     return;
   }
+  if (!editorOpen.value || locked.value || snapshot !== JSON.stringify(draft.value)) return;
   saving.value = true;
   try {
     pending.value = await props.api<Apply>(
@@ -435,18 +486,85 @@ onMounted(refresh);
         }}
         前未确认会自动恢复。</template
       >
+      <el-button @click="refresh" :disabled="saving">重新核对状态</el-button>
       <el-button type="warning" :loading="saving" @click="confirm"
         >确认新连接可访问</el-button
       >
     </el-alert>
 
-    <div v-if="airy" class="security-priority">
+    <el-alert v-else-if="page?.status.pending" title="存在待确认的防火墙变更，请在原操作页面核对，或等待自动恢复后刷新。" type="warning" :closable="false"/>
+    <nav class="security-nav panel-card" aria-label="安全功能">
+      <button v-for="[key,label] in sections" :key="key" type="button" :aria-pressed="section===key" @click="section=key">{{label}}</button>
+    </nav>
+    <section v-if="section !== 'overview'" class="panel-card security-detail">
+      <template v-if="section === 'firewall'">
+        <FirewallRules v-if="page" :rules="committedFirewall.rules" :enabled="committedFirewall.enabled"
+          :default-action="committedFirewall.default_action" :available="page.status.available" :active="page.status.active"
+          :locked="locked" @edit="openEditor" @batch="batchRules" @add="openEditor(); addRule()"/>
+        <p v-else>防火墙状态暂不可用</p>
+      </template>
+      <template v-else-if="section === 'ssh' && hostAdmin">
+        <div class="security-tools">
+          <strong>SSH {{ ssh?.active ? '运行中' : ssh?.available ? '未运行' : '暂不可用' }}</strong>
+          <span>端口 {{ssh?.ports.join(', ') || '—'}}</span>
+          <el-button @click="sshConfigurationManager?.show()">编辑 SSH 配置</el-button>
+          <el-button @click="section='bans'">查看封禁</el-button>
+        </div>
+        <h3>SSH 登录日志 · 最近 24 小时</h3>
+        <SSHAuthJournal :api="api"/>
+      </template>
+      <template v-else>
+        <div class="security-tools">
+          <el-input v-model="search" clearable aria-label="安全记录搜索" :placeholder="section==='login'?'用户名或 IP 地址':section==='scan'?'网站域名':'封禁 IP 地址'"/>
+          <el-select v-model="category" :placeholder="section==='bans'?'全部 Jail':section==='login'?'全部结果':'全部状态'" aria-label="安全记录筛选">
+            <el-option label="全部" value=""/>
+            <template v-if="section==='bans'"><el-option v-for="j in fail2ban.jails" :key="j.name" :value="j.name" :label="j.name"/></template>
+            <template v-else-if="section==='login'">
+              <el-option label="成功" value="success"/><el-option label="失败" value="failed"/><el-option label="限流" value="rate_limited"/>
+            </template>
+            <template v-else><el-option label="有发现项" value="findings"/><el-option label="未完整检查" value="partial"/></template>
+          </el-select>
+          <el-button @click="search=category=''">重置</el-button>
+          <template v-if="section==='bans'">
+            <el-button :loading="fail2banLoading" @click="refreshFail2ban">刷新封禁</el-button>
+            <el-button v-if="hostAdmin" :loading="banPolicyLoading" @click="emit('edit-ssh-ban-policy')">SSH 封禁策略</el-button>
+            <span>{{fail2banReadText}}</span>
+          </template>
+          <template v-if="section==='scan'"><el-button type="primary" :loading="scanBusy" @click="scanNow">立即扫描</el-button>
+            <span>{{scanReport.scanned_at ? '上次扫描 '+date(scanReport.scanned_at) : '尚未扫描'}}</span></template>
+        </div>
+        <template v-if="section==='bans'">
+          <el-table v-if="fail2banReady && !fail2banLoading" :data="banRows" max-height="520" empty-text="暂无匹配的封禁记录">
+            <el-table-column label="封禁 IP" prop="ip" min-width="180"/><el-table-column label="Jail" prop="jail" min-width="120"/>
+            <el-table-column label="操作" width="80" fixed="right"><template #default="{row}"><el-button link type="primary" @click="unban(row.jail,row.ip)">解封</el-button></template></el-table-column>
+          </el-table>
+        </template>
+        <template v-else-if="section==='login'">
+          <p>{{ loginEventsReady ? '最近 '+loginEvents.length+' 条面板登录记录，匹配 '+loginRows.length+' 条' : '登录记录暂不可用' }}</p>
+          <el-table v-if="loginEventsReady" :data="loginRows" max-height="520" empty-text="暂无匹配的登录记录">
+            <el-table-column label="时间" min-width="176"><template #default="{row}">{{date(row.created_at)}}</template></el-table-column>
+            <el-table-column label="用户名" prop="username" min-width="132"/><el-table-column label="来源 IP" prop="ip" min-width="160"/>
+            <el-table-column label="结果" width="86"><template #default="{row}">{{row.result==='success'?'成功':row.result==='rate_limited'?'限流':'失败'}}</template></el-table-column>
+          </el-table>
+        </template>
+        <template v-else-if="section==='scan'">
+          <p v-if="!scanReady">{{scanReadPending?'正在读取扫描结果':'扫描结果暂不可用'}}</p>
+          <el-table v-else :data="scanRows" max-height="520" empty-text="暂无匹配的网站">
+            <el-table-column label="网站" prop="domain" min-width="170"/>
+            <el-table-column label="检查状态" min-width="120"><template #default="{row}">{{row.status==='safe'?'已检查':row.status==='partial'?'部分结果':row.status==='unavailable'?'不可用':'需核对'}}</template></el-table-column>
+            <el-table-column label="发现项" width="90"><template #default="{row}">{{row.findings.length}}</template></el-table-column>
+            <el-table-column label="操作" width="74" fixed="right"><template #default="{row}"><el-button link type="primary" @click="showScan(row)">详情</el-button></template></el-table-column>
+          </el-table>
+        </template>
+      </template>
+    </section>
+    <div v-if="airy && section==='overview'" class="security-priority">
       <div><strong>{{adviceRead.title}}</strong><p>{{suggestions[0]||adviceRead.detail}}</p></div>
       <el-button @click="suggestionListOpen=true">{{adviceRead.header}}</el-button>
       <el-button type="primary" :loading="scanBusy" @click="scanNow">立即扫描</el-button>
     </div>
-    <section class="security-summary">
-      <article class="panel-card summary-card good">
+    <section v-show="section==='overview'" class="security-summary">
+      <article class="panel-card summary-card" :class="page?.status.available && page.status.active && committedFirewall.enabled ? 'good' : 'neutral'">
         <span class="summary-icon"><PanelIcon name="firewall-status" /></span>
         <div>
           <small>防火墙状态</small
@@ -464,7 +582,7 @@ onMounted(refresh);
           <p>{{ !page ? '防火墙状态暂不可用' : riskPortsAssessable ? `共检查 ${committedFirewall.rules.length} 条自定义规则` : '允许模式，不能仅凭规则判断' }}</p>
         </div>
       </article>
-      <article class="panel-card summary-card good">
+      <article class="panel-card summary-card" :class="!certificatesReady || !certificates.length ? 'neutral' : attentionCerts ? 'danger' : 'good'">
         <span class="summary-icon"><PanelIcon name="certificate" /></span>
         <div>
         <small>SSL 证书</small><strong>{{ certificatesReady ? certificates.length : '—' }}</strong>
@@ -484,11 +602,11 @@ onMounted(refresh);
       </article>
     </section>
 
-    <section class="security-dashboard">
+    <section v-show="section==='overview'" class="security-dashboard">
       <article class="panel-card dashboard-card firewall-card">
         <header>
           <h2>防火墙规则</h2>
-          <button :disabled="!page" @click="openEditor">编辑配置 ›</button>
+          <div class="security-header-actions"><button @click="section='firewall'">全部规则</button><button :disabled="!page || locked" @click="openEditor()">编辑配置 ›</button></div>
         </header>
         <table v-if="page" class="compact-table">
           <thead>
@@ -522,8 +640,8 @@ onMounted(refresh);
               </td>
               <td>{{ rule.source }}</td>
               <td>
-                <b :class="rule.action === 'accept' ? 'ok' : 'bad'">{{
-                  rule.action === "accept" ? "允许" : "拒绝"
+                <b :class="!rule.enabled ? '' : rule.action === 'accept' ? 'ok' : 'bad'">{{
+                  !rule.enabled ? "已停用" : rule.action === "accept" ? "允许" : "拒绝"
                 }}</b>
               </td>
               <td>{{ rule.name }}</td>
@@ -756,13 +874,15 @@ onMounted(refresh);
     ><p class="scan-dialog-note">此扫描检查受管网站公开目录两级深度内的文件名与权限，遇到符号链接不会进入。发现项表示需要核对访问策略，不能单独证明文件可从公网读取。</p><el-table :data="selectedScan?.findings || []" size="small"><el-table-column prop="path" label="路径" min-width="150" /><el-table-column prop="severity" label="级别" width="85" /><el-table-column prop="description" label="检查结果" min-width="290" /></el-table><el-empty v-if="!selectedScan?.findings.length" description="当前检查项未发现线索" :image-size="60" /></el-dialog>
     <el-dialog
       v-model="editorOpen"
+      @opened="locateRule(focusIndex)"
+      top="5vh"
       title="防火墙规则配置"
       width="min(1040px, 92vw)"
       destroy-on-close
     >
       <div class="security-heading">
         <p>
-          规则只写入独立的 inet panel 表；保存前校验，断连会在 45 秒后自动恢复。
+          规则写入独立的 inet panel 表。应用后 45 秒内未从新连接确认将自动恢复。
         </p>
         <el-switch
           v-model="draft.enabled"
@@ -771,7 +891,7 @@ onMounted(refresh);
         />
       </div>
       <el-alert
-        title="本机回环（含面板入口）、已建立连接、ICMP 和网站端口始终允许；默认拒绝时会先读取并保留 SSH 实际端口。"
+        title="本机回环（含面板入口）、已建立连接、ICMP 和网站端口始终允许。默认拒绝时会先读取并保留 SSH 实际端口。"
         type="info"
         :closable="false"
         show-icon
@@ -783,9 +903,10 @@ onMounted(refresh);
           :disabled="!draft.enabled"
           ><el-radio-button value="accept">允许</el-radio-button
           ><el-radio-button value="drop">拒绝</el-radio-button></el-radio-group
-        ><el-button @click="addRule">添加规则</el-button>
+        ><el-button :disabled="draft.rules.length>=100" @click="addRule">添加规则</el-button>
       </div>
-      <div class="rule-list">
+      <p class="security-login-scope">按顺序匹配，先匹配的规则优先。来源请填写 CIDR，如 192.0.2.0/24。共 {{draft.rules.length}} / 100 条。</p>
+      <div class="rule-list" ref="ruleList">
         <div v-if="!draft.rules.length" class="empty-rules">
           暂无自定义规则，可先预览并启用安全的基础策略。
         </div>
@@ -794,23 +915,27 @@ onMounted(refresh);
           :key="rule.id || index"
           class="rule-row"
         >
-          <el-switch v-model="rule.enabled" /><el-input
+          <div class="rule-order">
+            <span>#{{index+1}}</span><el-switch v-model="rule.enabled" aria-label="启用规则"/>
+            <el-button link :disabled="!index" aria-label="上移规则" @click="moveRule(index,-1)">↑</el-button>
+            <el-button link :disabled="index===draft.rules.length-1" aria-label="下移规则" @click="moveRule(index,1)">↓</el-button>
+          </div><el-input
             v-model="rule.name"
             aria-label="规则名称"
-          /><el-select v-model="rule.protocol"
+          /><el-select v-model="rule.protocol" aria-label="规则协议"
             ><el-option label="TCP" value="tcp" /><el-option
               label="UDP"
               value="udp" /></el-select
-          ><el-input v-model="rule.source" />
+          ><el-input v-model="rule.source" aria-label="来源网段" placeholder="来源 CIDR"/>
           <div class="port-range">
             <el-input-number
-              v-model="rule.port_from"
+              v-model="rule.port_from" :controls="false" aria-label="起始端口"
               :min="1"
               :max="65535"
             /><span>—</span
-            ><el-input-number v-model="rule.port_to" :min="1" :max="65535" />
+            ><el-input-number v-model="rule.port_to" :controls="false" aria-label="结束端口" :min="1" :max="65535" />
           </div>
-          <el-select v-model="rule.action"
+          <el-select v-model="rule.action" aria-label="规则策略"
             ><el-option label="允许" value="accept" /><el-option
               label="拒绝"
               value="drop" /></el-select
@@ -819,19 +944,26 @@ onMounted(refresh);
           >
         </article>
       </div>
+      <el-alert v-if="problem" :title="problem" type="warning" :closable="false"/>
+      <el-alert v-if="overlap" :closable="false" :type="overlap.conflict ? 'warning' : 'info'"
+        :title="'第 '+overlap.first+'、'+overlap.later+' 条来源和协议相同，端口 '+overlap.from+(overlap.from===overlap.to?'':'–'+overlap.to)+' 重叠。'+(overlap.conflict?'策略不同，请核对匹配顺序。':'请核对是否重复。')"/>
+      <details v-if="changes.length" class="security-diff" open>
+        <summary>待应用变更 {{changes.length}} 项</summary>
+        <p v-for="(line,i) in changes" :key="i">{{line}}</p>
+      </details>
       <template #footer
         ><el-button @click="editorOpen = false">取消</el-button
-        ><el-button @click="showPreview">预览 nftables</el-button
+        ><el-button :disabled="!!problem || locked" @click="showPreview">预览 nftables</el-button
         ><el-button
           type="primary"
-          :disabled="!page?.status.available"
+          :disabled="!page?.status.available || !!problem || locked || !changes.length"
           :loading="saving"
           @click="apply"
           >应用规则</el-button
         ></template
       >
     </el-dialog>
-    <el-dialog v-model="previewOpen" title="nftables 候选配置" width="760px"
+    <el-dialog v-model="previewOpen" title="nftables 候选配置" width="min(760px, 94vw)"
       ><p class="preview-note">预览经过 nft -c 语法校验，不修改内核规则。</p>
       <pre class="security-preview">{{ preview }}</pre>
       <template #footer
@@ -845,7 +977,23 @@ onMounted(refresh);
 </template>
 
 <style scoped>
+.security-nav,.security-tools,.rule-order {display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+.security-nav {padding:4px 10px;gap:0}
+.security-nav button {border:0;background:none;border-bottom:2px solid transparent;padding:12px 14px;color:var(--panel-text);font:inherit;cursor:pointer}
+.security-nav button[aria-pressed=true] {border-bottom-color:currentColor;color:var(--el-color-primary);font-weight:600}
+.security-detail {min-width:0;padding:16px;font-variant-numeric:tabular-nums}
+.security-detail p,.security-tools span {font-size:13px;color:var(--panel-muted)}
+.security-tools {margin-bottom:14px}
+.security-tools .el-input {width:min(100%,240px)}
+.security-tools .el-select {width:150px}
+.security-tools .el-button,.rule-order .el-button {margin:0}
+.rule-order {gap:4px;font-variant-numeric:tabular-nums}
+.security-diff {max-height:132px;overflow:auto;padding:10px 0;font-size:13px;overflow-wrap:anywhere}
+.security-diff summary {cursor:pointer;font-weight:600}
+.security-diff p {margin:6px 0}
 .security-page {
+  min-width:0;
+  grid-template-columns:minmax(0,1fr);
   display: grid;
   gap: 12px;
 }
@@ -1143,7 +1291,7 @@ onMounted(refresh);
 .rule-list {
   display: grid;
   gap: 10px;
-  max-height: 44vh;
+  max-height: clamp(150px, 34vh, 460px);
   overflow: auto;
 }
 .empty-rules {
@@ -1161,7 +1309,7 @@ onMounted(refresh);
   align-items: center;
   gap: 9px;
   padding: 10px;
-  background: #f7f9f8;
+  background: var(--el-fill-color-light);
   border-radius: 7px;
 }
 .port-range {
@@ -1202,7 +1350,15 @@ onMounted(refresh);
     grid-column: span 2;
   }
 }
+@media (min-width:721px) and (max-width:1050px) {
+  .rule-row {grid-template-columns: 1fr 1fr 1fr}
+  .rule-row .port-range {grid-column:span 2}
+}
 @media (max-width: 720px) {
+  .security-nav {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));padding:4px}
+  .security-nav button {padding:10px 2px;font-size:13px}
+  .security-detail {padding:10px}
+  .security-tools .el-input {width:100%}
   .scan-summary-card header { display: grid; grid-template-columns: minmax(0, 1fr) auto; }
   .scan-summary-card header h2 { grid-column: 1; grid-row: 1; }
   .scan-summary-card header .security-header-actions { grid-column: 2; grid-row: 1; }
@@ -1234,10 +1390,11 @@ onMounted(refresh);
     grid-template-columns: auto 1fr;
   }
   .rule-row > * {
-    grid-column: 2;
+    min-width:0;
+    grid-column: 1 / -1;
   }
-  .rule-row > .el-switch {
-    grid-column: 1;
+  .rule-row > .rule-order {
+    grid-column: 1 / -1;
   }
   .port-range {
     flex-wrap: wrap;
