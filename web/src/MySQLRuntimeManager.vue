@@ -1,5 +1,6 @@
 <script setup lang="ts">
 
+import {mysqlHealth} from './runtimeParameters'
 import {mysqlTrend,parseSlowQueries} from './serviceMetrics'
 import MetricStrip from './MetricStrip.vue'
 import ServiceWindow from './ServiceWindow.vue'
@@ -75,6 +76,7 @@ const connectionsUsed=computed(()=>{
  return {used,limit,percent:Math.round(1000*used/limit)/10}
 })
 const diagnosticSettings = {
+  key_buffer_size:"MyISAM 索引缓存（字节）",innodb_log_buffer_size:"InnoDB 日志缓存（字节）",thread_stack:"线程栈（字节）",
   max_connections: "最大连接数", innodb_buffer_pool_size: "InnoDB 缓冲池（字节）",
   innodb_redo_log_capacity: "Redo 日志容量（字节）", table_open_cache: "表缓存",
   slow_query_log: "慢日志", log_output: "日志输出", long_query_time: "慢查询阈值（秒）",
@@ -89,6 +91,7 @@ const slowLogMessages: Record<string, string> = {
   unavailable: "无法核对该实例的慢查询日志。",
 };
 const diagnosticCounters = {
+  connections:"总连接次数",bytes_sent:"发送字节数",bytes_received:"接收字节数",opened_tables:"累计打开表",open_tables:"当前打开表",select_full_join:"全表关联次数",select_scan:"全表扫描次数",sort_merge_passes:"排序合并次数",table_locks_waited:"等待表锁次数",
   uptime: "运行时长（秒）", threads_connected: "当前连接线程", threads_running: "正在运行线程",
   max_used_connections: "连接峰值", queries: "累计查询", slow_queries: "累计慢查询", aborted_connects: "累计连接失败",
 };
@@ -367,6 +370,9 @@ defineExpose({ inspect });
                 <span>{{connectionsUsed.percent>=85?'接近连接上限，建议核对连接来源及峰值':'剩余连接额度 '+Math.max(0,connectionsUsed.limit-connectionsUsed.used)}}</span>
                 <el-button link type="primary" @click="tab='connections'">查看连接状态</el-button>
               </section>
+              <div v-if="diagnostics.sample_state==='ready'" class="svc-kpis">
+               <div v-for="item in mysqlHealth(diagnostics.counters)" :key="item.label">{{item.label}}<strong>{{item.value}}</strong></div>
+              </div>
               <div v-if="diagnostics.sample_state==='ready'" class="mysql-diagnostic-columns">
                 <section aria-label="生效参数">
                   <h3>生效参数</h3>

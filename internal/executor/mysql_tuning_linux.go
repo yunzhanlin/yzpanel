@@ -27,6 +27,13 @@ const mysqlTuningSQL = `SELECT JSON_OBJECT(
  'long_query_time',CAST(CAST(@@GLOBAL.long_query_time AS DECIMAL(14,6)) AS CHAR),
  'max_connections',@@GLOBAL.max_connections,
  'extra',JSON_OBJECT(
+  'sort_buffer_size',@@GLOBAL.sort_buffer_size,
+  'read_buffer_size',@@GLOBAL.read_buffer_size,
+  'read_rnd_buffer_size',@@GLOBAL.read_rnd_buffer_size,
+  'join_buffer_size',@@GLOBAL.join_buffer_size,
+  'tmp_table_size',@@GLOBAL.tmp_table_size,
+  'binlog_cache_size',@@GLOBAL.binlog_cache_size,
+
   'wait_timeout',@@GLOBAL.wait_timeout,
   'interactive_timeout',@@GLOBAL.interactive_timeout,
   'connect_timeout',@@GLOBAL.connect_timeout,
@@ -35,6 +42,13 @@ const mysqlTuningSQL = `SELECT JSON_OBJECT(
   'thread_cache_size',@@GLOBAL.thread_cache_size,
   'table_open_cache',@@GLOBAL.table_open_cache),
  'saved_extra',JSON_OBJECT(
+  'sort_buffer_size',(SELECT VARIABLE_VALUE FROM performance_schema.persisted_variables WHERE VARIABLE_NAME='sort_buffer_size'),
+  'read_buffer_size',(SELECT VARIABLE_VALUE FROM performance_schema.persisted_variables WHERE VARIABLE_NAME='read_buffer_size'),
+  'read_rnd_buffer_size',(SELECT VARIABLE_VALUE FROM performance_schema.persisted_variables WHERE VARIABLE_NAME='read_rnd_buffer_size'),
+  'join_buffer_size',(SELECT VARIABLE_VALUE FROM performance_schema.persisted_variables WHERE VARIABLE_NAME='join_buffer_size'),
+  'tmp_table_size',(SELECT VARIABLE_VALUE FROM performance_schema.persisted_variables WHERE VARIABLE_NAME='tmp_table_size'),
+  'binlog_cache_size',(SELECT VARIABLE_VALUE FROM performance_schema.persisted_variables WHERE VARIABLE_NAME='binlog_cache_size'),
+
   'wait_timeout',(SELECT VARIABLE_VALUE FROM performance_schema.persisted_variables WHERE VARIABLE_NAME='wait_timeout'),
   'interactive_timeout',(SELECT VARIABLE_VALUE FROM performance_schema.persisted_variables WHERE VARIABLE_NAME='interactive_timeout'),
   'connect_timeout',(SELECT VARIABLE_VALUE FROM performance_schema.persisted_variables WHERE VARIABLE_NAME='connect_timeout'),
@@ -108,7 +122,7 @@ func parseMySQLTuning(server core.DatabaseServer, raw string) (core.MySQLTuning,
 		Values:    map[string]uint64{"slow_query_log": *v.SlowLog, "long_query_time": micros, "max_connections": v.MaxConnections},
 		Persisted: make(map[string]uint64),
 	}
-	for _, key := range []string{"wait_timeout", "interactive_timeout", "connect_timeout", "net_read_timeout", "net_write_timeout", "thread_cache_size", "table_open_cache"} {
+	for _, key := range []string{"sort_buffer_size", "read_buffer_size", "read_rnd_buffer_size", "join_buffer_size", "tmp_table_size", "binlog_cache_size", "wait_timeout", "interactive_timeout", "connect_timeout", "net_read_timeout", "net_write_timeout", "thread_cache_size", "table_open_cache"} {
 		val, ok := v.Extra[key]
 		if !ok {
 			continue

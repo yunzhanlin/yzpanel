@@ -8,12 +8,13 @@ import (
 )
 
 type NginxWorkerSettings struct {
-	Processes   string `json:"processes"`
-	Connections uint32 `json:"connections"`
+	HTTP        NginxHTTPSettings `json:"http"`
+	Processes   string            `json:"processes"`
+	Connections uint32            `json:"connections"`
 }
 
 func (v NginxWorkerSettings) Valid() bool {
-	if v.Connections < 16 || v.Connections > 65536 {
+	if !v.HTTP.Valid() || v.Connections < 16 || v.Connections > 65536 {
 		return false
 	}
 	if v.Processes == "auto" {
@@ -24,6 +25,7 @@ func (v NginxWorkerSettings) Valid() bool {
 }
 
 type NginxTuningRequest struct {
+	EditHTTP         bool                `json:"edit_http,omitempty"`
 	ExpectedRevision string              `json:"expected_revision"`
 	Settings         NginxWorkerSettings `json:"settings"`
 }
@@ -37,6 +39,8 @@ func (in NginxTuningRequest) Valid() bool {
 }
 
 type NginxTuningStatus struct {
+	Locked           []string            `json:"locked,omitempty"`
+	Removable        []string            `json:"removable,omitempty"`
 	Revision         string              `json:"revision,omitempty"`
 	Settings         NginxWorkerSettings `json:"settings"`
 	ListeningWorkers int                 `json:"listening_workers"`
@@ -129,7 +133,7 @@ func (a *Server) nginxTuning(w http.ResponseWriter, r *http.Request, u identity)
 		return
 	}
 	if !in.Valid() {
-		fail(w, http.StatusBadRequest, "Nginx 工作进程或连接数无效")
+		fail(w, http.StatusBadRequest, "Nginx 工作进程、连接数或 HTTP 参数无效")
 		return
 	}
 	const action = "nginx.tuning.apply"

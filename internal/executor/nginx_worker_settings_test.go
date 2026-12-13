@@ -31,3 +31,43 @@ func TestNginxWorkerTuningChangesOnlyExactScopes(t *testing.T) {
 		}
 	}
 }
+
+func TestNginxHTTPTuningScopesAndRestoration(t *testing.T) {
+	original := []byte("worker_processes auto;\nevents { worker_connections 1024; }\nhttp {\n # gzip off;\n gzip off;\n server { gzip off; client_max_body_size 1m; }\n}\n")
+	old, err := nginxWorkerSettingsFromConfig(original)
+	if err != nil || old.HTTP.Gzip != "off" || old.HTTP.BodyLimit != "" {
+		t.Fatal(err)
+	}
+	next := old.NginxWorkerSettings
+	next.HTTP = core.NginxHTTPSettings{Gzip: "on", GzipLevel: "5", GzipMin: "1k", BodyLimit: "64m", Bucket: "512", HeaderBuffer: "2k", BodyBuffer: "16k", Keepalive: "45"}
+	data, err := old.render(original, next)
+	if err != nil || !bytes.Contains(data, []byte("server { gzip off; client_max_body_size 1m; }")) {
+		t.Fatal(err)
+	}
+	changed, err := nginxWorkerSettingsFromConfig(data)
+	if err != nil || changed.NginxWorkerSettings != next {
+		t.Fatal(err)
+	}
+	restored, err := changed.render(data, old.NginxWorkerSettings)
+	if err != nil || !bytes.Equal(restored, original) {
+		t.Fatal("original bytes not restored", err)
+	}
+	for _, bad := range []string{"off; extra", " yes", "0", "ON", "on\n"} {
+		next.HTTP.Gzip = bad
+		if _, e := old.render(original, next); e == nil {
+			t.Fatal("unsafe value accepted")
+		}
+	}
+	for _, other := range []string{"gzip on; gzip off;", "gzip 'on';", "gzip other;"} {
+		custom := bytes.Replace(original, []byte("\n gzip off;"), []byte("\n "+other), 1)
+		settings, err := nginxWorkerSettingsFromConfig(custom)
+		if err != nil {
+			t.Fatal(err)
+		}
+		input := settings.NginxWorkerSettings
+		input.HTTP.Gzip = "off"
+		if _, err = settings.render(custom, input); err == nil {
+			t.Fatal("changed unsupported directive", other)
+		}
+	}
+}

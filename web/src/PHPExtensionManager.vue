@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import FpmPerformance from "./FpmPerformance.vue"
 import ServiceWindow from './ServiceWindow.vue'
 
 import { Download, Setting, Delete } from "@element-plus/icons-vue";
@@ -85,6 +86,7 @@ const props = defineProps<{
 const emit = defineEmits<{ site: [id: string]; installVersion: [id: string]; retire: [id: string] }>();
 const extensionDescriptions: Record<string, string> = {
   imagick:"图片缩放、格式转换与处理。",memcached:"分布式对象缓存客户端。",swoole:"异步网络与协程支持。",mongodb:"MongoDB 数据库驱动。",zip:"ZIP 归档读写。",opcache:"缓存脚本编译结果。",igbinary:"二进制序列化支持。",
+  curl:"通过 HTTP 等协议访问远程服务。",pdo:"统一的数据库访问接口。",pdo_mysql:"PDO 的 MySQL 驱动。",mysqli:"MySQL 客户端接口。",openssl:"证书、签名与加密支持。",fileinfo:"识别文件类型。",gd:"图像处理。",mbstring:"多字节字符处理。",intl:"国际化和本地化支持。",json:"JSON 编码与解码。",exif:"解析图片元信息。",bcmath:"任意精度的数学运算。",soap:"SOAP 协议支持。",sockets:"套接字通信。",zlib:"数据压缩和解压。",dom:"XML 及 HTML 文档处理。",
   redis: "从 PHP 应用连接独立 Redis 服务。",
   apcu: "在本站 PHP-FPM 进程中缓存应用数据。",
 };
@@ -103,7 +105,8 @@ const parameterTabs = [
   { name: "session", label: "会话配置" },
 ] as const;
 type ParameterTab = (typeof parameterTabs)[number]["name"];
-const tab = ref<"overview" | "versions" | "extensions" | "sites" | "information" | "runtime-configuration" | ParameterTab | PoolTab>("extensions");
+const tuningBusy=ref(false)
+const tab = ref<"tuning"|"overview" | "versions" | "extensions" | "sites" | "information" | "runtime-configuration" | ParameterTab | PoolTab>("extensions");
 const visible = ref(false),
   release = ref(""),
   loading = ref(false),
@@ -111,11 +114,21 @@ const visible = ref(false),
   error = ref(""),
   rows = ref<Extension[]>([]);
 const extensionQuery=ref(''),extensionState=ref('all')
-const visibleExtensions=computed(()=>rows.value.filter(row=>{
+const catalogExtensions=computed<Extension[]>(()=>{
+ const names=new Set(rows.value.map(x=>x.extension.name.toLowerCase()))
+ const compiled:Extension[]=[]
+ for(const name of [...information.value?.php_modules||[],...information.value?.zend_modules||[]]){
+  if(names.has(name.toLowerCase()))continue
+  names.add(name.toLowerCase())
+  compiled.push({release_id:release.value,status:'compiled',extension:{id:'builtin:'+name,name,version:'PHP 内置',sha256:''}})
+ }
+ return [...rows.value,...compiled]
+})
+const visibleExtensions=computed(()=>catalogExtensions.value.filter(row=>{
 
  const term=extensionQuery.value.trim().toLowerCase()
  return (row.extension.name+' '+row.extension.id+' '+row.extension.version).toLowerCase().includes(term) &&
- (extensionState.value==='all'||(extensionState.value==='installed'?row.status==='installed':extensionState.value==='attention'?row.status==='needs_attention':row.status!=='installed'))
+ (extensionState.value==='all'||(extensionState.value==='available'?row.status==='not_installed':row.status===extensionState.value))
 }))
 const runtime = computed(() => props.installed.find(item => item.family === "php" && item.id === release.value));
 const versions = computed(() => props.installed.filter(item => item.family === "php" && item.version.startsWith("8.") &&
@@ -141,7 +154,7 @@ const phpPages = computed(()=>[
  ['overview','服务','运行管理'],['extensions','安装扩展'],['versions','版本管理'],['sites','网站与参数'],['information','PHP 信息'],
  ...(props.canReadConfiguration?[['runtime-configuration','配置修改','参数配置'] as const]:[]),
  ['upload-limits','上传限制'],['execution-limit','超时限制'],['disabled-functions','禁用函数'],['session','会话配置'],
- ['fpm-config','FPM 配置文件'],['diagnostics','负载状态','监控日志'],['service-log','服务日志'],['slow-log','慢请求日志']
+ ['fpm-config','FPM 配置文件'],...(props.canEditSite?[['tuning','性能调整'] as const]:[]),['diagnostics','负载状态','监控日志'],['service-log','服务日志'],['slow-log','慢请求日志']
 ] as const)
 function selectPage(id:string){
  const page=phpPages.value.find(x=>x[0]===id)
@@ -170,7 +183,7 @@ interface RuntimeInformation {
 const information = ref<RuntimeInformation>();
 const infoLoading = ref(false), infoError = ref("");
 let infoRequest = 0;
-const informationOpen = computed(() => visible.value && tab.value === "information");
+const informationOpen = computed(() => visible.value && (tab.value === "information"||tab.value==="extensions"));
 async function refreshInformation() {
   const current = ++infoRequest, id = release.value;
   information.value = undefined;
@@ -401,6 +414,10 @@ async function refresh() {
     if (current === request) loading.value = false;
   }
 }
+async function savedPool(id:string){
+ visible.value=false
+ try{await props.onJob(id)}catch{ElMessage.warning('已提交站点设置任务，请从任务列表核对。')}
+}
 async function inspect(id: string, initialTab: "overview" | "versions" | "extensions" = "extensions") {
   close();
   release.value = id;
@@ -437,11 +454,11 @@ async function install(extension: string) {
 defineExpose({ inspect });
 </script>
 <template>
-  <el-dialog v-model="visible" title="PHP 管理" class="php-extension-dialog stack-console app-management-surface" append-to-body :close-on-click-modal="false" @close="close">
-    <ServiceWindow family="php" name="PHP" :version="runtime?.version" :tab="tab" :items="phpPages" @select="selectPage" :locked="submitting||restartingPool"
+  <el-dialog v-model="visible" title="PHP 管理" class="php-extension-dialog stack-console app-management-surface" append-to-body :close-on-click-modal="false" :close-on-press-escape="!tuningBusy" :show-close="!tuningBusy" @close="close">
+    <ServiceWindow family="php" name="PHP" :version="runtime?.version" :tab="tab" :items="phpPages" @select="selectPage" :locked="submitting||restartingPool||tuningBusy"
         :status="currentPoolReport ? poolStates[currentPoolReport.state] : undefined" :healthy="currentPoolReport?.state==='running'">
       <template #tools>
-       <el-select :model-value="release" :disabled="submitting||loading||restartingPool" aria-label="切换管理的 PHP 版本" @change="changeRelease">
+       <el-select :model-value="release" :disabled="submitting||loading||restartingPool||tuningBusy" aria-label="切换管理的 PHP 版本" @change="changeRelease">
          <el-option v-for="v in versions" :key="v.id" :value="v.id" :label="'PHP '+v.version"/>
        </el-select>
        <el-button v-if="poolDiagnosisOpen||tab==='extensions'||tab==='information'" :loading="poolDiagnosisOpen?poolLoading:tab==='information'?infoLoading:loading" :disabled="submitting||restartingPool" @click="poolDiagnosisOpen?refreshPool():tab==='information'?refreshInformation():refresh()">{{poolDiagnosisOpen?'刷新状态':tab==='information'?'刷新信息':'刷新扩展'}}</el-button>
@@ -471,6 +488,9 @@ defineExpose({ inspect });
           <p class="php-version-guidance">各版本可并行安装。网站的 PHP 版本与 FPM 服务在各自的网站设置中管理。</p>
         </section>
       </el-tab-pane>
+      <el-tab-pane v-if="canEditSite" label="性能调整" name="tuning" lazy>
+        <FpmPerformance v-if="tab==='tuning' && visible" :sites="poolSites" :site="poolSiteID" :release="release" :api="api" @choose="selectPool" @busy="tuningBusy=$event" @submitted="savedPool"/>
+      </el-tab-pane>
       <el-tab-pane label="运行环境" name="overview">
         <div class="svc-kpis">
          <button @click="tab='sites'">关联网站<strong>{{sites.length}} 个</strong></button>
@@ -485,7 +505,7 @@ defineExpose({ inspect });
           </el-select>
           <span v-if="poolLoading">读取中</span>
           <el-button v-if="canRestartPool" :loading="restartingPool" type="primary" @click="restartPool">重启 PHP-FPM</el-button>
-          <el-button v-if="canEditSite" @click="openSiteParameters(poolSiteID)">性能调整</el-button>
+          <el-button v-if="canEditSite" @click="tab='tuning'">性能调整</el-button>
           <el-button @click="tab='service-log'">服务日志</el-button>
         </div>
         <el-alert v-if="poolError" :title="poolError" type="error" :closable="false"/>
@@ -549,24 +569,26 @@ defineExpose({ inspect });
         <el-alert v-if="error" :title="error" type="error" :closable="false" />
         <div class="runtime-shortcuts">
           <el-input v-model="extensionQuery" clearable placeholder="搜索扩展名称或版本" aria-label="筛选 PHP 扩展"/>
-          <el-select v-model="extensionState" aria-label="扩展状态"><el-option v-for="[key,label] in [['all','全部状态'],['installed','已安装'],['available','未安装或异常'],['attention','需要检查']]" :key="key" :label="label" :value="key"/></el-select>
-          <small>{{visibleExtensions.length}} / {{rows.length}}</small>
+          <el-select v-model="extensionState" aria-label="扩展状态"><el-option v-for="[key,label] in [['all','全部状态'],['installed','已安装'],['compiled','编译内置'],['available','可安装'],['needs_attention','需要检查']]" :key="key" :label="label" :value="key"/></el-select>
+          <small>{{visibleExtensions.length}} / {{catalogExtensions.length}}</small>
         </div>
 
-        <el-table class="extension-list" v-loading="loading" :data="visibleExtensions" empty-text="没有匹配的扩展" row-key="extension.id">
+        <el-alert v-if="infoError" type="warning" :title="infoError" :closable="false"/>
+        <el-table class="extension-list" v-loading="loading||infoLoading" :data="visibleExtensions" empty-text="没有匹配的扩展" row-key="extension.id">
           <el-table-column type="expand"><template #default="{row}">
             <dl class="php-runtime-details">
               <dt>扩展标识</dt><dd>{{row.extension.id}}</dd>
-              <dt>源包 SHA-256</dt><dd>{{row.extension.sha256}}</dd>
+              <template v-if="row.extension.sha256"><dt>源包 SHA-256</dt><dd>{{row.extension.sha256}}</dd></template><template v-else><dt>模块来源</dt><dd>随 PHP {{runtime?.version}} 编译，无法单独卸载</dd></template>
               <template v-if="row.manifest"><dt>PHP ABI</dt><dd>{{row.manifest.abi.extension_build}}</dd><dt>架构</dt><dd>{{row.manifest.abi.architecture}}</dd><dt>模块 SHA-256</dt><dd>{{row.manifest.module_sha256}}</dd></template>
             </dl>
           </template></el-table-column>
           <el-table-column label="扩展名称" min-width="135" prop="extension.name" sortable><template #default="{row}"><strong :data-extension="row.extension.id" class="extension-card-name">{{row.extension.name}}</strong><div class="php-site-detail">{{row.extension.version}}</div></template></el-table-column>
-          <el-table-column label="说明" min-width="168"><template #default="{row}">{{extensionDescriptions[row.extension.name.toLowerCase()]||row.extension.id}}<div v-if="row.error" class="extension-error">{{row.error}}</div></template></el-table-column>
-          <el-table-column label="状态" min-width="106"><template #default="{row}"><el-tag :type="row.status==='installed'?'success':row.status==='needs_attention'?'danger':'info'">{{row.status==='installed'?'已安装':row.status==='not_installed'?'未安装':'需核对'}}</el-tag></template></el-table-column>
+          <el-table-column label="说明" min-width="168"><template #default="{row}">{{extensionDescriptions[row.extension.name.toLowerCase()]||(row.status==='compiled'?'随当前 PHP 版本提供':row.extension.id)}}<div v-if="row.error" class="extension-error">{{row.error}}</div></template></el-table-column>
+          <el-table-column label="状态" min-width="106"><template #default="{row}"><el-tag :type="row.status==='installed'?'success':row.status==='needs_attention'?'danger':'info'">{{row.status==='compiled'?'已内置':row.status==='installed'?'已安装':row.status==='not_installed'?'未安装':'需核对'}}</el-tag></template></el-table-column>
           <el-table-column label="操作" width="96"><template #default="{row}">
             <el-button link type="primary" v-if="row.status==='not_installed'" :disabled="busy(release)||submitting" @click="install(row.extension.id)">安装</el-button>
             <el-button link type="primary" v-else-if="row.status==='installed'" @click="tab='sites'">管理网站</el-button>
+            <el-button link v-else-if="row.status==='compiled'" @click="moduleFilter=row.extension.name;tab='information'">运行信息</el-button>
             <el-button link v-else @click="refresh">重新核对</el-button>
           </template></el-table-column>
         </el-table>

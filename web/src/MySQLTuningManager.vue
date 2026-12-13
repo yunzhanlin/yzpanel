@@ -19,6 +19,12 @@ const fields = [
   { key: "net_write_timeout", label: "网络写入超时", unit: "秒", scale: 1, min: 1, max: 31536000, step: 1, precision: 0 },
   { key: "thread_cache_size", label: "线程缓存", unit: "个", scale: 1, min: 0, max: 16384, step: 1, precision: 0 },
   { key: "table_open_cache", label: "打开表缓存", unit: "个", scale: 1, min: 1, max: 524288, step: 1, precision: 0 },
+  { key: "sort_buffer_size", label: "排序缓冲区", unit: "KiB", scale: 1024, min: 32, max: 16384, step: 1, precision: 0 },
+  { key: "read_buffer_size", label: "顺序读取缓冲区", unit: "KiB", scale: 1024, min: 8, max: 16384, step: 1, precision: 0 },
+  { key: "read_rnd_buffer_size", label: "随机读取缓冲区", unit: "KiB", scale: 1024, min: 1, max: 16384, step: 1, precision: 0 },
+  { key: "join_buffer_size", label: "关联查询缓冲区", unit: "KiB", scale: 1024, min: 1, max: 16384, step: 1, precision: 0 },
+  { key: "tmp_table_size", label: "内存临时表上限", unit: "KiB", scale: 1024, min: 1, max: 262144, step: 1, precision: 0 },
+  { key: "binlog_cache_size", label: "事务日志缓存", unit: "KiB", scale: 1024, min: 4, max: 16384, step: 4, precision: 0 },
   { key: "long_query_time", label: "慢查询阈值", unit: "秒", scale: 1000000, min: 0, max: 31536000, step: 0.1, precision: 6 },
   { key: "slow_query_log", label: "慢查询日志", unit: "", scale: 1, min: 0, max: 1, step: 1, precision: 0 },
   { key: "require_secure_transport", label: "要求 TCP 使用 TLS", unit: "", scale: 1, min: 0, max: 1, step: 1, precision: 0 },
@@ -36,8 +42,27 @@ const props = defineProps<{
 const emit = defineEmits<{ saved: [] }>();
 const tuning = ref<Tuning>();
 const query=ref("")
-const availableFields = computed(() => fields.filter(field => (field.key === "require_secure_transport") === !!props.transportOnly &&
-  Number.isSafeInteger(tuning.value?.values?.[field.key]) && (field.key+field.label).includes(query.value.trim().toLowerCase())));
+const supportedFields = computed(() => fields.filter(field => (field.key === "require_secure_transport") === !!props.transportOnly &&
+  Number.isSafeInteger(tuning.value?.values?.[field.key])));
+const availableFields=computed(()=>supportedFields.value.filter(field=>(field.key+field.label).includes(query.value.trim().toLowerCase())))
+const preset=ref(0)
+const bufferKeys=['sort_buffer_size','read_buffer_size','read_rnd_buffer_size','join_buffer_size','binlog_cache_size'] as const
+const estimate=computed(()=>{
+ const count=draft.value.max_connections
+ if(!count||bufferKeys.some(k=>typeof draft.value[k]!=='number'))return
+ const per=bufferKeys.reduce((total,k)=>total+(draft.value[k]||0),0)
+ return {per,combined:Math.ceil(per*count/1024)}
+})
+function choosePreset(size:number){
+ if(!tuning.value||activeSave.value)return
+ query.value=''
+ if(!size){populate(tuning.value);return}
+ preset.value=size
+ const n=Math.min(8,size)
+ const values={max_connections:Math.min(200,20+size*10),thread_cache_size:4*n,table_open_cache:256*n,sort_buffer_size:128*n,read_buffer_size:64*n,read_rnd_buffer_size:128*n,join_buffer_size:128*n,binlog_cache_size:32*n,tmp_table_size:4096*n}
+ for(const k of Object.keys(values) as (keyof typeof values)[])if(tuning.value.values[k]!==undefined)draft.value[k]=values[k]
+}
+
 const draft = ref<Partial<Record<Field["key"], number>>>({});
 const loading = ref(false), activeSave = ref<Field["key"]>();
 const error = ref(""), saved = ref("");
@@ -50,8 +75,8 @@ function accept(result: Tuning, instance: string, release: string) {
       result.values[field.key] <= field.max * field.scale);
 }
 function populate(result: Tuning) {
-  tuning.value = result;
-  draft.value = Object.fromEntries(availableFields.value.map(field => [field.key, result.values[field.key] / field.scale]));
+  preset.value=0; tuning.value = result;
+  draft.value = Object.fromEntries(supportedFields.value.map(field => [field.key, result.values[field.key] / field.scale]));
 }
 async function refresh() {
   const current = ++epoch;
@@ -75,6 +100,7 @@ async function refresh() {
 function wireValue(field: Field) {
   const value = draft.value[field.key];
   if (typeof value !== "number" || !Number.isFinite(value) || value < field.min || value > field.max) return undefined;
+  if(field.key==="binlog_cache_size" && value%4!==0)return undefined;
   const scaled = Math.round(value * field.scale);
   return Number.isSafeInteger(scaled) ? scaled : undefined;
 }
@@ -150,12 +176,21 @@ onBeforeUnmount(() => { ++epoch; });
     <el-alert v-if="error" :title="error" type="error" :closable="false" />
     <el-alert v-if="saved" :title="saved" type="success" :closable="false" />
     <template v-if="tuning">
+      <div v-if="!transportOnly" class="svc-tools"><span>优化方案</span>
+       <el-select :model-value="preset" :disabled="!!activeSave" aria-label="MySQL 优化方案" @change="choosePreset">
+        <el-option :value="0" label="自定义 / 还原当前值"/><el-option v-for="n in [1,2,4,8,16,32]" :key="n" :value="n" :label="n+' GiB 实例预算'"/>
+       </el-select>
+       <span v-if="estimate">五项缓冲区合计 {{estimate.per}} KiB / 连接</span>
+       <el-button :disabled="!!activeSave" @click="choosePreset(0)">撤销编辑</el-button>
+      </div>
+      <p v-if="!transportOnly && estimate" class="svc-tip">按最大连接数且每项分配一次估算约 {{estimate.combined}} MiB。不含临时表、线程栈和 InnoDB。预设仅生成草稿，请逐项确认并核对主机资源。</p>
       <p v-if="!transportOnly" class="svc-tip">每次保存一项，超时设置对新建会话生效。增加表缓存前请核对内存和文件描述符余量。</p>
       <p v-if="!transportOnly && !availableFields.length">没有匹配的参数</p>
-      <div v-for="field in availableFields" :key="field.key" class="mysql-tuning-row">
+      <div v-for="field in availableFields" :key="field.key" class="mysql-tuning-row" :class="{'tune-edited':wireValue(field)!==tuning.values[field.key]}">
         <div>
           <strong>{{ field.label }}</strong> <code>{{field.key}}</code>
           <small>当前 {{ formatValue(field, tuning.values[field.key]) }} · 重启后 {{ formatValue(field, tuning.persisted[field.key]) }}</small>
+          <small v-if="field.key==='binlog_cache_size'">按 4 KiB 的整数倍设置。</small>
           <small v-if="field.key === 'binlog_expire_logs_seconds'">0 表示关闭按时间自动过期。自动清理状态见二进制日志页。</small>
           <small v-if="field.key === 'slow_query_log' && !tuning.slow_log_file_verified">尚未核对本实例的慢日志文件输出。</small>
         </div>
@@ -167,7 +202,7 @@ onBeforeUnmount(() => { ++epoch; });
             aria-label="要求 TCP 使用 TLS" :disabled="!!activeSave || (draft[field.key] !== 1 && !transportUsable)"
             @update:model-value="draft[field.key] = $event === true ? 1 : 0" />
           <el-input-number v-else v-model="draft[field.key]" :aria-label="field.label" :min="field.min"
-            :max="field.max" :precision="field.precision" :step="field.step" :disabled="!!activeSave" />
+            @change="preset=0" :max="field.max" :precision="field.precision" :step="field.step" :disabled="!!activeSave" />
           <el-button type="primary" plain :disabled="!canSave(field)" :loading="activeSave === field.key" @click="save(field)">应用并保存</el-button>
         </div>
       </div>

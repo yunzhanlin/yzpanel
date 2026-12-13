@@ -76,7 +76,8 @@ func nginxTuningStatus(ctx context.Context, data []byte, generation *wafReloadGe
 	if listening == 0 {
 		return core.NginxTuningStatus{}, errors.New("Nginx 未确认有可用的监听工作进程")
 	}
-	return core.NginxTuningStatus{
+	locked, removable := settings.limits()
+	return core.NginxTuningStatus{Locked: locked, Removable: removable,
 		Revision: nginxReloadRevision(generation, data), Settings: settings.NginxWorkerSettings,
 		ListeningWorkers: listening,
 	}, nil
@@ -166,6 +167,10 @@ func (s *Service) applyNginxTuning(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	settings, err := nginxWorkerSettingsFromConfig(config)
+	if !in.EditHTTP && settings.HTTP != in.Settings.HTTP {
+		refuse("旧版页面不能覆盖 HTTP 参数，请刷新后再保存")
+		return
+	}
 	if err != nil || settings.NginxWorkerSettings == in.Settings {
 		refuse("没有可确认的 Nginx 参数变更")
 		return
@@ -218,7 +223,7 @@ func (s *Service) applyNginxTuning(w http.ResponseWriter, r *http.Request) {
 	}
 	out, err := nginxTuningStatus(handoff, data, after)
 	requestedWorkers, countWasExplicit := strconv.Atoi(in.Settings.Processes)
-	if err != nil || countWasExplicit == nil && out.ListeningWorkers != requestedWorkers {
+	if err != nil || out.Settings != in.Settings || countWasExplicit == nil && out.ListeningWorkers != requestedWorkers {
 		fail()
 		return
 	}

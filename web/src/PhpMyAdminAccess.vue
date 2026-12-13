@@ -469,7 +469,21 @@ onBeforeUnmount(() => { ++request; clearHTTPSProof(); });
           <dt>运行镜像</dt><dd><code>{{ report.image }}</code></dd>
         </dl>
         <p class="svc-tip">phpMyAdmin 使用容器内的 PHP，独立于网站 PHP-FPM。已启用面板授权的 HTTPS 入口可切换到同一数据库的其他兼容容器。</p>
-        <div v-if="report.https_candidates?.length" class="svc-tools"><el-button @click="tab='access'">核对入口并切换环境</el-button></div>
+        <div v-if="report.https_candidates?.length" class="svc-tools">
+          <el-select aria-label="PHP 环境所属入口" :disabled="HTTPSLoading||changingHTTPS" v-model="selectedHTTPS"><el-option v-for="item in report.https_candidates" :key="item.site_id" :value="item.site_id" :label="item.domain"/></el-select>
+          <el-button :loading="HTTPSLoading" :disabled="changingHTTPS||!responding" @click="verifyHTTPS">核对运行入口</el-button>
+          <template v-if="HTTPSProof?.panel_only">
+            <el-button :loading="changingHTTPS" @click="readPortalRuntimes">获取可用 PHP 版本</el-button>
+            <el-select v-if="portalRuntimes?.length" v-model="runtimeTarget" aria-label="目标 PHP 环境" :disabled="changingHTTPS">
+              <el-option v-for="item in portalRuntimes" :key="item.project_id" :label="item.name+' · PHP '+item.php_version" :value="item.project_id"/>
+            </el-select>
+            <el-button v-if="runtimeTarget" :loading="changingHTTPS" type="primary" @click="movePortalRuntime">切换版本</el-button>
+            <p v-if="portalRuntimes && !portalRuntimes.length">未发现使用同一数据库的其他兼容容器。</p>
+          </template>
+          <el-button v-else-if="HTTPSProof" @click="tab='security'">配置面板授权</el-button>
+        </div>
+        <div v-else-if="report.https_candidates" class="svc-tools"><el-button @click="tab='access'">先配置 HTTPS 入口</el-button></div>
+        <el-alert v-if="HTTPSError" type="error" :title="HTTPSError" :closable="false" />
         <el-input v-if="report.php" aria-label="筛选容器扩展" v-model="extensionFilter" placeholder="查找已加载扩展" clearable/>
         <p v-if="report.php && !report.php.extensions.some(s=>s.toLowerCase().includes(extensionFilter.toLowerCase()))">没有匹配的扩展</p>
         <div v-if="report.php" class="phpmyadmin-extensions" aria-label="容器 PHP 已加载扩展">
@@ -477,6 +491,20 @@ onBeforeUnmount(() => { ++request; clearHTTPSProof(); });
         </div>
       </el-tab-pane>
       <el-tab-pane v-if="report" label="安全设置" name="security">
+        <div class="svc-kpis">
+          <div>回环访问端口<strong>{{ report.listener.port }}</strong></div>
+          <div>HTTPS 入口<strong>{{report.https_candidates?.length??'未采集'}}</strong></div>
+          <div>面板授权入口<strong>{{report.https_candidates?.filter(v=>v.panel_only).length??'未采集'}}</strong></div>
+        </div>
+        <div v-if="report.https_candidates?.length" class="svc-tools">
+         <el-select aria-label="安全设置入口" v-model="selectedHTTPS" :disabled="HTTPSLoading||changingHTTPS">
+          <el-option v-for="v in report.https_candidates" :label="v.domain" :value="v.site_id" :key="v.site_id"/>
+         </el-select>
+         <el-button @click="verifyHTTPS" :loading="HTTPSLoading" :disabled="!responding||changingHTTPS">检查证书与入口</el-button>
+         <el-button v-if="HTTPSProof" :disabled="changingHTTPS||HTTPSLoading" @click="changeHTTPSPolicy">{{HTTPSProof.panel_only?'恢复直接 HTTPS 访问':'要求面板授权'}}</el-button>
+        </div>
+        <el-alert v-if="HTTPSError" :title="HTTPSError" type="error" :closable="false"/>
+        <el-alert v-if="HTTPSNotice" :title="HTTPSNotice" type="success" :closable="false"/>
         <div class="svc-actions"><el-button type="primary" @click="tab='access'">设置 HTTPS 及面板授权</el-button><el-button @click="tab='diagnose'">核对数据库连接</el-button></div>
         <dl class="phpmyadmin-access">
           <dt>容器监听范围</dt><dd>仅服务器回环接口</dd>

@@ -212,3 +212,21 @@ func TestConsoleTuningBoundsAndReceipts(t *testing.T) {
 		}
 	}
 }
+
+func TestMySQLBufferBounds(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		min, max, block uint64
+	}{
+		{"sort_buffer_size", 32768, 16777216, 1024}, {"read_buffer_size", 8192, 16777216, 1024},
+		{"read_rnd_buffer_size", 1024, 16777216, 1024}, {"join_buffer_size", 1024, 16777216, 1024},
+		{"binlog_cache_size", 4096, 16777216, 4096}, {"tmp_table_size", 1024, 268435456, 1024},
+	} {
+		for _, n := range []uint64{tc.min - 1, tc.min, tc.min + 1, tc.max, tc.max + 1} {
+			req := core.MySQLTuningRequest{ReleaseID: "mysql-8.4.13.1", ExpectedRevision: strings.Repeat("a", 64), Setting: tc.name, Value: &n}
+			if (mysqlTuningStatement(req) != "") != (n >= tc.min && n <= tc.max && n%tc.block == 0) {
+				t.Fatal(tc.name, n)
+			}
+		}
+	}
+}

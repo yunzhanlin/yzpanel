@@ -44,6 +44,18 @@ func (in MySQLTuningRequest) Valid() bool {
 		return *in.Value >= 1 && *in.Value <= 31536000
 	case "connect_timeout":
 		return *in.Value >= 2 && *in.Value <= 31536000
+	case "sort_buffer_size":
+		return *in.Value >= 32768 && *in.Value <= 16777216 && *in.Value%1024 == 0
+	case "read_buffer_size":
+		return *in.Value >= 8192 && *in.Value <= 16777216 && *in.Value%1024 == 0
+	case "read_rnd_buffer_size":
+		return *in.Value >= 1024 && *in.Value <= 16777216 && *in.Value%1024 == 0
+	case "join_buffer_size":
+		return *in.Value >= 1024 && *in.Value <= 16777216 && *in.Value%1024 == 0
+	case "tmp_table_size":
+		return *in.Value >= 1024 && *in.Value <= 268435456 && *in.Value%1024 == 0
+	case "binlog_cache_size":
+		return *in.Value >= 4096 && *in.Value <= 16777216 && *in.Value%4096 == 0
 	case "thread_cache_size":
 		return *in.Value <= 16384
 	case "table_open_cache":

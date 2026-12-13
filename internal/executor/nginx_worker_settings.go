@@ -1,7 +1,6 @@
 package executor
 
 import (
-	"bytes"
 	"errors"
 	"strconv"
 
@@ -12,6 +11,8 @@ var errNginxWorkerSettings = errors.New("无法在 Nginx 主配置中确定唯�
 
 type nginxWorkerSettings struct {
 	core.NginxWorkerSettings
+	params                 map[string]httpParam
+	httpStart              int
 	processes, connections statisticsNginxToken
 }
 
@@ -76,18 +77,6 @@ func nginxWorkerSettingsFromConfig(source []byte) (nginxWorkerSettings, error) {
 	if statement != len(tokens) || len(stack) != 0 || events != 1 || !out.Valid() {
 		return out, errNginxWorkerSettings
 	}
+	out.scanHTTP(source, tokens)
 	return out, nil
-}
-
-func (before nginxWorkerSettings) render(source []byte, settings core.NginxWorkerSettings) ([]byte, error) {
-	if !settings.Valid() {
-		return nil, errNginxWorkerSettings
-	}
-	first, second := before.processes, before.connections
-	firstValue, secondValue := settings.Processes, strconv.FormatUint(uint64(settings.Connections), 10)
-	if first.start > second.start {
-		first, second = second, first
-		firstValue, secondValue = secondValue, firstValue
-	}
-	return bytes.Join([][]byte{source[:first.start], []byte(firstValue), source[first.end:second.start], []byte(secondValue), source[second.end:]}, nil), nil
 }

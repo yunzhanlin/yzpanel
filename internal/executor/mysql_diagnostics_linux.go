@@ -22,8 +22,8 @@ import (
 )
 
 const mysqlDiagnosticSQL = `SELECT @@version,@@port,@@datadir,@@socket;
-SHOW GLOBAL VARIABLES WHERE Variable_name IN ('max_connections','innodb_buffer_pool_size','innodb_redo_log_capacity','table_open_cache','slow_query_log','slow_query_log_file','log_output','long_query_time','log_bin','performance_schema','require_secure_transport');
-SHOW GLOBAL STATUS WHERE Variable_name IN ('Uptime','Threads_connected','Threads_running','Max_used_connections','Queries','Slow_queries','Aborted_connects','Current_tls_version','Ssl_server_not_before','Ssl_server_not_after');
+SHOW GLOBAL VARIABLES WHERE Variable_name IN ('max_connections','innodb_buffer_pool_size','innodb_redo_log_capacity','table_open_cache','key_buffer_size','innodb_log_buffer_size','thread_stack','slow_query_log','slow_query_log_file','log_output','long_query_time','log_bin','performance_schema','require_secure_transport');
+SHOW GLOBAL STATUS WHERE Variable_name IN ('Uptime','Threads_connected','Threads_running','Max_used_connections','Queries','Slow_queries','Aborted_connects','Connections','Threads_created','Bytes_sent','Bytes_received','Com_commit','Com_rollback','Key_reads','Key_read_requests','Innodb_buffer_pool_reads','Innodb_buffer_pool_read_requests','Created_tmp_tables','Created_tmp_disk_tables','Open_tables','Opened_tables','Select_full_join','Select_scan','Sort_merge_passes','Table_locks_waited','Current_tls_version','Ssl_server_not_before','Ssl_server_not_after');
 `
 
 func mysqlDiagnosticsRoutes(m *http.ServeMux) {
@@ -138,7 +138,7 @@ func parseMySQLDiagnosticSample(server core.DatabaseServer, text string, out *co
 			case "FILE", "TABLE", "FILE,TABLE", "TABLE,FILE", "NONE":
 				out.Settings[key] = value
 			}
-		case "max_connections", "innodb_buffer_pool_size", "innodb_redo_log_capacity", "table_open_cache":
+		case "max_connections", "innodb_buffer_pool_size", "innodb_redo_log_capacity", "table_open_cache", "key_buffer_size", "innodb_log_buffer_size", "thread_stack":
 			if _, err := strconv.ParseUint(value, 10, 64); err == nil {
 				out.Settings[key] = value
 			}
@@ -153,7 +153,7 @@ func parseMySQLDiagnosticSample(server core.DatabaseServer, text string, out *co
 			if wholeErr == nil && (!decimal || fractionErr == nil) {
 				out.Settings[key] = value
 			}
-		case "uptime", "threads_connected", "threads_running", "max_used_connections", "queries", "slow_queries", "aborted_connects":
+		case "uptime", "threads_connected", "threads_running", "max_used_connections", "queries", "slow_queries", "aborted_connects", "connections", "threads_created", "bytes_sent", "bytes_received", "com_commit", "com_rollback", "key_reads", "key_read_requests", "innodb_buffer_pool_reads", "innodb_buffer_pool_read_requests", "created_tmp_tables", "created_tmp_disk_tables", "open_tables", "opened_tables", "select_full_join", "select_scan", "sort_merge_passes", "table_locks_waited":
 			if _, err := strconv.ParseUint(value, 10, 64); err == nil {
 				out.Counters[key] = value
 			}

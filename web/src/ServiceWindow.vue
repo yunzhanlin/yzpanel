@@ -38,7 +38,7 @@ function select(id: string) {
   <div class="service-window" :class="{ expanded }" :data-service="family">
     <header class="svc-head">
       <SoftwareLogo :family="family" />
-      <strong>{{ name }}</strong
+      <strong>{{ name }} 管理</strong
       ><span v-if="version" class="svc-ver">{{ version }}</span>
       <span v-if="status" class="svc-state" :class="{ ok: healthy }">{{
         status

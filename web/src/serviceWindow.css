@@ -446,3 +446,35 @@ html.dark .stack-console {
 .svc-scroll .php-request-defaults .svc-tools .el-button {
   margin: 0;
 }
+.stack-console .svc-fields .el-form-item {margin-bottom:12px}
+.stack-console .svc-fields .el-form-item__label{font:13px/32px ui-monospace,monospace;color:var(--ink);overflow-wrap:anywhere}
+.stack-console .svc-fields .el-form-item__content{gap:8px;color:var(--mute);font-size:13px}
+.stack-console .svc-fields .el-form-item__content>:is(.el-input,.el-select,.el-input-number){width:176px}
+.stack-console .tune-edited{background:var(--el-color-primary-light-9)}
+.stack-console .svc-scroll .svc-tools .el-input{max-width:280px}
+@media(max-width:760px){
+ .stack-console .svc-fields .el-form-item{display:block}
+ .stack-console .svc-fields .el-form-item__content{margin-left:0!important;gap:4px}
+ .stack-console .svc-fields .el-form-item__label{width:100%!important;justify-content:start}
+ .stack-console .svc-fields .el-form-item__content>span{width:100%}
+}
+/* Keep settings close to their descriptions, with one scrollable work area. */
+@media(min-width:761px){
+ .el-dialog.stack-console{width:min(950px,96vw);border-radius:7px}
+ .stack-console .service-window{grid-template-columns:144px minmax(0,1fr);font-size:13px}
+ .stack-console .svc-nav button{padding:7px 8px 7px 19px}
+ .stack-console .svc-nav small{padding:10px 21px 3px}
+ .stack-console .svc-toolbar{padding:10px 20px;min-height:50px}
+ .stack-console .svc-toolbar h3{font-size:15px}
+ .stack-console .svc-head>strong{font-size:16px}
+ .stack-console .svc-scroll{padding:16px 20px}
+ .stack-console .mysql-tuning-row{padding:7px 8px;gap:6px}
+ .stack-console .mysql-tuning-row small{margin-top:1px}
+ .stack-console .svc-fields .el-form-item{margin-bottom:8px}
+ .stack-console .nginx-performance{gap:8px}
+}
+.el-dialog.stack-console .svc-fields .el-form-item__label{font-size:12px;line-height:1.5;align-items:center;min-height:32px;height:auto}
+.stack-console .svc-scroll .nginx-performance .svc-tools{margin:4px 0}
+.stack-console .svc-scroll .nginx-performance .svc-fields{margin:0}
+.stack-console .svc-scroll .nginx-performance .svc-fields .el-input-number{width:170px}
+.stack-console .svc-scroll .mysql-tuning-row{padding:8px 6px;gap:6px}
