@@ -111,7 +111,7 @@ test('actual refresh waits for the shared native software read before querying t
   }
 });
 
-test('manual update check queues behind startup inventory, then reads one fresh signed catalogue', async () => {
+test('manual update check queues behind startup inventory, then reads one fresh signed catalogue', { timeout: 5000 }, async () => {
   const calls = [], software = [], messages = [];
   let finishForced;
   const forced = new Promise(resolve => { finishForced = resolve; });
@@ -124,7 +124,7 @@ test('manual update check queues behind startup inventory, then reads one fresh 
     refreshOverview() {}, canReadPath: () => true, error: { value: '' },
     inventoryRefreshGate: { due: () => true, finish() {} }, inventoryReadError: '',
     registryFreshness: { begin: kind => ({kind}), isCurrentCheck: ticket => ticket.kind === 'check' },
-    softwareApps: { value: undefined }, applyRegistryRead: () => true,
+    softwareApps: { value: undefined }, verifiedBalance: { value: { id: "load-balance" } }, applyRegistryRead: () => true,
     ElMessage: { success(message) { messages.push(message); completed(); } },
     permittedRead(path) {
       calls.push(path);
@@ -152,6 +152,7 @@ test('manual update check queues behind startup inventory, then reads one fresh 
   software.shift()();
   finishForced({source:{stale:false}});
   await checkDone;
+  assert.equal(context.verifiedBalance.value, undefined);
   assert.equal(calls.filter(path => path==='/app-registry?refresh=1').length,1);
   assert.deepEqual(messages,['已检查 GitHub 应用目录，3 个应用有新版']);
 });
