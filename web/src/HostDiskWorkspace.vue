@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import { hostDiskAllowed, hostDiskBase as base, hostDiskSupportedVersion, hostSelection, validHostState, validHostJob, validHostReply,
   sameHostSelection, hostTerminal, hostReport, hostBytes, hostCount, hostFileAgeLabels, hostCapacityValue, hostDrillDirectory, hostFileManagerDirectory, hostStateLabel, hostReasonLabels, hostID, hostComparableJobs, compareHostReports, formatHostChange,
   type HostDiskAPI, type HostDiskState, type HostJob, type HostReply, type HostRecovery, type HostSelection, type HostUsageRow } from './hostDisk';
+import { rankUsage, relativeSize, type SizeField } from './diskRanking';
 import type { AccessPlan } from './menuPermissions';
 const props = defineProps<{ api: HostDiskAPI; access?: AccessPlan | null; active: boolean; installed: boolean; installationId: string; installedVersion: string; canOpenFiles?: boolean }>();
 const emit = defineEmits<{ openFiles: [path: string] }>();
@@ -36,8 +37,26 @@ const originalMount = computed(() => {
     || s.installation_id !== state.value.installation_id || s.app_manifest_sha256 !== state.value.app_manifest_sha256) return;
   return mounts.value.find(m => m.mount_id === s.mount_id && m.binding_sha256 === s.mount_binding_sha256 && m.filesystem_class === 'local' && m.path_actionable);
 });
-const directoryRows = computed(() => (report.value?.top_directories ?? []).filter(r => r.path.toLocaleLowerCase().includes(filter.value.toLocaleLowerCase())));
-const fileRows = computed(() => (report.value?.top_files ?? []).filter(r => r.path.toLocaleLowerCase().includes(filter.value.toLocaleLowerCase())));
+const usedPercent = computed(() => {
+  const c = capacity.value;
+  if (c?.state !== 'available' || !c.total_bytes || !c.used_bytes || !BigInt(c.total_bytes) || BigInt(c.used_bytes)>BigInt(c.total_bytes)) return;
+  return relativeSize(c.used_bytes,c.total_bytes);
+});
+const sizeField = ref<SizeField>('allocated_bytes');
+const rankingTotal = computed(() => sizeField.value === 'allocated_bytes' ? report.value?.inode_allocated_bytes : report.value?.regular_logical_entry_bytes);
+const minimumMiB = ref(0);
+const ranking = ref('all');
+const localMounts = computed(() => mounts.value.filter(m => m.filesystem_class === 'local' && m.path_actionable));
+const directoryRows = computed(() => rankUsage(report.value?.top_directories ?? [], filter.value, sizeField.value, minimumMiB.value));
+const fileRows = computed(() => rankUsage(report.value?.top_files ?? [], filter.value, sizeField.value, minimumMiB.value));
+const rankings = computed(() => [
+  {name:'目录排行',rows:directoryRows.value,directory:true},
+  {name:'大文件排行',rows:fileRows.value,directory:false},
+].filter(group => ranking.value === 'all' || ranking.value === group.name));
+function resetRanking() {
+  minimumMiB.value = 0; sizeField.value = 'allocated_bytes'; filter.value = ''; ranking.value = 'all';
+}
+watch(selectedID, resetRanking);
 function stopPolling() { if (timer !== undefined) clearTimeout(timer); timer = undefined; }
 function clear() {
   epoch++; stopPolling(); state.value = undefined; jobs.value = []; recovery.value = []; reply.value = undefined;
@@ -231,7 +250,7 @@ onBeforeUnmount(clear);
   <section v-if="active" class="host-disk" aria-label="全盘磁盘分析">
     <el-alert v-if="!allowed" title="全盘信息包含主机私有路径，仅完整权限管理员可读取；网站目录分析权限不因此扩大。" type="warning" :closable="false" />
     <template v-else>
-      <header class="disk-heading"><div><h3>主机磁盘分析</h3><p>挂载点独立扫描 · 文件与目录排行 · 可核对的后台任务</p></div><el-button :disabled="busy" @click="refresh">只读刷新清单与原任务</el-button></header>
+      <header class="disk-heading"><div><h3>磁盘分析</h3><p>可扫描挂载点 {{ localMounts.length }} 个 · 已完成 {{ completeJobs.length }} 个任务</p></div><el-button :disabled="busy" @click="refresh">刷新清单与原任务</el-button></header>
       <el-alert v-if="error" :title="error" type="error" :closable="false" role="alert" />
       <p v-if="message" role="status" class="disk-notice">{{ message }}</p>
       <el-alert v-if="!installed || !hostDiskSupportedVersion(installedVersion)" title="请先安装或更新磁盘分析，并核对当前应用版本和面板的全盘任务能力。" type="warning" :closable="false" />
@@ -240,12 +259,18 @@ onBeforeUnmount(clear);
       <el-tabs v-model="tab">
         <el-tab-pane label="扫描范围" name="scan">
           <p class="disk-notice">仅扫描选定的本地挂载子树；不跨子挂载、不读取文件内容。最多 1000 万条元数据、512 层目录、30 分钟，单任务 CPU 20%、内存 512 MiB。不是实时一致快照；绑定挂载、子卷或存储池不可相加。</p>
+          <div class="disk-tools" v-if="localMounts.length" aria-label="快速选择挂载点">
+            <el-button v-for="m in localMounts.slice(0,8)" :key="m.mount_id" :type="mountID===m.mount_id?'primary':'default'"
+              :disabled="busy || !!pending" @click="mountID=m.mount_id; directory=''">{{ m.mount_point }} · {{ m.filesystem }} #{{m.mount_id}}</el-button>
+          </div>
           <div class="disk-controls"><label>本地挂载点<select v-model="mountID" :disabled="busy || !!pending" aria-label="选择本地挂载点" @change="directory='' "><option value="">请选择挂载点</option><option v-for="m in mounts" :key="m.mount_id" :value="m.mount_id" :disabled="m.filesystem_class!=='local' || !m.path_actionable">{{ m.mount_point }} · {{ m.filesystem }} · #{{ m.mount_id }}{{ m.filesystem_class!=='local'?'（不支持扫描）':'' }}</option></select></label><label>挂载点内的相对目录<el-input v-model="directory" :disabled="busy || !!pending" aria-label="扫描相对目录" placeholder="留空扫描所选挂载点；例如 www/example" maxlength="4096" /></label></div>
           <p v-if="mount" class="disk-path">扫描范围：{{ mount.mount_point }}{{ directory ? (mount.mount_point==='/'?'':'/')+directory : '' }} <span v-if="mount.mount_read_only">· 只读挂载</span></p>
           <p v-if="directory && !selection" class="disk-warning">目录必须是普通相对路径，不接受 ..、绝对路径、控制字符、空路径段或超过 4096 字节的范围。</p>
           <el-button type="primary" :disabled="!canSubmit" @click="submit">开始扫描</el-button><span v-if="recovery.length" class="disk-warning">存在尚未结束的原任务；先核对任务或到“中断恢复”收尾。</span>
+          <details class="mount-list"><summary>全部挂载点（{{ mounts.length }}）</summary>
           <div class="disk-table-title"><h4>宿主挂载清单（{{ mounts.length }}）</h4><el-input v-model="mountFilter" aria-label="筛选挂载清单" placeholder="筛选路径或文件系统" clearable /></div>
-          <div class="disk-table" role="region" aria-label="宿主挂载清单，可横向滚动" tabindex="0"><table><thead><tr><th>挂载点 / ID</th><th>文件系统 / 根</th><th>可扫描性</th></tr></thead><tbody><tr v-for="m in visibleMounts.slice(0,200)" :key="m.mount_id"><td>{{ m.mount_point }}<small>#{{ m.mount_id }}{{m.stacked_mount_point?' · 同路径叠加挂载':''}}</small></td><td>{{ m.filesystem }}<small>{{ m.filesystem_root }}</small></td><td>{{ m.filesystem_class==='local' && m.path_actionable ? '本地 · 可选择' : m.filesystem_class==='remote_or_userspace' ? '远端或用户态 · 不扫描' : m.filesystem_class==='kernel_virtual' ? '内核虚拟 · 不扫描' : '未知或路径仅展示 · 不扫描' }}</td></tr></tbody></table></div><p v-if="visibleMounts.length>200">当前筛选显示前 200 条，请缩小筛选范围；扫描选择仍来自完整清单。</p><p v-if="readKnown && !mounts.length">当前应用未提供全盘清单，不表示主机没有磁盘。</p>
+          <div class="disk-table" role="region" aria-label="宿主挂载清单，可横向滚动" tabindex="0"><table><thead><tr><th>挂载点 / ID</th><th>文件系统 / 根</th><th>可扫描性</th></tr></thead><tbody><tr v-for="m in visibleMounts.slice(0,200)" :key="m.mount_id"><td><button v-if="m.filesystem_class==='local' && m.path_actionable" class="disk-link" :disabled="busy || !!pending" @click="mountID=m.mount_id;directory=''">{{m.mount_point}}</button><span v-else>{{ m.mount_point }}</span><small>#{{ m.mount_id }}{{m.stacked_mount_point?' · 同路径叠加挂载':''}}</small></td><td>{{ m.filesystem }}<small>{{ m.filesystem_root }}</small></td><td>{{ m.filesystem_class==='local' && m.path_actionable ? '本地 · 可选择' : m.filesystem_class==='remote_or_userspace' ? '远端或用户态 · 不扫描' : m.filesystem_class==='kernel_virtual' ? '内核虚拟 · 不扫描' : '未知或路径仅展示 · 不扫描' }}</td></tr></tbody></table></div><p v-if="visibleMounts.length>200">当前筛选显示前 200 条，请缩小筛选范围；扫描选择仍来自完整清单。</p><p v-if="readKnown && !mounts.length">当前应用未提供全盘清单，不表示主机没有磁盘。</p>
+          </details>
         </el-tab-pane>
         <el-tab-pane label="我的任务与报告" name="jobs">
           <div class="disk-table" role="region" aria-label="我的扫描历史，可横向滚动" tabindex="0"><table><thead><tr><th>原任务 / 时间</th><th>扫描选择</th><th>状态</th><th>操作</th></tr></thead><tbody><tr v-for="j in jobs" :key="j.id"><td>{{j.id}}<small>{{j.created_at}}</small></td><td>挂载 #{{j.request.selection.mount_id}}<small>{{j.request.selection.relative_directory || '挂载根目录'}}</small></td><td>{{hostStateLabel(j.state)}}</td><td><el-button text :disabled="busy" @click="observe(j.id)">只读核对</el-button></td></tr></tbody></table></div><p v-if="readKnown && !jobs.length">本账户尚无全盘任务记录。</p>
@@ -287,6 +312,7 @@ onBeforeUnmount(clear);
             <div class="disk-metrics"><div><small>已读取元数据</small><strong>{{hostCount(report.metadata_entries_read)}}</strong></div><div><small>已分配块（inode 去重）</small><strong>{{hostBytes(report.inode_allocated_bytes)}}</strong></div><div><small>逻辑大小（按文件路径累计）</small><strong>{{hostBytes(report.regular_logical_entry_bytes)}}</strong></div><div><small>唯一普通文件</small><strong>{{hostCount(report.unique_regular_files)}}</strong></div></div>
             <p class="disk-notice">已分配块不等于独占物理空间；硬链接按本次范围内首次观察的 inode 归属，目录排行不能相加。稀疏或压缩候选 {{hostCount(report.allocation_below_logical_files)}}，不证明实际稀疏区或可回收空间。扫描期间文件变化可能影响结果。</p>
             <el-alert v-if="report.state!=='complete' || !report.index_flushed" :title="`结果未完整：${hostReasonLabels(report.partial_reasons).join('、') || '仍在扫描'}${report.index_flushed?'':'；索引未确认写入'}`" type="warning" :closable="false" />
+            <div v-if="usedPercent!==undefined" class="disk-capacity">文件系统使用率<el-progress :percentage="usedPercent" :stroke-width="10" /></div>
             <div class="disk-metrics"><div><small>所在文件系统总容量</small><strong>{{hostCapacityValue(capacity,'total_bytes')}}</strong></div><div><small>已用容量</small><strong>{{hostCapacityValue(capacity,'used_bytes')}}</strong></div><div><small>普通账户可用</small><strong>{{hostCapacityValue(capacity,'available_bytes')}}</strong></div><div><small>可用 inode</small><strong>{{hostCapacityValue(capacity,'free_inodes')}}</strong></div></div>
             <p class="disk-notice">容量来自结果时的挂载视图，不是当前实时值，不代表选定目录独占；无可靠容量时显示“未知”。</p>
             <section v-if="report.file_age_by_mtime" aria-label="文件空间按修改时间分布">
@@ -306,14 +332,22 @@ onBeforeUnmount(clear);
               </div>
             </section>
             <div class="disk-table-title"><h4>目录与大文件排行（各最多 100 项）</h4><el-input v-model="filter" aria-label="筛选扫描排行" placeholder="筛选完整路径" clearable/></div>
-            <div v-for="group in [{name:'目录排行',rows:directoryRows,directory:true},{name:'大文件排行',rows:fileRows,directory:false}]" :key="group.name">
-              <h4>{{ group.name }}</h4>
+            <div class="disk-tools">
+              <select v-model="ranking" aria-label="排行范围"><option value="all">全部排行</option><option>目录排行</option><option>大文件排行</option></select>
+              <select v-model="sizeField" aria-label="排行依据"><option value="allocated_bytes">已分配块降序</option><option value="logical_bytes">逻辑大小降序</option></select>
+              <select v-model="minimumMiB" aria-label="最小体积"><option :value="0">全部大小</option><option v-for="n in [10,100,500,1024]" :key="n" :value="n">至少 {{n}} MiB</option></select>
+              <el-button @click="resetRanking">重置筛选</el-button>
+            </div>
+            <div v-for="group in rankings" :key="group.name">
+              <h4>{{ group.name }} · {{group.rows.length}} 项</h4>
+              <p v-if="!group.rows.length">当前排行暂无匹配记录</p>
               <div class="disk-table" role="region" :aria-label="group.name+'，可横向滚动'" tabindex="0">
                 <table>
-                  <thead><tr><th>路径</th><th>逻辑大小</th><th>已分配块</th><th>操作</th></tr></thead>
+                  <thead><tr><th>路径 / 占扫描总量</th><th v-if="group.directory">文件数</th><th>逻辑大小</th><th>已分配块</th><th>操作</th></tr></thead>
                   <tbody>
                     <tr v-for="(row,i) in group.rows" :key="i">
-                      <td>{{ row.path }}<small v-if="!row.path_actionable">转义或截断路径，仅展示</small></td>
+                      <td>{{ row.path }}<el-progress v-if="rankingTotal && rankingTotal!=='0' && BigInt(row[sizeField])<=BigInt(rankingTotal)" :percentage="relativeSize(row[sizeField],rankingTotal)" :stroke-width="6" :title="sizeField==='allocated_bytes'?'占本次扫描已分配块':'占本次扫描逻辑大小'" /><small v-if="!row.path_actionable">转义或截断路径，仅展示</small></td>
+                      <td v-if="group.directory">{{ row.file_entries===undefined ? '—' : hostCount(row.file_entries) }}</td>
                       <td>{{ hostBytes(row.logical_bytes) }}</td>
                       <td>{{ hostBytes(row.allocated_bytes) }}</td>
                       <td>
@@ -340,6 +374,13 @@ onBeforeUnmount(clear);
 </template>
 
 <style scoped>
+.disk-capacity {margin:14px 0;font-variant-numeric:tabular-nums}
+.mount-list summary {cursor:pointer;margin:16px 0;color:var(--el-color-primary)}
+.disk-tools {display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}
+.disk-tools .el-button {margin:0;max-width:100%;height:auto;white-space:normal;overflow-wrap:anywhere}
+.disk-tools select {width:auto;max-width:100%;min-height:32px;color:var(--el-text-color-primary);background:var(--el-bg-color);border:1px solid var(--el-border-color);border-radius:4px}
+.disk-table .el-progress {margin:6px 0;max-width:320px}
+.disk-table td {font-variant-numeric:tabular-nums}
 .host-disk{min-width:0;color:var(--el-text-color-primary)}.disk-heading,.disk-table-title{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}.disk-heading h3{margin:8px 0}.disk-heading p{margin:6px 0;color:var(--el-text-color-secondary)}.disk-heading>.el-button{margin-left:0}.host-disk .el-alert{margin:12px 0}.host-disk p{line-height:1.65;overflow-wrap:anywhere}.disk-notice{color:var(--el-text-color-secondary);font-size:13px}.disk-warning{color:var(--el-color-warning-dark-2);margin:8px}.disk-path{overflow-wrap:anywhere;font-family:ui-monospace,monospace;font-size:13px}.disk-controls{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px;margin:18px 0}.disk-controls label{display:flex;flex-direction:column;gap:8px;min-width:0}.disk-controls select{padding:10px;border:1px solid var(--el-border-color);border-radius:5px;background:var(--el-bg-color);color:var(--el-text-color-regular);width:100%;min-width:0}.disk-pending{border:1px solid var(--el-color-warning-light-5);background:var(--el-color-warning-light-9);padding:14px;border-radius:8px;margin:12px 0;overflow-wrap:anywhere}.disk-table-title .el-input{max-width:280px}.disk-table{overflow:auto;max-height:380px;border:1px solid var(--el-border-color-lighter);border-radius:6px;margin:12px 0;max-width:100%}.disk-table table{width:100%;min-width:620px;border-collapse:collapse;table-layout:fixed;font-size:13px}.disk-age-table table{min-width:280px}.disk-table td,.disk-table th{text-align:left;padding:11px;border-bottom:1px solid var(--el-border-color-lighter);overflow-wrap:anywhere;vertical-align:top}.disk-table th{background:var(--el-fill-color-light);position:sticky;top:0}.disk-table small{display:block;color:var(--el-text-color-secondary);margin-top:5px}.disk-table th:first-child{width:42%}.disk-result{border-top:1px solid var(--el-border-color);margin-top:20px;padding-top:12px}.disk-metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:15px 0}.disk-metrics>div{border:1px solid var(--el-border-color-lighter);border-radius:8px;padding:14px;overflow-wrap:anywhere;background:var(--el-fill-color-extra-light)}.disk-metrics small{display:block;color:var(--el-text-color-secondary);line-height:1.5}.disk-metrics strong{display:block;font-size:20px;margin-top:8px}.disk-link{border:0;background:none;color:var(--el-color-primary);padding:3px;cursor:pointer;text-align:left}.disk-link:disabled{opacity:.5;cursor:not-allowed}.disk-link:focus-visible,.disk-table:focus-visible{outline:2px solid var(--el-color-primary);outline-offset:2px}@media(max-width:620px){.disk-controls{grid-template-columns:1fr}.disk-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.disk-heading>div{min-width:0}.disk-heading .el-button{margin:4px 4px 4px 0}.disk-table-title .el-input{max-width:none}.disk-metrics strong{font-size:17px}}
 .disk-open-files { margin-inline-start: 12px; }
 </style>

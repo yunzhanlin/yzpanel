@@ -21,7 +21,7 @@ export interface HostJob {
   id: string; request: { format: number; job_id: string; actor_id: string; access_revision: string; selection: HostSelection };
   state: string; cancel_state: string; created_at: string; updated_at: string;
 }
-export interface HostUsageRow { path: string; logical_bytes: string; allocated_bytes: string; path_actionable: boolean; link_count: number }
+export interface HostUsageRow { path: string; logical_bytes: string; allocated_bytes: string; path_actionable: boolean; link_count: number; file_entries?: string }
 export const hostFileAgeLabels = ['不足 7 天', '7 至 29 天', '30 至 89 天', '90 天及以上', '时间未知'] as const;
 interface HostFileAgeBucket { files: string; allocated_bytes: string }
 export interface HostReport {
@@ -123,7 +123,8 @@ function validFileAge(report: Record<string, unknown>, version: string): boolean
 }
 
 function validReport(v: unknown, s: HostSelection): v is HostReport {
-  const rows = (v: unknown) => Array.isArray(v) && v.length <= 100 && v.every(r => object(r) && typeof r.path === 'string' && r.path.startsWith('/') && new TextEncoder().encode(r.path).length <= 515 && hostInteger(r.logical_bytes) && hostInteger(r.allocated_bytes) && typeof r.path_actionable === 'boolean' && Number.isSafeInteger(r.link_count) && r.link_count >= 0 && r.link_count <= 4294967295);
+  const rows = (items: unknown, directory = false) => Array.isArray(items) && items.length <= 100 && items.every(r => object(r)
+    && (r.file_entries === undefined || directory && object(v) && hostInteger(r.file_entries) && hostInteger(v.regular_file_entries) && BigInt(r.file_entries) <= BigInt(v.regular_file_entries)) && typeof r.path === 'string' && r.path.startsWith('/') && new TextEncoder().encode(r.path).length <= 515 && hostInteger(r.logical_bytes) && hostInteger(r.allocated_bytes) && typeof r.path_actionable === 'boolean' && Number.isSafeInteger(r.link_count) && r.link_count >= 0 && r.link_count <= 4294967295);
   return object(v) && v.format === 1 && v.mount_id === s.mount_id && v.mount_binding_sha256 === s.mount_binding_sha256
     && typeof v.selected_path === 'string' && v.selected_path.startsWith('/') && new TextEncoder().encode(v.selected_path).length <= 515
     && ['running','complete','partial','failed','canceled'].includes(v.state) && typeof v.enumeration_complete === 'boolean'
@@ -131,7 +132,7 @@ function validReport(v: unknown, s: HostSelection): v is HostReport {
     && (['failed','canceled'].includes(v.state) || v.index_flushed === true)
     && v.accounting === 'st_blocks_512_per_inode_not_exclusive_extents' && v.directory_attribution === 'first_observed_inode_within_this_scan'
     && counters.every(k => hostInteger(v[k])) && Array.isArray(v.partial_reasons) && v.partial_reasons.length <= 64 && v.partial_reasons.every((r: unknown) => typeof r === 'string' && r.length < 128)
-    && validFileAge(v, s.app_version) && rows(v.top_files) && rows(v.top_directories) && timestamp(v.started_at) && (v.state === 'running' ? v.finished_at === '' : timestamp(v.finished_at));
+    && validFileAge(v, s.app_version) && rows(v.top_files) && rows(v.top_directories,true) && timestamp(v.started_at) && (v.state === 'running' ? v.finished_at === '' : timestamp(v.finished_at));
 }
 function validResult(v: unknown, j: HostJob, terminal = true): v is HostResult {
   return object(v) && v.format === 1 && hostTerminal(v.state) && (!terminal || v.state === j.state) && typeof v.error_code === 'string'

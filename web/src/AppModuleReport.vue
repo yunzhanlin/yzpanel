@@ -57,6 +57,7 @@ const diagnosticVerdicts = {
   fail: { label: "失败", type: "danger" },
 } as const;
 const loadBalanceEntryQuery = ref("");
+const entryFilter = ref("all");
 const loadBalanceSites = computed(() => {
   const bindings = new Map<string, string[]>();
   if (props.id !== "load-balance") return bindings;
@@ -73,9 +74,16 @@ const matchingLoadBalanceEntries = computed(() => {
   const entries = props.report.entries;
   if (props.id !== "load-balance" || !Array.isArray(entries)) return [];
   const query = loadBalanceEntryQuery.value.trim().toLowerCase();
-  return query ? entries.filter(entry => typeof entry?.domain === "string" &&
-    (entry.domain.toLowerCase().includes(query) || String(entry.port ?? "").includes(query) ||
-      loadBalanceSites.value.get(entry.domain)?.some(site => site.toLowerCase().includes(query)))) : entries;
+  return entries.filter(entry => {
+    if (!entry || typeof entry.domain !== 'string') return false;
+    if (entryFilter.value === 'tls' && !entry.backend_tls ||
+        entryFilter.value === 'health' && !entry.health_check ||
+        entryFilter.value === 'down' && !entry.routing?.down?.length ||
+        entryFilter.value === 'backup' && !entry.nodes?.some((node:any)=>node.backup)) return false;
+    return !query || entry.domain.toLowerCase().includes(query) || String(entry.port ?? "").includes(query) ||
+      entry.nodes?.some((node:any) => String(node.address).toLowerCase().includes(query)) ||
+      loadBalanceSites.value.get(entry.domain)?.some(site => site.toLowerCase().includes(query));
+  });
 });
 const taskQuery=ref(''),taskManagedOnly=ref(false);
 const taskSample = computed(() => props.id === 'task-manager' ? taskSampleTime(props.report) : undefined);
@@ -981,8 +989,12 @@ function mobileDownloadURL(item: unknown): string | undefined {
         <p role="status">当前筛选 {{taskProcessRows(values,taskQuery,taskManagedOnly).length}} / {{Math.min(values.length,500)}} 条；仅筛选已返回快照，不重新采样，不代表全部进程。点击“刷新报告”核对最新状态。</p>
       </div>
       <div v-if="id === 'load-balance' && key === 'entries' && values.length" class="load-balance-entry-filter">
-        <el-input v-model="loadBalanceEntryQuery" aria-label="筛选负载均衡入口" placeholder="按入口域名、端口或关联站点筛选" maxlength="253" clearable />
-        <span v-if="loadBalanceEntryQuery.trim()" role="status">{{ matchingLoadBalanceEntries.length }} / {{ values.length }} 个入口</span>
+        <el-input v-model="loadBalanceEntryQuery" aria-label="筛选负载均衡入口" placeholder="域名、端口、节点 IP 或关联站点" maxlength="253" clearable />
+        <el-select v-model="entryFilter" aria-label="入口类型" style="width:145px">
+          <el-option label="全部入口" value="all"/><el-option label="HTTPS 后端" value="tls"/>
+          <el-option label="已开健康检查" value="health"/><el-option label="含摘除节点" value="down"/><el-option label="含备用节点" value="backup"/>
+        </el-select>
+        <span role="status">{{ matchingLoadBalanceEntries.length }} / {{ values.length }} 个入口</span>
       </div>
       <div v-if="id === 'pure-ftpd' && key === 'users' && values.length" class="load-balance-entry-filter">
         <el-input v-model="ftpAccountQuery" aria-label="筛选 FTP 账户" placeholder="按用户名、站点名称或域名搜索" maxlength="253" clearable />
@@ -1019,6 +1031,22 @@ function mobileDownloadURL(item: unknown): string | undefined {
           </tr></tbody>
         </table>
       </div>
+      <el-table v-else-if="id==='load-balance' && key==='entries'" :data="rows(values,key)" empty-text="当前筛选没有匹配的入口" class="balance-entries">
+        <el-table-column type="expand">
+          <template #default="{row}">
+            <div class="balance-detail">
+              <p>关联站点 {{ row.configured_sites || '—' }} · 配置修订 {{row.revision}} · 路由序号 {{row.routing_sequence}}</p>
+              <p v-for="node in row.nodes" :key="node.address"><code>{{ node.address }}</code> · {{node.backup?'备用':'主节点'}} · 权重 {{node.weight}}</p>
+              <p>已摘除 {{row.excluded_nodes}}</p>
+            </div>
+          </template>
+        </el-table-column>
+        <el-table-column label="入口 / 监听" min-width="160"><template #default="{row}"><strong>{{row.domain}}</strong><br><code>127.0.0.1:{{row.port}}</code></template></el-table-column>
+        <el-table-column label="后端 / 策略" min-width="132"><template #default="{row}">{{row.backend_protocol}}<br>{{row.sticky?'IP 粘滞':'加权轮询'}}</template></el-table-column>
+        <el-table-column label="节点" min-width="96"><template #default="{row}">{{row.nodes?.length ?? '—'}} 个<br><el-tag v-if="row.excluded_nodes!=='无'" type="warning">有摘除</el-tag></template></el-table-column>
+        <el-table-column label="健康检查" min-width="108"><template #default="{row}">{{row.http_health_enabled ? row.automatic_traffic_changes ? '自动摘除' : '仅检查' : '未启用'}}</template></el-table-column>
+        <el-table-column label="操作" width="74" fixed="right"><template #default="{row}"><el-button link type="primary" @click="choose(row)">编辑</el-button></template></el-table-column>
+      </el-table>
       <el-table
         v-else
         :data="rows(values,key)"
@@ -1148,6 +1176,8 @@ function mobileDownloadURL(item: unknown): string | undefined {
   </div>
 </template>
 <style scoped>
+.balance-detail {padding:0 16px;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+.balance-entries {font-variant-numeric:tabular-nums}
 .disk-table-scroll {
   max-width: 100%;
   max-height: 370px;

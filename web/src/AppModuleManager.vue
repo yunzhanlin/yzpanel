@@ -51,6 +51,7 @@ import { isUserMutation, userMutationReplyMatches, userMutationNeedsRead, userMa
 import {isPlatformMutation,platformObservation,platformMutationReplyMatches,platformMutationNeedsRead,platformReadKnown,platformActionBody,platformHostSnapshotSHA,type PlatformObservation} from './platformManagementReceipt';
 import PlatformMaintenance from './PlatformMaintenance.vue';
 import PlatformResourceAlerts from './PlatformResourceAlerts.vue';
+import { appendNodes, nodeIssue } from './balanceNodes';
 import HostDiskWorkspace from './HostDiskWorkspace.vue';
 import { hostDiskSupportedVersion } from './hostDisk';
 import LoadBalanceStreamWorkspace from './LoadBalanceStreamWorkspace.vue';
@@ -675,6 +676,26 @@ async function refreshHistory(reset = false) {
     if (currentHistoryQuery()) error.value = (cause as Error).message;
   }
   finally { busy.value = false; }
+}
+const batchText = ref('');
+const batchError = ref('');
+function clearBatch() { batchText.value = ''; batchError.value = ''; }
+watch([visible,activeTab,selectedPlanID],clearBatch);
+function addBatch() {
+  try {
+    const next = appendNodes(form.value.nodes, batchText.value);
+    const issue = nodeIssue(next, form.value.sticky);
+    if (issue) throw Error(issue);
+    form.value.nodes = next;
+    clearBatch();
+  } catch (error) { batchError.value = (error as Error).message; }
+}
+function newEntry() {
+  Object.assign(form.value, {domain:'', port:undefined, expected_revision:0, confirm:'', sticky:false,
+    backend_tls:null, health_check:null, nodes:[{address:'',weight:1,backup:false}]});
+  selectedPlanID.value = '';
+  activeTab.value = 'entry';
+  clearBatch();
 }
 function tabChanged(name: string | number) {
   if (definition.value?.id === 'nfs-manager') queueNFSSectionRead(String(name));
@@ -1920,7 +1941,12 @@ defineExpose({ show });
           :ssh-sources="installedVersion === '1.3.2'" :can-read-service-detail="canManageHost"
           :enabled="installed && !installedUnknown && ['1.3.0', '1.3.1', '1.3.2'].includes(installedVersion) && (access === undefined || canOpenAppModule(access, 'task-manager'))" />
         <template v-else>
-        <el-alert :title="section.help" type="info" :closable="false" />
+        <div v-if="definition.id==='load-balance' && section.id==='entries'" class="balance-toolbar">
+          <el-button type="primary" :disabled="busy || !installed || installedUnknown" @click="newEntry">添加 HTTP 入口</el-button>
+          <span>编辑入口可调整权重、备用节点及健康检查。保存后生效。</span>
+        </div>
+        <details v-if="definition.id==='load-balance' && ['entries','entry'].includes(section.id)"><summary>配置说明</summary>{{ section.help }}</details>
+        <el-alert v-else :title="section.help" type="info" :closable="false" />
         <PlatformMaintenance v-if="definition.id==='platform-ops' && section.id==='maintenance' && activeTab==='maintenance'" :api="api" :access="access" :installed="installed && ['1.3.0','1.3.1','1.3.2','1.3.4','1.3.5','1.3.6'].includes(installedVersion) && !!installedInstance" :fleet-enabled="installed && ['1.3.1','1.3.2','1.3.4','1.3.5','1.3.6'].includes(installedVersion) && !!installedInstance" :installation-id="installedInstance" />
         <div v-if="definition.id==='files-sync' && section.id==='remote-target' && activeTab==='remote-target'">
           <input ref="receiverPairingInput" type="file" accept=".json,application/json" hidden @change="loadReceiverPairing" />
@@ -1939,6 +1965,7 @@ defineExpose({ show });
           <el-form-item
             v-for="field in sectionFields(section)"
             :key="field.key"
+            :class="{'balance-wide': definition.id==='load-balance' && ['nodes','backend_tls','health_check'].includes(field.key)}"
             :label="fieldLabel(field,section)"
           >
             <el-input
@@ -2027,9 +2054,11 @@ defineExpose({ show });
               <div class="http-health-toggle"><span>持续 HTTP 应用检查</span><el-switch :model-value="Boolean(form.health_check)" aria-label="启用持续 HTTP 应用检查" @update:model-value="toggleHTTPHealth" /></div>
               <template v-if="form.health_check">
                 <div class="http-health-toggle"><span>故障节点自动摘除与恢复</span><el-switch :model-value="form.health_check.auto_traffic===true" aria-label="启用故障节点自动摘除与恢复" @update:model-value="setHTTPAutomaticTraffic" /></div>
+                <details><summary>健康告警与推送范围</summary>
                 <small>健康变化推送需要负载均衡 1.8.3，并在面板推送设置明确选择“负载均衡健康变化与事件缺口”；不自动订阅旧通道。首次读取或配置修订建立基线，不补发旧记录；健康告警与实际流量变更仍须分别核对。</small>
                 <small>1.8.5 另行选择“负载均衡告警来源可用性”，不扩大旧健康或切流范围。来源重新可核对不代表业务恢复；通知页发送记录显示重新生成的脱敏事件摘要，原摘要损坏时保留证据并提示核对。</small>
                 <small>1.8.4 可另行选择“负载均衡切流事务与后台调度”：区分已提交、恢复旧配置与未完成交接。旧健康范围不会自动扩大；调度消息是当前采样，不是完整错误历史，不能当作所有节点或业务恢复。</small>
+                </details>
                 <small>检查默认只观测。保存自动分流需要核对安装记录和入口域名确认短语。1.9.0 还会核对原签名安装回执。达到失败阈值摘除，达到恢复阈值重新加入。初始未知节点可转发，全部失败时全部摘除，不自动放行失败节点；旧长请求不中断。修改策略保留仍在清单中的既有摘除节点，重新达到恢复阈值才加入。</small>
                 <label>检查协议<el-select :model-value="form.health_check.scheme || 'http'" aria-label="应用检查协议" @update:model-value="setHTTPHealthScheme">
                   <el-option value="http" label="HTTP" /><el-option value="https" label="HTTPS（验证证书）" />
@@ -2047,6 +2076,18 @@ defineExpose({ show });
               </template>
             </div>
             <div v-else-if="field.key === 'nodes'" class="node-editor">
+              <div v-if="definition.id==='load-balance'" class="balance-toolbar">
+                <strong>节点 {{form.nodes.length}} / 16</strong>
+                <span>主节点 {{ form.nodes.filter((n: {backup:boolean})=>!n.backup).length }} · 权重 1–100</span>
+                <el-popover trigger="click" width="min(390px, 86vw)" :hide-after="0" title="批量添加节点">
+                  <template #reference><el-button size="small">批量添加</el-button></template>
+                  <p>每行填写 IP:端口、权重、主或备。省略后两项时按主节点、权重 1 处理。</p>
+                  <el-input v-model="batchText" type="textarea" :rows="5" maxlength="1600" aria-label="批量节点" placeholder="192.0.2.1:8080 2 主" />
+                  <p role="alert" v-if="batchError">{{batchError}}</p>
+                  <el-button type="primary" :disabled="!batchText.trim()" @click="addBatch">加入列表</el-button>
+                </el-popover>
+              </div>
+              <el-alert v-if="definition.id==='load-balance' && nodeIssue(form.nodes,form.sticky)" type="warning" :closable="false" :title="nodeIssue(form.nodes,form.sticky)" />
               <div
                 v-for="(node, index) in form.nodes"
                 :key="index"
@@ -2206,6 +2247,7 @@ defineExpose({ show });
             v-for="action in section.actions.filter(action=>action!=='ids-rules' && (action!=='preview-plan' || installedVersion==='2.0.3'))"
             :key="action"
             :disabled="
+              (definition.id==='load-balance' && action==='save' && !!nodeIssue(form.nodes,form.sticky)) ||
               !installed || busy || !canExecutePHP(action) || (definition.id === 'files-sync' && ['run-plan', 'preview-plan'].includes(action) && !expectedRevision) || (definition.id === 'files-sync' && action === 'run-plan' && installedVersion === '2.0.3' && (!localSyncDirection || localSyncConfirmationOpen)) || (definition.id === 'file-monitor' && reportStateUnknown && ['pause', 'resume'].includes(action)) || (definition.id === 'user-manager' && userMutationBlocked(action)) || (definition.id==='platform-ops' && platformMutationNeedsRead(platformMutationObservation,action)) || (definition.id === 'network-threat-detection' && idsOperationPending && idsBackgroundActions.includes(action)) || (action === 'terminate' && !form.pid) || (definition.id === 'pure-ftpd' && ['account-limits','recount-quota'].includes(action) && report?.account_limits_ready === false)
             "
             :type="
@@ -2411,6 +2453,10 @@ defineExpose({ show });
 .http-health-editor small { color:#657181; line-height:1.6; }
 .http-health-editor label { display:flex; flex-direction:column; gap:5px; font-size:12px; color:#526373; }
 .http-health-toggle { display:flex; align-items:center; justify-content:space-between; gap:12px; max-width:460px; font-size:13px; color:#526373; }
+.balance-wide {grid-column:1/-1;min-width:0}
+.balance-toolbar {display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px;color:var(--el-text-color-regular);font-size:13px}
+.module-manager-tabs details {line-height:1.7;margin:8px 0;color:var(--el-text-color-regular)}
+.module-manager-tabs summary {cursor:pointer}
 .node-line {
   display: flex;
   flex-wrap: wrap;

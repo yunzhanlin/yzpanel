@@ -257,6 +257,18 @@ func TestHostScanNativeWholeSelectedSubtreeAccountingAndNoContentReads(t *testin
 	if len(r.TopFiles) != int(want.Files) || len(r.TopDirectories) != int(want.Directories) {
 		t.Fatal("native top rows incomplete for small owned fixture")
 	}
+	for _, row := range r.TopDirectories {
+		expected := uint64(1)
+		switch row.Path {
+		case base:
+			expected = 4
+		case nested:
+			expected = 2
+		}
+		if row.FileEntries == nil || *row.FileEntries != expected {
+			t.Fatalf("directory file count for %q: want %d", row.Path, expected)
+		}
+	}
 	for _, row := range append(r.TopFiles, r.TopDirectories...) {
 		if strings.Contains(row.Path, "raw-�") && row.Actionable {
 			t.Fatal("invalid native filename became a GUI action path")

@@ -247,6 +247,8 @@ func (w *scanner) other(m Metadata, kind uint16) (uint64, error) {
 }
 
 func (w *scanner) walk(d *Directory, raw string, depth int) (uint64, uint64, error) {
+	// Depth-first traversal makes this delta the subtree's file count, including hard-link paths.
+	before := w.report.Files
 	if err := w.ctx.Err(); err != nil {
 		return 0, 0, err
 	}
@@ -368,7 +370,8 @@ func (w *scanner) walk(d *Directory, raw string, depth int) (uint64, uint64, err
 		}
 	}
 	display, actionable := boundedUsagePath(raw)
-	retainTop(&w.report.TopDirectories, UsageRow{Path: display, Actionable: actionable, LogicalBytes: logical, AllocatedBytes: allocated})
+	files := w.report.Files - before
+	retainTop(&w.report.TopDirectories, UsageRow{FileEntries: &files, Path: display, Actionable: actionable, LogicalBytes: logical, AllocatedBytes: allocated})
 	return logical, allocated, nil
 }
 

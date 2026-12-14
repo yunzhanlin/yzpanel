@@ -237,9 +237,9 @@ func validateReport(r diskusage.ScanReport, in Request, started Started, final b
 			}
 		}
 	}
-	for _, rows := range [][]diskusage.UsageRow{r.TopFiles, r.TopDirectories} {
+	for group, rows := range [][]diskusage.UsageRow{r.TopFiles, r.TopDirectories} {
 		for _, row := range rows {
-			if !safeDisplayPath(row.Path, row.Actionable) {
+			if !safeDisplayPath(row.Path, row.Actionable) || row.FileEntries != nil && (group == 0 || *row.FileEntries > r.Files) {
 				return ErrReceipt
 			}
 		}

@@ -9,11 +9,12 @@ type ScanBudget struct {
 func DefaultScanBudget() ScanBudget { return ScanBudget{Entries: 10000000, Depth: 512} }
 
 type UsageRow struct {
-	Path           string `json:"path"`
-	LogicalBytes   uint64 `json:"logical_bytes,string"`
-	AllocatedBytes uint64 `json:"allocated_bytes,string"`
-	Actionable     bool   `json:"path_actionable"`
-	Links          uint32 `json:"link_count"`
+	Path           string  `json:"path"`
+	LogicalBytes   uint64  `json:"logical_bytes,string"`
+	AllocatedBytes uint64  `json:"allocated_bytes,string"`
+	Actionable     bool    `json:"path_actionable"`
+	Links          uint32  `json:"link_count"`
+	FileEntries    *uint64 `json:"file_entries,string,omitempty"`
 }
 
 const FileAgeBucketCount = 5
