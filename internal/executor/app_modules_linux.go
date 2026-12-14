@@ -1658,7 +1658,7 @@ func (s *Service) StartAppModuleWorkerContext(ctx context.Context) {
 		s.moduleWatchWake = make(chan struct{}, 1)
 		s.integrityKernelWake = make(chan struct{}, 1)
 		s.mu.Unlock()
-	}, s.runIntegrityWatcher, s.runIntegrityKernelWorker, s.runLoadBalanceHealthWorker,
+	}, s.runIntegrityWatcher, s.runIntegrityKernelWorker, s.runLoadBalanceHealthWorker,s.collectBalance,
 		s.runWAFBodyLogRotationWorker, s.runWAFBodyLogRetentionWorker, s.runApacheNumericLogRotationWorker,
 		s.runThreatIDSRotationWorker, s.runStatisticsHistoryWorker,
 		s.runStatisticsGeoCacheWorker, s.runRemoteSyncWorker, s.runScheduledModuleWorker)

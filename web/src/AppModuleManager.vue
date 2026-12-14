@@ -52,6 +52,8 @@ import {isPlatformMutation,platformObservation,platformMutationReplyMatches,plat
 import PlatformMaintenance from './PlatformMaintenance.vue';
 import PlatformResourceAlerts from './PlatformResourceAlerts.vue';
 import { appendNodes, nodeIssue } from './balanceNodes';
+import BalanceMonitor from './BalanceMonitor.vue';
+import DiskCleanup from './DiskCleanup.vue';
 import HostDiskWorkspace from './HostDiskWorkspace.vue';
 import { hostDiskSupportedVersion } from './hostDisk';
 import LoadBalanceStreamWorkspace from './LoadBalanceStreamWorkspace.vue';
@@ -105,7 +107,7 @@ function openDiskFiles(path: string) {
 function openOutboundSettings() {
   if (!visible.value || !outboundSettingsAvailable.value) return;
   const id = definition.value?.id;
-  if (id !== "daily-report" && (id !== "file-monitor" || !installed.value || installedUnknown.value)) return;
+  if (id !== "daily-report" && (!["file-monitor","load-balance"].includes(id || "") || !installed.value || installedUnknown.value)) return;
   visible.value = false;
   emit("outboundSettings");
 }
@@ -1869,6 +1871,14 @@ defineExpose({ show });
         <el-tab-pane v-if="definition.id==='disk-analysis'" label="全盘分析与后台任务" name="host-disk">
           <HostDiskWorkspace :api="api" :access="access" :active="visible && activeTab==='host-disk'" :installed="installed && !installedUnknown" :installed-version="installedVersion" :installation-id="installedInstance" :can-open-files="canOpenView(access ?? null, 'files')" @open-files="openDiskFiles" />
         </el-tab-pane>
+        <el-tab-pane v-if="definition.id==='disk-analysis' && canManageHost && installed && !installedUnknown" label="垃圾清理" name="cleanup">
+          <DiskCleanup v-if="visible && activeTab==='cleanup'" :key="geoActor" :api="api" :sites="sites"/>
+        </el-tab-pane>
+        <template v-if="definition.id==='load-balance' && canManageHost && installed && !installedUnknown">
+          <el-tab-pane v-for="tab in [{id:'business',label:'业务统计'},{id:'node-alerts',label:'节点告警设置'}]" :key="tab.id" :name="tab.id" :label="tab.label">
+            <BalanceMonitor v-if="visible && activeTab===tab.id" :key="geoActor" :api="api" :alerts="tab.id==='node-alerts'" @channels="openOutboundSettings"/>
+          </el-tab-pane>
+        </template>
         <el-tab-pane v-if="definition.id==='load-balance'" label="TCP / UDP 入口" name="stream">
           <LoadBalanceStreamWorkspace :api="api" :actor="geoActor" :access="access" :active="visible && activeTab==='stream'" :installed="installed && !installedUnknown" :installed-version="installedVersion" />
         </el-tab-pane>

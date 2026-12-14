@@ -455,3 +455,55 @@ test("网站节点监控区分探测结果和摘除状态", async ({page}) => {
   await expect(table).not.toContainText("已过期");
   for (const text of ["正常","已摘除","19 ms"]) await expect(table).toContainText(text);
 });
+
+test("业务监控和逐节点告警使用独立接口",async({page})=>{
+  await balanceStore(page)
+  const id="load-balance",node="a".repeat(32)
+  await page.route("**/api/app-modules/load-balance",r=>r.fulfill({json:{definition:{id,name:"负载均衡",fields:[],actions:[]},status:{id,version:"1.9.0",installed:true,healthy:true},workspace:[{id:"entries",label:"入口",fields:[],actions:[],help:"入口"}]}}))
+  const row={domain:"demo.example.org",address:"",enabled:true,requests:3,errors:1,total_ms:750,samples:3,peak:3,last:1797247770787,live:2,revision:1,check:true}
+  let written
+  await page.route("**/api/app-modules/load-balance/monitor",r=>{
+    if(r.request().method()==="PUT")written=r.request().postDataJSON()
+    return r.fulfill({json:{since:1797247770,rows:[row,{...row,address:"192.0.2.1:8080",node_id:node,policy:written?"failure":"all"}]}})
+  })
+  await page.goto("/")
+  await page.locator(".sidebar nav").getByRole("button",{name:"软件商店"}).click()
+  await page.getByRole("button",{name:"已安装管理",exact:true}).click()
+  await page.locator(".software-installed tbody tr").filter({hasText:"负载均衡"}).getByRole("button",{name:"设置",exact:true}).click()
+  await page.getByRole("tab",{name:"业务统计"}).click()
+  await expect(page.locator(".balance-monitor")).toContainText("250.0 ms")
+  await page.getByRole("tab",{name:"节点告警设置"}).click()
+  await page.locator(".balance-monitor .el-select").click()
+  await page.getByRole("option",{name:"仅故障"}).click()
+  await expect(page.locator(".balance-monitor")).toContainText("仅故障")
+  expect(written).toEqual({node_id:node,revision:1,policy:"failure",previous:"all"})
+})
+
+test("磁盘清理仅移动复核通过且主动选择的临时文件",async({page})=>{
+  await balanceStore(page)
+  const id="disk-analysis",app={id,target:id,name:"磁盘分析",provider:"panel-module",version:"1.4.2",category:"professional",summary:"磁盘",stage:"ready",capabilities:[]}
+  await page.route("**/api/app-registry*",r=>r.fulfill({json:{catalog:{schema_version:1,apps:[app]},source:{source:"test",stale:false},status:[{id,state_known:true,installed:true,healthy:true,version_known:true,installed_version:app.version,supported:true}]}}))
+  await page.route("**/api/app-modules/disk-analysis",r=>r.fulfill({json:{definition:{id,name:"磁盘分析",fields:[],actions:[]},status:{id,installed:true,healthy:true,version:"1.3.0"},workspace:[{id:"disk",label:"目录",fields:[],actions:[],help:"目录"}]}}))
+  let writes=0
+  await page.route("**/api/sites/*/files?*",r=>r.fulfill({json:{entries:["sample.tmp","keep.php","pinned.tmp"].map(name=>({name,path:name,pinned:name==="pinned.tmp",size:42,modified_at:"2020-01-01T00:00:00Z",kind:"file"})),page:1,total:3,path:".",truncated:false}}))
+  await page.route("**/api/sites/*/files/action",r=>{
+    expect(r.request().postDataJSON()).toEqual({action:"trash",path:"sample.tmp"})
+    writes++
+    return r.fulfill({json:{id:"a".repeat(32),reason:"delete",kind:"file",path:"sample.tmp",mode:"0600",deleted_at:"2026-12-14T08:00:00Z"}})
+  })
+  await page.goto("/")
+  await page.locator(".sidebar nav").getByRole("button",{name:"软件商店"}).click()
+  await page.getByRole("button",{name:"已安装管理",exact:true}).click()
+  await page.locator(".software-installed tbody tr").filter({hasText:"磁盘分析"}).getByRole("button",{name:"设置",exact:true}).click()
+  await page.getByRole("tab",{name:"垃圾清理"}).click()
+  await page.locator(".cleanup .el-select").first().click()
+  await page.getByRole("option",{name:"docs.example.test"}).click()
+  await page.getByRole("button",{name:"扫描垃圾"}).click()
+  await expect(page.locator(".cleanup tbody tr")).toHaveCount(1)
+  await page.locator(".cleanup tbody .el-checkbox").click()
+  await page.locator(".cleanup").getByRole("button",{name:"移入回收站"}).click()
+  expect(writes).toBe(0)
+  await page.locator(".cleanup-confirm").getByRole("button",{name:"移入回收站"}).click()
+  await expect(page.locator(".cleanup")).toContainText("移入回收站完成")
+  expect(writes).toBe(1)
+})

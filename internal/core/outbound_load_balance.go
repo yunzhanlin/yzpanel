@@ -11,6 +11,7 @@ import (
 // Only opaque entry identity and threshold transitions leave the executor.
 // No domain, node address, health path, TLS material or response body is sent.
 type LoadBalanceAlertTransition struct {
+	NodeID   string `json:"node_id,omitempty"`
 	Sequence int64  `json:"sequence"`
 	From     string `json:"from"`
 	To       string `json:"to"`
@@ -30,7 +31,8 @@ type LoadBalanceAlertFeed struct {
 }
 
 func (s *Store) migrateLoadBalanceAlertCursors() error {
-	_, err := s.DB.Exec(`CREATE TABLE IF NOT EXISTS load_balance_notification_cursors(
+	_, err := s.DB.Exec(`CREATE TABLE IF NOT EXISTS balance_node_policy(node_id TEXT PRIMARY KEY, policy TEXT NOT NULL CHECK(policy IN ('mute','failure')));
+ CREATE TABLE IF NOT EXISTS load_balance_notification_cursors(
  entry_id TEXT PRIMARY KEY,revision INTEGER NOT NULL CHECK(revision>0 AND revision<1152921504606846976),
  sequence INTEGER NOT NULL CHECK(sequence>=0 AND sequence<1152921504606846976));
  INSERT OR IGNORE INTO schema_migrations VALUES(44,strftime('%Y-%m-%dT%H:%M:%SZ','now'));`)
@@ -54,7 +56,7 @@ func ValidateLoadBalanceAlertFeed(feed LoadBalanceAlertFeed, now time.Time) erro
 		for _, event := range entry.Transitions {
 			t, e := time.Parse(time.RFC3339Nano, event.Time)
 			fromOK := event.From == "unknown" || event.From == "healthy" || event.From == "unhealthy"
-			if event.Sequence <= last || (last != 0 && event.Sequence != last+1) || event.Sequence > entry.Sequence || !fromOK || (event.To != "healthy" && event.To != "unhealthy") || event.From == event.To || e != nil || t.After(at) {
+			if event.NodeID != "" && !ValidID(event.NodeID) || event.Sequence <= last || (last != 0 && event.Sequence != last+1) || event.Sequence > entry.Sequence || !fromOK || (event.To != "healthy" && event.To != "unhealthy") || event.From == event.To || e != nil || t.After(at) {
 				return errors.New("负载均衡告警状态转换不可核对")
 			}
 			last = event.Sequence
@@ -139,6 +141,15 @@ func (a *Server) collectLoadBalanceSnapshot(ctx context.Context, available *bool
 			for _, event := range entry.Transitions {
 				if event.Sequence <= sequence {
 					continue
+				}
+				if event.NodeID != "" {
+					policy, err := nodePolicy(ctx, tx, event.NodeID)
+					if err != nil {
+						return err
+					}
+					if policy == "mute" || policy == "failure" && event.To != "unhealthy" {
+						continue
+					}
 				}
 				at, _ := time.Parse(time.RFC3339Nano, event.Time)
 				severity := "info"

@@ -66,7 +66,8 @@ type Service struct {
 	idsOperationWake            chan struct{}
 	idsOperationError           error
 	diskHostMu                  sync.Mutex
-	lbHealthStatusMu            sync.Mutex
+	balanceStats balanceCollector
+ lbHealthStatusMu            sync.Mutex
 	lbHealthWorkerError         string
 	lbHealthWorkerCheckedAt     string
 	geoCache                    statisticsGeoCache

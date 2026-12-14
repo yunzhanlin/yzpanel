@@ -14,6 +14,7 @@ import (
 
 func (s *Service) loadBalanceAlertRoutes(m *http.ServeMux) {
 	s.loadBalanceTrafficAlertRoutes(m)
+	m.HandleFunc("GET /v1/balance-monitor", s.readBalanceMonitor)
 	m.HandleFunc("GET /v1/load-balance-alert-events", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.RawQuery != "" {
 			respond(w, 400, map[string]string{"error": "告警源不接受自定义目标、游标或查询参数"})
@@ -109,7 +110,7 @@ func (s *Service) loadBalanceAlertFeed(r *http.Request) (core.LoadBalanceAlertFe
 				if event.Revision != v.Revision {
 					return feed, errors.New("同修订历史混入其他配置")
 				}
-				row.Transitions = append(row.Transitions, core.LoadBalanceAlertTransition{Sequence: event.Sequence, From: event.From, To: event.To, Time: event.At})
+				row.Transitions = append(row.Transitions, core.LoadBalanceAlertTransition{NodeID: core.BalanceNodeID(v.Domain, event.Address), Sequence: event.Sequence, From: event.From, To: event.To, Time: event.At})
 			}
 		}
 		feed.Entries = append(feed.Entries, row)

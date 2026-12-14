@@ -28,6 +28,7 @@ import (
 // HTTP entries are bound to loopback. This record never claims an OSS TCP
 // connection probe is an active application health check.
 type loadBalanceEntry struct {
+	Metrics     bool                        `json:"metrics,omitempty"`
 	Format      int                         `json:"format"`
 	Revision    int64                       `json:"revision"`
 	Domain      string                      `json:"domain"`
@@ -226,6 +227,12 @@ func renderLoadBalanceEntryTrust(v loadBalanceEntry, trustPath string) (string, 
 		fmt.Fprintf(&b, "}\nserver { listen 127.0.0.1:%d; server_name %s; location / { proxy_pass http://panel_lb_%s; proxy_set_header Host $host; proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for; proxy_connect_timeout 2s; proxy_read_timeout 30s; proxy_next_upstream error timeout http_502 http_503 http_504; } }\n", v.Port, v.Domain, id)
 	} else {
 		fmt.Fprintf(&b, "}\nserver {\n  listen 127.0.0.1:%d;\n  server_name %s;\n  location = %s { default_type text/plain; access_log off; return 200 '%s'; }\n  location / {\n    proxy_pass http://panel_lb_%s;\n    proxy_set_header Host $host;\n    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n    proxy_connect_timeout 2s;\n    proxy_read_timeout 30s;\n    proxy_next_upstream error timeout http_502 http_503 http_504;\n  }\n}\n", v.Port, v.Domain, loadBalanceProbePath(v.Domain), loadBalanceFingerprint(v), id)
+	}
+	if v.Metrics && v.Format > 0 {
+		value := strings.Replace(b.String(), "  location / {", "  location / {\n    access_log syslog:server=unix:"+balanceSocket+",tag=yzlb,nohostname yzlb_"+id+";", 1)
+		b.Reset()
+		fmt.Fprintf(&b, "log_format yzlb_%s 'yzlb|%s|%d|$status|$msec|$request_time|$upstream_addr|$upstream_status|$upstream_response_time';\n", id, id, v.Revision)
+		b.WriteString(value)
 	}
 	if v.BackendTLS != nil {
 		value := b.String()
@@ -747,7 +754,7 @@ func (s *Service) moduleLoadBalance(ctx context.Context, action string, in core.
 	if in.ExpectedRevision != wanted {
 		return nil, errors.New("入口修订号已改变，请刷新并选择当前记录，未覆盖")
 	}
-	next := loadBalanceEntry{Format: 1, Revision: old.Revision + 1, Domain: in.Domain, Port: in.Port, Nodes: in.Nodes, Sticky: in.Sticky, HealthCheck: in.HealthCheck, BackendTLS: in.BackendTLS}
+	next := loadBalanceEntry{Metrics: old.Metrics || s.balanceStats.started() > 0, Format: 1, Revision: old.Revision + 1, Domain: in.Domain, Port: in.Port, Nodes: in.Nodes, Sticky: in.Sticky, HealthCheck: in.HealthCheck, BackendTLS: in.BackendTLS}
 	if next.BackendTLS != nil {
 		next.Format = 2
 	}
