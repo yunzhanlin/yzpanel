@@ -1,8 +1,28 @@
 {
   "file": "web/src/App.vue",
-  "current_sha256": "8c178cf73123bf41169dd4c1fc890e8eb35958bb4b0869f064573923a8e7d970",
+  "current_sha256": "637a6997a327522c513aa3bbbaec2097a3bddb86f2a1c63e009318f5a249fbff",
   "previous_sha256": "c284f36cda1ccd26ac9af0b267ccc458c539426e84bb233e4d4cad36163c99ec",
   "changes": [
+    {
+      "current": "  if (view.value === \"docker\") { await dockerManager.value?.refresh(); await refresh(); }\n  else if (view.value === \"account\") await accountManager.value?.refresh();",
+      "previous": "  if (view.value === \"account\") await accountManager.value?.refresh();"
+    },
+    {
+      "current": "          <MemcachedAppUpdate v-if=\"memcachedActor && canReadPath(accessPlan, '/app-registry')\" :key=\"securityWorkspaceEpoch\" ref=\"memcachedAppUpdate\" :api=\"api\" :actor=\"memcachedActor\" @changed=\"refresh()\" />",
+      "previous": "          <DockerManager ref=\"dockerManager\" :api=\"api\" :csrf=\"csrf\" :access=\"accessPlan\"\n            :rabbitMQTargetSHA=\"rabbitMQMigrationManifestSHA\"\n            :canMigrateRabbitMQ=\"unscopedAdministrator\" @rabbitmq-changed=\"refresh()\" />\n          <MemcachedAppUpdate v-if=\"memcachedActor && canReadPath(accessPlan, '/app-registry')\" :key=\"securityWorkspaceEpoch\" ref=\"memcachedAppUpdate\" :api=\"api\" :actor=\"memcachedActor\" @changed=\"refresh()\" />"
+    },
+    {
+      "current": "  { key: \"docker\", label: \"Docker\", icon: Grid },\n  { key: \"files\", label: \"文件\", icon: Folder },",
+      "previous": "  { key: \"files\", label: \"文件\", icon: Folder },"
+    },
+    {
+      "current": "  databases: \"数据库管理\",\n  docker: \"Docker\",",
+      "previous": "  databases: \"数据库管理\","
+    },
+    {
+      "current": "        <DockerManager v-if=\"view === 'runtimes' || (view === 'docker' && canOpenAppModule(accessPlan, 'docker-manager'))\" ref=\"dockerManager\" :key=\"view + accessEpoch\" :embedded=\"view === 'docker'\"\n          :api=\"api\" :csrf=\"csrf\" :access=\"accessPlan\" :installable=\"dockerInstallable\"\n          :registered=\"registryStatus('docker-manager')?.installed\" :rabbitMQTargetSHA=\"rabbitMQMigrationManifestSHA\"\n          :canMigrateRabbitMQ=\"unscopedAdministrator\" @rabbitmq-changed=\"refresh()\"\n          @install=\"dockerEntry && dockerInstallable && installRegistryApp(dockerEntry)\" @recheck=\"refresh(true)\" />\n        <template v-if=\"view === 'runtimes'\">",
+      "previous": "        <template v-if=\"view === 'runtimes'\">"
+    },
     {
       "current": "<script setup lang=\"ts\">\nimport {panelVersionLabel} from \"./panelUpdateReminder\";\nimport ThemeCenter from './ThemeCenter.vue'\nimport MetricTrend from './MetricTrend.vue'\nimport OverviewTrend from './OverviewTrend.vue'\nimport {airy,verifyAppearance,classic} from './appearance'\nimport {MostlyCloudy} from '@element-plus/icons-vue'\n\nimport { resourcePercent, resourceSeries } from \"./resourceMetrics\";\n",
       "previous": "<script setup lang=\"ts\">\nimport { resourcePercent, resourceSeries } from \"./resourceMetrics\";\n"
@@ -36,7 +56,7 @@
       "previous": "const storeSort = ref(\"recommended\");\nconst storeView = ref<\"browse\" | \"installed\">(\"browse\");\n"
     },
     {
-      "current": "const registryStatus = (id: string) => appRegistry.value.status.find((item) => item.id === id);\n// The catalog reads an installation receipt only. Pair it with the full\n// software observation from this refresh, never a previous successful poll.\nconst verifiedBalance = shallowRef<RegistryStatus>();\nconst balanceReceipt = computed(() => {\n  const status = registryStatus(\"load-balance\");\n  if (appRegistry.value.source.stale === false && status?.state_known === true && status.installed === true &&\n      status.health_pending === true && status.installed_version === streamVersion &&\n      appRegistry.value.status.filter(row => row.id === \"load-balance\").length === 1) return status;\n});\nconst canCheckStream = computed(() => {\n  const access = accessPlan.value as (AccessPlan & { user_id?: string }) | null;\n  return !!balanceReceipt.value && !accountChanging.value && access?.host_admin === true &&\n    streamFullAdmin(access, access.user_id || \"\");\n});\nconst registryName = (app: RegistryApp) => registryModuleName(app, softwareApps.value.catalog);\n",
+      "current": "const registryStatus = (id: string) => appRegistry.value.status.find((item) => item.id === id);\nconst dockerEntry = computed(() => appRegistry.value.catalog.apps.find(app => app.id === \"docker-manager\" && app.manage_route === \"docker\"));\nconst dockerInstallable = computed(() => {\n  const status = registryStatus(\"docker-manager\"), app = dockerEntry.value;\n  return !!app && !!status?.state_known && !status.installed && !storeInstallDisabled(app) && canReadPath(accessPlan.value, \"/app-registry\");\n});\n// The catalog reads an installation receipt only. Pair it with the full\n// software observation from this refresh, never a previous successful poll.\nconst verifiedBalance = shallowRef<RegistryStatus>();\nconst balanceReceipt = computed(() => {\n  const status = registryStatus(\"load-balance\");\n  if (appRegistry.value.source.stale === false && status?.state_known === true && status.installed === true &&\n      status.health_pending === true && status.installed_version === streamVersion &&\n      appRegistry.value.status.filter(row => row.id === \"load-balance\").length === 1) return status;\n});\nconst canCheckStream = computed(() => {\n  const access = accessPlan.value as (AccessPlan & { user_id?: string }) | null;\n  return !!balanceReceipt.value && !accountChanging.value && access?.host_admin === true &&\n    streamFullAdmin(access, access.user_id || \"\");\n});\nconst registryName = (app: RegistryApp) => registryModuleName(app, softwareApps.value.catalog);\n",
       "previous": "const registryStatus = (id: string) => appRegistry.value.status.find((item) => item.id === id);\nconst registryName = (app: RegistryApp) => registryModuleName(app, softwareApps.value.catalog);\n"
     },
     {

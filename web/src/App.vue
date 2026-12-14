@@ -433,7 +433,8 @@ const pendingMySQLOpen = ref<{ id: string; epoch: number }>();
 const mariadbManager = ref<InstanceType<typeof MariaDBManager> | null>(null);
 const nodeManager = ref<InstanceType<typeof NodeManager> | null>(null);
 async function manualRefresh() {
-  if (view.value === "account") await accountManager.value?.refresh();
+  if (view.value === "docker") { await dockerManager.value?.refresh(); await refresh(); }
+  else if (view.value === "account") await accountManager.value?.refresh();
   else if (view.value === "monitor") await monitoringManager.value?.refresh();
   else if (view.value === "schedules") await scheduleManager.value?.refresh();
   else if (view.value === "backups") await backupManager.value?.refresh();
@@ -927,6 +928,11 @@ const filteredSoftwareApps = computed(() => {
   return storeSort.value === "recommended" ? sortStoreSearchResults(items, term, app => [app.name, app.id, app.family]) : items;
 });
 const registryStatus = (id: string) => appRegistry.value.status.find((item) => item.id === id);
+const dockerEntry = computed(() => appRegistry.value.catalog.apps.find(app => app.id === "docker-manager" && app.manage_route === "docker"));
+const dockerInstallable = computed(() => {
+  const status = registryStatus("docker-manager"), app = dockerEntry.value;
+  return !!app && !!status?.state_known && !status.installed && !storeInstallDisabled(app) && canReadPath(accessPlan.value, "/app-registry");
+});
 // The catalog reads an installation receipt only. Pair it with the full
 // software observation from this refresh, never a previous successful poll.
 const verifiedBalance = shallowRef<RegistryStatus>();
@@ -1714,6 +1720,7 @@ const allNav = [
   { key: "overview", label: "概览", icon: Odometer },
   { key: "sites", label: "网站", icon: Monitor },
   { key: "databases", label: "数据库", icon: Connection },
+  { key: "docker", label: "Docker", icon: Grid },
   { key: "files", label: "文件", icon: Folder },
   { key: "security", label: "安全", icon: Lock },
   { key: "nginx-waf", label: "网站防火墙", icon: FullScreen },
@@ -1758,6 +1765,7 @@ const pageTitles: Record<string, string> = {
   sites: "网站管理",
   runtimes: "软件商店",
   databases: "数据库管理",
+  docker: "Docker",
   files: "文件管理",
   monitor: "系统监控",
   certificates: "SSL 证书",
@@ -3392,6 +3400,11 @@ onUnmounted(() => {
           </el-dialog>
         </template>
         <ApacheRuntimeManager ref="apacheRuntimeManager" :api="api" :on-job="revealJob" :on-install="() => { const app=appRegistry.catalog.apps.find(row=>row.id==='apache'); if(app) void installRegistryApp(app); }"/>
+        <DockerManager v-if="view === 'runtimes' || (view === 'docker' && canOpenAppModule(accessPlan, 'docker-manager'))" ref="dockerManager" :key="view + accessEpoch" :embedded="view === 'docker'"
+          :api="api" :csrf="csrf" :access="accessPlan" :installable="dockerInstallable"
+          :registered="registryStatus('docker-manager')?.installed" :rabbitMQTargetSHA="rabbitMQMigrationManifestSHA"
+          :canMigrateRabbitMQ="unscopedAdministrator" @rabbitmq-changed="refresh()"
+          @install="dockerEntry && dockerInstallable && installRegistryApp(dockerEntry)" @recheck="refresh(true)" />
         <template v-if="view === 'runtimes'">
           <NginxManager :key="securityWorkspaceEpoch" ref="nginxManager" :api="api" :installed="runtimes.installed" :active-nginx="runtimes.active_nginx" :busy="runtimeBusy" @activate="activateNginx" @waf="prepareNginxWaf" @references="lifecycleManager?.inspect($event)" @sites="go('sites')" />
           <MySQLRuntimeManager v-if="canOpenView(accessPlan, 'databases')" :key="accessEpoch" ref="mysqlRuntimeManager"
@@ -3834,9 +3847,6 @@ onUnmounted(() => {
               </section>
             </aside>
           </details>
-          <DockerManager ref="dockerManager" :api="api" :csrf="csrf" :access="accessPlan"
-            :rabbitMQTargetSHA="rabbitMQMigrationManifestSHA"
-            :canMigrateRabbitMQ="unscopedAdministrator" @rabbitmq-changed="refresh()" />
           <MemcachedAppUpdate v-if="memcachedActor && canReadPath(accessPlan, '/app-registry')" :key="securityWorkspaceEpoch" ref="memcachedAppUpdate" :api="api" :actor="memcachedActor" @changed="refresh()" />
           <MemcachedHistory v-if="memcachedActor && canReadPath(accessPlan, '/app-registry')" :key="securityWorkspaceEpoch" ref="memcachedHistory" :api="api" :actor="memcachedActor" />
           <MemcachedUnixManager v-if="memcachedActor && canReadPath(accessPlan, '/app-registry')" :key="securityWorkspaceEpoch" ref="memcachedUnixManager" :api="api" :actor="memcachedActor" :sites="sites" :full-admin="unscopedAdministrator" @changed="refresh()" @legacy="memcachedHistory?.open((registryStatus('memcached')?.instances||[]).filter(v=>v.version!=='1.6.45-compat4'))" />

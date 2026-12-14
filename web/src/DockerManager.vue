@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { formatPanelDateTime } from "./panelTime";
+import DockerMonitor from "./DockerMonitor.vue";
 import DockerContainerMetrics from "./DockerContainerMetrics.vue";
 import DockerVolumeReferences from "./DockerVolumeReferences.vue";
 import RabbitMQQueues from "./RabbitMQQueues.vue";
@@ -12,9 +13,9 @@ import { randomId } from "./randomId";
 import { composeHostPortSettings, isComposeHostPort, isPhpMyAdminTemplate } from "./composeHostPorts";
 import { canBindDockerProjectSite } from "./dockerProjectSiteBinding";
 import { dockerCreateFingerprint, dockerCreateStorageKey, readDockerCreateRequest, type RetainedDockerCreate } from "./dockerCreateRequest";
-import { computed, ref, watch, onBeforeUnmount } from "vue";
+import { computed, ref, watch, onBeforeUnmount, onMounted } from "vue";
 import { canOpenAppModule, type AccessPlan } from "./menuPermissions";
-import { ElMessage, ElMessageBox } from "element-plus";
+import { ElMessage, ElMessageBox, ElDialog } from "element-plus";
 import {
   Box,
   Delete,
@@ -200,8 +201,11 @@ const props = defineProps<{
   access: AccessPlan | null;
   rabbitMQTargetSHA?: string;
   canMigrateRabbitMQ?: boolean;
+  embedded?: boolean;
+  installable?: boolean;
+  registered?: boolean;
 }>();
-const emit = defineEmits<{ "rabbitmq-changed": [] }>();
+const emit = defineEmits<{ install: []; recheck: []; "rabbitmq-changed": [] }>();
 const inventoryNames = {
   overview: "引擎概览",
   containers: "容器",
@@ -212,8 +216,14 @@ const inventoryNames = {
   templates: "应用模板",
 };
 type InventoryPart = keyof typeof inventoryNames;
-type InventoryTab = Exclude<InventoryPart, "overview" | "templates">;
+type InventoryTab = Exclude<InventoryPart, "overview"> | "ports" | "monitor" | "sources" | "websites" | "online";
 const inventorySearchHint: Record<InventoryTab, string> = {
+  templates: "搜索应用名称、模板或镜像",
+  ports: "搜索容器、IP、端口或协议",
+  monitor: "搜索运行中容器或镜像",
+  websites: "搜索网站、项目或模板",
+  online: "搜索模板镜像",
+  sources: "搜索镜像来源、仓库或标签",
   projects: "搜索项目名称、ID 或关联网站",
   containers: "搜索容器名称、ID 或镜像",
   images: "搜索镜像标签、ID 或摘要",
@@ -228,7 +238,8 @@ const inventoryFailures = computed(() =>
 const visible = ref(false),
   busy = ref(false),
   tab = ref<InventoryTab>("projects"),
-  loading = computed(() => inventoryState.value[tab.value] === "loading"),
+  currentPart = computed<InventoryPart>(() => tab.value === "websites" ? "projects" : tab.value === "online" ? "templates" : tab.value === "ports" || tab.value === "monitor" ? "containers" : tab.value === "sources" ? "images" : tab.value),
+  loading = computed(() => inventoryState.value[currentPart.value] === "loading"),
   overview = ref<Overview | null>(null),
   containers = ref<DockerContainer[]>([]),
   images = ref<DockerImage[]>([]),
@@ -259,6 +270,42 @@ const filteredContainers = computed(() => containers.value.filter(item =>
   (containerStateFilter.value === "all" || item.State === containerStateFilter.value) &&
   matchesInventory([item.Id, item.Image, ...(item.Names ?? [])]),
 ));
+const summaryLabels = {running:"运行中",exited:"已退出",images:"镜像",projects:"编排项目",networks:"网络",volumes:"存储卷"};
+type SummaryKey = keyof typeof summaryLabels;
+const summaryEntries = computed(() => (Object.keys(summaryLabels) as SummaryKey[]).map(key => {
+  const resources = { images, projects, networks, volumes };
+  const value = key === "running" || key === "exited"
+    ? inventoryState.value.containers ? "—" : containers.value.filter(c => c.State === key).length
+    : inventoryState.value[key] ? "—" : resources[key].value.length;
+  return {key,label:summaryLabels[key],value};
+}));
+function selectSummary(key: SummaryKey) {
+  if (key === "running" || key === "exited") {
+    tab.value = "containers";
+    containerStateFilter.value = key;
+  } else tab.value = key;
+  inventorySearch.value[tab.value] = "";
+}
+const portScope = ref("all");
+const mappings = computed(() => containers.value.flatMap(item => (item.Ports || []).flatMap(port => {
+  if (!port.PublicPort) return [];
+  const ip = port.IP || "";
+  const scope = ip === "::1" || ip.startsWith("127.") ? "回环" : ip === "0.0.0.0" || ip === "::" ? "全部接口" : ip ? "指定地址" : "未知";
+  if (portScope.value !== "all" && portScope.value !== scope) return [];
+  if (!matchesInventory([nameOf(item),ip,String(port.PublicPort),String(port.PrivatePort),port.Type])) return [];
+  return [{item,port,scope}];
+})).sort((a,b)=>a.port.PublicPort-b.port.PublicPort));
+const monitorItems = computed(()=>containers.value.filter(item=>matchesInventory([item.Id,item.Image,nameOf(item)])));
+function inspectContainer(id:string, logs=false){
+  const item=containers.value.find(c=>c.Id===id);
+  if(!item || busy.value || inventoryState.value.containers)return;
+  if(logs)void showLogs(item);else metricsContainer.value=item;
+}
+const imageSources = computed(()=>images.value.flatMap(image=>(image.RepoTags?.filter(tag=>tag!=="<none>:<none>").length ? image.RepoTags.filter(tag=>tag!=="<none>:<none>") : image.RepoDigests || []).map(tag=>{
+  const first=tag.split("/")[0];
+  const registry=tag.includes("/") && (first.includes(".")||first.includes(":")||first==="localhost") ? first : "docker.io";
+  return {image,tag,registry};
+})).filter(row=>matchesInventory([row.tag,row.registry])));
 const filteredImages = computed(() => images.value.filter(item =>
   matchesInventory([item.Id, ...(item.RepoTags ?? []), ...(item.RepoDigests ?? [])]),
 ));
@@ -754,7 +801,7 @@ function resetManager() {
     managerEpoch++; loadSequence++; logSequence++; credentialSequence++; bindingEpoch++; busySequence++;
     visible.value = false; inventoryState.value = {}; busy.value = false;
     managedTemplate.value = undefined; hostReview.value = undefined;
-    inventorySearch.value = {}; containerStateFilter.value = "all";
+    inventorySearch.value = {}; containerStateFilter.value = "all"; portScope.value="all";
     volumeReference.value = ""; hostVolume.value = "";
     overview.value = null; containers.value = []; images.value = []; projects.value = []; networks.value = []; volumes.value = []; templates.value = [];
     credentialsOpen.value = false; clearCredentials(); logsOpen.value = false; logs.value = ""; logsName.value = ""; metricsContainer.value = undefined; rabbitQueues.value = undefined; rabbitMigration.value = undefined;
@@ -937,7 +984,7 @@ function open(template?: { id: string; target: string; name: string }) {
   if (!alive || !props.csrf || !canOpenAppModule(props.access, "docker-manager")) return;
   resetManager();
   managedTemplate.value = template && { ...template };
-  if (template) tab.value = "projects";
+  tab.value = template ? "projects" : "containers";
   visible.value = true;
   if (!template) restoreCreateRequest();
   const opening = contextToken()
@@ -973,6 +1020,7 @@ async function openTemplate(templateId: string) {
     return;
   }
   newProject();
+  if (pendingCreate.value || createBlocked.value) return;
   projectForm.value.templateId = templateId;
   const occupied = new Set(containers.value.flatMap((item) => item.Ports?.map((port) => port.PublicPort) || []));
   const ports = composeHostPortSettings(templateId);
@@ -981,7 +1029,8 @@ async function openTemplate(templateId: string) {
   projectForm.value.hostPort = port <= ports.max ? String(port) : "";
   projectOpen.value = true;
 }
-defineExpose({ open, openTemplate, openHostReview });
+if (props.embedded) onMounted(() => open());
+defineExpose({ open, openTemplate, openHostReview, refresh: load });
 
 async function waitJob(job: DockerJob, token: ReturnType<typeof contextToken>, compose = false, expectedProject?: string) {
   const api = contextAPI(token);
@@ -1007,7 +1056,7 @@ async function waitJob(job: DockerJob, token: ReturnType<typeof contextToken>, c
     throw new Error(job.error || "Docker 作业未完成");
   return job;
 }
-async function pull() {
+async function pull(initial = "") {
   const token = contextToken(); if (!contextCurrent(token)) return;
   const api = contextAPI(token);
   let image = "";
@@ -1016,7 +1065,7 @@ async function pull() {
       "输入完整镜像名称与标签，例如 alpine:3.22。拉取过程在后台执行。",
       "拉取镜像",
       {
-        inputPlaceholder: "alpine:3.22",
+        inputValue: initial, inputPlaceholder: "alpine:3.22",
         confirmButtonText: "开始拉取",
         cancelButtonText: "取消",
         inputValidator: (value: string) => !!value.trim() || "请输入镜像名称",
@@ -1588,14 +1637,23 @@ async function removeVolume(item: DockerVolume) {
 </script>
 
 <template>
-  <el-dialog
+  <component :is="embedded ? 'section' : ElDialog"
     v-model="visible"
     :title="hostReview ? 'Docker 宿主核对' : managedTemplate ? managedTemplate.name + ' 管理' : 'Docker 管理'"
-    width="min(1180px, 96vw)"
+    top="5vh" width="min(1260px, 96vw)"
     :close-on-click-modal="false"
-    class="docker-dialog app-management-surface" :class="{ 'stack-underlay': directAdmin && phpMyAdminAccess }"
+    class="docker-dialog app-management-surface" :class="{ 'panel-card docker-workspace': embedded, 'stack-underlay': directAdmin && phpMyAdminAccess }"
   >
-    <template v-if="hostReview">
+    <section v-if="embedded && !overview?.active" class="docker-install">
+      <Box aria-hidden="true"/>
+      <h2>{{ inventoryState.overview === 'loading' ? '正在核对 Docker 引擎' : installable ? '安装 Docker' : registered ? 'Docker 已安装，引擎暂不可用' : '无法核对 Docker 引擎' }}</h2>
+      <p>应用模板 · 容器管理 · 镜像 · Compose 编排 · 网络 · 存储卷</p>
+      <p v-if="installable">通过软件商店核验安装包签名，安装 Docker Engine 和 Compose。</p>
+      <p v-else-if="inventoryState.overview!=='loading'">请检查服务状态和当前账号权限，避免重复安装。</p>
+      <el-button v-if="installable" type="primary" :disabled="!!inventoryState.overview && inventoryState.overview==='loading'" @click="emit('install')">立即安装</el-button>
+      <el-button :loading="inventoryState.overview==='loading'" @click="emit('recheck');load()">重新检测</el-button>
+    </section>
+    <template v-else-if="hostReview">
       <div class="docker-summary">
         <div>
           <span>当前运行的 Engine</span>
@@ -1634,29 +1692,26 @@ async function removeVolume(item: DockerVolume) {
       </div>
     </template>
     <template v-else>
-    <div v-if="overview && !managedTemplate" class="docker-summary">
-      <div>
-        <span>Engine</span><strong>{{ overview.version }}</strong
-        ><small>API {{ overview.api_version }}</small>
+    <section v-if="!managedTemplate" class="engine-strip">
+      <div><strong>Docker Engine {{overview?.version || '—'}}</strong>
+        <el-tag :type="overview?.active && !inventoryState.overview ? 'success' : 'info'">{{ inventoryState.overview || !overview?.available ? '待核对' : overview.active ? '运行中' : '已停止' }}</el-tag>
+        <small>{{overview?.architecture}} · API {{overview?.api_version || '—'}} · {{overview?.storage_driver || '—'}} {{overview?.data_root}}</small>
       </div>
-      <div>
-        <span>运行中</span><strong>{{ overview.running }}</strong
-        ><small>共 {{ overview.containers }} 个容器</small>
-      </div>
-      <div>
-        <span>镜像</span><strong>{{ overview.images }}</strong
-        ><small>{{ overview.architecture }}</small>
-      </div>
-      <div>
-        <span>存储驱动</span><strong>{{ overview.storage_driver }}</strong
-        ><small>{{ overview.data_root }}</small>
-      </div>
-    </div>
+      <button v-for="entry in summaryEntries" :key="entry.key" @click="selectSummary(entry.key)">
+        {{entry.label}}<strong>{{entry.value}}</strong>
+      </button>
+    </section>
     <div class="docker-toolbar">
       <el-tabs v-if="!managedTemplate" v-model="tab">
-        <el-tab-pane label="Compose 项目" name="projects" />
         <el-tab-pane label="容器" name="containers" />
+        <el-tab-pane label="应用模板" name="templates" />
+        <el-tab-pane label="网站" name="websites" />
+        <el-tab-pane label="Compose 项目" name="projects" />
+        <el-tab-pane label="容器监控" name="monitor" />
+        <el-tab-pane label="端口映射" name="ports" />
+        <el-tab-pane label="线上镜像" name="online" />
         <el-tab-pane label="镜像" name="images" />
+        <el-tab-pane label="镜像来源" name="sources" />
         <el-tab-pane label="网络" name="networks" />
         <el-tab-pane label="卷" name="volumes" />
       </el-tabs>
@@ -1665,11 +1720,11 @@ async function removeVolume(item: DockerVolume) {
           >刷新</el-button
         >
         <el-button
-          v-if="tab === 'images'"
+          v-if="tab === 'images' || tab === 'online'"
           type="primary"
           :icon="Plus"
-          :disabled="busy || !!inventoryState[tab]"
-          @click="pull"
+          :disabled="busy || !!inventoryState[currentPart]"
+          @click="pull()"
           >拉取镜像</el-button
         >
         <el-button
@@ -1694,7 +1749,7 @@ async function removeVolume(item: DockerVolume) {
           v-if="tab === 'networks'"
           type="primary"
           :icon="Plus"
-          :disabled="busy || !!inventoryState[tab]"
+          :disabled="busy || !!inventoryState[currentPart]"
           @click="newNetwork"
           >创建网络</el-button
         >
@@ -1702,7 +1757,7 @@ async function removeVolume(item: DockerVolume) {
           v-if="tab === 'volumes'"
           type="primary"
           :icon="Plus"
-          :disabled="busy || !!inventoryState[tab]"
+          :disabled="busy || !!inventoryState[currentPart]"
           @click="createVolume"
           >创建卷</el-button
         >
@@ -1715,7 +1770,7 @@ async function removeVolume(item: DockerVolume) {
       type="warning"
       :closable="false"
     />
-    <div v-if="inventoryState[tab] !== 'unavailable'" class="docker-list-filters">
+    <div v-if="inventoryState[currentPart] !== 'unavailable'" class="docker-list-filters">
       <el-input
         v-model="inventorySearch[tab]"
         :prefix-icon="Search"
@@ -1724,15 +1779,77 @@ async function removeVolume(item: DockerVolume) {
         clearable
         maxlength="256"
       />
+      <el-select v-if="tab==='ports'" v-model="portScope" aria-label="绑定范围">
+        <el-option label="全部绑定" value="all"/><el-option v-for="k in ['全部接口','回环','指定地址','未知']" :key="k" :label="k" :value="k"/>
+      </el-select>
       <el-select v-if="tab === 'containers'" v-model="containerStateFilter" aria-label="容器状态">
         <el-option label="所有状态" value="all" />
         <el-option v-for="(state, value) in containerStates" :key="value" :label="state.label" :value="value" />
       </el-select>
     </div>
     <div v-loading="loading" class="docker-list">
-      <p v-if="inventoryState[tab] === 'unavailable'" role="status">
-        {{ inventoryNames[tab] }}清单读取失败，请刷新重试。
+      <p v-if="inventoryState[currentPart] === 'unavailable'" role="status">
+        {{ inventoryNames[currentPart] }}清单读取失败，请刷新重试。
       </p>
+      <DockerMonitor v-else-if="tab==='monitor' && visible && !loading" :api="contextAPI(contextToken())" :items="monitorItems"
+        @inspect="inspectContainer($event)" @logs="inspectContainer($event,true)"/>
+      <template v-else-if="tab==='websites'">
+        <el-table :data="projects.filter(t=>matchesInventory([t.name,t.site_name,t.template_id]))" empty-text="暂无匹配的编排项目">
+          <el-table-column label="项目" prop="name" min-width="170"/>
+          <el-table-column label="模板" min-width="166"><template #default="{row}">{{row.template_id || '自定义编排'}}</template></el-table-column>
+          <el-table-column label="本机端口" min-width="108"><template #default="{row}">{{row.host_port || '—'}}</template></el-table-column>
+          <el-table-column label="网站" min-width="166"><template #default="{row}">{{row.site_name || '未绑定'}}</template></el-table-column>
+          <el-table-column label="操作" width="130" fixed="right"><template #default="{row}">
+            <el-button v-if="canBindDockerProjectSite(row)" link type="primary" :disabled="busy" @click="openBinding(row)">绑定网站</el-button>
+            <el-button v-else link type="primary" @click="inventorySearch.projects=row.id;tab='projects'">查看项目</el-button>
+          </template></el-table-column>
+        </el-table>
+      </template>
+      <template v-else-if="tab==='online'">
+        <p>列出应用模板引用的镜像。其他镜像可通过“拉取镜像”输入完整名称。</p>
+        <el-table :data="templates.filter(t=>t.image && matchesInventory([t.image,t.name]))" empty-text="暂无匹配的模板镜像">
+          <el-table-column label="应用" prop="name" min-width="148"/>
+          <el-table-column label="镜像引用" prop="image" min-width="240"/>
+          <el-table-column label="操作" width="105" fixed="right"><template #default="{row}">
+            <el-button link type="primary" :disabled="busy || !!row.compatibility_detail" @click="pull(row.image)">拉取</el-button>
+          </template></el-table-column>
+        </el-table>
+      </template>
+      <template v-else-if="tab==='templates'">
+        <el-table :data="templates.filter(t=>matchesInventory([t.name,t.image,t.id,t.description]))" empty-text="暂无匹配的应用模板">
+          <el-table-column label="应用" min-width="190"><template #default="{row}"><strong>{{row.name}}</strong><div>{{row.description}}</div></template></el-table-column>
+          <el-table-column label="镜像" prop="image" min-width="190"/>
+          <el-table-column label="容器端口" width="104"><template #default="{row}">{{row.container_port || '—'}}</template></el-table-column>
+          <el-table-column label="项目" width="88"><template #default="{row}">{{inventoryState.projects?'—':projects.filter(pr=>pr.template_id===row.id).length}}</template></el-table-column>
+          <el-table-column label="操作" width="126" fixed="right"><template #default="{row}">
+            <el-button link type="primary" :disabled="busy||!!row.compatibility_detail||!!inventoryState.projects||!!inventoryState.containers" @click="openTemplate(row.id)">创建项目</el-button>
+            <small v-if="row.compatibility_detail">{{row.compatibility_detail}}</small>
+          </template></el-table-column>
+        </el-table>
+      </template>
+      <template v-else-if="tab==='ports'">
+        <p>共 {{mappings.length}} 条已发布映射。绑定全部接口的端口能否从外部访问，取决于主机和上游防火墙。</p>
+        <el-table :data="mappings" empty-text="暂无匹配的端口映射">
+          <el-table-column label="容器" min-width="160"><template #default="{row}">{{nameOf(row.item)}}</template></el-table-column>
+          <el-table-column label="宿主地址 → 容器端口" min-width="230"><template #default="{row}"><code>{{containerPortBinding(row.port)}}</code></template></el-table-column>
+          <el-table-column label="绑定范围" width="120"><template #default="{row}"><el-tag :type="row.scope==='全部接口'?'warning':'info'">{{row.scope}}</el-tag></template></el-table-column>
+          <el-table-column label="操作" width="120" fixed="right"><template #default="{row}">
+            <el-button link type="primary" @click="inspectContainer(row.item.Id)">诊断</el-button>
+            <el-button link @click="inspectContainer(row.item.Id,true)">日志</el-button>
+          </template></el-table-column>
+        </el-table>
+      </template>
+      <template v-else-if="tab==='sources'">
+        <p>按本地镜像标签识别仓库来源，未指定仓库的镜像归入 docker.io。</p>
+        <el-table :data="imageSources" empty-text="暂无匹配的本地镜像标签">
+          <el-table-column label="仓库域名" prop="registry" min-width="160"/>
+          <el-table-column label="标签 / 摘要" prop="tag" min-width="215"/>
+          <el-table-column label="大小" width="108"><template #default="{row}">{{bytes(row.image.Size)}}</template></el-table-column>
+          <el-table-column label="操作" width="108" fixed="right"><template #default="{row}">
+            <el-button link type="primary" :disabled="busy||!!inventoryState.containers" @click="newContainer();form.image=row.tag">创建容器</el-button>
+          </template></el-table-column>
+        </el-table>
+      </template>
       <template v-else-if="tab === 'projects'">
         <p v-if="managedTemplate?.id === 'phpmyadmin' && visibleProjects.some(project => phpMyAdminURL(project))">
           管理地址只监听服务器回环端口。远程浏览时，请先将该端口转发到本机，再用数据库账号登录。
@@ -1871,7 +1988,7 @@ async function removeVolume(item: DockerVolume) {
             ><small>{{ short(item.Id) }}</small>
             <small v-if="retainedContainer(item)">{{ item.PanelProtectionReason || retentionWarning }}</small>
           </div>
-          <span>{{ item.Image }}</span>
+          <span :title="item.Image">{{item.Image.split("@sha256:")[0]}}<small v-if="item.Image.includes('@sha256:')">摘要 {{item.Image.split('@sha256:')[1].slice(0,12)}}</small></span>
           <div class="docker-container-addresses">
             <span v-if="!item.Ports?.length">无端口记录</span>
             <code v-for="(port, index) in item.Ports" :key="index">{{ containerPortBinding(port) }}</code>
@@ -2049,7 +2166,7 @@ async function removeVolume(item: DockerVolume) {
         >关闭</el-button
       ></template
     >
-  </el-dialog>
+  </component>
   <el-dialog
     v-model="createOpen"
     title="创建容器"
@@ -2113,7 +2230,7 @@ async function removeVolume(item: DockerVolume) {
           spellcheck="false"
       /></el-form-item>
       <el-alert
-        title="首版容器只允许回环端口映射，不开放宿主机目录、特权模式或 Docker Socket。"
+        title="容器仅支持回环端口映射，禁止挂载宿主机目录、使用特权模式或 Docker Socket。"
         type="info"
         :closable="false"
       />
@@ -2490,6 +2607,30 @@ async function removeVolume(item: DockerVolume) {
 </template>
 
 <style scoped>
+.docker-workspace{min-width:0;padding:16px;color:var(--el-text-color-primary);font-size:14px}
+.docker-workspace .docker-list{max-height:calc(100vh - 375px);min-height:260px}
+.docker-install{text-align:center;padding:clamp(40px,10vh,120px) 10px}
+.docker-install svg{width:54px;color:var(--el-color-primary)}
+.docker-install p{color:var(--el-text-color-secondary);line-height:1.8}
+@media(max-width:760px){.docker-workspace{padding:8px}.docker-workspace .docker-list{max-height:none}}
+
+.engine-strip{display:grid;grid-template-columns:minmax(226px,2.5fr) repeat(6,minmax(0,1fr));align-items:center;margin:6px 0 16px;padding:14px;background:var(--el-fill-color-light);border:1px solid var(--el-border-color-lighter);border-radius:6px;font-variant-numeric:tabular-nums}
+.engine-strip small{display:block;margin-top:6px;color:var(--el-text-color-secondary);overflow-wrap:anywhere}
+.engine-strip .el-tag{margin-left:8px}
+.engine-strip button{border:0;border-left:1px solid var(--el-border-color);background:none;cursor:pointer;font:inherit;color:var(--el-text-color-regular)}
+.engine-strip button strong{display:block;margin-top:4px;font-size:21px;color:var(--el-text-color-primary)}
+.engine-strip button:hover strong{color:var(--el-color-primary)}
+.docker-toolbar :deep(.el-tabs){min-width:0;flex:1}
+.docker-toolbar>div:last-child{flex-shrink:0}
+.docker-list>p{padding:4px 14px;font-size:13px;color:var(--el-text-color-secondary)}
+.docker-row>span{overflow-wrap:anywhere}
+@media(max-width:980px){
+ .engine-strip{grid-template-columns:repeat(3,1fr);row-gap:14px}
+ .engine-strip>div{grid-column:1/-1}
+ .docker-toolbar{flex-direction:column;align-items:stretch!important}
+ .docker-toolbar :deep(.el-tabs){flex:auto;width:100%}
+}
+
 .host-volume-reference,.host-volume-reference label{display:flex;align-items:center;gap:8px;min-width:0}
 .host-volume-reference{flex-wrap:wrap}
 .host-volume-reference select{min-width:0;max-width:min(54vw,300px);height:30px;border:1px solid var(--el-border-color);border-radius:4px;background:var(--el-bg-color);color:var(--el-text-color-primary)}
@@ -2562,7 +2703,7 @@ async function removeVolume(item: DockerVolume) {
   flex-wrap: wrap;
   gap: 8px;
   padding: 12px;
-  border-inline: 1px solid #e4eaf1;
+  border-inline: 1px solid var(--el-border-color-lighter);
 }
 .docker-list-filters :deep(.el-input) {
   max-width: 320px;
@@ -2572,10 +2713,12 @@ async function removeVolume(item: DockerVolume) {
 }
 .docker-list {
   min-height: 260px;
-  border: 1px solid #e4eaf1;
+  border: 1px solid var(--el-border-color-lighter);
   border-top: 0;
   border-radius: 0 0 7px 7px;
-  overflow: hidden;
+  overflow: auto;
+  max-height: 56vh;
+  font-variant-numeric: tabular-nums;
 }
 .docker-row {
   display: grid;
@@ -2586,16 +2729,16 @@ async function removeVolume(item: DockerVolume) {
   align-items: center;
   min-height: 58px;
   padding: 9px 14px;
-  border-bottom: 1px solid #edf1f5;
-  color: #53667f;
-  font-size: 11px;
+  border-bottom: 1px solid var(--el-border-color-lighter);
+  color: var(--el-text-color-regular);
+  font-size: 13px;
 }
 .docker-row:last-child {
   border-bottom: 0;
 }
 .docker-columns {
   min-height: 38px;
-  background: #f5f7fa;
+  background: var(--el-fill-color-light);
   color: #74849b;
   font-weight: 650;
 }
@@ -2608,8 +2751,8 @@ async function removeVolume(item: DockerVolume) {
   overflow-wrap: anywhere;
 }
 .docker-row strong {
-  color: #1a304e;
-  font-size: 12px;
+  color: var(--el-text-color-primary);
+  font-size: 13px;
 }
 .docker-row small {
   margin-top: 4px;
@@ -2617,7 +2760,7 @@ async function removeVolume(item: DockerVolume) {
   font-size: 10px;
 }
 .docker-row code {
-  color: #1d385b;
+  color: var(--el-text-color-primary);
 }
 .docker-actions {
   display: flex;
@@ -2711,6 +2854,7 @@ async function removeVolume(item: DockerVolume) {
   .docker-columns {
     display: none;
   }
+  .docker-row[data-docker-container] {grid-template-columns:minmax(0,1fr)}
   .docker-row > div:first-child,
   .docker-actions {
     grid-column: 1/-1;

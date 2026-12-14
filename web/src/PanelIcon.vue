@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { computed } from "vue";
+import { siDocker } from "simple-icons";
+const docker = "data:image/svg+xml," + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="'+siDocker.path+'"/></svg>');
 import brand from "./assets/tabler/server-2.svg";
 import overview from "./assets/lucide/house.svg";
 import sites from "./assets/lucide/globe.svg";
@@ -22,7 +24,7 @@ import attack from "./assets/remix/shield-flash-fill.svg";
 
 const props = defineProps<{ name: string }>();
 const sources: Record<string, string> = {
-  brand, overview, sites, databases, files, security, runtimes, schedules,
+  docker, brand, overview, sites, databases, files, security, runtimes, schedules,
   monitor, terminal, "panel-access": settings, audit, "system-tools": tools,
   theme, navigation, "nginx-waf": attack, "firewall-status": firewall, risk, certificate, attack,
 };

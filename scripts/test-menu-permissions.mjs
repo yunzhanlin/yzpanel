@@ -40,3 +40,9 @@ test('website controls honor role plus the exact menu needed by each global reso
   for(const k of ['create','archive','settings','certificates','overview','toggle','php','waf']) assert.equal(toolsAdmin[k],false,k);
   for(const value of Object.values(websiteCapabilities({role:'admin',menu_ids:[...menuPermissionIDs]}))) assert.equal(value,true);
 });
+
+test('Docker navigation requires the same admin and system-tools permission as the manager', () => {
+  assert.equal(canOpenView({role:'admin',menu_ids:['system-tools']},'docker'),true);
+  for(const plan of [null,{role:'admin',menu_ids:['runtimes']},{role:'viewer',menu_ids:['overview']},{role:'operator',menu_ids:['system-tools']}])
+    assert.equal(canOpenView(plan,'docker'),false);
+});
