@@ -408,6 +408,26 @@ function setHTTPHealthPort(value: number | undefined) {
 const certificates = ref<{id:string;name:string;domains:string[];trusted:boolean;status:string}[]>([]);
 const ftpCertificatesUnavailable = ref(false);
 const selectedPlanID = ref("");
+const batchText = ref('');
+const batchError = ref('');
+function clearBatch() { batchText.value = ''; batchError.value = ''; }
+watch([visible,activeTab,selectedPlanID],clearBatch);
+function addBatch() {
+  try {
+    const next = appendNodes(form.value.nodes, batchText.value);
+    const issue = nodeIssue(next, form.value.sticky);
+    if (issue) throw Error(issue);
+    form.value.nodes = next;
+    clearBatch();
+  } catch (error) { batchError.value = (error as Error).message; }
+}
+function newEntry() {
+  Object.assign(form.value, {domain:'', port:undefined, expected_revision:0, confirm:'', sticky:false,
+    backend_tls:null, health_check:null, nodes:[{address:'',weight:1,backup:false}]});
+  selectedPlanID.value = '';
+  activeTab.value = 'entry';
+  clearBatch();
+}
 const selectedQuarantineState = ref("");
 function canExecutePHP(action: string) {
   if (definition.value?.id === "pure-ftpd" && action === "service-config") return !ftpCertificatesUnavailable.value;
@@ -678,26 +698,6 @@ async function refreshHistory(reset = false) {
     if (currentHistoryQuery()) error.value = (cause as Error).message;
   }
   finally { busy.value = false; }
-}
-const batchText = ref('');
-const batchError = ref('');
-function clearBatch() { batchText.value = ''; batchError.value = ''; }
-watch([visible,activeTab,selectedPlanID],clearBatch);
-function addBatch() {
-  try {
-    const next = appendNodes(form.value.nodes, batchText.value);
-    const issue = nodeIssue(next, form.value.sticky);
-    if (issue) throw Error(issue);
-    form.value.nodes = next;
-    clearBatch();
-  } catch (error) { batchError.value = (error as Error).message; }
-}
-function newEntry() {
-  Object.assign(form.value, {domain:'', port:undefined, expected_revision:0, confirm:'', sticky:false,
-    backend_tls:null, health_check:null, nodes:[{address:'',weight:1,backup:false}]});
-  selectedPlanID.value = '';
-  activeTab.value = 'entry';
-  clearBatch();
 }
 function tabChanged(name: string | number) {
   if (definition.value?.id === 'nfs-manager') queueNFSSectionRead(String(name));
