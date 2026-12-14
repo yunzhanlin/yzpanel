@@ -9,6 +9,8 @@ import (
 )
 
 type BalanceCounters struct {
+	Received int64 `json:"received"`
+	Sent     int64 `json:"sent"`
 	Requests int64 `json:"requests"`
 	Errors   int64 `json:"errors"`
 	Samples  int64 `json:"samples"`
@@ -17,6 +19,9 @@ type BalanceCounters struct {
 	Last     int64 `json:"last"`
 }
 type BalanceMetric struct {
+	Protocol string `json:"protocol,omitempty"`
+	Port     int    `json:"port,omitempty"`
+	Active   *int   `json:"active,omitempty"`
 	Domain   string `json:"domain"`
 	Address  string `json:"address"`
 	Revision int64  `json:"revision"`
@@ -28,6 +33,7 @@ type BalanceMetric struct {
 	BalanceCounters
 }
 type BalanceMonitor struct {
+	State string          `json:"state,omitempty"`
 	Since int64           `json:"since"`
 	Rows  []BalanceMetric `json:"rows"`
 }
@@ -52,6 +58,15 @@ func (a *Server) balanceMonitorRoutes(m *http.ServeMux) {
 		access, e := readUserAccessContext(ctx, a.Store.DB, u.ID)
 		if e != nil || !fullAdministrator(access) || len(access.SiteIDs) > 0 {
 			fail(w, 403, "需要完整主机管理员权限")
+			return
+		}
+		if r.Method == "GET" && r.URL.Path == "/api/app-modules/load-balance/stream-metrics" {
+			var out BalanceMonitor
+			if a.Executor == nil || a.Executor.Call(ctx, "GET", "/v1/balance-stream-metrics", nil, &out) != nil || out.Rows == nil || len(out.Rows) > 2176 {
+				fail(w, 503, "无法核对 TCP/UDP 实例状态")
+				return
+			}
+			send(w, 200, out)
 			return
 		}
 		var req struct {
@@ -124,5 +139,6 @@ func (a *Server) balanceMonitorRoutes(m *http.ServeMux) {
 		send(w, 200, out)
 	})
 	m.HandleFunc("GET /api/app-modules/load-balance/monitor", handler)
+	m.HandleFunc("GET /api/app-modules/load-balance/stream-metrics", handler)
 	m.HandleFunc("PUT /api/app-modules/load-balance/monitor", handler)
 }

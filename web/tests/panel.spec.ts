@@ -472,6 +472,17 @@ test("业务监控和逐节点告警使用独立接口",async({page})=>{
   await page.locator(".software-installed tbody tr").filter({hasText:"负载均衡"}).getByRole("button",{name:"设置",exact:true}).click()
   await page.getByRole("tab",{name:"业务统计"}).click()
   await expect(page.locator(".balance-monitor")).toContainText("250.0 ms")
+  await page.route("**/api/app-modules/load-balance/stream-metrics",r=>r.fulfill({json:{since:1797247770,state:"running",rows:[
+    {...row,protocol:"tcp",port:42020,received:4096,sent:1024,active:17},
+    {...row,protocol:"udp",port:42021,received:8192,sent:512,active:12}
+  ]}}))
+  await page.getByRole("tab",{name:"TCP/UDP 统计"}).click()
+  await expect(page.locator(".balance-monitor")).toContainText("TCP :42020")
+  await expect(page.locator(".balance-monitor")).toContainText("UDP :42021")
+  await page.locator(".balance-monitor .el-select").click()
+  await page.getByRole("option",{name:"UDP",exact:true}).click()
+  await expect(page.locator(".balance-monitor")).not.toContainText("TCP :42020")
+  await expect(page.locator(".balance-monitor tbody")).toContainText("12")
   await page.getByRole("tab",{name:"节点告警设置"}).click()
   await page.locator(".balance-monitor .el-select").click()
   await page.getByRole("option",{name:"仅故障"}).click()
@@ -495,7 +506,7 @@ test("磁盘清理仅移动复核通过且主动选择的临时文件",async({pa
   await page.locator(".sidebar nav").getByRole("button",{name:"软件商店"}).click()
   await page.getByRole("button",{name:"已安装管理",exact:true}).click()
   await page.locator(".software-installed tbody tr").filter({hasText:"磁盘分析"}).getByRole("button",{name:"设置",exact:true}).click()
-  await page.getByRole("tab",{name:"垃圾清理"}).click()
+  await page.getByRole("tab",{name:"垃圾清理",exact:true}).click()
   await page.locator(".cleanup .el-select").first().click()
   await page.getByRole("option",{name:"docs.example.test"}).click()
   await page.getByRole("button",{name:"扫描垃圾"}).click()
@@ -506,4 +517,22 @@ test("磁盘清理仅移动复核通过且主动选择的临时文件",async({pa
   await page.locator(".cleanup-confirm").getByRole("button",{name:"移入回收站"}).click()
   await expect(page.locator(".cleanup")).toContainText("移入回收站完成")
   expect(writes).toBe(1)
+  let applied=false
+  await page.route("**/api/app-modules/disk-analysis/cleanup/*",r=>{
+    const req=r.request().postDataJSON()
+    if(r.request().url().endsWith("/apply")){
+      expect(req).toEqual({category:"apt",days:30,ids:["a".repeat(32)],confirm:"DELETE"})
+      applied=true
+      return r.fulfill({json:{files:[],removed:1,skipped:0,bytes:4096}})
+    }
+    return r.fulfill({json:{files:[{id:"a".repeat(32),size:4096,path:"/var/cache/apt/archives/demo_1_amd64.deb",modified:1600000000}]}})
+  })
+  await page.getByRole("tab",{name:"系统垃圾清理"}).click()
+  await page.getByRole("button",{name:"扫描系统垃圾"}).click()
+  await page.locator(".system-cleanup tbody .el-checkbox").click()
+  await page.getByRole("button",{name:"永久删除所选"}).click()
+  expect(applied).toBe(false)
+  await page.getByRole("button",{name:"确认永久删除"}).click()
+  await expect(page.locator(".system-cleanup")).toContainText("已删除 1 项")
+  expect(applied).toBe(true)
 })

@@ -14,6 +14,7 @@ import (
 
 func (s *Service) loadBalanceAlertRoutes(m *http.ServeMux) {
 	s.loadBalanceTrafficAlertRoutes(m)
+	m.HandleFunc("GET /v1/balance-stream-metrics", s.readStreamMetrics)
 	m.HandleFunc("GET /v1/balance-monitor", s.readBalanceMonitor)
 	m.HandleFunc("GET /v1/load-balance-alert-events", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.RawQuery != "" {

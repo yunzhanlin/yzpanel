@@ -10,7 +10,7 @@ import (
 
 func streamOperationFixture() (Operation, OperationBinding) {
 	entry := fixture()
-	policy := Policy{entry.Protocol, entry.Port, append([]Node(nil), entry.Nodes...), entry.Method, entry.ConnectMilliseconds, entry.SessionSeconds, entry.MaxSessions, entry.UDPRequests, entry.UDPResponses}
+	policy := Policy{entry.Protocol, entry.Port, append([]Node(nil), entry.Nodes...), entry.Method, entry.ConnectMilliseconds, entry.SessionSeconds, entry.MaxSessions, entry.UDPRequests, entry.UDPResponses, entry.Metrics}
 	op := Operation{1, OperationKind, strings.Repeat("a", 32), strings.Repeat("b", 32), Mutation{1, "create", entry.Name, 0, "", &policy}}
 	binding := OperationBinding{1, "load-balance", AppVersion, OperationSHA256(op), strings.Repeat("1", 64), strings.Repeat("2", 64), strings.Repeat("3", 64), strings.Repeat("4", 64), strings.Repeat("5", 64), strings.Repeat("6", 64)}
 	return op, binding

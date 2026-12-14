@@ -21,7 +21,7 @@ const error = ref(""), notice = ref(""), storageError = ref(""), reading = ref(f
 const editorAction = ref<StreamMutation["action"]>("create"), name = ref("");
 const originalEntry = shallowRef<StreamEntry>();
 function emptyPolicy(): StreamPolicy {
-  return { protocol: "tcp", port: 42000, nodes: [{ address: "", weight: 1, backup: false }, { address: "", weight: 1, backup: false }], method: "round-robin", connect_milliseconds: 2000, session_seconds: 30, max_sessions: 64, udp_requests: 0, udp_responses: 0 };
+  return { protocol: "tcp", port: 42000, nodes: [{ address: "", weight: 1, backup: false }, { address: "", weight: 1, backup: false }], method: "round-robin", connect_milliseconds: 2000, session_seconds: 30, max_sessions: 64, udp_requests: 0, udp_responses: 0, metrics:true };
 }
 const policy = ref<StreamPolicy>(emptyPolicy());
 let epoch = 0, pollCount = 0, timer: ReturnType<typeof setTimeout> | undefined;
@@ -134,7 +134,11 @@ function edit(entry?: StreamEntry, remove = false) {
   if (!entry) return;
   originalEntry.value = streamEntry(entry);
   editorAction.value = remove ? "remove" : "replace"; name.value = entry.name;
-  policy.value = { protocol: entry.protocol, port: entry.port, nodes: entry.nodes.map(n => ({ ...n })), method: entry.method, connect_milliseconds: entry.connect_milliseconds, session_seconds: entry.session_seconds, max_sessions: entry.max_sessions, udp_requests: entry.udp_requests, udp_responses: entry.udp_responses };
+  policy.value = { protocol: entry.protocol, port: entry.port, nodes: entry.nodes.map(n => ({ ...n })), method: entry.method, connect_milliseconds: entry.connect_milliseconds, session_seconds: entry.session_seconds, max_sessions: entry.max_sessions, udp_requests: entry.udp_requests, udp_responses: entry.udp_responses, ...(entry.metrics ? {metrics:true as const} : {}) };
+}
+function toggleMetrics(enabled: boolean | string | number) {
+  if (enabled === true) policy.value.metrics = true;
+  else delete policy.value.metrics;
 }
 function changeProtocol() { policy.value.udp_requests = policy.value.protocol === "udp" ? 1 : 0; policy.value.udp_responses = 0; }
 async function submit() {
@@ -239,6 +243,7 @@ onBeforeUnmount(cancel);
           <el-button :disabled="!writable || policy.nodes.length >= 16" @click="policy.nodes.push({ address: '', weight: 1, backup: false })">添加后端节点</el-button>
           <div class="stream-fields"><el-form-item label="连接超时（毫秒）"><el-input-number :key="writable" v-model="policy.connect_milliseconds" aria-label="连接超时" :min="500" :max="5000" :disabled="!writable" /></el-form-item><el-form-item label="会话超时（秒）"><el-input-number :key="writable" v-model="policy.session_seconds" aria-label="会话超时" :min="2" :max="600" :disabled="!writable" /></el-form-item><el-form-item label="最大并发会话"><el-input-number :key="writable" v-model="policy.max_sessions" aria-label="最大并发会话" :min="16" :max="512" :disabled="!writable" /></el-form-item></div>
           <div v-if="policy.protocol === 'udp'" class="stream-fields"><el-form-item label="每会话请求数"><el-input-number :key="writable" v-model="policy.udp_requests" aria-label="UDP 请求数" :min="1" :max="64" :disabled="!writable" /></el-form-item><el-form-item label="预期响应数（0 表示不等待响应）"><el-input-number :key="writable" v-model="policy.udp_responses" aria-label="UDP 响应数" :min="0" :max="64" :disabled="!writable" /></el-form-item></div>
+          <el-checkbox :model-value="!!policy.metrics" :disabled="!writable" @change="toggleMetrics">采集业务统计（会话、错误、流量、连接耗时）</el-checkbox>
           <p>探针端口、系统账号、进程和渲染路径均由受限服务端分配，浏览器不提交。会话缓冲、完整配置端口冲突与内存余量由服务端重新检查。</p>
         </template>
         <el-button type="primary" native-type="submit" :loading="writing" :disabled="!writable">{{ editorAction === 'remove' ? '提交移除原入口' : '提交配置变更' }}</el-button>

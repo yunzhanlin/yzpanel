@@ -53,6 +53,7 @@ import PlatformMaintenance from './PlatformMaintenance.vue';
 import PlatformResourceAlerts from './PlatformResourceAlerts.vue';
 import { appendNodes, nodeIssue } from './balanceNodes';
 import BalanceMonitor from './BalanceMonitor.vue';
+import SystemCleanup from './SystemCleanup.vue'
 import DiskCleanup from './DiskCleanup.vue';
 import HostDiskWorkspace from './HostDiskWorkspace.vue';
 import { hostDiskSupportedVersion } from './hostDisk';
@@ -1874,9 +1875,12 @@ defineExpose({ show });
         <el-tab-pane v-if="definition.id==='disk-analysis' && canManageHost && installed && !installedUnknown" label="垃圾清理" name="cleanup">
           <DiskCleanup v-if="visible && activeTab==='cleanup'" :key="geoActor" :api="api" :sites="sites"/>
         </el-tab-pane>
+        <el-tab-pane v-if="definition.id==='disk-analysis' && canManageHost && installed && !installedUnknown" label="系统垃圾清理" name="system-cleanup">
+          <SystemCleanup v-if="visible && activeTab==='system-cleanup'" :key="geoActor" :api="api"/>
+        </el-tab-pane>
         <template v-if="definition.id==='load-balance' && canManageHost && installed && !installedUnknown">
-          <el-tab-pane v-for="tab in [{id:'business',label:'业务统计'},{id:'node-alerts',label:'节点告警设置'}]" :key="tab.id" :name="tab.id" :label="tab.label">
-            <BalanceMonitor v-if="visible && activeTab===tab.id" :key="geoActor" :api="api" :alerts="tab.id==='node-alerts'" @channels="openOutboundSettings"/>
+          <el-tab-pane v-for="tab in [{id:'business',label:'业务统计'},{id:'stream-stats',label:'TCP/UDP 统计'},{id:'node-alerts',label:'节点告警设置'}]" :key="tab.id" :name="tab.id" :label="tab.label">
+            <BalanceMonitor v-if="visible && activeTab===tab.id" :key="geoActor" :api="api" :alerts="tab.id==='node-alerts'" :stream="tab.id==='stream-stats'" @channels="openOutboundSettings"/>
           </el-tab-pane>
         </template>
         <el-tab-pane v-if="definition.id==='load-balance'" label="TCP / UDP 入口" name="stream">

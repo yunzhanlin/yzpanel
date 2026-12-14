@@ -50,6 +50,7 @@ type Entry struct {
 	UDPRequests         int    `json:"udp_requests"`
 	UDPResponses        int    `json:"udp_responses"`
 	Removed             bool   `json:"removed"`
+	Metrics             bool   `json:"metrics,omitempty"`
 }
 
 // ValidationContext contains fresh server facts, NOT request fields or authority.
@@ -292,6 +293,9 @@ func Render(entry Entry) (Configuration, error) {
 	}
 	id := ID(entry.Name)
 	var stream strings.Builder
+	if entry.Metrics {
+		fmt.Fprintf(&stream, "log_format yz4_%s 'yzl4|%s|%s|%d|$status|$msec|$session_time|$upstream_addr|$upstream_connect_time|$bytes_received|$bytes_sent|$upstream_bytes_sent|$upstream_bytes_received';\n", id, entry.Protocol, id, entry.Revision)
+	}
 	fmt.Fprintf(&stream, "# managed by panel; lb-stream=%s; revision=%d\n", id, entry.Revision)
 	fmt.Fprintf(&stream, "limit_conn_zone $server_addr zone=panel_l4_limit_%s:1m;\nupstream panel_l4_%s {\n  zone panel_l4_%s 1m;\n", id, id, id)
 	switch entry.Method {
@@ -317,6 +321,9 @@ func Render(entry Entry) (Configuration, error) {
 		fmt.Fprintf(&stream, "  proxy_next_upstream off;\n  proxy_requests %d;\n  proxy_responses %d;\n", entry.UDPRequests, entry.UDPResponses)
 	} else {
 		fmt.Fprintf(&stream, "  proxy_half_close on;\n  proxy_next_upstream on;\n  proxy_next_upstream_timeout %dms;\n  proxy_next_upstream_tries %d;\n", entry.ConnectMilliseconds, len(entry.Nodes))
+	}
+	if entry.Metrics {
+		fmt.Fprintf(&stream, "  access_log syslog:server=unix:/var/cache/panel-nginx/yz-lb.sock,tag=yzl4,nohostname yz4_%s;\n", id)
 	}
 	fmt.Fprintf(&stream, "  proxy_pass panel_l4_%s;\n}\n", id)
 	http := fmt.Sprintf("# managed by panel; lb-stream-verification=%s; revision=%d\nserver {\n  listen 127.0.0.1:%d;\n  server_name %s;\n  location = %s { access_log off; default_type text/plain; return 200 '%s'; }\n  location / { return 404; }\n}\n", id, entry.Revision, entry.ProbePort, entry.Name, ProbePath(entry.Name), marker)

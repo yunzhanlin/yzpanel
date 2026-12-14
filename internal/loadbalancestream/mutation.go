@@ -19,6 +19,7 @@ type Policy struct {
 	MaxSessions         int    `json:"max_sessions"`
 	UDPRequests         int    `json:"udp_requests"`
 	UDPResponses        int    `json:"udp_responses"`
+	Metrics             bool   `json:"metrics,omitempty"`
 }
 type Mutation struct {
 	Format              int     `json:"format"`
@@ -130,7 +131,7 @@ func PlanMutation(current []Entry, m Mutation, freshProbePort int, facts Validat
 		next.Removed = true
 	} else {
 		policy := m.Policy
-		next = Entry{Format: 1, Revision: revision, Name: m.Name, Protocol: policy.Protocol, Port: policy.Port, ProbePort: probe, Nodes: append([]Node(nil), policy.Nodes...), Method: policy.Method, ConnectMilliseconds: policy.ConnectMilliseconds, SessionSeconds: policy.SessionSeconds, MaxSessions: policy.MaxSessions, UDPRequests: policy.UDPRequests, UDPResponses: policy.UDPResponses}
+		next = Entry{Format: 1, Revision: revision, Name: m.Name, Protocol: policy.Protocol, Port: policy.Port, ProbePort: probe, Nodes: append([]Node(nil), policy.Nodes...), Method: policy.Method, ConnectMilliseconds: policy.ConnectMilliseconds, SessionSeconds: policy.SessionSeconds, MaxSessions: policy.MaxSessions, UDPRequests: policy.UDPRequests, UDPResponses: policy.UDPResponses, Metrics: policy.Metrics}
 	}
 	if index < 0 {
 		entries = append(entries, copyEntry(next))

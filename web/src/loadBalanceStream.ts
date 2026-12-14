@@ -8,7 +8,7 @@ export type StreamPolicy = {
   protocol: "tcp" | "udp"; port: number; nodes: StreamNode[];
   method: "round-robin" | "least-connections" | "source-ip";
   connect_milliseconds: number; session_seconds: number; max_sessions: number;
-  udp_requests: number; udp_responses: number;
+  udp_requests: number; udp_responses: number; metrics?: true;
 };
 export type StreamEntry = StreamPolicy & { format: number; revision: number; name: string; probe_port: number; removed: boolean };
 export type StreamMutation = { format: number; action: "create" | "replace" | "remove"; name: string; expected_revision: number; expected_fingerprint: string; policy: StreamPolicy | null };
@@ -78,6 +78,7 @@ function nodeAddress(raw: unknown, listener: number, probe = 0): string {
 const policyKeys = ["protocol", "port", "nodes", "method", "connect_milliseconds", "session_seconds", "max_sessions", "udp_requests", "udp_responses"] as const;
 function policyFields(v: RecordValue, probe = 0): StreamPolicy {
   if (v.protocol !== "tcp" && v.protocol !== "udp" || !["round-robin", "least-connections", "source-ip"].includes(String(v.method)) || !Array.isArray(v.nodes) || v.nodes.length < 2 || v.nodes.length > 16) throw bad();
+  if (Object.hasOwn(v,"metrics") && v.metrics !== true) throw bad();
   const port = integer(v.port, 20000, 60000);
   const nodes = v.nodes.map(value => {
     const n = keys(value, ["address", "weight", "backup"]);
@@ -89,16 +90,17 @@ function policyFields(v: RecordValue, probe = 0): StreamPolicy {
     protocol: v.protocol, port, nodes, method: v.method as StreamPolicy["method"],
     connect_milliseconds: integer(v.connect_milliseconds, 500, 5000), session_seconds: integer(v.session_seconds, 2, 600), max_sessions: integer(v.max_sessions, 16, 512),
     udp_requests: integer(v.udp_requests, v.protocol === "tcp" ? 0 : 1, v.protocol === "tcp" ? 0 : 64), udp_responses: integer(v.udp_responses, 0, v.protocol === "tcp" ? 0 : 64),
+    ...(v.metrics === true ? {metrics:true as const} : {}),
   };
 }
-export function streamPolicy(value: unknown): StreamPolicy { return policyFields(keys(value, policyKeys)); }
+export function streamPolicy(value: unknown): StreamPolicy { return policyFields(keys(value, policyKeys, ["metrics"])); }
 export function streamEntry(value: unknown): StreamEntry {
-  const v = keys(value, ["format", "revision", "name", "probe_port", "removed", ...policyKeys]);
+  const v = keys(value, ["format", "revision", "name", "probe_port", "removed", ...policyKeys], ["metrics"]);
   if (v.format !== 1 || typeof v.removed !== "boolean") throw bad();
   const probe = integer(v.probe_port, 20000, 60000), p = policyFields(v, probe);
   if (probe === p.port) throw bad();
   // Property order is part of Go's canonical wire and optimistic concurrency.
-  return { format: 1, revision: integer(v.revision, 1, Number.MAX_SAFE_INTEGER), name: streamName(v.name), protocol: p.protocol, port: p.port, probe_port: probe, nodes: p.nodes, method: p.method, connect_milliseconds: p.connect_milliseconds, session_seconds: p.session_seconds, max_sessions: p.max_sessions, udp_requests: p.udp_requests, udp_responses: p.udp_responses, removed: v.removed };
+  return { format: 1, revision: integer(v.revision, 1, Number.MAX_SAFE_INTEGER), name: streamName(v.name), protocol: p.protocol, port: p.port, probe_port: probe, nodes: p.nodes, method: p.method, connect_milliseconds: p.connect_milliseconds, session_seconds: p.session_seconds, max_sessions: p.max_sessions, udp_requests: p.udp_requests, udp_responses: p.udp_responses, removed: v.removed, ...(p.metrics ? {metrics:true as const} : {}) };
 }
 export function streamEntryFingerprint(value: unknown): string {
   const e = streamEntry(value);
@@ -124,7 +126,7 @@ export function streamColdRestoreMutation(value: unknown, selection: unknown): S
   const { protocol, port, nodes, method, connect_milliseconds, session_seconds, max_sessions, udp_requests, udp_responses } = original;
   return streamMutation({ format: 1, action: "replace", name: original.name, expected_revision: original.revision,
     expected_fingerprint: streamEntryFingerprint(original),
-    policy: { protocol, port, nodes, method, connect_milliseconds, session_seconds, max_sessions, udp_requests, udp_responses } });
+    policy: { protocol, port, nodes, method, connect_milliseconds, session_seconds, max_sessions, udp_requests, udp_responses, ...(original.metrics ? {metrics:true as const} : {}) } });
 }
 export function streamMutationHash(value: unknown): string { return registryFingerprint(JSON.stringify(streamMutation(value))); }
 export function streamTicket(actor: string, id: string, mutation: unknown): StreamTicket {

@@ -157,3 +157,22 @@ func TestMutationValidatesCompleteCurrentSetAndNewCrossEntryGraph(t *testing.T) 
 		t.Fatal("missing server facts accepted")
 	}
 }
+
+func TestOptionalStreamCounters(t *testing.T) {
+	old := fixture()
+	legacy, _ := Render(old)
+	if bytes.Contains(legacy.Stream, []byte("access_log")) {
+		t.Fatal("legacy renderer changed")
+	}
+	m := replacement(old)
+	m.Policy.Metrics = true
+	next, e := PlanMutation([]Entry{old}, m, 0, facts())
+	if e != nil || !next.After.Metrics || !bytes.Contains(next.AfterConfig.Stream, []byte("tag=yzl4")) {
+		t.Fatal("metrics not enabled", e)
+	}
+	b, _ := json.Marshal(next.After)
+	v, e := Decode(b)
+	if e != nil || !v.Metrics || Fingerprint(v) != Fingerprint(next.After) {
+		t.Fatal("metric identity mismatch")
+	}
+}

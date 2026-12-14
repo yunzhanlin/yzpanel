@@ -797,6 +797,7 @@ func (s *Service) appModuleRoutes(m *http.ServeMux) {
 	s.pm2ProjectsReadRoutes(m)
 	s.diskHostObservationRoutes(m)
 	s.diskHostProducerRoutes(m)
+	s.systemCleanupRoutes(m)
 	s.diskHostCancelRoutes(m)
 	s.diskHostRecoveryRoutes(m)
 	s.networkIDSOperationRoutes(m)

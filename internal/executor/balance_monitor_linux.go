@@ -124,7 +124,7 @@ func (s *Service) readBalanceMonitor(w http.ResponseWriter, r *http.Request) {
 	counts := balanceConnections()
 	for _, v := range entries {
 		key := loadBalanceID(v.Domain) + ":" + strconv.FormatInt(v.Revision, 10) + ":"
-		row := core.BalanceMetric{Domain: v.Domain, Revision: v.Revision, Check: v.HealthCheck != nil, Enabled: v.Metrics && out.Since > 0, BalanceCounters: s.balanceStats.snapshot(key)}
+		row := core.BalanceMetric{Domain: v.Domain, Port: v.Port, Revision: v.Revision, Check: v.HealthCheck != nil, Enabled: v.Metrics && out.Since > 0, BalanceCounters: s.balanceStats.snapshot(key)}
 		if counts != nil {
 			n := counts[v.Port]
 			row.Live = &n
@@ -138,6 +138,7 @@ func (s *Service) readBalanceMonitor(w http.ResponseWriter, r *http.Request) {
 			out.Rows = append(out.Rows, row)
 		}
 	}
+	attachActive(out.Rows)
 	if guard.check(r.Context()) != nil {
 		respond(w, 409, map[string]string{"error": "安装记录变更"})
 		return

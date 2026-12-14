@@ -93,6 +93,12 @@ func TestBalanceBusinessTraffic(t *testing.T) {
 	}
 	time.Sleep(120 * time.Millisecond)
 	live := balanceConnections()[v.Port]
+	rows := []core.BalanceMetric{{Port: v.Port}, {Port: v.Port, Address: v.Nodes[0].Address}, {Port: v.Port, Address: v.Nodes[1].Address}}
+	attachActive(rows)
+	if rows[0].Active == nil || *rows[0].Active != 3 {
+		t.Errorf("expected three live upstream sockets, got %+v", rows)
+	}
+
 	wg.Wait()
 	time.Sleep(120 * time.Millisecond)
 	key := loadBalanceID(v.Domain) + ":1:"

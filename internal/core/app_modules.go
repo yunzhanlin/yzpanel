@@ -255,6 +255,7 @@ func (a *Server) appModuleRoutes(m *http.ServeMux) {
 	a.pm2ProjectsRoutes(m)
 	a.loadBalanceReportExportRoutes(m)
 	a.balanceMonitorRoutes(m)
+	a.systemCleanupRoutes(m)
 	a.dailyReportScheduleRoutes(m)
 	a.siteDiagnosisHistoryRoutes(m)
 	a.ftpTransferHistoryRoutes(m)

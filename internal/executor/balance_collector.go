@@ -30,7 +30,7 @@ func (c *balanceCollector) start(at int64) {
 func (c *balanceCollector) record(key string, status int, end, duration, response int64) {
 	s := c.series[key]
 	if s == nil {
-		if len(c.series) >= 2176 {
+		if len(c.series) >= 3264 {
 			var oldest string
 			for k, v := range c.series {
 				if oldest == "" || v.Last < c.series[oldest].Last {
@@ -69,6 +69,10 @@ func balanceMS(raw string) int64 {
 	return int64(math.Round(v * 1000))
 }
 func (c *balanceCollector) ingest(line string) {
+	if _, body, ok := strings.Cut(line, "yzl4|"); ok {
+		c.ingestStream(body)
+		return
+	}
 	_, body, ok := strings.Cut(line, "yzlb|")
 	if !ok {
 		return
