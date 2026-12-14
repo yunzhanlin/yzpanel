@@ -1,8 +1,20 @@
 {
   "file": "web/src/App.vue",
-  "current_sha256": "637a6997a327522c513aa3bbbaec2097a3bddb86f2a1c63e009318f5a249fbff",
+  "current_sha256": "4fe6f21276b5ec2129a5e6336cf42fc62e087280f4f00c7ffa444ce1f9b6d3e7",
   "previous_sha256": "c284f36cda1ccd26ac9af0b267ccc458c539426e84bb233e4d4cad36163c99ec",
   "changes": [
+    {
+      "current": "  if (!query) return [...releases, ...modules];\n  const matches = (row: { name: string; id: string; version: string }) =>\n    normalizeStoreSearch(`${row.name} ${row.id} ${row.version}`).includes(query);\n  const families = new Set(releases.filter(matches).map(row => row.family));\n  return [...releases.filter(row => families.has(row.family)), ...modules.filter(matches)];",
+      "previous": "  return [...releases, ...modules].filter(row => !query || normalizeStoreSearch(`${row.name} ${row.id} ${row.version}`).includes(query));"
+    },
+    {
+      "current": "function openInstalledSoftware(id: string, versions = false) {",
+      "previous": "function openInstalledSoftware(id: string) {"
+    },
+    {
+      "current": "  else if (versions && row?.runtime?.family === \"nginx\") {\n    if (canReadPath(accessPlan.value, \"/runtimes/nginx/inspection\"))\n      void nginxManager.value?.inspect(id, \"versions\");\n  } else if (versions && row?.runtime?.family === \"mysql\") openRuntimeSettings(\"mysql\", id);\n  else if (row?.app) openRegistryApp(row.app.entry);",
+      "previous": "  else if (row?.app) openRegistryApp(row.app.entry);"
+    },
     {
       "current": "  if (view.value === \"docker\") { await dockerManager.value?.refresh(); await refresh(); }\n  else if (view.value === \"account\") await accountManager.value?.refresh();",
       "previous": "  if (view.value === \"account\") await accountManager.value?.refresh();"

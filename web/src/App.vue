@@ -1553,12 +1553,20 @@ const storeInstalledRows = computed(() => {
     update: registryStatus(app.id)?.update_available === true,
   }));
   const query = normalizeStoreSearch(storeInstalledSearch.value);
-  return [...releases, ...modules].filter(row => !query || normalizeStoreSearch(`${row.name} ${row.id} ${row.version}`).includes(query));
+  if (!query) return [...releases, ...modules];
+  const matches = (row: { name: string; id: string; version: string }) =>
+    normalizeStoreSearch(`${row.name} ${row.id} ${row.version}`).includes(query);
+  const families = new Set(releases.filter(matches).map(row => row.family));
+  return [...releases.filter(row => families.has(row.family)), ...modules.filter(matches)];
 });
-function openInstalledSoftware(id: string) {
+function openInstalledSoftware(id: string, versions = false) {
   const row = storeInstalledRows.value.find(item => item.id === id);
   if (row?.runtime?.family === "php" && canReadPath(accessPlan.value, "/runtimes"))
     pendingPHPOpen.value = { id: row.runtime.id, epoch: accessEpoch, initialTab: "versions" };
+  else if (versions && row?.runtime?.family === "nginx") {
+    if (canReadPath(accessPlan.value, "/runtimes/nginx/inspection"))
+      void nginxManager.value?.inspect(id, "versions");
+  } else if (versions && row?.runtime?.family === "mysql") openRuntimeSettings("mysql", id);
   else if (row?.app) openRegistryApp(row.app.entry);
   else if (row?.runtime) openRuntimeSettings(row.runtime.family, row.runtime.id);
 }

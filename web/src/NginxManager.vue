@@ -285,12 +285,12 @@ async function changeService(action: ServiceAction) {
   }
 }
 
-async function inspect(id = "") {
+async function inspect(id = "", initialTab: "status" | "versions" = "status") {
   if (serviceBusy.value) return;
   serviceJob.value = "";
   reloadMessage.value = undefined;
   selected.value = id;
-  tab.value = "status";
+  tab.value = initialTab;
   open.value = true;
   await refresh();
 }
