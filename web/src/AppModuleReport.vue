@@ -7,6 +7,7 @@ import AnalyticsGeographyReport from "./AnalyticsGeographyReport.vue";
 import DailyReportSummary from "./DailyReportSummary.vue";
 import PlatformHealthReport from "./PlatformHealthReport.vue";
 import {dailySnapshot} from "./dailyReportView";
+import { probeStatus } from './balanceNodes';
 import { loadBalanceEntryRow, loadBalanceNodeSummary, loadBalanceTransitions } from "./loadBalanceReport";
 import {taskProcessColumns,taskProcessRows,taskSampleTime,taskSnapshotExport} from './taskManager';
 import {statisticsHistoryNotice} from './statisticsHistory';
@@ -58,6 +59,14 @@ const diagnosticVerdicts = {
 } as const;
 const loadBalanceEntryQuery = ref("");
 const entryFilter = ref("all");
+const probeQuery = ref(""), probeFilter = ref("全部状态"), probeDetails = ref(false);
+const probes = computed(() => {
+  if (props.id !== "load-balance" || !Array.isArray(props.report.http_health)) return [];
+  const query = probeQuery.value.trim().toLowerCase();
+  return props.report.http_health.filter(row => row && typeof row === 'object' &&
+    [row.domain,row.address,row.check_address].some(value => String(value ?? '').toLowerCase().includes(query)) &&
+    (probeFilter.value === '全部状态' || (probeFilter.value === '已摘除' ? row.traffic_excluded === true : probeFilter.value === probeStatus(row))));
+});
 const loadBalanceSites = computed(() => {
   const bindings = new Map<string, string[]>();
   if (props.id !== "load-balance") return bindings;
@@ -409,7 +418,7 @@ const names: Record<string, string> = {
   nodes: "上游节点",
   entries: "负载均衡入口",
   configured_sites: "已保存关联站点",
-  http_health: "持续 HTTP 检查",
+  http_health: "网站节点监控",
   http_health_enabled: "持续 HTTP 检查已启用",
   backend_protocol: "后端转发协议",
   http_transitions: "最近 HTTP 状态转换（界面最多 200 条）",
@@ -750,6 +759,7 @@ function rows(values: any[],key=''): Record<string, any>[] {
     const start = (ftpAccountPage.value - 1) * ftpAccountsPerPage;
     selected = matchingFTPAccounts.value.slice(start, start + ftpAccountsPerPage);
   }
+  if (props.id === "load-balance" && key === "http_health") selected = probes.value;
   if (props.id === "load-balance" && key === "entries") selected = matchingLoadBalanceEntries.value;
   if (props.id === "task-manager" && key === "processes") selected = taskProcessRows(values, taskQuery.value, taskManagedOnly.value);
   return selected.slice(0, props.id==='task-manager' ? 500 : 200).map((v) => {
@@ -988,6 +998,14 @@ function mobileDownloadURL(item: unknown): string | undefined {
         <el-button :disabled="!taskExport?.exported_processes" @click="downloadTaskSnapshot">下载筛选结果（JSON）</el-button>
         <p role="status">当前筛选 {{taskProcessRows(values,taskQuery,taskManagedOnly).length}} / {{Math.min(values.length,500)}} 条；仅筛选已返回快照，不重新采样，不代表全部进程。点击“刷新报告”核对最新状态。</p>
       </div>
+      <div v-if="id==='load-balance' && key==='http_health' && values.length" class="load-balance-entry-filter">
+        <el-input v-model="probeQuery" aria-label="搜索监控节点" placeholder="入口域名、节点或检查地址" clearable maxlength="253"/>
+        <el-select v-model="probeFilter" aria-label="筛选节点状态" style="width:130px">
+          <el-option v-for="label in ['全部状态','正常','异常','已过期','未运行','待核对','已摘除']" :key="label" :label="label" :value="label"/>
+        </el-select>
+        <el-checkbox v-model="probeDetails">检查明细</el-checkbox>
+        <span role="status">{{probes.length}} / {{values.length}} 个节点</span>
+      </div>
       <div v-if="id === 'load-balance' && key === 'entries' && values.length" class="load-balance-entry-filter">
         <el-input v-model="loadBalanceEntryQuery" aria-label="筛选负载均衡入口" placeholder="域名、端口、节点 IP 或关联站点" maxlength="253" clearable />
         <el-select v-model="entryFilter" aria-label="入口类型" style="width:145px">
@@ -1031,6 +1049,18 @@ function mobileDownloadURL(item: unknown): string | undefined {
           </tr></tbody>
         </table>
       </div>
+      <el-table v-else-if="id==='load-balance' && key==='http_health' && !probeDetails"
+        :data="probes.slice(0,200)" class="balance-entries" max-height="370" empty-text="暂无匹配节点">
+        <el-table-column label="节点 / 入口" min-width="165"><template #default="{row}"><code>{{row.address}}</code><br>{{row.domain}}</template></el-table-column>
+        <el-table-column label="检查状态" min-width="100"><template #default="{row}">
+          <el-tag :type="probeStatus(row)==='正常'?'success':probeStatus(row)==='异常'?'danger':'info'">{{probeStatus(row)}}</el-tag>
+          <div v-if="row.worker_error">{{row.worker_error}}</div>
+        </template></el-table-column>
+        <el-table-column label="流量" width="88"><template #default="{row}">{{row.traffic_excluded===true?'已摘除':row.traffic_excluded===false?'未摘除':'待核对'}}</template></el-table-column>
+        <el-table-column label="最近探测" min-width="124"><template #default="{row}">{{row.http_status ? 'HTTP '+row.http_status : '—'}}<br>{{row.checked_at && Number.isFinite(row.latency_ms) ? row.latency_ms+' ms' : '—'}}</template></el-table-column>
+        <el-table-column label="检查时间" min-width="146"><template #default="{row}">{{row.checked_at ? format('checked_at',row.checked_at,row) : '—'}}</template></el-table-column>
+        <el-table-column label="操作" width="76" fixed="right"><template #default="{row}"><el-button link type="primary" @click="choose(row)">管理</el-button></template></el-table-column>
+      </el-table>
       <el-table v-else-if="id==='load-balance' && key==='entries'" :data="rows(values,key)" empty-text="当前筛选没有匹配的入口" class="balance-entries">
         <el-table-column type="expand">
           <template #default="{row}">

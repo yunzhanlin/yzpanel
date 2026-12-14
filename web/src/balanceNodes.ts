@@ -28,3 +28,10 @@ export function nodeIssue(nodes: BackendNode[], sticky: boolean) {
   if (new Set(addresses).size !== addresses.length) return '节点地址重复';
   return '';
 }
+
+export function probeStatus(row: Record<string,unknown>) {
+  if (row.worker_error || row.state === 'inactive') return '未运行';
+  if (row.state === 'unknown' || !row.checked_at) return '待核对';
+  if (row.stale !== false || row.state === 'stale') return '已过期';
+  return row.state === 'healthy' ? '正常' : row.state === 'unhealthy' ? '异常' : '待核对';
+}

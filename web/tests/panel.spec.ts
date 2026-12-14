@@ -431,3 +431,27 @@ test("状态读取失败、版本不一致和权限不足时保留核对边界",
   await refresh.click();
   await expect(state).toContainText("待核对");
 });
+
+test("网站节点监控区分探测结果和摘除状态", async ({page}) => {
+  await balanceStore(page);
+  const id = "load-balance";
+  const report = {http_health: [
+    {domain:"example.org",address:"192.0.2.1:8080",state:"healthy",stale:false,traffic_excluded:true,checked_at:"2026-12-14T08:00:00Z",latency_ms:19,http_status:200},
+    {domain:"example.org",address:"192.0.2.2:8080",state:"stale",stale:true,traffic_excluded:false,checked_at:"2026-12-13T08:00:00Z"},
+  ]};
+  await page.route("**/api/app-modules/load-balance", route => route.fulfill({json:{
+    definition:{id,name:"负载均衡",actions:["run"],fields:[]},
+    status:{id,installed:true,healthy:true,version:"1.9.0"},
+    workspace:[{id:"entries",label:"入口与检查报告",fields:[],actions:["run"],help:"入口"}],report
+  }}));
+  await page.route("**/api/app-modules/load-balance/run", route => route.fulfill({json:report}));
+  await page.goto("/");
+  await page.locator(".sidebar nav").getByRole("button",{name:"软件商店"}).click();
+  await page.getByRole("button",{name:"已安装管理",exact:true}).click();
+  await page.locator(".software-installed tbody tr").filter({hasText:"负载均衡"}).getByRole("button",{name:"设置",exact:true}).click();
+  const table = page.locator(".balance-entries:visible");
+  await expect(table).toContainText("已过期");
+  await page.getByRole("textbox",{name:"搜索监控节点"}).fill("192.0.2.1");
+  await expect(table).not.toContainText("已过期");
+  for (const text of ["正常","已摘除","19 ms"]) await expect(table).toContainText(text);
+});

@@ -36,3 +36,14 @@ test('兼容旧报告，目录文件数不得超过已扫描普通文件数',()=
     assert.equal(validHostReply(reply,job),false);
   }
 });
+
+import {probeStatus} from '../web/src/balanceNodes.ts';
+test('探测缺失、过期和工作进程不可用时不显示正常',()=>{
+  const row={state:'healthy',checked_at:'2026-12-14T09:00:00Z',stale:false};
+  assert.equal(probeStatus(row),'正常');
+  assert.equal(probeStatus({...row,traffic_excluded:true}),'正常');
+  assert.equal(probeStatus({...row,state:'unhealthy'}),'异常');
+  assert.equal(probeStatus({...row,checked_at:''}),'待核对');
+  assert.equal(probeStatus({...row,stale:true}),'已过期');
+  assert.equal(probeStatus({...row,worker_error:'不可用'}),'未运行');
+});
