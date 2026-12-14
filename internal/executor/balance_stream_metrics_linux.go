@@ -15,65 +15,6 @@ import (
 	"local/panel/internal/loadbalancestream"
 )
 
-func streamMetricKey(proto, id, rev string) string {
-	return "stream:" + proto + ":" + id + ":" + rev + ":"
-}
-func (c *balanceCollector) ingestStream(body string) {
-	f := strings.Split(strings.TrimSpace(body), "|")
-	if len(f) != 12 || len(f[1]) != 20 || (f[0] != "tcp" && f[0] != "udp") {
-		return
-	}
-	code, e := strconv.Atoi(f[3])
-	end, duration := balanceMS(f[4]), balanceMS(f[5])
-	if e != nil || code < 100 || code > 599 || end <= 0 || duration < 0 {
-		return
-	}
-	bytes := func(v string) int64 {
-		n, err := strconv.ParseInt(v, 10, 64)
-		if err != nil || n < 0 {
-			return 0
-		}
-		return n
-	}
-	key := streamMetricKey(f[0], f[1], f[2])
-	addrs, times := strings.Split(f[6], ", "), strings.Split(f[7], ", ")
-	sent, received := strings.Split(f[10], ", "), strings.Split(f[11], ", ")
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.since == 0 {
-		return
-	}
-	total := int64(-1)
-	record := func(k string, status int, ms, in, out int64) {
-		c.record(k, status, end, duration, ms)
-		row := c.series[k]
-		row.Received += in
-		row.Sent += out
-		if status >= 400 && status < 499 {
-			row.Errors++
-		}
-	}
-	if len(addrs) == len(times) && len(times) == len(sent) && len(sent) == len(received) {
-		for i, a := range addrs {
-			if _, err := netip.ParseAddrPort(a); err != nil {
-				continue
-			}
-			ms := balanceMS(times[i])
-			if ms >= 0 {
-				if total < 0 {
-					total = 0
-				}
-				total += ms
-			}
-			status := code
-			if i < len(addrs)-1 {
-				status = 502
-			}
-			record(key+a, status, ms, bytes(sent[i]), bytes(received[i]))
-		}
-	}
-	record(key, code, total, bytes(f[8]), bytes(f[9]))
-}
 func (s *Service) readStreamMetrics(w http.ResponseWriter, r *http.Request) {
 	state, e := observeLoadBalanceStreamWorkspace(r.Context())
 	if e != nil || !state.Available || !state.ConfigurationVerified && state.State != "empty" {
