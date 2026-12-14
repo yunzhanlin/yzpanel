@@ -108,7 +108,7 @@ func (s *Service) readBalanceMonitor(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer guard.dir.Close()
-	lock, e := s.lockWAFConfigurationContext(r.Context())
+	lock, e := s.lockWAFObservation()
 	if e != nil {
 		respond(w, 409, map[string]string{"error": "配置繁忙"})
 		return

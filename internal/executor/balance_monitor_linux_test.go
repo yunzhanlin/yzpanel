@@ -136,3 +136,22 @@ func TestDiskCleanupTrashRestorePurge(t *testing.T) {
 		t.Fatal("trash not empty", e)
 	}
 }
+
+func TestBalanceInstalledMonitorReadOnly(t *testing.T) {
+	if os.Getenv("YZ_INSTALLED_MONITOR_CHECK") != "1" {
+		t.Skip("requires separate signed installation")
+	}
+	s := New(Config{SitesDir: "/srv/panel/sites", ConfDir: "/etc/panel/sites-enabled", StateDir: "/var/lib/panel-executor", NginxBin: "/usr/sbin/nginx"})
+	if s.loadBalanceHealthVersion() != "1.9.0" {
+		t.Fatal("native signed identity unavailable")
+	}
+	req := httptest.NewRequest("GET", "/v1/balance-monitor", nil)
+	w := httptest.NewRecorder()
+	s.readBalanceMonitor(w, req)
+	if w.Code != 200 {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	if _, err := s.loadBalanceAlertFeed(req); err != nil {
+		t.Fatal(err)
+	}
+}

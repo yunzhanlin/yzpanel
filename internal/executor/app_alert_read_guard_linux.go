@@ -7,6 +7,8 @@ import (
 	"errors"
 	"os"
 	"syscall"
+
+	"local/panel/internal/loadbalancestream"
 )
 
 // An alert reader does not own the executor mutation mutex. Hold the private
@@ -35,7 +37,9 @@ func (s *Service) beginModuleAlertRead(id string) (*moduleAlertReadGuard, bool, 
 		return nil, false, errors.New("告警源安装记录无法核对")
 	}
 	guard := &moduleAlertReadGuard{dir: dir, installed: info}
-	if _, err = s.moduleInstalledRecord(id); err != nil {
+	// Stream installations bind installation_id to an independent signed receipt.
+	// The generic reader deliberately rejects this field on legacy load balancers.
+	if _, err = s.moduleInstalledRecord(id); err != nil && !(id == "load-balance" && s.loadBalanceHealthVersion() == loadbalancestream.AppVersion) {
 		dir.Close()
 		return nil, false, err
 	}
