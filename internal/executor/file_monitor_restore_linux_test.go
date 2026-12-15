@@ -52,6 +52,10 @@ func TestFileMonitorRestoreActualFilesAndGuardedReceipts(t *testing.T) {
 	for _, file := range []string{"keep.txt", "missing.txt", "nested/file.txt"} {
 		fixtureWrite(t, svc, site, file, "signed-"+file)
 	}
+	// Keep the signed baseline distinct from the 0600 mode tested below, even under umask 077.
+	if err := os.Chmod(filepath.Join(root, "keep.txt"), 0644); err != nil {
+		t.Fatal(err)
+	}
 	fixtureWrite(t, svc, other, "keep.txt", "separate-website")
 	realtimeBaseline(t, svc, app, site, false, nil)
 	baselinePath := filepath.Join(svc.moduleDir(app), "baselines", site, "baseline.json")
