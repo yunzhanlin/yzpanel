@@ -42,6 +42,10 @@ func (s *Service) apacheServiceSnapshot(ctx context.Context) (core.ApacheService
 	if err != nil || fields["ActiveState"] != state || fields["StateChangeTimestampMonotonic"] == "" || state == "active" && pid <= 1 || state != "active" && pid != 0 {
 		return out, errors.New("Apache 服务状态正在变化")
 	}
+	out.Tuning, out.Customized, _, err = apacheTuningRead(string(config))
+	if err != nil {
+		return out, err
+	}
 	out.PID = pid
 	out.State = state
 	out.Release = release.ID
@@ -55,7 +59,7 @@ func apacheServiceAllowed(state, action string) bool {
 		return state == "active" || state == "inactive" || state == "failed"
 	case "start":
 		return state == "inactive" || state == "failed"
-	case "stop", "reload", "restart":
+	case "tune", "reset-tuning", "stop", "reload", "restart":
 		return state == "active"
 	}
 	return false
@@ -119,6 +123,9 @@ func (s *Service) changeApacheService(ctx context.Context, req core.ApacheServic
 	source, e := apacheWAFReadStableFile(s.Config.ApacheSiteConfig, 2<<20)
 	if e != nil {
 		return out, e
+	}
+	if req.Action == "tune" || req.Action == "reset-tuning" {
+		return s.applyApacheTuning(ctx, req, before, string(source), release.CLI())
 	}
 	var workers map[string]bool
 	if req.Action == "reload" {

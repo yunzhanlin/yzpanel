@@ -130,6 +130,18 @@ const active = computed(
   () =>
     workspace.value?.state === "running" && workspace.value?.healthy === true,
 );
+const autoLoad=ref(false)
+watch([visible,tab,active,selected,statisticsGroup,autoLoad],([opened,pane,running,id,group,repeat],previous,cleanup)=>{
+  if(!opened || pane!=="stats" || !running || !id)return
+  if(!previous || previous[1]!==pane || previous[3]!==id || previous[4]!==group || !previous[2]){
+    void cache("stats")
+  }
+  if(!repeat)return
+  const timer=setInterval(()=>{
+    if(!document.hidden && canWrite.value && !error.value)void cache("stats")
+  },10000)
+  cleanup(()=>clearInterval(timer))
+})
 const metricQuery=ref("")
 const metricNames:Record<string,string>={
   bytes:"缓存占用（字节）",limit_maxbytes:"内存上限（字节）",get_hits:"读取命中",get_misses:"读取未命中",
@@ -381,7 +393,7 @@ async function cache(action: "get" | "add" | "cas" | "delete" | "stats") {
     return;
   busy.value = true;
   error.value = "";
-  if (input.action === "stats") statistics.value = undefined;
+
   try {
     const value = await props.api<MemcachedWorkspace>(
       "/app-registry/memcached/instances/" + project + "/workspace",
@@ -435,6 +447,10 @@ async function cache(action: "get" | "add" | "cas" | "delete" | "stats") {
       ElMessage.success("该次原子操作已核对；继续修改前请重新读取 CAS");
     }
   } catch (e) {
+    if (guardGeneration(g) && action==="stats") {
+      statistics.value=undefined
+      autoLoad.value=false
+    }
     if (guardGeneration(g))
       error.value =
         action === "stats" ? message(e) : message(e) + "。写入或删除结果不能确认时，只读核对原键，不自动重发。";
@@ -998,7 +1014,7 @@ defineExpose({ open });
           />
         </template>
       </el-tab-pane>
-      <el-tab-pane label="运行统计" name="stats" lazy>
+      <el-tab-pane label="负载状态" name="stats" lazy>
         <div class="workspace-toolbar">
           <el-select v-model="statisticsGroup" aria-label="统计分组" :disabled="busy || reading"
             ><el-option label="基础统计" value="basic" /><el-option
@@ -1009,12 +1025,12 @@ defineExpose({ open });
               label="Slab 分配"
               value="slabs" /></el-select
           ><el-button :disabled="!canWrite || !active" @click="cache('stats')"
-            >读取真实统计</el-button
+            >刷新统计</el-button
           >
+          <el-checkbox v-model="autoLoad" :disabled="!active || !props.fullAdmin">每 10 秒刷新</el-checkbox>
         </div>
-        <p class="muted">
-          只读取固定统计分组，不重置计数、不触发全量键转储、不执行 flush。
-        </p>
+        <p v-if="!active" class="muted">请先选择运行正常的实例</p>
+        <p v-else-if="!statistics && !error" class="muted">{{busy || reading ? "正在读取负载…" : "暂无采样"}}</p>
         <section v-if="statistics" aria-label="本次统计采样" class="cache-sample">
           <small>面板接收于 {{ statistics.receivedAt.toLocaleTimeString() }}</small>
           <dl v-if="cacheOverview?.length" class="cache-metrics">

@@ -53,7 +53,18 @@ func renderApacheSites(sites []core.Site, sitesDir string) (string, int, error) 
 		}
 		return "", 0, nil
 	}
-	return renderApachePublishedSites(r, sites, sitesDir, apachePublishedRemoteIP(r), websiteRoot)
+	text, n, err := renderApachePublishedSites(r, sites, sitesDir, apachePublishedRemoteIP(r), websiteRoot)
+	if err != nil || sitesDir != "/srv/panel/sites" {
+		return text, n, err
+	}
+	old, err := apacheWAFReadStableFile("/etc/panel/apache/httpd.conf", 2<<20)
+	if os.IsNotExist(err) || errors.Is(err, os.ErrNotExist) {
+		return text, n, nil
+	}
+	if err != nil {
+		return "", 0, err
+	}
+	return preserveApacheTuning(string(old), text, n)
 }
 
 func apachePublishedRemoteIP(r runtimecatalog.Release) bool {

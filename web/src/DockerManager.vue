@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { formatPanelDateTime } from "./panelTime";
+import DockerRegistries from "./DockerRegistries.vue";
 import DockerMonitor from "./DockerMonitor.vue";
 import DockerContainerMetrics from "./DockerContainerMetrics.vue";
 import DockerVolumeReferences from "./DockerVolumeReferences.vue";
@@ -1720,7 +1721,7 @@ async function removeVolume(item: DockerVolume) {
         <el-tab-pane label="端口映射" name="ports" />
         <el-tab-pane label="线上镜像" name="online" />
         <el-tab-pane label="镜像" name="images" />
-        <el-tab-pane label="镜像来源" name="sources" />
+        <el-tab-pane label="仓库" name="sources" />
         <el-tab-pane label="网络" name="networks" />
         <el-tab-pane label="卷" name="volumes" />
       </el-tabs>
@@ -1849,7 +1850,8 @@ async function removeVolume(item: DockerVolume) {
         </el-table>
       </template>
       <template v-else-if="tab==='sources'">
-        <p>按本地镜像标签识别仓库来源，未指定仓库的镜像归入 docker.io。</p>
+        <DockerRegistries :api="props.api" />
+        <h3>本地镜像来源</h3>
         <el-table :data="imageSources" empty-text="暂无匹配的本地镜像标签">
           <el-table-column label="仓库域名" prop="registry" min-width="160"/>
           <el-table-column label="标签 / 摘要" prop="tag" min-width="215"/>

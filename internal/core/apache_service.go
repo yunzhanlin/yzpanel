@@ -8,20 +8,30 @@ import (
 )
 
 type ApacheServiceRequest struct {
-	Action   string `json:"action"`
-	Revision string `json:"revision"`
+	Tuning   *ApacheTuning `json:"tuning,omitempty"`
+	Action   string        `json:"action"`
+	Revision string        `json:"revision"`
 }
 type ApacheServiceReceipt struct {
-	State    string `json:"state"`
-	Release  string `json:"release"`
-	PID      int    `json:"pid"`
-	Revision string `json:"revision"`
-	Action   string `json:"action"`
+	Tuning     ApacheTuning `json:"tuning"`
+	Customized bool         `json:"customized"`
+	State      string       `json:"state"`
+	Release    string       `json:"release"`
+	PID        int          `json:"pid"`
+	Revision   string       `json:"revision"`
+	Action     string       `json:"action"`
 }
 
 func (in ApacheServiceRequest) Valid() bool {
+	if in.Action == "tune" {
+		if in.Tuning == nil || !in.Tuning.Valid() {
+			return false
+		}
+	} else if in.Tuning != nil {
+		return false
+	}
 	switch in.Action {
-	case "check", "start", "stop", "reload", "restart":
+	case "tune", "reset-tuning", "check", "start", "stop", "reload", "restart":
 		_, err := hex.DecodeString(in.Revision)
 		return len(in.Revision) == 64 && err == nil
 	}
@@ -62,6 +72,10 @@ func (a *Server) apacheService(w http.ResponseWriter, r *http.Request, u identit
 	valid := err == nil && out.Action == in.Action && len(out.Revision) == 64 && out.Release != "" &&
 		((out.State == "active" && out.PID > 1) || ((out.State == "inactive" || out.State == "failed") && out.PID == 0))
 	switch in.Action {
+	case "tune":
+		valid = valid && out.State == "active" && out.Customized && out.Tuning == *in.Tuning
+	case "reset-tuning":
+		valid = valid && out.State == "active" && !out.Customized
 	case "start", "restart", "reload":
 		valid = valid && out.State == "active"
 	case "stop":

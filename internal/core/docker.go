@@ -283,6 +283,8 @@ func ValidDockerContainerAction(id, action string) bool {
 }
 
 func (a *Server) dockerRoutes(m *http.ServeMux) {
+	m.HandleFunc("GET /api/docker/registries", a.authorize(a.dockerRegistries))
+	m.HandleFunc("POST /api/docker/registries/{action}", a.authorize(a.dockerRegistries))
 	a.dockerVolumeReferenceRoutes(m)
 	a.dockerJobObservationRoutes(m)
 	a.dockerRabbitMQRoutes(m)

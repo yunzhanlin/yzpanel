@@ -151,7 +151,11 @@ func archiveApacheConfigurations(in core.ApplyRequest, r runtimecatalog.Release,
 		sort.SliceStable(oldSites, func(i, j int) bool { return position(oldSites[i]) < position(oldSites[j]) })
 		sort.SliceStable(peers, func(i, j int) bool { return position(peers[i]) < position(peers[j]) })
 		render = func(r runtimecatalog.Release, sites []core.Site, dir string, root func(core.Site, string) (string, error)) (string, int, error) {
-			return renderApachePublishedSites(r, sites, dir, remoteIP, root)
+			text, n, err := renderApachePublishedSites(r, sites, dir, remoteIP, root)
+			if err != nil {
+				return "", 0, err
+			}
+			return preserveApacheTuning(string(original), text, n)
 		}
 	}
 	old, oldCount, e := render(r, oldSites, sitesDir, logicalRoot)
