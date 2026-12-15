@@ -104,7 +104,6 @@ func OpenStore(path string) (*Store, error) {
 	}
 	_, err = db.Exec(`PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;
  CREATE TABLE IF NOT EXISTS schema_migrations(version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL);
- CREATE TABLE IF NOT EXISTS docker_registries(id TEXT PRIMARY KEY,host TEXT NOT NULL,username TEXT NOT NULL,revision TEXT NOT NULL,secret BLOB NOT NULL,UNIQUE(host,username));
  CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY, username TEXT NOT NULL UNIQUE, password_hash BLOB NOT NULL, created_at TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS sessions(token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id), csrf TEXT NOT NULL, expires_at INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS runtime_versions(id TEXT PRIMARY KEY, family TEXT NOT NULL, version TEXT NOT NULL, channel TEXT NOT NULL, source_url TEXT NOT NULL, verification TEXT NOT NULL, UNIQUE(family,version));
@@ -140,6 +139,10 @@ CREATE TABLE IF NOT EXISTS app_registry_compose_dispatch_refusals(job_id TEXT PR
 		return nil, err
 	}
 	s := &Store{DB: db}
+	if err = s.migrateDockerRegistries(); err != nil {
+		db.Close()
+		return nil, err
+	}
 	if err = s.migrate(); err != nil {
 		db.Close()
 		return nil, err

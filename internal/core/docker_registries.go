@@ -12,11 +12,41 @@ import (
 	"strings"
 )
 
+func (s *Store) migrateDockerRegistries() error {
+	const schema = `CREATE TABLE IF NOT EXISTS docker_registries(id TEXT PRIMARY KEY,host TEXT NOT NULL,username TEXT NOT NULL,revision TEXT NOT NULL,secret BLOB NOT NULL,name TEXT NOT NULL,namespace TEXT NOT NULL,note TEXT NOT NULL,UNIQUE(host,username,namespace))`
+	tx, e := s.DB.Begin()
+	if e != nil {
+		return e
+	}
+	defer tx.Rollback()
+	var old int
+	if e = tx.QueryRow("SELECT count(*) FROM pragma_table_info('docker_registries') WHERE name='id' AND NOT EXISTS(SELECT 1 FROM pragma_table_info('docker_registries') WHERE name='namespace')").Scan(&old); e != nil {
+		return e
+	}
+	if old != 0 {
+		if _, e = tx.Exec("ALTER TABLE docker_registries RENAME TO docker_registries_m839"); e != nil {
+			return e
+		}
+	}
+	if _, e = tx.Exec(schema); e != nil {
+		return e
+	}
+	if old != 0 {
+		if _, e = tx.Exec("INSERT INTO docker_registries SELECT id,host,username,revision,secret,host,'','' FROM docker_registries_m839;DROP TABLE docker_registries_m839"); e != nil {
+			return e
+		}
+	}
+	return tx.Commit()
+}
+
 type dockerRegistry struct {
-	ID       string `json:"id"`
-	Host     string `json:"host"`
-	Username string `json:"username"`
-	Revision string `json:"revision"`
+	Name      string `json:"name"`
+	Namespace string `json:"namespace"`
+	Note      string `json:"note"`
+	ID        string `json:"id"`
+	Host      string `json:"host"`
+	Username  string `json:"username"`
+	Revision  string `json:"revision"`
 }
 type registryInput struct {
 	dockerRegistry
@@ -125,7 +155,7 @@ func (a *Server) dockerRegistries(w http.ResponseWriter, r *http.Request, u iden
 	}
 	db := a.Store.DB
 	if r.Method == "GET" {
-		rows, e := db.QueryContext(r.Context(), "SELECT id,host,username,revision FROM docker_registries ORDER BY host,username")
+		rows, e := db.QueryContext(r.Context(), "SELECT id,host,username,revision,name,namespace,note FROM docker_registries ORDER BY host,username")
 		if e != nil {
 			fail(w, 503, "读取仓库失败")
 			return
@@ -134,7 +164,7 @@ func (a *Server) dockerRegistries(w http.ResponseWriter, r *http.Request, u iden
 		list := []dockerRegistry{}
 		for rows.Next() {
 			var v dockerRegistry
-			if rows.Scan(&v.ID, &v.Host, &v.Username, &v.Revision) != nil {
+			if rows.Scan(&v.ID, &v.Host, &v.Username, &v.Revision, &v.Name, &v.Namespace, &v.Note) != nil {
 				fail(w, 503, "仓库记录异常")
 				return
 			}
@@ -170,10 +200,13 @@ func (a *Server) dockerRegistries(w http.ResponseWriter, r *http.Request, u iden
 	defer func() { a.Store.Audit(u.Username, "docker.registry."+action, in.ID, result) }()
 	if action == "check" || action == "tags" {
 		var enc []byte
-		e = db.QueryRow("SELECT host,username,secret FROM docker_registries WHERE id=? AND revision=?", in.ID, in.Revision).Scan(&in.Host, &in.Username, &enc)
+		e = db.QueryRow("SELECT host,username,secret,namespace FROM docker_registries WHERE id=? AND revision=?", in.ID, in.Revision).Scan(&in.Host, &in.Username, &enc, &in.Namespace)
 		if e != nil || !registryHostValid(in.Host) {
 			fail(w, 409, "请刷新仓库列表")
 			return
+		}
+		if action == "tags" && in.Namespace != "" && !strings.HasPrefix(in.Repository, in.Namespace+"/") {
+			in.Repository = in.Namespace + "/" + in.Repository
 		}
 		if action == "tags" && (len(in.Repository) > 255 || !registryRepo.MatchString(in.Repository)) {
 			fail(w, 400, "镜像名称无效")
@@ -190,11 +223,15 @@ func (a *Server) dockerRegistries(w http.ResponseWriter, r *http.Request, u iden
 		defer clear(secret)
 		tags, e := registryQuery(r.Context(), webhookLoopbackAllowlist(nil).httpClient(), in.dockerRegistry, string(secret), in.Repository)
 		if e != nil {
+			if errors.Is(e, errWebhookDestinationDenied) {
+				fail(w, 409, "域名解析到非公网地址，请检查仓库 DNS 或代理设置")
+				return
+			}
 			fail(w, 409, "仓库请求失败，请核对 HTTPS 地址、认证方式和访问权限")
 			return
 		}
 		result = "verified"
-		send(w, 200, map[string]any{"tags": tags})
+		send(w, 200, map[string]any{"tags": tags, "repository": in.Repository})
 		return
 	}
 	if action == "delete" {
@@ -208,6 +245,14 @@ func (a *Server) dockerRegistries(w http.ResponseWriter, r *http.Request, u iden
 			return
 		}
 	} else {
+		in.Name = strings.TrimSpace(in.Name)
+		if in.Name == "" {
+			in.Name = in.Host
+		}
+		if len([]rune(in.Name)) > 100 || len([]rune(in.Note)) > 256 || strings.ContainsAny(in.Name+in.Note, "\x00\r\n") || len(in.Namespace) > 200 || in.Namespace != "" && !registryRepo.MatchString(in.Namespace) {
+			fail(w, 400, "仓库名、命名空间或备注无效")
+			return
+		}
 		if !registryHostValid(in.Host) || len(in.Username) > 128 || strings.TrimSpace(in.Username) != in.Username || strings.ContainsAny(in.Username, ":|\r\n\x00") || len(in.Password) > 4096 || (in.Username == "") != (in.Password == "") {
 			fail(w, 400, "请填写有效域名及配套的账号和令牌")
 			return
@@ -220,9 +265,9 @@ func (a *Server) dockerRegistries(w http.ResponseWriter, r *http.Request, u iden
 			return
 		}
 		if action == "add" {
-			_, e = db.Exec("INSERT INTO docker_registries(id,host,username,revision,secret) VALUES(?,?,?,?,?)", in.ID, in.Host, in.Username, in.Revision, enc)
+			_, e = db.Exec("INSERT INTO docker_registries(id,host,username,revision,secret,name,namespace,note) VALUES(?,?,?,?,?,?,?,?)", in.ID, in.Host, in.Username, in.Revision, enc, in.Name, in.Namespace, in.Note)
 		} else {
-			res, err := db.Exec("UPDATE docker_registries SET host=?,username=?,revision=?,secret=? WHERE id=? AND revision=?", in.Host, in.Username, in.Revision, enc, in.ID, old)
+			res, err := db.Exec("UPDATE docker_registries SET host=?,username=?,revision=?,secret=?,name=?,namespace=?,note=? WHERE id=? AND revision=?", in.Host, in.Username, in.Revision, enc, in.Name, in.Namespace, in.Note, in.ID, old)
 			if err != nil {
 				e = err
 			} else if n, _ := res.RowsAffected(); n != 1 {

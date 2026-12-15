@@ -54,3 +54,29 @@ func TestDockerRegistryLifecycle(t *testing.T) {
 		}
 	}
 }
+
+func TestDockerRegistryUpgrade(t *testing.T) {
+	s := testStore(t)
+	s.encryptionKey = bytes.Repeat([]byte{8}, 32)
+	row := dockerRegistry{ID: ID(), Host: "docker.io", Username: "test", Revision: ID()}
+	encrypted, e := encryptCredential(s.encryptionKey, row.purpose(), []byte("upgrade"))
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, e = s.DB.Exec("DROP TABLE docker_registries;CREATE TABLE docker_registries(id TEXT PRIMARY KEY,host TEXT NOT NULL,username TEXT NOT NULL,revision TEXT NOT NULL,secret BLOB NOT NULL,UNIQUE(host,username))"); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = s.DB.Exec("INSERT INTO docker_registries VALUES(?,?,?,?,?)", row.ID, row.Host, row.Username, row.Revision, encrypted); e != nil {
+		t.Fatal(e)
+	}
+	for range 2 {
+		if e = s.migrateDockerRegistries(); e != nil {
+			t.Fatal(e)
+		}
+	}
+	var name, namespace, note string
+	var enc []byte
+	if e = s.DB.QueryRow("SELECT name,namespace,note,secret FROM docker_registries WHERE id=?", row.ID).Scan(&name, &namespace, &note, &enc); e != nil || name != row.Host || namespace != "" || note != "" || !bytes.Equal(enc, encrypted) {
+		t.Fatal("migration changed identity or secret", e)
+	}
+}

@@ -73,6 +73,15 @@ func (s *Service) loadBalanceAlertFeed(r *http.Request) (core.LoadBalanceAlertFe
 		return feed, nil
 	}
 	lock, err := s.lockWAFObservation()
+	// A scheduled health update can hold the exclusive lock at the exact sampling boundary.
+	for retry := 0; errors.Is(err, errWAFConfigurationBusy) && retry < 5; retry++ {
+		select {
+		case <-r.Context().Done():
+			return feed, r.Context().Err()
+		case <-time.After(100 * time.Millisecond):
+		}
+		lock, err = s.lockWAFObservation()
+	}
 	if err != nil {
 		return feed, err
 	}
