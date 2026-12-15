@@ -1184,6 +1184,8 @@ function mobileDownloadURL(item: unknown): string | undefined {
                 : column === 'unit_usage' && row.unit_usage
                   ? [
                       'PID ' + row.unit_usage.main_pid,
+                      row.unit_usage.uptime_seconds === undefined ? '' : '运行 ' + format('seconds',row.unit_usage.uptime_seconds) + ' 秒',
+                      row.unit_usage.service_restarts === undefined ? '' : '服务自动重启 ' + row.unit_usage.service_restarts + ' 次',
                       row.unit_usage.tasks === undefined ? '' : row.unit_usage.tasks + ' 个任务',
                       row.unit_usage.memory_bytes === undefined ? '' : format('bytes', row.unit_usage.memory_bytes) + ' 内存',
                       row.unit_usage.cpu_seconds === undefined ? '' : format('seconds', row.unit_usage.cpu_seconds) + ' 秒 CPU 累计',

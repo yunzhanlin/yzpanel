@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 type pm2UnitState struct {
@@ -19,9 +21,11 @@ type pm2UnitState struct {
 var pm2InvocationID = regexp.MustCompile(`^[a-f0-9]{32}$`)
 
 const pm2StateProperties = "--property=LoadState,MainPID,InvocationID,ActiveState,SubState,UnitFileState"
-const pm2UsageProperties = ",TasksCurrent,MemoryCurrent,CPUUsageNSec"
+const pm2UsageProperties = ",TasksCurrent,MemoryCurrent,CPUUsageNSec,NRestarts,ActiveEnterTimestampMonotonic"
 
 type pm2UnitUsage struct {
+	Restarts    *uint64  `json:"service_restarts,omitempty"`
+	Uptime      *uint64  `json:"uptime_seconds,omitempty"`
 	MainPID     uint64   `json:"main_pid"`
 	Tasks       *uint64  `json:"tasks,omitempty"`
 	MemoryBytes *uint64  `json:"memory_bytes,omitempty"`
@@ -60,7 +64,16 @@ func (s *Service) readPM2UnitObservation(ctx context.Context, unit string, inclu
 			seconds := float64(cpu) / float64(time.Second)
 			usage.CPUSeconds = &seconds
 		}
-		for _, name := range []string{"TasksCurrent", "MemoryCurrent", "CPUUsageNSec"} {
+		usage.Restarts = systemdPoolCounter(fields["NRestarts"])
+		var clock unix.Timespec
+		if start, err := strconv.ParseUint(fields["ActiveEnterTimestampMonotonic"], 10, 64); err == nil && start > 0 && unix.ClockGettime(unix.CLOCK_MONOTONIC, &clock) == nil {
+			now := uint64(clock.Nano() / 1000)
+			if start <= now {
+				seconds := (now - start) / 1000000
+				usage.Uptime = &seconds
+			}
+		}
+		for _, name := range []string{"TasksCurrent", "MemoryCurrent", "CPUUsageNSec", "NRestarts", "ActiveEnterTimestampMonotonic"} {
 			delete(fields, name)
 		}
 	}

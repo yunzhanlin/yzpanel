@@ -17,6 +17,8 @@ export function pm2ProjectsReadKnown(value: unknown, resourceID = ""): value is 
       const usage = entry.unit_usage;
       if (entry.state_known !== true || entry.state !== 'active' || !row(usage) ||
         !integer(usage.main_pid, 2, 4294967295) ||
+        usage.service_restarts !== undefined && !integer(usage.service_restarts, 0, Number.MAX_SAFE_INTEGER) ||
+        usage.uptime_seconds !== undefined && !integer(usage.uptime_seconds, 0, Number.MAX_SAFE_INTEGER) ||
         usage.tasks !== undefined && !integer(usage.tasks, 0, Number.MAX_SAFE_INTEGER) ||
         usage.memory_bytes !== undefined && !integer(usage.memory_bytes, 0, Number.MAX_SAFE_INTEGER) ||
         usage.cpu_seconds !== undefined && (typeof usage.cpu_seconds !== 'number' || !Number.isFinite(usage.cpu_seconds) || usage.cpu_seconds < 0)) return false;

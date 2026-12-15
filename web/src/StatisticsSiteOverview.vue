@@ -18,7 +18,7 @@ const error = ref("");
 const loading = ref(false);
 const search = ref("");
 const bySite = computed(() => new Map(summary.value?.sites.map(row => [row.id, row])));
-const rank=ref('bytes')
+const rank=ref(airy.value?'bytes':'original')
 const onlyMissing=ref(false)
 const trafficStats=computed(()=>{
  const days=summary.value?.days||[]
@@ -31,9 +31,9 @@ const rows = computed(() => {
   return props.sites
     .filter(site => !term || `${site.name} ${site.domain}`.toLocaleLowerCase().includes(term))
     .map(site => ({ ...site, traffic: bySite.value.get(site.id) }))
-    .filter(row=>!airy.value||!onlyMissing.value||!row.traffic?.log_available)
+    .filter(row=>!onlyMissing.value||!row.traffic?.log_available)
     .sort((a,b)=>{
-      if(!airy.value)return 0
+      if(rank.value==='original')return 0
       const score=(r:typeof a)=>r.traffic?.log_available?(rank.value==='bytes'?r.traffic.today_bytes:r.traffic.today_requests??-1):-1
       return score(b)-score(a)
     });
@@ -90,7 +90,7 @@ onScopeDispose(cancel);
       <el-button :loading="loading" :disabled="!sites.length" @click="refresh">刷新数据</el-button>
     </div>
     <el-alert v-if="error" :title="error" type="warning" :closable="false" />
-    <div v-if="airy&&summary&&hasTraffic" class="traffic-stats">
+    <div v-if="summary&&hasTraffic" :class="airy ? 'traffic-stats' : 'classic-traffic-stats'">
       <dl v-for="[label,value] in trafficStats" :key="label"><dt>{{label}}</dt><dd>{{value}}</dd></dl>
     </div>
     <SiteTrafficChart v-if="summary && hasTraffic" :days="summary.days" :partial="summary.partial"
@@ -101,8 +101,8 @@ onScopeDispose(cancel);
 
     <div v-if="sites.length" class="statistics-site-toolbar statistics-site-table-heading">
       <h3>各站点今日流量</h3>
-      <template v-if="airy"><el-select v-model="rank" aria-label="流量排名方式" style="width:132px"><el-option label="流量排行" value="bytes"/><el-option label="请求排行" value="requests"/></el-select>
-      <el-checkbox v-model="onlyMissing" :disabled="!summary">仅看日志缺失</el-checkbox></template>
+      <el-select v-model="rank" aria-label="流量排名方式" style="width:132px"><el-option label="默认顺序" value="original"/><el-option label="流量排行" value="bytes"/><el-option label="请求排行" value="requests"/></el-select>
+      <el-checkbox v-model="onlyMissing" :disabled="!summary">仅看日志缺失</el-checkbox>
       <el-input v-model="search" clearable maxlength="128" aria-label="筛选统计站点" placeholder="搜索网站名称或域名" />
     </div>
     <el-table v-if="sites.length" :data="rows" row-key="id" empty-text="没有匹配的网站">
@@ -125,6 +125,10 @@ onScopeDispose(cancel);
 </template>
 
 <style scoped>
+.classic-traffic-stats { display:grid; grid-template-columns:repeat(auto-fit,minmax(135px,1fr)); gap:12px; }
+.classic-traffic-stats dl { margin:0; }
+.classic-traffic-stats dt { color:var(--el-text-color-secondary); font-size:13px; }
+.classic-traffic-stats dd { margin:4px 0 0; font-weight:600; font-variant-numeric:tabular-nums; }
 .statistics-site-overview { display: grid; gap: 12px; }
 .statistics-site-toolbar { display: flex; justify-content: space-between; align-items: center; gap: 8px 16px; flex-wrap: wrap; }
 .statistics-site-toolbar h3 { margin: 0; }

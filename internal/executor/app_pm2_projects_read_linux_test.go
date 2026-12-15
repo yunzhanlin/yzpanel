@@ -213,7 +213,7 @@ func TestPM2ProjectsGETReturnsUsageOnlyForAnObservedRunningUnit(t *testing.T) {
 		if active {
 			state = pm2TestState("active", "disabled")
 		}
-		return pm2TestStateText(state) + "TasksCurrent=3\nMemoryCurrent=1048576\nCPUUsageNSec=750000000\n", nil
+		return pm2TestStateText(state) + "TasksCurrent=3\nMemoryCurrent=1048576\nCPUUsageNSec=750000000\nNRestarts=0\nActiveEnterTimestampMonotonic=1\n", nil
 	}
 	for _, running := range []bool{true, false} {
 		active = running
@@ -230,7 +230,7 @@ func TestPM2ProjectsGETReturnsUsageOnlyForAnObservedRunningUnit(t *testing.T) {
 		}
 		usage := row["unit_usage"].(map[string]any)
 		if row["state"] != "active" || usage["main_pid"].(float64) < 2 || usage["tasks"] != float64(3) ||
-			usage["memory_bytes"] != float64(1048576) || usage["cpu_seconds"] != .75 {
+			usage["memory_bytes"] != float64(1048576) || usage["cpu_seconds"] != .75 || usage["service_restarts"] != float64(0) || usage["uptime_seconds"] == nil {
 			t.Fatalf("actual service observation was replaced or lost: %+v", row)
 		}
 	}
