@@ -29,6 +29,20 @@ const rows = computed(() =>
   running.value.slice((page.value - 1) * 8, page.value * 8),
 );
 const samples = ref<Record<string, Sample | null>>({});
+const previous = ref<Record<string, Sample | null>>({});
+function throughput(id: string, field: "network_rx_bytes" | "network_tx_bytes") {
+  const before = previous.value[id], after = samples.value[id];
+  if (!before || !after) return "—";
+  const ms = Date.parse(after.observed_at) - Date.parse(before.observed_at);
+  const a = before[field], b = after[field];
+  if (ms <= 0 || a == null || b == null || b < a || !Number.isSafeInteger(a) || !Number.isSafeInteger(b)) return "—";
+  const speed = (b - a) * 1000 / ms;
+  return (speed < 1024 ? speed.toFixed(1) + " B" : bytes(speed)) + "/s";
+}
+function memoryUsage(s?: Sample | null) {
+  if (s?.memory_bytes == null || !s.memory_limit_bytes) return "—";
+  return (100 * s.memory_bytes / s.memory_limit_bytes).toFixed(1) + "%";
+}
 let epoch = 0,
   timer: ReturnType<typeof setTimeout> | undefined;
 function bytes(n: number | null) {
@@ -64,7 +78,10 @@ async function refresh() {
           ].every((v) => v === null || (Number.isFinite(v) && v >= 0))
         )
           throw Error();
-        if (token === epoch) samples.value[id] = s;
+        if (token === epoch) {
+          previous.value[id] = samples.value[id] ?? null;
+          samples.value[id] = s;
+        }
       } catch {
         if (token === epoch) samples.value[id] = null;
       }
@@ -85,6 +102,7 @@ watch(running, () => {
 watch(
   rows,
   () => {
+    previous.value = {};
     samples.value = {};
     void refresh();
   },
@@ -134,13 +152,15 @@ onBeforeUnmount(() => {
     <el-table-column label="内存 / 上限" min-width="176"
       ><template #default="{ row }"
         >{{ bytes(samples[row.Id]?.memory_bytes ?? null) }} /
-        {{ bytes(samples[row.Id]?.memory_limit_bytes ?? null) }}</template
+        {{ bytes(samples[row.Id]?.memory_limit_bytes ?? null) }}
+        <small>使用率 {{ memoryUsage(samples[row.Id]) }}</small></template
       ></el-table-column
     >
     <el-table-column label="接收 / 发送" min-width="180"
       ><template #default="{ row }"
         >{{ bytes(samples[row.Id]?.network_rx_bytes ?? null) }} /
-        {{ bytes(samples[row.Id]?.network_tx_bytes ?? null) }}</template
+        {{ bytes(samples[row.Id]?.network_tx_bytes ?? null) }}
+        <small>{{ throughput(row.Id, "network_rx_bytes") }} / {{ throughput(row.Id, "network_tx_bytes") }}</small></template
       ></el-table-column
     >
     <el-table-column label="进程" width="70"
@@ -176,6 +196,7 @@ onBeforeUnmount(() => {
   color: var(--el-text-color-secondary);
 }
 small {
+  font-variant-numeric: tabular-nums;
   display: block;
   color: var(--el-text-color-secondary);
 }

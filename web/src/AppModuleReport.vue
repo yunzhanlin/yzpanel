@@ -95,6 +95,12 @@ const matchingLoadBalanceEntries = computed(() => {
   });
 });
 const taskQuery=ref(''),taskManagedOnly=ref(false);
+const hiddenProcessColumns = ref<string[]>([]);
+function toggleProcessColumn(column: string) {
+  if (column === "name" || column === "pid" || column === "managed") return;
+  const hidden = hiddenProcessColumns.value;
+  hiddenProcessColumns.value = hidden.includes(column) ? hidden.filter(key => key !== column) : [...hidden, column];
+}
 const taskSample = computed(() => props.id === 'task-manager' ? taskSampleTime(props.report) : undefined);
 const taskExport = computed(() => props.id === "task-manager"
   ? taskSnapshotExport(props.report, taskQuery.value, taskManagedOnly.value)
@@ -788,7 +794,7 @@ function columns(values: any[], key: string) {
     return ['site_id', 'enabled', 'watcher_state', ...(values.some(row => typeof row?.monitor_php_changes === 'boolean') ? ['monitor_php_changes'] : []), 'interval', 'next_run_at', 'last_check_at', 'last_state', 'last_error'];
 	if(props.id==='pm2-manager'&&values.some(value=>value&&typeof value==='object'&&value.pm2_operation_id))return ['resource_id','pm2_operation_id','state','previous_revision','next_revision','created_at','previous_running','previous_boot_enabled'];
 	if(props.id==='pm2-manager'&&values.some(value=>value&&typeof value==='object'&&(value.app||'instances' in value)))return ['id','site_id','state','configuration_state','boot_enabled','state_known','entry','port','instances', ...(key==='apps' && props.report.projects_readonly===true ? ['unit_usage'] : []),'memory_mb','revision','environment_keys','error'];
-  if(props.id==='task-manager'&&values.some(value=>value&&typeof value==='object'&&'pid' in value))return taskProcessColumns(values);
+  if(props.id==='task-manager'&&values.some(value=>value&&typeof value==='object'&&'pid' in value))return taskProcessColumns(values).filter(column => !hiddenProcessColumns.value.includes(column));
   if(props.id==="files-sync" && values.some(value=>value && value.backup_archive_state))return ["backup_transaction_id","remote_target_id","revision","backup_bytes","backup_archive_state","backup_snapshot_sha256","pending_recovery","content_verified"];
   if(props.id==="files-sync" && values.some(value=>value && value.backup_transaction_id))return ["backup_transaction_id","remote_target_id","revision","backup_bytes","backup_files","pending_recovery"];
   if(props.id==="files-sync" && values.some(value=>value && value.remote_target_revision))return ["id","remote_target_id","site_id","enabled","realtime","watcher_state","watch_directories","watch_overflows","watch_error","plan_revision","remote_target_revision","interval","next_run_at","last_trigger","change_sequence","consumed_sequence","pending_sequence","last_state","pending_job_id","last_job_id","last_finished_at","last_error","excludes"];
@@ -993,6 +999,14 @@ function mobileDownloadURL(item: unknown): string | undefined {
       </h4>
       <div v-if="id==='task-manager'&&key==='processes'" class="task-snapshot-filter" role="region" aria-label="筛选当前进程快照">
         <el-input v-model="taskQuery" aria-label="筛选当前快照的进程名称或 PID" placeholder="进程名称或 PID（当前快照）" maxlength="128" clearable />
+        <el-popover placement="bottom" trigger="click" :width="200">
+          <template #reference><el-button>设置表头</el-button></template>
+          <div v-for="field in taskProcessColumns(values)" :key="field">
+            <el-checkbox :model-value="!hiddenProcessColumns.includes(field)" :disabled="['name','pid','managed'].includes(field)"
+              @change="toggleProcessColumn(field)">{{ reportLabel(field) }}</el-checkbox>
+          </div>
+          <el-button link @click="hiddenProcessColumns = []">恢复全部列</el-button>
+        </el-popover>
         <el-checkbox v-model="taskManagedOnly">仅云栈受管进程（包括不可终止项）</el-checkbox>
         <p v-if="taskSample" aria-label="进程采样时间">采样时间 {{ formatPanelDateTime(taskSample.sampled_at) }} · 采样窗口 {{ taskSample.sample_interval_ms }} 毫秒</p>
         <el-button :disabled="!taskExport?.exported_processes" @click="downloadTaskSnapshot">下载筛选结果（JSON）</el-button>

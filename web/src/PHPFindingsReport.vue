@@ -52,6 +52,7 @@ const offset = ref(0);
 const limit = 20;
 watch(() => props.report, () => { search.value = severity.value = ""; });
 watch([search, severity, () => props.report], () => { offset.value = 0; }, { flush: "sync" });
+const highCount = computed(() => scan.value?.findings.filter(row => row.severity === "high").length ?? 0);
 const matches = computed(() => {
   const term = search.value.trim().toLowerCase();
   return scan.value?.findings.filter(finding =>
@@ -83,10 +84,11 @@ function proposeException(row: Finding) {
       <p>确认误报后可为当前文件摘要添加扫描例外。</p>
       <div class="php-scan-tools">
         <el-input v-model="search" aria-label="筛选当前扫描结果" placeholder="按路径或规则筛选当前结果" maxlength="128" clearable />
-        <el-select v-model="severity" aria-label="筛选风险级别" placeholder="所有风险级别" clearable>
-          <el-option label="高风险" value="high" />
-          <el-option label="需核对" value="warning" />
-        </el-select>
+        <el-radio-group v-model="severity" aria-label="筛选风险级别">
+          <el-radio-button value="">全部 {{ scan.findings_count }}</el-radio-button>
+          <el-radio-button value="high">高风险 {{ highCount }}</el-radio-button>
+          <el-radio-button value="warning">需核对 {{ scan.findings_count - highCount }}</el-radio-button>
+        </el-radio-group>
       </div>
       <el-table :data="page" :empty-text="scan.findings_count ? '当前筛选无匹配项' : '本次扫描无规则命中'">
         <el-table-column label="网站内文件" min-width="200">
@@ -121,8 +123,8 @@ function proposeException(row: Finding) {
 .php-scan h3, .php-scan p { margin: 0; }
 .php-scan-heading p, .php-scan-line { color: var(--el-text-color-secondary); font-size: 13px; overflow-wrap: anywhere; }
 .php-scan-line { display: block; }
-.php-scan-tools { display: grid; grid-template-columns: 2fr minmax(140px, 1fr); gap: 10px; }
+.php-scan-tools { display: flex; flex-wrap: wrap; gap: 10px; font-variant-numeric: tabular-nums; }
 .php-scan-evidence { margin: 4px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .php-scan nav { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-@media (max-width: 600px) { .php-scan-tools { grid-template-columns: 1fr; } }
+.php-scan-tools .el-input { flex: 1 1 240px; }
 </style>

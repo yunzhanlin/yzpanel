@@ -66,10 +66,20 @@ const availableStates = computed(() => {
   const values = [...report.value.rows.map(row => row[field]), stateFilter.value].filter(Boolean);
   return [...new Set(values)].sort();
 });
+const protocol = ref("");
+const protocols = computed(() => activeView.value === "network"
+  ? [...new Set([...(report.value?.rows ?? []).map(row => row.protocol), protocol.value].filter(Boolean))].sort()
+  : []);
+function sortValue(row: Record<string, string>, field: string) {
+  const value = row[field];
+  if (["uid", "gid", "receive_queue", "send_queue"].includes(field) && /^\d+$/.test(value)) return Number(value);
+  return value;
+}
 const rows = computed(() => {
   const term = query.value.trim().toLocaleLowerCase();
   const fields = Object.keys(columns.value || {});
   return report.value?.rows.filter(row =>
+    (!protocol.value || row.protocol === protocol.value) &&
     (!stateFilter.value || row[stateField.value] === stateFilter.value) &&
     (!term || fields.some(field => row[field].toLocaleLowerCase().includes(term) ||
       stateLabel(field, row[field]).toLocaleLowerCase().includes(term))),
@@ -222,6 +232,7 @@ watch([() => props.active, () => props.enabled, activeView, sourceURL, () => pro
   report.value = undefined;
   query.value = "";
   stateFilter.value = "";
+  protocol.value = "";
   error.value = "";
   busy.value = false;
   void refresh();
@@ -239,12 +250,16 @@ onBeforeUnmount(() => { viewGeneration++; request?.abort(); });
       <el-segmented v-if="view === 'startup' && sysvStartup" v-model="startupSource" :options="startupSources" aria-label="启动项来源" />
       <div class="inventory-controls">
         <el-input v-model="query" clearable aria-label="搜索清单" placeholder="搜索清单" />
+        <el-select v-if="activeView === 'network'" v-model="protocol" aria-label="筛选网络协议">
+          <el-option value="" label="全部协议" />
+          <el-option v-for="name in protocols" :key="name" :label="name" :value="name" />
+        </el-select>
         <el-select v-if="stateField" v-model="stateFilter" aria-label="筛选清单状态">
           <el-option value="" label="全部状态" />
           <el-option v-for="state in availableStates" :key="state" :label="stateLabel(stateField, state)" :value="state" />
         </el-select>
         <el-button :loading="busy" :disabled="!!repairing" @click="refresh">刷新清单</el-button>
-        <span v-if="report">检查时间 {{ formatPanelDateTime(report.checked_at) }}</span>
+        <span v-if="report">匹配 {{ rows.length }} / {{ report.rows.length }} · {{ formatPanelDateTime(report.checked_at) }}</span>
       </div>
       <p v-if="activeView === 'critical-files'">核查文件所有者、权限和实际内核锁定标记。系统配置、Cron 目录和各任务文件均可独立锁定。</p>
       <el-alert v-if="repaired" :title="repaired" type="success" :closable="false" />
@@ -254,7 +269,7 @@ onBeforeUnmount(() => { viewGeneration++; request?.abort(); });
         type="warning" :closable="false" />
       <el-table v-if="report && (report.available || report.rows.length > 0)" :data="rows" empty-text="当前没有符合条件的记录">
         <el-table-column v-for="(label, field) in columns" :key="field" :prop="field" :label="label"
-          :min-width="['description', 'source', 'path'].includes(field) ? 220 : 120" sortable>
+          :min-width="['description', 'source', 'path'].includes(field) ? 220 : 120" sortable :sort-by="(row: Record<string, string>) => sortValue(row, field)">
           <template #default="{ row }">{{ stateLabel(field, row[field]) }}</template>
         </el-table-column>
         <el-table-column v-if="canInspectService" label="操作" width="96">

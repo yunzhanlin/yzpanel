@@ -9,7 +9,7 @@ const emit=defineEmits<{channels:[]}>()
 const snapshot=ref<Snapshot>(), query=ref(''), error=ref(''), busy=ref(false), auto=ref(!props.alerts), nodes=ref(false)
 const protocol=ref('all'),sampled=ref('')
 const filtered=computed(()=>snapshot.value?.rows.filter(r=>(protocol.value==="all"||r.protocol===protocol.value)&&Boolean(r.address)===(props.alerts||nodes.value) &&
-  (r.domain+' '+r.address).toLowerCase().includes(query.value.trim().toLowerCase()))??[])
+  [r.domain,r.address,r.protocol,r.port].join(' ').toLowerCase().includes(query.value.trim().toLowerCase()))??[])
 const policies=[['all','故障及恢复'],['failure','仅故障'],['mute','静默']]
 let timer:ReturnType<typeof setInterval>
 async function refresh(row?:Row,policy?:string){
@@ -34,7 +34,7 @@ onUnmounted(()=>clearInterval(timer))
       <el-select v-if="stream" v-model="protocol" aria-label="统计协议" style="width:118px">
         <el-option label="全部协议" value="all"/><el-option label="TCP" value="tcp"/><el-option label="UDP" value="udp"/>
       </el-select>
-      <el-input v-model="query" placeholder="搜索域名或节点" clearable aria-label="搜索域名或节点"/>
+      <el-input v-model="query" :placeholder="stream ? '搜索协议、端口或节点' : '搜索域名或节点'" clearable aria-label="搜索域名或节点"/>
       <el-checkbox v-if="!alerts" v-model="auto">每 2 秒刷新</el-checkbox>
       <el-button :loading="busy" @click="refresh()">刷新</el-button>
       <el-button v-if="alerts" @click="emit('channels')">配置推送通道</el-button>
