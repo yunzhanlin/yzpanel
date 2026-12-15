@@ -193,7 +193,7 @@ func (s *Service) applyApacheSites(ctx context.Context, sites []core.Site, add f
 		wasEnabled = true
 	}
 	rollback := func() error {
-		var restoreErr error
+		var restoreErr, serviceErr error
 		if hadOld {
 			restoreErr = errors.Join(restoreErr, atomicWrite(s.Config.ApacheSiteConfig, old, 0644))
 		} else {
@@ -202,17 +202,17 @@ func (s *Service) applyApacheSites(ctx context.Context, sites []core.Site, add f
 			}
 		}
 		if wasEnabled {
-			_, e = s.Config.Run(context.Background(), "/usr/bin/systemctl", "enable", "panel-apache")
+			_, serviceErr = s.Config.Run(context.Background(), "/usr/bin/systemctl", "enable", "panel-apache")
 		} else {
-			_, e = s.Config.Run(context.Background(), "/usr/bin/systemctl", "disable", "panel-apache")
+			_, serviceErr = s.Config.Run(context.Background(), "/usr/bin/systemctl", "disable", "panel-apache")
 		}
-		restoreErr = errors.Join(restoreErr, e)
+		restoreErr = errors.Join(restoreErr, serviceErr)
 		if wasActive {
-			_, e = s.Config.Run(context.Background(), "/usr/bin/systemctl", "restart", "panel-apache")
+			_, serviceErr = s.Config.Run(context.Background(), "/usr/bin/systemctl", "restart", "panel-apache")
 		} else {
-			_, e = s.Config.Run(context.Background(), "/usr/bin/systemctl", "stop", "panel-apache")
+			_, serviceErr = s.Config.Run(context.Background(), "/usr/bin/systemctl", "stop", "panel-apache")
 		}
-		return errors.Join(restoreErr, e)
+		return errors.Join(restoreErr, serviceErr)
 	}
 	if count == 0 {
 		if wasActive || wasEnabled {
