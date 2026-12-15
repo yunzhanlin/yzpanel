@@ -334,7 +334,7 @@ func observeMySQLRehearsal(ctx context.Context, p mysqlRehearsalPlan, rec mysqlR
 	if _, err = mysqlRehearsalCgroupBudget(ctx, p); err != nil {
 		return rec, err
 	}
-	identity, err := captureMySQLRehearsalState(mysqlRehearsalNativeFS(), p, uint32(uid))
+	identity, err := captureRunningRehearsalState(p, pid, start, uint32(uid))
 	if err != nil {
 		return rec, err
 	}
