@@ -36,6 +36,8 @@ const props = defineProps<{
 const emit = defineEmits<{ activate: [id: string]; references: [id: string]; sites: []; waf:[id:string] }>();
 const open = ref(false), loading = ref(false), error = ref(""), tab = ref("status"), selected = ref("");
 const info = ref<Inspection | null>(null);
+const memoryBlocked = computed(() => !info.value?.config_check_ok &&
+  /^(?:无法核对可用内存|可用内存不足)，未启动 Nginx 配置校验/.test(info.value?.config_check_output ?? ""));
 const reloading = ref(false);
 const serviceAction = ref<ServiceAction>();
 const serviceJob = ref("");
@@ -325,7 +327,7 @@ defineExpose({ inspect, openReload });
             <div class="svc-kpis">
               <button @click="tab='versions'">全机网站入口<strong>{{shortVersion}}</strong></button>
               <button @click="tab='load'">主进程 PID<strong>{{info.main_pid||'未运行'}}</strong></button>
-              <button @click="tab='config'">配置检查<strong>{{info.config_restricted?'权限受限':info.config_check_ok?'通过':'未通过'}}</strong></button>
+              <button @click="tab='config'">配置检查<strong>{{info.config_restricted?'权限受限':info.config_check_ok?'通过':memoryBlocked?'未执行':'未通过'}}</strong></button>
               <button @click="tab='versions'">可用版本<strong>{{versions.filter(v=>['installed','verified_base'].includes(v.status)).length}} 个</strong></button>
             </div>
             <div v-if="!selected || selected === info.selected_id" class="nginx-service-actions svc-actions">
@@ -352,7 +354,8 @@ defineExpose({ inspect, openReload });
         <div v-loading="loading" class="nginx-status-body">
           <el-alert v-if="info?.config_restricted" title="全机配置文件限完整主机管理员查看" type="info" :closable="false" />
           <template v-else-if="info">
-            <el-alert :title="info.config_check_ok ? '当前配置检查通过' : '当前配置检查失败'" :type="info.config_check_ok ? 'success' : 'error'" :closable="false" />
+            <el-alert v-if="memoryBlocked" :title="info.config_check_output" type="warning" :closable="false" />
+            <el-alert v-else :title="info.config_check_ok ? '当前配置检查通过' : '当前配置检查失败'" :type="info.config_check_ok ? 'success' : 'error'" :closable="false" />
             <p class="nginx-config-path">{{ info.config_path }}</p>
             <ConfigBrowser class="nginx-config-code-reader" :content="info.config_content" name="nginx.conf" search-label="查找配置指令" download="nginx.conf"/>
             <div class="svc-tools"><el-button v-if="!selected || selected===info.selected_id" type="primary" @click="tab='tuning'">调整工作进程与连接数</el-button>
