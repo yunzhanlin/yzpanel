@@ -1775,7 +1775,7 @@ defineExpose({ show });
         <p v-if="pm2ConfigurationAbsent">当前未发现已接受记录。取消会持久关闭原操作标识，阻止延迟请求执行；不会改动项目配置或启停服务。</p>
       </div>
       <template v-if="definition && workspaceReady">
-        <div class="app-management-status">
+        <div class="app-management-status module-toolbar">
           <el-tag :type="healthy ? 'success' : 'warning'">{{
             installedUnknown ? "安装状态待核对" : installed
               ? healthy
@@ -1783,6 +1783,11 @@ defineExpose({ show });
                 : "已安装 · 需要核对"
               : "未安装"
           }}</el-tag>
+          <code v-if="installedVersion && !installedUnknown">{{installedVersion}}</code>
+          <el-select v-if="sidebarTabs && !['website-analytics','apache-waf'].includes(definition.id)" :model-value="null" :disabled="busy" filterable
+            aria-label="查找应用功能" placeholder="查找应用功能" @change="(id:string)=>{if(activeTab!==id){activeTab=id;tabChanged(id)}}">
+            <el-option v-for="section in workspace.filter(item => item.id !== 'php-exceptions' || installed && !installedUnknown && canManageHost)" :key="section.id" :value="section.id" :label="section.label"/>
+          </el-select>
         </div>
         <el-alert v-if="installedUnknown" title="安装记录的身份、权限或内容无法核对，不能据此认定未安装；暂停安装、配置和卸载，保留原记录，请先核对。" type="warning" :closable="false" />
         <el-alert
@@ -2469,6 +2474,7 @@ defineExpose({ show });
 .http-health-toggle { display:flex; align-items:center; justify-content:space-between; gap:12px; max-width:460px; font-size:13px; color:#526373; }
 .balance-wide {grid-column:1/-1;min-width:0}
 .balance-toolbar {display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px;color:var(--el-text-color-regular);font-size:13px}
+.module-toolbar{gap:10px;flex-wrap:wrap}.module-toolbar .el-select{margin-left:auto;width:min(220px,100%)}
 .module-manager-tabs details {line-height:1.7;margin:8px 0;color:var(--el-text-color-regular)}
 .module-manager-tabs summary {cursor:pointer}
 .node-line {

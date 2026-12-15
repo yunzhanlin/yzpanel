@@ -82,6 +82,13 @@ let hashFieldReadSequence = 0;
 let keyInfoReadSequence = 0;
 let keysLoadSequence = 0;
 const instances = ref<Instance[]>([]);
+const instanceQuery=ref(""),instanceFilter=ref("all")
+const visibleInstances=computed(()=>instances.value.filter(row=>
+  [row.name,row.release_id,row.id,String(row.port)].some(s=>s.toLowerCase().includes(instanceQuery.value.trim().toLowerCase())) &&
+  (instanceFilter.value==="all" || instanceFilter.value===row.status ||
+   instanceFilter.value==="session"&&!!row.php_session_site_id ||
+   instanceFilter.value==="pressure"&&row.status==="running"&&row.max_memory_mb>0&&
+   (row.used_memory??0)>=row.max_memory_mb*1048576*0.8)))
 const loadOpen = ref(false), loadInstanceID = ref("");
 const configurationInstance = ref<Instance>();
 const loadInstance = computed(() => instances.value.find(item => item.id === loadInstanceID.value));
@@ -307,7 +314,7 @@ async function refresh() {
 async function open(instanceID?: string, db = 0) {
   const token = managerToken();
   if (!managerCurrent(token)) return;
-  drawer.value = true;
+  instanceQuery.value="";instanceFilter.value="all";drawer.value = true;
   await refresh();
   if (!managerCurrent(token) || !drawer.value) return;
   if (instanceID) {
@@ -737,10 +744,16 @@ defineExpose({ open, refresh });
         >
       </div>
     </div>
+    <div class="redis-instance-filters">
+      <el-input v-model="instanceQuery" style="width:min(260px,100%)" placeholder="实例、版本或端口" aria-label="搜索 Redis 实例" clearable/>
+      <el-select v-model="instanceFilter" style="width:165px" aria-label="Redis 实例筛选">
+        <el-option v-for="m in [['all','全部实例'],['running','运行中'],['stopped','已停止'],['session','PHP 会话'],['pressure','内存使用 ≥ 80%']]" :key="m[0]" :value="m[0]" :label="m[1]"/>
+      </el-select>
+    </div>
     <el-table
       v-loading="loading"
-      :data="instances"
-      empty-text="尚未创建 Redis 实例"
+      :data="visibleInstances"
+      :empty-text="instances.length?'暂无匹配实例':'尚未创建 Redis 实例'"
       class="redis-table"
     >
       <el-table-column label="实例" min-width="150"
@@ -765,6 +778,12 @@ defineExpose({ open, refresh });
           <span v-else>—</span></template
         ></el-table-column
       >
+      <el-table-column label="命令/秒" width="100" prop="load.commands_per_second" sortable>
+        <template #default="{row}">{{row.status==='running'&&row.load?loadNumber(row.load.commands_per_second):'—'}}</template>
+      </el-table-column>
+      <el-table-column label="命中率" width="115">
+        <template #default="{row}">{{row.status==='running'&&row.load?hitRate(row.load):'—'}}</template>
+      </el-table-column>
       <el-table-column label="连接" width="75">
         <template #default="{ row }">{{ loadNumber(row.clients) }}</template>
       </el-table-column>
@@ -1031,6 +1050,7 @@ defineExpose({ open, refresh });
 .redis-summary .green {
   color: #08a858;
 }
+.redis-instance-filters{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:12px}
 .redis-summary .redis-actions {
   display: flex;
   align-items: center;

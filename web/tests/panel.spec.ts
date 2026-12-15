@@ -536,3 +536,27 @@ test("磁盘清理仅移动复核通过且主动选择的临时文件",async({pa
   await expect(page.locator(".system-cleanup")).toContainText("已删除 1 项")
   expect(applied).toBe(true)
 })
+
+test("RabbitMQ 直达唯一运行项目，区分积压和未采样消费者",async({page})=>{
+  await balanceStore(page)
+  const id="rabbitmq",project="b".repeat(32)
+  const app={id,target:"rabbitmq-440",provider:"compose",name:"RabbitMQ",version:"4.4.0-compat1",category:"database",summary:"消息队列",stage:"ready",capabilities:[]}
+  await page.route("**/api/app-registry*",r=>r.fulfill({json:{catalog:{schema_version:1,apps:[app]},source:{source:"test",stale:false},status:[{id,installed:true,healthy:true,state_known:true,version_known:true,installed_version:app.version,supported:true}]}}))
+  await page.route("**/api/docker/projects",r=>r.fulfill({json:{projects:[{id:project,template_id:app.target,name:"mq",services:1,containers:1,running:1,healthy:1,state:"running",created_at:"2026-12-10T12:00:00Z"}]}}))
+  await page.route("**/api/docker/projects/*/rabbitmq-queues?*",r=>{
+    const inventory=r.request().url().includes("vhosts_only")
+    return r.fulfill({json:{project_id:project,observed_at:"2026-12-10T12:00:00Z",virtual_hosts:["/"],virtual_host:inventory?"":"/",
+      queues:inventory?[]:[0,null,2].map((consumers,i)=>({name:"q"+i,state:"running",type:"classic",durable:true,messages_ready:i+3,messages_unacknowledged:1,consumers}))}})
+  })
+  await page.goto("/")
+  await page.locator(".sidebar nav").getByRole("button",{name:"软件商店"}).click()
+  await page.getByRole("button",{name:"已安装管理",exact:true}).click()
+  await page.locator(".software-installed tbody tr").filter({hasText:"RabbitMQ"}).getByRole("button",{name:"设置",exact:true}).click()
+  const dialog=page.getByRole("dialog",{name:/RabbitMQ 队列/})
+  await expect(dialog.locator(".queue-summary")).toContainText("待核对")
+  await expect(dialog.locator(".queue-summary")).toContainText("12")
+  await dialog.locator(".queue-filters .el-select").last().click()
+  await page.getByRole("option",{name:"积压且无消费者"}).click()
+  await expect(dialog.locator("tbody tr")).toHaveCount(1)
+  await expect(dialog.locator("tbody tr")).toContainText("q0")
+})

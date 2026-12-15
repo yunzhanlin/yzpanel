@@ -524,6 +524,7 @@ func (s *Service) switchApacheRuntime(ctx context.Context, request core.ApacheRu
 }
 
 func (s *Service) apacheRuntimeRoutes(m *http.ServeMux) {
+	m.HandleFunc("GET /v1/apache/monitor", s.apacheMonitor)
 	m.HandleFunc("GET /v1/apache/runtime/jobs/{id}", func(w http.ResponseWriter, r *http.Request) {
 		id := r.PathValue("id")
 		if !core.ValidID(id) {

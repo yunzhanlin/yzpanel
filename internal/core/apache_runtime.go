@@ -82,6 +82,20 @@ func (s *Store) apacheRuntimeDispatch(ctx context.Context, j Job) (ApacheRuntime
 }
 
 func (a *Server) apacheRuntimeRoutes(m *http.ServeMux) {
+	m.HandleFunc("GET /api/runtimes/apache/monitor", a.authorize(func(w http.ResponseWriter, r *http.Request, u identity) {
+		w.Header().Set("Cache-Control", "no-store")
+		access, e := readUserAccessContext(r.Context(), a.Store.DB, u.ID)
+		if e != nil || !fullAdministrator(access) || len(access.SiteIDs) != 0 {
+			fail(w, 403, "需要完整主机管理员权限")
+			return
+		}
+		var result map[string]any
+		if err := a.Executor.Call(r.Context(), "GET", "/v1/apache/monitor", nil, &result); err != nil {
+			fail(w, 503, "无法核对 Apache 负载和配置")
+			return
+		}
+		send(w, 200, result)
+	}))
 	m.HandleFunc("GET /api/runtimes/apache", a.authorize(func(w http.ResponseWriter, r *http.Request, u identity) {
 		var result map[string]any
 		if err := a.Executor.Call(r.Context(), "GET", "/v1/apache/runtime", nil, &result); err != nil {

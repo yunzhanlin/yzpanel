@@ -130,6 +130,15 @@ const active = computed(
   () =>
     workspace.value?.state === "running" && workspace.value?.healthy === true,
 );
+const metricQuery=ref("")
+const metricNames:Record<string,string>={
+  bytes:"缓存占用（字节）",limit_maxbytes:"内存上限（字节）",get_hits:"读取命中",get_misses:"读取未命中",
+  evictions:"累计淘汰",curr_connections:"当前连接",total_connections:"累计连接",curr_items:"当前缓存项",
+  cmd_get:"读取次数",cmd_set:"写入次数",bytes_read:"接收字节",bytes_written:"发送字节",uptime:"运行秒数"
+}
+const metricRows=computed(()=>Object.entries(statistics.value?.entries??{}).filter(([name])=>
+  (name+" "+(metricNames[name]??"")).toLowerCase().includes(metricQuery.value.trim().toLowerCase())).map(([name,value])=>({name,value,label:metricNames[name]??"—"})))
+watch([selected,statisticsGroup],()=>{metricQuery.value=""},{flush:"sync"})
 const cacheOverview = computed(() => statisticsGroup.value === "basic" && statistics.value
   ? memcachedOverview(statistics.value.entries) : undefined);
 watch([active, selected, statisticsGroup], () => { statistics.value = undefined; }, { flush: "sync" });
@@ -1039,21 +1048,23 @@ defineExpose({ open });
             </el-table-column>
           </el-table>
         </section>
+        <div v-if="statistics" class="workspace-toolbar">
+          <el-input v-model="metricQuery" style="width:min(260px,100%)" aria-label="搜索 Memcached 指标" placeholder="输入指标名称" clearable/>
+          <el-button v-for="[key,label] in [['bytes','字节'],['hits','命中'],['misses','未命中'],['evict','淘汰'],['conn','连接']]" :key="key" size="small" @click="metricQuery=key">{{label}}</el-button>
+        </div>
         <el-table
           v-if="statistics"
-          :data="
-            Object.entries(statistics.entries).map(([name, value]) => ({ name, value }))
-          "
-          empty-text="该分组暂无统计记录"
+          :data="metricRows"
+          :empty-text="metricQuery?'暂无匹配指标':'该分组暂无统计记录'"
           max-height="420"
           ><el-table-column
             prop="name"
             label="指标"
-            min-width="220" /><el-table-column
+            min-width="180" /><el-table-column prop="label" label="含义" min-width="148" /><el-table-column
             prop="value"
             label="当前值"
             min-width="220" /></el-table
-        ><el-empty v-else description="选择分组后读取，不使用模拟统计" />
+        ><el-empty v-else description="请选择统计分组并读取" />
       </el-tab-pane>
       <el-tab-pane label="缓存读写" name="cache" lazy>
         <el-alert

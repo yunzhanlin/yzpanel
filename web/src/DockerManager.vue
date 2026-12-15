@@ -472,7 +472,10 @@ const visibleProjects = computed(() => {
   });
 });
 
+const needsReview = ref(false);
 const filteredProjects = computed(() => visibleProjects.value.filter(item =>
+  (!managedTemplate.value || !needsReview.value || item.state !== "running" || item.running !== item.containers ||
+    !Number.isSafeInteger(item.healthy) || item.healthy !== item.services) &&
   matchesInventory([item.name, item.engine_name, item.id, item.site_name]),
 ));
 
@@ -983,6 +986,7 @@ async function load() {
 function open(template?: { id: string; target: string; name: string }) {
   if (!alive || !props.csrf || !canOpenAppModule(props.access, "docker-manager")) return;
   resetManager();
+  needsReview.value = false;
   managedTemplate.value = template && { ...template };
   tab.value = template ? "projects" : "containers";
   visible.value = true;
@@ -990,6 +994,11 @@ function open(template?: { id: string; target: string; name: string }) {
   const opening = contextToken()
   const choice = managedTemplate.value
   void load().then(() => {
+    if (choice?.id === "rabbitmq" && managedTemplate.value === choice && contextCurrent(opening) &&
+        !inventoryState.value.projects && !busy.value && !rabbitQueues.value && visibleProjects.value.length === 1) {
+      openRabbitQueues(visibleProjects.value[0]);
+      return;
+    }
     if (choice?.id !== "phpmyadmin" || managedTemplate.value !== choice ||
         !contextCurrent(opening) || inventoryState.value.projects || busy.value || phpMyAdminAccessID.value) return
     if (visibleProjects.value.length === 1) {openPhpMyAdminAccess(visibleProjects.value[0]);directAdmin.value=!!phpMyAdminAccessID.value}
@@ -1854,6 +1863,13 @@ async function removeVolume(item: DockerVolume) {
         <p v-if="managedTemplate?.id === 'phpmyadmin' && visibleProjects.some(project => phpMyAdminURL(project))">
           管理地址只监听服务器回环端口。远程浏览时，请先将该端口转发到本机，再用数据库账号登录。
         </p>
+        <div v-if="managedTemplate && !inventoryState.projects" class="project-summary" aria-label="应用实例汇总">
+          <span>实例 <b>{{visibleProjects.length}}</b></span>
+          <span>运行中 <b>{{visibleProjects.filter(p=>p.state==='running').length}}</b></span>
+          <span>已停止 <b>{{visibleProjects.filter(p=>p.state==='stopped').length}}</b></span>
+          <span>运行容器 <b>{{visibleProjects.reduce((n,p)=>n+p.running,0)}}</b></span>
+          <el-checkbox v-model="needsReview">仅显示需核对</el-checkbox>
+        </div>
         <div class="docker-row project-row docker-columns">
           <span>项目</span><span>服务</span><span>容器</span><span>状态</span
           ><span>操作</span>
@@ -1968,7 +1984,7 @@ async function removeVolume(item: DockerVolume) {
         </div>
         <el-empty
           v-if="!loading && !filteredProjects.length"
-          :description="inventoryFiltered ? '没有匹配的项目' : managedTemplate ? '暂无 ' + managedTemplate.name + ' 实例' : '还没有 Compose 项目，可使用应用模板或受限 Compose 创建'"
+          :description="inventoryFiltered || (managedTemplate && needsReview) ? '没有匹配的项目' : managedTemplate ? '暂无 ' + managedTemplate.name + ' 实例' : '还没有 Compose 项目，可使用应用模板或受限 Compose 创建'"
           :image-size="72"
         />
       </template>
@@ -2607,6 +2623,8 @@ async function removeVolume(item: DockerVolume) {
 </template>
 
 <style scoped>
+.project-summary{display:flex;align-items:center;gap:10px 24px;flex-wrap:wrap;font-size:14px;font-variant-numeric:tabular-nums;padding:8px 0}
+.project-summary b{margin-left:4px}
 .docker-workspace{min-width:0;padding:16px;color:var(--el-text-color-primary);font-size:14px}
 .docker-workspace .docker-list{max-height:calc(100vh - 375px);min-height:260px}
 .docker-install{text-align:center;padding:clamp(40px,10vh,120px) 10px}

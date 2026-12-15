@@ -1,11 +1,12 @@
 <script setup lang="ts">
+import ApacheMonitor from "./ApacheMonitor.vue";
 import {computed,ref} from "vue";
 import {parseApacheRuntimeStatus,type ApacheRuntimeStatus as Status} from "./apacheRuntime";
 import {randomId} from "./randomId";
 import {apacheBodyBuildInventory,type ApacheBodyBuild} from "./apacheBodyBuild";
 type API=<T>(path:string,method?:string,body?:unknown,key?:string)=>Promise<T>;
 const props=defineProps<{api:API;onJob:(id:string)=>unknown;onInstall:()=>unknown}>();
-const visible=ref(false),busy=ref(false),known=ref(false),error=ref(""),status=ref<Status>(),engines=ref<ApacheBodyBuild[]>([]),engine=ref(""),pending=ref("");
+const visible=ref(false),tab=ref("load"),busy=ref(false),known=ref(false),error=ref(""),status=ref<Status>(),engines=ref<ApacheBodyBuild[]>([]),engine=ref(""),pending=ref("");
 const candidates=computed(()=>engines.value.filter(row=>row.state==="ready"&&row.apache_version==="2.4.71"&&(status.value?.waf_version!=="2.5.1"||row.native_cc_version==="1.1.0")));
 const selectionReady=computed(()=>status.value?.target_installed&&status.value.service_state==="active"&&status.value.selected_id==="apache-2.4.68"&&status.value.running_id===status.value.selected_id&&(!status.value.native_engine_required||candidates.value.some(row=>row.job_id===engine.value)));
 
@@ -19,7 +20,7 @@ async function refresh(){
   if(!pending.value&&!candidates.value.some(row=>row.job_id===engine.value))engine.value="";
  }catch(e){error.value=(e as Error).message}finally{busy.value=false}
 }
-async function open(){visible.value=true;await refresh()}
+async function open(){tab.value=pending.value?"versions":"load";visible.value=true;await refresh()}
 async function activate(){
  if(busy.value||!known.value||!selectionReady.value)return;
  busy.value=true;error.value="";pending.value ||= randomId().replace(/-/g, "");
@@ -32,11 +33,21 @@ async function activate(){
 defineExpose({open});
 </script>
 <template>
- <el-dialog v-model="visible" title="Apache · 运行版本" width="min(760px,96vw)" :close-on-click-modal="!busy">
+ <el-dialog v-model="visible" title="Apache 管理" width="min(940px,96vw)" :close-on-click-modal="!busy">
   <div class="apache-runtime-manager app-management-surface">
-   <p>安装新版本后，在这里切换共享 Apache 服务。切换会短暂重启 Apache；现有网站文件、PHP 绑定、改写规则、原程序与防护日志保留。</p>
+   <div v-if="known&&status" class="service-state">
+    <el-tag :type="status.service_state==='active'?'success':'warning'">{{status.service_state==='active'?'运行中':status.service_state==='inactive'?'已停止':'异常'}}</el-tag>
+    <strong>{{status.running_id||'未运行'}}</strong>
+    <span>WAF {{status.waf_version||'未安装'}}</span>
+   </div>
    <el-alert v-if="error" type="error" :title="error" :closable="false"/>
    <p v-if="!known" role="status">{{busy?'正在核对实际可执行程序与配置':'实际运行版本尚未核实'}}</p>
+   <el-tabs v-model="tab">
+    <el-tab-pane label="负载状态" name="load">
+     <ApacheMonitor v-if="visible&&tab==='load'&&known" :api="api"/>
+    </el-tab-pane>
+    <el-tab-pane label="版本切换" name="versions">
+    <p>切换会短暂重启 Apache，保留站点文件、PHP 绑定和改写规则。</p>
    <template v-if="known&&status">
     <dl><dt>配置选择</dt><dd>{{status.selected_id}}</dd><dt>实际主进程</dt><dd>{{status.running_id||'未运行'}} · {{status.service_state}}</dd><dt>推荐版本</dt><dd>Apache 2.4.71 · {{status.target_installed?'已完整安装':'尚未安装'}}</dd></dl>
     <el-alert :type="status.activation_needed?'warning':'success'" :closable="false" :title="status.activation_needed?'当前网站尚未确认切换到推荐版本；安装记录不能代替实际进程核验':'配置与实际主进程均已使用 Apache 2.4.71'"/>
@@ -48,10 +59,13 @@ defineExpose({open});
     </template>
     <p>切换前后核对完整域名、实际二进制、配置与防护生效状态。失败时恢复原程序和完整配置；未完成的原任务保留，读取回执不会再次重启服务。</p>
    </template>
+    </el-tab-pane>
+   </el-tabs>
   </div>
-  <template #footer><el-button :disabled="busy" @click="visible=false">关闭</el-button><el-button :disabled="busy" @click="refresh">核对实际版本</el-button><el-button type="primary" :loading="busy" :disabled="!known||!selectionReady" @click="activate">{{pending?'核对原切换请求':'切换网站到 2.4.71'}}</el-button></template>
+  <template #footer><el-button :disabled="busy" @click="visible=false">关闭</el-button><el-button :disabled="busy" @click="refresh">核对实际版本</el-button><el-button v-if="tab==='versions'" type="primary" :loading="busy" :disabled="!known||!selectionReady" @click="activate">{{pending?'核对原切换请求':'切换网站到 2.4.71'}}</el-button></template>
  </el-dialog>
 </template>
 <style scoped>
-.apache-runtime-manager{font-size:14px;line-height:1.7}.apache-runtime-manager p{margin:14px 0}.apache-runtime-manager dl{display:grid;grid-template-columns:110px 1fr;gap:8px;padding:16px;background:#f5f8fb;border-radius:8px}.apache-runtime-manager dt{color:#61758a}.apache-runtime-manager dd{margin:0;overflow-wrap:anywhere}@media(max-width:500px){.apache-runtime-manager dl{grid-template-columns:1fr;gap:2px}.apache-runtime-manager dd{margin-bottom:10px}}
+.service-state{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:10px}
+.apache-runtime-manager{font-size:14px;line-height:1.7}.apache-runtime-manager p{margin:14px 0}.apache-runtime-manager dl{display:grid;grid-template-columns:110px 1fr;gap:8px;padding:16px;background:var(--el-fill-color-light);border-radius:8px}.apache-runtime-manager dt{color:var(--el-text-color-secondary)}.apache-runtime-manager dd{margin:0;overflow-wrap:anywhere}@media(max-width:500px){.apache-runtime-manager dl{grid-template-columns:1fr;gap:2px}.apache-runtime-manager dd{margin-bottom:10px}}
 </style>
