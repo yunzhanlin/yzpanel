@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"local/panel/internal/core"
 	"local/panel/internal/runtimecatalog"
+	"math"
 	"net"
 	"net/http"
 	"os"
@@ -289,6 +290,7 @@ func parseRedisLoad(info string) *core.RedisLoad {
 		"keyspace_misses": &load.CacheMisses, "evicted_keys": &load.EvictedKeys,
 	}
 	optional := map[string]*uint64{
+		"used_memory_rss": nil, "total_connections_received": nil, "latest_fork_usec": nil,
 		"used_memory_peak": nil, "rejected_connections": nil, "expired_keys": nil,
 	}
 	for line := range strings.SplitSeq(info, "\n") {
@@ -296,7 +298,13 @@ func parseRedisLoad(info string) *core.RedisLoad {
 		if !found {
 			continue
 		}
-		if dst, known := fields[name]; known {
+		if name == "mem_fragmentation_ratio" {
+			ratio, err := strconv.ParseFloat(value, 64)
+			if load.FragmentationRatio != nil || err != nil || math.IsNaN(ratio) || math.IsInf(ratio, 0) || ratio < 0 {
+				return nil
+			}
+			load.FragmentationRatio = &ratio
+		} else if dst, known := fields[name]; known {
 			if dst == nil {
 				return nil
 			}
@@ -319,6 +327,9 @@ func parseRedisLoad(info string) *core.RedisLoad {
 			return nil
 		}
 	}
+	load.ResidentBytes = optional["used_memory_rss"]
+	load.TotalConnections = optional["total_connections_received"]
+	load.LatestForkUsec = optional["latest_fork_usec"]
 	load.PeakMemoryBytes = optional["used_memory_peak"]
 	load.RejectedConnections = optional["rejected_connections"]
 	load.ExpiredKeys = optional["expired_keys"]

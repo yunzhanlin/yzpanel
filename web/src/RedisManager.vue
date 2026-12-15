@@ -27,6 +27,7 @@ interface Instance {
     sampled_at: string;
     uptime_seconds: number; commands_per_second: number; total_commands: number;
     cache_hits: number; cache_misses: number; evicted_keys: number;
+    resident_bytes?: number; fragmentation_ratio?: number; total_connections?: number; latest_fork_usec?: number;
     peak_memory_bytes?: number; rejected_connections?: number; expired_keys?: number;
   };
   logical_dbs?: { index: number; keys: number }[];
@@ -846,6 +847,11 @@ defineExpose({ open, refresh });
     <section v-loading="loading" class="redis-load" aria-label="实时负载采样">
       <dl v-if="loadInstance?.load && loadInstance.status === 'running'">
         <dt>当前连接</dt><dd>{{ loadNumber(loadInstance.clients) }}</dd>
+        <dt>监听端口</dt><dd>{{ loadInstance.php_session_site_id ? 'Unix 套接字' : loadInstance.port || '待核对' }}</dd>
+        <dt>累计连接</dt><dd>{{ loadNumber(loadInstance.load.total_connections) }}</dd>
+        <dt>常驻内存（RSS）</dt><dd>{{ memory(loadInstance.load.resident_bytes) }}</dd>
+        <dt>内存碎片比率</dt><dd>{{ loadInstance.load.fragmentation_ratio?.toFixed(2) ?? '待核对' }}</dd>
+        <dt>最近一次 fork（微秒）</dt><dd>{{ loadNumber(loadInstance.load.latest_fork_usec) }}</dd>
         <dt>已用内存</dt><dd>{{ memory(loadInstance.used_memory) }}</dd>
         <dt>内存峰值</dt><dd>{{ memory(loadInstance.load.peak_memory_bytes) }}</dd>
         <dt>累计拒绝连接</dt><dd>{{ loadNumber(loadInstance.load.rejected_connections) }}</dd>
@@ -1025,7 +1031,7 @@ defineExpose({ open, refresh });
 <style scoped>
 .redis-load dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 10px 20px; }
 .redis-load dt { color: var(--muted); }
-.redis-load dd { margin: 0; overflow-wrap: anywhere; }
+.redis-load dd { font-variant-numeric: tabular-nums; margin: 0; overflow-wrap: anywhere; }
 .redis-summary {
   display: grid;
   grid-template-columns: repeat(3, minmax(100px, 1fr)) auto;

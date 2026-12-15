@@ -12,6 +12,19 @@ func TestRedisLoadUsesOnlyCompleteINFOCounters(t *testing.T) {
 		"# Server", "uptime_in_seconds:24", "# Stats", "instantaneous_ops_per_sec:0",
 		"total_commands_processed:19", "keyspace_hits:8", "keyspace_misses:5", "evicted_keys:2",
 	}, "\r\n")
+	extra := info + "\r\nused_memory_rss:2048\r\nmem_fragmentation_ratio:1.37\r\ntotal_connections_received:90\r\nlatest_fork_usec:0"
+	sample := parseRedisLoad(extra)
+	if sample == nil || sample.ResidentBytes == nil || *sample.ResidentBytes != 2048 ||
+		sample.FragmentationRatio == nil || *sample.FragmentationRatio != 1.37 ||
+		sample.TotalConnections == nil || *sample.TotalConnections != 90 ||
+		sample.LatestForkUsec == nil || *sample.LatestForkUsec != 0 {
+		t.Fatalf("unexpected extended counters: %+v", sample)
+	}
+	for _, value := range []string{"NaN", "+Inf", "-1", "", "1.0\r\nmem_fragmentation_ratio:1"} {
+		if parseRedisLoad(info+"\r\nmem_fragmentation_ratio:"+value) != nil {
+			t.Fatalf("accepted invalid ratio %q", value)
+		}
+	}
 	load := parseRedisLoad(info)
 	if load == nil || load.UptimeSeconds != 24 || load.CommandsPerSec != 0 || load.TotalCommands != 19 || load.CacheHits != 8 || load.CacheMisses != 5 || load.EvictedKeys != 2 {
 		t.Fatalf("unexpected load sample %+v", load)

@@ -31,16 +31,20 @@ type RedisInstance struct {
 }
 
 type RedisLoad struct {
-	SampledAt           string  `json:"sampled_at"`
-	UptimeSeconds       uint64  `json:"uptime_seconds"`
-	CommandsPerSec      uint64  `json:"commands_per_second"`
-	TotalCommands       uint64  `json:"total_commands"`
-	CacheHits           uint64  `json:"cache_hits"`
-	CacheMisses         uint64  `json:"cache_misses"`
-	EvictedKeys         uint64  `json:"evicted_keys"`
-	PeakMemoryBytes     *uint64 `json:"peak_memory_bytes,omitempty"`
-	RejectedConnections *uint64 `json:"rejected_connections,omitempty"`
-	ExpiredKeys         *uint64 `json:"expired_keys,omitempty"`
+	SampledAt           string   `json:"sampled_at"`
+	UptimeSeconds       uint64   `json:"uptime_seconds"`
+	CommandsPerSec      uint64   `json:"commands_per_second"`
+	TotalCommands       uint64   `json:"total_commands"`
+	CacheHits           uint64   `json:"cache_hits"`
+	CacheMisses         uint64   `json:"cache_misses"`
+	EvictedKeys         uint64   `json:"evicted_keys"`
+	ResidentBytes       *uint64  `json:"resident_bytes,omitempty"`
+	TotalConnections    *uint64  `json:"total_connections,omitempty"`
+	LatestForkUsec      *uint64  `json:"latest_fork_usec,omitempty"`
+	FragmentationRatio  *float64 `json:"fragmentation_ratio,omitempty"`
+	PeakMemoryBytes     *uint64  `json:"peak_memory_bytes,omitempty"`
+	RejectedConnections *uint64  `json:"rejected_connections,omitempty"`
+	ExpiredKeys         *uint64  `json:"expired_keys,omitempty"`
 }
 type RedisLogicalDB struct {
 	Index      int   `json:"index"`
