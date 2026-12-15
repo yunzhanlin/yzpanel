@@ -299,6 +299,7 @@ onBeforeUnmount(() => { sequence++; collectionSequence++; runtimeSequence++; doc
 <template>
   <el-dialog :model-value="true" :title="project.name + ' · MongoDB 数据库'" width="min(760px, 94vw)"
     append-to-body @update:model-value="(value: boolean) => { if (!value) emit('close'); }">
+    <slot name="service" :pending="loading || runtimeLoading || creating || createOpen || collectionLoading || documentLoading" />
     <nav class="database-workspace-nav" aria-label="MongoDB 管理">
       <el-button :type="workspace === 'databases' ? 'primary' : 'default'" :aria-pressed="workspace === 'databases'"
         :disabled="creating" @click="setWorkspace('databases')">数据库</el-button>

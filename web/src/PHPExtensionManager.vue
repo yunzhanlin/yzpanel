@@ -31,7 +31,7 @@ interface PoolDiagnostics {
   sampled_at: string;
   metrics: {
     status_enabled?: boolean;
-    fpm?: { idle: number; active: number; total: number; accepted: number; slow: number; peak_active: number; max_children_reached: number; started_at: number };
+    fpm?: { idle: number; active: number; total: number; accepted: number; slow: number; peak_active: number; peak_queue?: number; max_children_reached: number; started_at: number };
     listen_queue?: number; listen_queue_len?: number; workers?: number; tasks?: number; memory_bytes?: number; cpu_nanoseconds?: number };
   journal?: string;
   journal_state: "ready" | "restricted" | "unavailable";
@@ -796,6 +796,7 @@ defineExpose({ inspect });
               <dl v-if="view.name === 'diagnostics'" class="php-runtime-details">
                 <template v-if="currentPoolReport.metrics.fpm">
                   <dt>业务池启动时间</dt><dd>{{ formatPanelDateTime(currentPoolReport.metrics.fpm.started_at * 1000) }}</dd>
+                  <dt>队列历史峰值</dt><dd>{{ currentPoolReport.metrics.fpm.peak_queue ?? "—" }}</dd>
                   <dt>最大活跃进程</dt><dd>{{ currentPoolReport.metrics.fpm.peak_active }}</dd>
                   <dt>达到进程上限次数</dt><dd>{{ currentPoolReport.metrics.fpm.max_children_reached }}</dd>
                 </template>

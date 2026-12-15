@@ -6,14 +6,15 @@ import (
 )
 
 type FPMStatus struct {
-	Idle               uint64 `json:"idle"`
-	Active             uint64 `json:"active"`
-	Total              uint64 `json:"total"`
-	Accepted           uint64 `json:"accepted"`
-	Slow               uint64 `json:"slow"`
-	PeakActive         uint64 `json:"peak_active"`
-	MaxChildrenReached uint64 `json:"max_children_reached"`
-	StartedAt          uint64 `json:"started_at"`
+	PeakQueue          *uint64 `json:"peak_queue,omitempty"`
+	Idle               uint64  `json:"idle"`
+	Active             uint64  `json:"active"`
+	Total              uint64  `json:"total"`
+	Accepted           uint64  `json:"accepted"`
+	Slow               uint64  `json:"slow"`
+	PeakActive         uint64  `json:"peak_active"`
+	MaxChildrenReached uint64  `json:"max_children_reached"`
+	StartedAt          uint64  `json:"started_at"`
 }
 
 type PHPPoolMetrics struct {

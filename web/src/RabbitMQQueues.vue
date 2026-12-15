@@ -166,6 +166,7 @@ onBeforeUnmount(() => { sequence++;clearInterval(timer) });
 <template>
   <el-dialog :model-value="true" :title="project.name + ' · RabbitMQ 队列'" width="min(950px, 94vw)"
     append-to-body @update:model-value="(value: boolean) => { if (!value) emit('close'); }">
+    <slot name="service" :pending="view !== 'queues' || declaring || createOpen || loading" />
     <nav class="queue-create-notice" aria-label="RabbitMQ 管理">
       <el-button :type="view === 'queues' ? 'primary' : 'default'" :aria-pressed="view === 'queues'" :disabled="loading || declaring"
         @click="view = 'queues'; load()">队列</el-button>

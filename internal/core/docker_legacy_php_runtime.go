@@ -9,12 +9,17 @@ import (
 )
 
 type LegacyFPMStatus struct {
-	Idle     int   `json:"idle-processes"`
-	Active   int   `json:"active-processes"`
-	Total    int   `json:"total-processes"`
-	Accepted int64 `json:"accepted-conn"`
-	Slow     int64 `json:"slow-requests"`
-	Queue    int64 `json:"listen-queue"`
+	PeakActive         *int64 `json:"max-active-processes,omitempty"`
+	MaxChildrenReached *int64 `json:"max-children-reached,omitempty"`
+	PeakQueue          *int64 `json:"max-listen-queue,omitempty"`
+	QueueCapacity      *int64 `json:"listen-queue-len,omitempty"`
+	StartedAt          *int64 `json:"start-time,omitempty"`
+	Idle               int    `json:"idle-processes"`
+	Active             int    `json:"active-processes"`
+	Total              int    `json:"total-processes"`
+	Accepted           int64  `json:"accepted-conn"`
+	Slow               int64  `json:"slow-requests"`
+	Queue              int64  `json:"listen-queue"`
 }
 type LegacyPHP8Pool struct {
 	Status  *LegacyFPMStatus `json:"status,omitempty"`
@@ -26,6 +31,16 @@ type LegacyPHP8Pool struct {
 func (p LegacyPHP8Pool) Valid() bool {
 	if v := p.Status; v != nil && (v.Total != p.Workers || v.Active < 1 || v.Active > 512 || v.Idle < 0 || v.Idle > 512 || v.Active+v.Idle != v.Total || v.Accepted < 1 || v.Accepted >= 1<<53 || v.Slow < 0 || v.Slow > v.Accepted || v.Queue < 0 || v.Queue > 1<<32-1) {
 		return false
+	}
+	if v := p.Status; v != nil {
+		for _, counter := range []*int64{v.PeakActive, v.MaxChildrenReached, v.PeakQueue, v.QueueCapacity, v.StartedAt} {
+			if counter != nil && (*counter < 0 || *counter >= 1<<53) {
+				return false
+			}
+		}
+		if v.StartedAt != nil && (*v.StartedAt == 0 || *v.StartedAt > 253402300799) {
+			return false
+		}
 	}
 	return p.Workers >= 0 && p.Workers <= 512 && p.RSSKiB >= 0 && p.RSSKiB <= 1<<40 && (p.Workers != 0 || p.RSSKiB == 0) && (p.Queue == nil || *p.Queue >= 0 && *p.Queue <= 1<<32-1)
 }

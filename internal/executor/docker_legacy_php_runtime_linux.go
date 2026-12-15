@@ -72,7 +72,7 @@ $file="/tmp/panel-fpm-".bin2hex(random_bytes(16)).".php";
 $h=@fopen($file,"xb");
 if(!$h)return;
 try {
- $code='<?php $s=fpm_get_status();if(is_array($s))echo json_encode(array_intersect_key($s,array_flip(["idle-processes","active-processes","accepted-conn","slow-requests","total-processes","listen-queue"])));';
+ $code='<?php $s=fpm_get_status();if(is_array($s))echo json_encode(array_intersect_key($s,array_flip(["idle-processes","active-processes","accepted-conn","slow-requests","total-processes","listen-queue","max-active-processes","max-children-reached","max-listen-queue","listen-queue-len","start-time"])));';
  if(fwrite($h,$code)!==strlen($code))return;
  fclose($h);
  $sock=@stream_socket_client("tcp://127.0.0.1:9000",$errno,$reason,0.5);
@@ -94,7 +94,7 @@ try {
  }
  if(empty($done))return;
  $data=json_decode(explode("\r\n\r\n",$body,2)[1]??"",true);
- if(!is_array($data)||count($data)!==6)return;
+ if(!is_array($data)||!isset($data["idle-processes"],$data["active-processes"],$data["accepted-conn"],$data["slow-requests"],$data["total-processes"],$data["listen-queue"]))return;
  foreach($data as $n)if(!is_int($n)||$n<0||$n>9007199254740991)return;
  if($data["idle-processes"]+$data["active-processes"]!==$data["total-processes"])return;
  return $data;

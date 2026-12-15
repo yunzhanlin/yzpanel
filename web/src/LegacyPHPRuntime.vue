@@ -12,7 +12,9 @@ const fields = {
 } as const;
 
 interface RuntimeReport {
-  pool?: { workers:number; rss_kib:number; queue:number|null; status?:{"idle-processes":number;"active-processes":number;"accepted-conn":number;"slow-requests":number} };
+  pool?: { workers:number; rss_kib:number; queue:number|null; status?:{"idle-processes":number;"active-processes":number;"accepted-conn":number;"slow-requests":number;
+    "max-active-processes"?:number; "max-children-reached"?:number; "max-listen-queue"?:number;
+    "listen-queue-len"?:number; "start-time"?:number } };
   project_id: string;
   template_id: string;
   image: string;
@@ -108,6 +110,11 @@ onBeforeUnmount(() => { generation++; });
           <dt>慢请求</dt><dd>{{ report.pool.status?.["slow-requests"] ?? "—" }}</dd>
           <dt>请求队列</dt><dd>{{ report.pool.queue ?? '—' }}</dd>
           <dt>工作进程 RSS 合计</dt><dd>{{ (report.pool.rss_kib / 1024).toFixed(1) }} MiB</dd>
+          <dt>最大活跃进程</dt><dd>{{ report.pool.status?.["max-active-processes"] ?? "—" }}</dd>
+          <dt>达到进程上限次数</dt><dd>{{ report.pool.status?.["max-children-reached"] ?? "—" }}</dd>
+          <dt>队列历史峰值</dt><dd>{{ report.pool.status?.["max-listen-queue"] ?? "—" }}</dd>
+          <dt>队列监听上限</dt><dd>{{ report.pool.status?.["listen-queue-len"] || "—" }}</dd>
+          <dt>业务池启动时间</dt><dd>{{ report.pool.status?.["start-time"] ? formatPanelDateTime(report.pool.status["start-time"] * 1000) : "—" }}</dd>
           <dt>采样时间</dt><dd>{{ formatPanelDateTime(report.observed_at) }}</dd>
         </dl>
         <p v-else>无法核对 FPM 进程池</p>

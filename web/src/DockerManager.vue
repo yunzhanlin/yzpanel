@@ -8,6 +8,7 @@ import RabbitMQQueues from "./RabbitMQQueues.vue";
 import MongoDBDatabases from "./MongoDBDatabases.vue";
 import OpenLiteSpeedListeners from "./OpenLiteSpeedListeners.vue";
 import PhpMyAdminAccess from "./PhpMyAdminAccess.vue";
+import ComposeServiceControls from "./ComposeServiceControls.vue";
 import LegacyPHPRuntime from "./LegacyPHPRuntime.vue";
 import RabbitMQMigrationPreflight from "./RabbitMQMigrationPreflight.vue";
 import { randomId } from "./randomId";
@@ -529,6 +530,22 @@ function appProjectService(project: DockerProject | undefined, operation: "start
   if (!project || busy.value || inventoryState.value.projects ||
       project.state !== (operation === "start" ? "stopped" : "running")) return;
   void projectAction(project, operation);
+}
+
+function databaseService(item: DockerProject | undefined, operation: "start" | "stop" | "restart" | "logs") {
+  if (!item || busy.value || inventoryState.value.projects || !contextCurrent(contextToken())) return;
+  const current = projects.value.find(project => project.id === item.id && project.template_id === item.template_id);
+  if (!current || current.state !== item.state || current.name !== item.name) {
+    ElMessage.warning("实例状态已变化，请重新打开管理页面");
+    return;
+  }
+  if (operation === "logs") return appProjectLogs(current);
+  if (current.state !== (operation === "start" ? "stopped" : "running")) return;
+  if (item === mongoDatabases.value) mongoDatabases.value = undefined;
+  else if (item === rabbitQueues.value) rabbitQueues.value = undefined;
+  else if (item === elasticSnapshotProject.value) closeElasticSnapshots();
+  else return;
+  appProjectService(current, operation);
 }
 
 function appProjectLogs(project: DockerProject | undefined) {
@@ -2406,6 +2423,10 @@ async function removeVolume(item: DockerVolume) {
   </el-dialog>
   <el-dialog v-model="elasticSnapshotOpen" :title="`索引快照 · ${elasticSnapshotProject?.name || 'Elasticsearch'}`"
     width="min(790px, 94vw)" :close-on-click-modal="false" destroy-on-close>
+    <ComposeServiceControls v-if="elasticSnapshotProject" service-name="Elasticsearch"
+      impact="会中断索引读写，请先确认快照与恢复任务已结束。"
+      :project="elasticSnapshotProject" :busy="busy || !!inventoryState.projects || !!elasticSnapshotSubmitted.length"
+      @service="action => databaseService(elasticSnapshotProject, action)" @logs="databaseService(elasticSnapshotProject, 'logs')" />
     <el-form label-position="top" :disabled="busy" @submit.prevent="submitElasticSnapshot()">
       <el-form-item label="操作">
         <el-radio-group v-model="elasticSnapshotMode">
@@ -2537,10 +2558,22 @@ async function removeVolume(item: DockerVolume) {
     </template>
   </el-dialog>
   <RabbitMQQueues v-if="rabbitQueues" :key="rabbitQueues.id" :api="api" :project="rabbitQueues"
-    @close="rabbitQueues = undefined" />
+    @close="rabbitQueues = undefined">
+    <template #service="{ pending }">
+      <ComposeServiceControls service-name="RabbitMQ" impact="会断开生产者与消费者连接，未确认的消息可能重新入队。"
+        :project="rabbitQueues" :busy="pending || busy || !!inventoryState.projects"
+        @service="action => databaseService(rabbitQueues, action)" @logs="databaseService(rabbitQueues, 'logs')" />
+    </template>
+  </RabbitMQQueues>
   <MongoDBDatabases v-if="mongoDatabases" :key="mongoDatabases.id" :api="api" :project="mongoDatabases"
     :can-preview-documents="access?.host_admin === true"
-    @close="mongoDatabases = undefined" />
+    @close="mongoDatabases = undefined">
+    <template #service="{ pending }">
+      <ComposeServiceControls service-name="MongoDB" impact="会中断数据库连接，请先确认写入和备份已结束。"
+        :project="mongoDatabases" :busy="pending || busy || !!inventoryState.projects"
+        @service="action => databaseService(mongoDatabases, action)" @logs="databaseService(mongoDatabases, 'logs')" />
+    </template>
+  </MongoDBDatabases>
   <OpenLiteSpeedListeners v-if="openLiteSpeedListeners" :key="openLiteSpeedListeners.id" :api="api" :project="openLiteSpeedListeners"
         :busy="busy || inventoryState.projects === 'loading'" :can-read-configuration="canMigrateRabbitMQ === true"
     @service="operation => appProjectService(openLiteSpeedListeners, operation)" @logs="appProjectLogs(openLiteSpeedListeners)" @close="openLiteSpeedID = ''" />

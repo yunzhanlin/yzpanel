@@ -19,7 +19,14 @@ func TestFPMStatusFields(t *testing.T) {
 	if r == nil || r.Idle != 0 || r.Active != 2 || r.Total != 2 || r.PeakActive != 3 || r.MaxChildrenReached != 1 || r.Accepted != 71 || r.Slow != 0 || r.StartedAt != 123 {
 		t.Fatal(r)
 	}
-	for _, bad := range []string{"{}", strings.Replace(body, "site", "site_status", 1), strings.Replace(body, "71", "null", 1), strings.Replace(body, "71", "-1", 1), strings.Replace(body, "71", "9007199254740992", 1), strings.Replace(body, "idle processes", "other", 1), strings.Replace(body, "total processes\":2", "total processes\":1", 1)} {
+	if r.PeakQueue != nil {
+		t.Fatal("missing queue peak reported as zero")
+	}
+	queue := func(value string) string { return strings.TrimSuffix(body, "}") + `,"max listen queue":` + value + "}" }
+	if sample := parseFPMStatus(queue("0")); sample == nil || sample.PeakQueue == nil || *sample.PeakQueue != 0 {
+		t.Fatal("zero queue peak rejected")
+	}
+	for _, bad := range []string{queue("-1"), queue("null"), queue("4294967296"), "{}", strings.Replace(body, "site", "site_status", 1), strings.Replace(body, "71", "null", 1), strings.Replace(body, "71", "-1", 1), strings.Replace(body, "71", "9007199254740992", 1), strings.Replace(body, "idle processes", "other", 1), strings.Replace(body, "total processes\":2", "total processes\":1", 1)} {
 		if parseFPMStatus(bad) != nil {
 			t.Fatal(bad)
 		}
@@ -82,6 +89,9 @@ func TestFPMStatusLive(t *testing.T) {
 		for j := 0; j < 40; j++ {
 			last = readFPMStatus(ctx, private, master)
 			if last != nil && last.Idle == idle && last.Active == active && last.Total == 1 && last.Accepted == accepted && last.Slow == slow {
+				if last.PeakQueue != nil {
+					t.Logf("peak queue=%d", *last.PeakQueue)
+				}
 				t.Logf("idle=%d active=%d total=1 accepted=%d slow=%d peak=%d", idle, active, accepted, slow, last.PeakActive)
 				return
 			}

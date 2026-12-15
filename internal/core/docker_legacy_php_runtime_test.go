@@ -30,3 +30,23 @@ func TestLegacyPoolSampleRejectsInconsistentCounters(t *testing.T) {
 		t.Fatal("worker mismatch")
 	}
 }
+
+func TestLegacyFPMOptionalPeaks(t *testing.T) {
+	zero, start := int64(0), int64(1700000000)
+	sample := LegacyFPMStatus{Total: 2, Active: 1, Idle: 1, Accepted: 10, PeakQueue: &zero, MaxChildrenReached: &zero, StartedAt: &start}
+	pool := LegacyPHP8Pool{Workers: 2, Status: &sample}
+	if !pool.Valid() {
+		t.Fatal("valid zero counters rejected")
+	}
+	for _, bad := range []int64{-1, 1 << 53} {
+		sample.QueueCapacity = &bad
+		if pool.Valid() {
+			t.Fatal("invalid queue length accepted")
+		}
+	}
+	sample.QueueCapacity = nil
+	sample.StartedAt = &zero
+	if pool.Valid() {
+		t.Fatal("invalid timestamp accepted")
+	}
+}

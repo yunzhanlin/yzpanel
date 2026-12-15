@@ -103,6 +103,13 @@ func parseFPMStatus(body string) *core.FPMStatus {
 		}
 		*dst = n
 	}
+	if raw, ok := fields["max listen queue"]; ok {
+		peak, err := strconv.ParseUint(string(raw), 10, 32)
+		if err != nil {
+			return nil
+		}
+		out.PeakQueue = &peak
+	}
 	if out.Idle+out.Active != out.Total || out.StartedAt == 0 || out.StartedAt > 253402300799 {
 		return nil
 	}
