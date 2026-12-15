@@ -60,6 +60,10 @@ func TestOpenLiteSpeedRewriteExchangeChecksExpectedBytesAndSymlinks(t *testing.T
 	if err := os.WriteFile(file, []byte("original"), 0640); err != nil {
 		t.Fatal(err)
 	}
+	// Set the intended baseline even when the test runner uses umask 077.
+	if err := os.Chmod(file, 0640); err != nil {
+		t.Fatal(err)
+	}
 	if err := volume.replace([]byte("expired"), []byte("candidate")); err == nil {
 		t.Fatal("expired data allowed an exchange")
 	}

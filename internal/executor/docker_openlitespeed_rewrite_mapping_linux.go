@@ -15,6 +15,9 @@ func isOpenLiteSpeedTemplate(kind string) bool {
 }
 
 func openLiteSpeedIndependentRewritePath(ctx context.Context, container, server, selected string) (string, error) {
+	if selected == core.OpenLiteSpeedMain {
+		return openLiteSpeedMainFile, nil
+	}
 	sites, _, err := parseOpenLiteSpeedSites(server)
 	if err != nil {
 		return "", err

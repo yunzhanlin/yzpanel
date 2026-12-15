@@ -30,12 +30,16 @@ func readOpenLiteSpeedRewriteJournal(root *os.Root, project string) (openLiteSpe
 	decoder := json.NewDecoder(io.LimitReader(file, maximum+1))
 	decoder.DisallowUnknownFields()
 	if decoder.Decode(&record) != nil || decoder.Decode(new(any)) != io.EOF ||
-		!core.ValidID(record.ID) || record.Project != project || !core.ValidOpenLiteSpeedConfigName(record.Site) ||
+		!core.ValidID(record.ID) || record.Project != project || (record.Site != core.OpenLiteSpeedMain && !core.ValidOpenLiteSpeedConfigName(record.Site)) ||
 		len(record.Original) == 0 || len(record.Original) > openLiteSpeedConfigReadLimit ||
 		len(record.Candidate) == 0 || len(record.Candidate) > openLiteSpeedConfigReadLimit {
 		return record, badRecord
 	}
-	if path, ok := openLiteSpeedVhostConfigPath(record.Path); !ok || path != record.Path {
+	if record.Site == core.OpenLiteSpeedMain {
+		if record.Path != openLiteSpeedMainFile || record.ServerSHA256 != core.Hash(string(record.Original)) {
+			return record, badRecord
+		}
+	} else if path, ok := openLiteSpeedVhostConfigPath(record.Path); !ok || path != record.Path {
 		return record, badRecord
 	}
 	return record, nil
@@ -63,7 +67,7 @@ func recoverOpenLiteSpeedRewrite(ctx context.Context, id, siteName string) (core
 	err = withVerifiedOpenLiteSpeed(locked, id, func(project composeMetadata, instance composeHTTPContainer) error {
 		plan.project, plan.instance = project, instance
 		server, err := readOpenLiteSpeedConfigFile(locked, instance.ID, openLiteSpeedConfigRoot+"httpd_config.conf")
-		if err != nil || core.Hash(server) != record.ServerSHA256 {
+		if err != nil || (core.Hash(server) != record.ServerSHA256 && !(siteName == core.OpenLiteSpeedMain && server == plan.candidate)) {
 			return errors.New("OpenLiteSpeed 主配置已变化，原备份保留")
 		}
 		file, err := openLiteSpeedIndependentRewritePath(locked, instance.ID, server, siteName)

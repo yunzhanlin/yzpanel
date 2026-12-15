@@ -143,6 +143,23 @@ func openManagedOpenLiteSpeedVolume(ctx context.Context, project composeMetadata
 		return nil, "", errors.New("无法核对 OpenLiteSpeed 的 Docker 数据根目录")
 	}
 	volumeRoot, err := openRabbitMQMigrationVolume(dockerRoot, volume)
+	// The worker's single writable bind mount is the already authenticated
+	// volume root only for main configuration. Recheck the host inode on entry.
+	if authority, ok := ctx.Value(openLiteSpeedDirectoryAuthorityKey{}).(openLiteSpeedDirectoryAuthority); ok &&
+		errors.Is(err, unix.EXDEV) && key == "server-conf" && authority.valid() && authority.Path == volume.Mountpoint &&
+		volume.Mountpoint == filepath.Join(dockerRoot, "volumes", name, "_data") {
+		fd, e := unix.Openat2(unix.AT_FDCWD, volume.Mountpoint, &unix.OpenHow{Flags: unix.O_RDONLY | unix.O_DIRECTORY | unix.O_CLOEXEC | unix.O_NOFOLLOW, Resolve: unix.RESOLVE_NO_SYMLINKS | unix.RESOLVE_NO_MAGICLINKS})
+		if e != nil {
+			return nil, "", e
+		}
+		volumeRoot = os.NewFile(uintptr(fd), volume.Mountpoint)
+		st, e := coldStorageStat(volumeRoot)
+		if e != nil || openLiteSpeedDirectoryIdentity(volume.Mountpoint, st) != authority {
+			volumeRoot.Close()
+			return nil, "", errors.New("OpenLiteSpeed 主配置目录身份发生变化")
+		}
+		err = nil
+	}
 	if err != nil {
 		return nil, "", fmt.Errorf("无法打开 OpenLiteSpeed 受管命名卷: %w", err)
 	}

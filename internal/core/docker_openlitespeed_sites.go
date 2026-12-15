@@ -105,7 +105,7 @@ func validOpenLiteSpeedSiteReport(report OpenLiteSpeedSiteReport, id, selected s
 			}
 		}
 	}
-	return (selected == "" || names[selected]) && (report.PendingSite == "" || ValidOpenLiteSpeedConfigName(report.PendingSite))
+	return (selected == "" || names[selected]) && (report.PendingSite == "" || report.PendingSite == OpenLiteSpeedMain || ValidOpenLiteSpeedConfigName(report.PendingSite))
 }
 
 func (a *Server) openLiteSpeedSites(w http.ResponseWriter, r *http.Request, _ identity) {

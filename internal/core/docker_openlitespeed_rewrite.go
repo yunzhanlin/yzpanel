@@ -9,6 +9,7 @@ import (
 )
 
 type OpenLiteSpeedRewriteRequest struct {
+	Parameter         *OpenLiteSpeedParameter    `json:"parameter,omitempty"`
 	LogRolling        *OpenLiteSpeedLogRolling   `json:"log_rolling,omitempty"`
 	PHP               *OpenLiteSpeedPHPOverrides `json:"php,omitempty"`
 	Site              string                     `json:"site"`
@@ -19,6 +20,8 @@ type OpenLiteSpeedRewriteRequest struct {
 }
 
 type OpenLiteSpeedRewriteResult struct {
+	PreviousValue    string                     `json:"previous_value,omitempty"`
+	Parameter        *OpenLiteSpeedParameter    `json:"parameter,omitempty"`
 	BeforeLogRolling *OpenLiteSpeedLogRolling   `json:"before_log_rolling,omitempty"`
 	AfterLogRolling  *OpenLiteSpeedLogRolling   `json:"after_log_rolling,omitempty"`
 	ProjectID        string                     `json:"project_id"`
@@ -33,7 +36,17 @@ type OpenLiteSpeedRewriteResult struct {
 }
 
 func ValidOpenLiteSpeedRewriteRequest(action string, request OpenLiteSpeedRewriteRequest) bool {
-	if !ValidOpenLiteSpeedConfigName(request.Site) {
+	if request.Site == OpenLiteSpeedMain {
+		if request.PHP != nil || request.LogRolling != nil || request.Enabled != nil || request.AutoLoadHtaccess != nil {
+			return false
+		}
+		if action == "recover" {
+			return request.Parameter == nil && request.ExpectedSHA256 == "" && request.ExpectedCandidate == ""
+		}
+		if request.Parameter == nil || !request.Parameter.Valid() {
+			return false
+		}
+	} else if request.Parameter != nil || !ValidOpenLiteSpeedConfigName(request.Site) {
 		return false
 	}
 	if action == "recover" {
@@ -47,7 +60,7 @@ func ValidOpenLiteSpeedRewriteRequest(action string, request OpenLiteSpeedRewrit
 		if request.Enabled != nil || request.AutoLoadHtaccess != nil || !ValidOpenLiteSpeedPHPOverrides(*request.PHP, true) {
 			return false
 		}
-	} else if request.Enabled == nil && request.AutoLoadHtaccess == nil {
+	} else if request.Parameter == nil && request.Enabled == nil && request.AutoLoadHtaccess == nil {
 		return false
 	}
 	sha := func(value string) bool {
@@ -64,7 +77,7 @@ func ValidOpenLiteSpeedRewriteRequest(action string, request OpenLiteSpeedRewrit
 	}
 }
 
-func (a *Server) openLiteSpeedRewrite(w http.ResponseWriter, r *http.Request, _ identity) {
+func (a *Server) openLiteSpeedRewrite(w http.ResponseWriter, r *http.Request, user identity) {
 	w.Header().Set("Cache-Control", "no-store")
 	id, action := r.PathValue("id"), r.PathValue("action")
 	if !ValidID(id) || r.URL.RawQuery != "" || r.URL.ForceQuery {
@@ -79,6 +92,13 @@ func (a *Server) openLiteSpeedRewrite(w http.ResponseWriter, r *http.Request, _ 
 		fail(w, http.StatusBadRequest, "OpenLiteSpeed 重写请求缺少网站、变更值或预览摘要")
 		return
 	}
+	if req.Site == OpenLiteSpeedMain {
+		access, err := a.Store.UserAccess(user.ID)
+		if err != nil || !fullAdministrator(access) || len(access.SiteIDs) != 0 {
+			fail(w, 403, "主配置限完整主机管理员修改")
+			return
+		}
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), 89*time.Second)
 	defer cancel()
 	var report OpenLiteSpeedRewriteResult
@@ -90,6 +110,7 @@ func (a *Server) openLiteSpeedRewrite(w http.ResponseWriter, r *http.Request, _ 
 		action == "apply" && (report.State == "applied" || report.State == "unchanged") ||
 		action == "recover" && report.State == "restored"
 	if report.ProjectID != id || report.Site != req.Site || !validState ||
+		(req.Parameter != nil && (report.Parameter == nil || *report.Parameter != *req.Parameter || !(OpenLiteSpeedParameter{Name: req.Parameter.Name, Value: report.PreviousValue}).Valid())) ||
 		(req.PHP != nil && (report.BeforePHP == nil || report.AfterPHP == nil ||
 			!ValidOpenLiteSpeedPHPOverrides(*report.BeforePHP, false) || !ValidOpenLiteSpeedPHPOverrides(*report.AfterPHP, false) ||
 			!req.PHP.Matches(*report.AfterPHP))) ||

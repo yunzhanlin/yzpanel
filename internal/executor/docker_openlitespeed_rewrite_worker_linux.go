@@ -87,8 +87,19 @@ func openLiteSpeedRewriteSandboxDirectory(ctx context.Context, id, site string) 
 }
 
 func openLiteSpeedRewriteWorkerArgs(project, operation, directory string) ([]string, error) {
-	if !core.ValidID(project) || !core.ValidID(operation) || !openLiteSpeedSandboxPath.MatchString(directory) ||
-		filepath.Clean(directory) != directory || !strings.Contains(directory, "/volumes/panel_"+project[:12]+"_server-conf/_data/vhosts/") {
+	return openLiteSpeedScopedArgs(project, operation, directory, false)
+}
+func openLiteSpeedScopedArgs(project, operation, directory string, main bool) ([]string, error) {
+	if !core.ValidID(project) {
+		return nil, errors.New("项目标识无效")
+	}
+	suffix := "/volumes/panel_" + project[:12] + "_server-conf/_data"
+	scope := strings.Contains(directory, suffix+"/vhosts/")
+	if main {
+		scope = strings.HasSuffix(directory, suffix)
+	}
+	if !core.ValidID(operation) || !openLiteSpeedSandboxPath.MatchString(directory) ||
+		filepath.Clean(directory) != directory || !scope {
 		return nil, errors.New("OpenLiteSpeed 站点目录无法加入工作器沙箱")
 	}
 	writable := filepath.Join(dockerProjects, project) + " " + directory +
@@ -124,7 +135,7 @@ func dispatchOpenLiteSpeedRewriteWorker(ctx context.Context, work openLiteSpeedR
 		return report, err
 	}
 	work.Target = &target
-	args, err := openLiteSpeedRewriteWorkerArgs(work.Project, core.ID(), target.Path)
+	args, err := openLiteSpeedScopedArgs(work.Project, core.ID(), target.Path, work.Request.Site == core.OpenLiteSpeedMain)
 	if err != nil {
 		return report, err
 	}

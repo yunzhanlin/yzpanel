@@ -236,7 +236,77 @@ async function changeRewrite(action: "preview" | "apply" | "recover", target: "r
   }
 }
 
+const parameterLimits: Record<string, [number, number]> = {
+  enableGzipCompress: [0, 1], gzipCompressLevel: [1, 9], rollingSize: [1, 1024],
+  maxConnections: [1, 100000], maxSSLConnections: [1, 100000],
+  connTimeout: [1, 3600], maxKeepAliveReq: [1, 100000],
+};
+type ParameterRow = (typeof mainParameters.value)[number];
+interface ParameterReceipt {
+  project_id: string; site: string; state: string; previous_value: string;
+  parameter?: { name: string; value: string };
+  current_sha256: string; next_sha256: string;
+}
+const editing = ref<ParameterRow>();
+const parameterValue = ref<number>();
+const parameterPreview = ref<ParameterReceipt>();
+const parameterPending = ref(false);
+const parameterNotice = ref("");
+const parameterError = ref("");
+watch(parameterValue, () => { parameterPreview.value = undefined; }, { flush: "sync" });
+function selectParameter(row?: ParameterRow) {
+  editing.value = row;
+  parameterValue.value = row ? parseInt(row.value, 10) : undefined;
+  parameterPreview.value = undefined;
+  parameterNotice.value = parameterError.value = "";
+}
+async function changeParameter(action: "preview" | "apply" | "recover") {
+  if (parameterPending.value || !props.canReadConfiguration || readingConfiguration.value || busy.value) return;
+  const row = editing.value;
+  const reviewed = parameterPreview.value;
+  const project = props.projectId;
+  const ticket = configurationSequence;
+  const recovery = action === "recover";
+  const parameter = row && { name: row.name, value: String(parameterValue.value) + (row.name === "rollingSize" ? "M" : "") };
+  if (!recovery && (!row || !parameter || !Number.isInteger(parameterValue.value) || parameter.value === row.value)) return;
+  if (action === "apply" && !reviewed) return;
+  parameterPending.value = true;
+  parameterNotice.value = parameterError.value = "";
+  try {
+    const result = await props.api<ParameterReceipt>(`/docker/projects/${project}/openlitespeed-rewrite/${action}`, "POST", {
+      site: "@server",
+      ...(!recovery && { parameter }),
+      ...(action === "apply" && { expected_sha256: reviewed?.current_sha256, expected_candidate_sha256: reviewed?.next_sha256 }),
+    });
+    if (ticket !== configurationSequence) return;
+    if (result.project_id !== project || result.site !== "@server" ||
+        result.state !== ({preview:"preview", apply:"applied", recover:"restored"})[action] ||
+        (!recovery && (result.previous_value !== row?.value || result.parameter?.name !== parameter?.name ||
+          result.parameter?.value !== parameter?.value || result.current_sha256 !== configuration.value?.sha256 ||
+          !/^[a-f0-9]{64}$/.test(result.next_sha256) || (reviewed && reviewed.next_sha256 !== result.next_sha256)))) {
+      throw Error("变更回执与当前配置不一致，请刷新核对");
+    }
+    if (action === "preview") { parameterPreview.value = result; return; }
+    if (recovery) await readSites();
+    if (ticket !== configurationSequence) return;
+    await readConfiguration();
+    if (project !== props.projectId || !props.canReadConfiguration || configurationSequence !== ticket + 1) return;
+    if (!configuration.value || (!recovery && configuration.value.sha256 !== result.next_sha256)) {
+      parameterError.value = "操作已返回，主配置回读未通过，请刷新核对";
+      return;
+    }
+    parameterNotice.value = recovery ? "已恢复原配置并重载" : "主配置已更新，重载和文件回读通过";
+  } catch (cause) {
+    if (ticket !== configurationSequence) return;
+    parameterPreview.value = undefined;
+    parameterError.value = cause instanceof Error ? cause.message : "参数操作失败，请刷新核对";
+  } finally {
+    parameterPending.value = false;
+  }
+}
+
 function clearConfiguration() {
+  selectParameter();
   configurationSequence++;
   configuration.value = undefined;
   configurationError.value = "";
@@ -245,6 +315,7 @@ function clearConfiguration() {
 
 async function readConfiguration(site = "") {
   if (!props.canReadConfiguration || readingConfiguration.value) return;
+  selectParameter();
   const ticket = ++configurationSequence;
   const project = props.projectId;
   configuration.value = undefined;
@@ -333,28 +404,51 @@ onBeforeUnmount(() => { sequence++; clearConfiguration(); closeSiteLog(); });
     <header>
       <h4>网站配置</h4>
       <div class="ols-site-actions">
-        <el-button v-if="canReadConfiguration" :disabled="readingConfiguration" @click="readConfiguration()">查看主配置</el-button>
+        <el-button v-if="canReadConfiguration" :disabled="readingConfiguration || parameterPending" @click="readConfiguration()">查看主配置</el-button>
         <el-button :loading="busy" @click="readSites()">读取网站配置</el-button>
       </div>
     </header>
     <p v-if="notice" role="status">{{ notice }}</p>
     <el-alert v-if="error" role="alert" type="error" :closable="false" :title="error" />
+    <p v-if="parameterNotice" role="status">{{ parameterNotice }}</p>
+    <el-alert v-if="parameterError" type="error" :closable="false" :title="parameterError" />
+    <el-popconfirm v-if="canReadConfiguration && (parameterError || report?.pending_site === '@server')" title="恢复上次未完成的主配置事务并重载？" @confirm="changeParameter('recover')">
+      <template #reference><el-button :disabled="parameterPending">恢复未完成的主配置事务</el-button></template>
+    </el-popconfirm>
     <p v-if="readingConfiguration" role="status">正在读取容器配置…</p>
     <el-alert v-if="configurationError" role="alert" type="error" :closable="false" :title="configurationError" />
     <section v-if="configuration" class="ols-raw-config" aria-label="原始配置">
       <header>
         <h4>{{ configuration.path }}</h4>
         <div class="ols-site-actions">
-          <el-button v-if="!configuration.site" @click="readConfiguration()">刷新参数</el-button>
+          <el-button v-if="!configuration.site" :disabled="parameterPending" @click="readConfiguration()">刷新参数</el-button>
           <el-button @click="downloadConfiguration">下载配置</el-button>
-          <el-button @click="clearConfiguration">关闭配置</el-button>
+          <el-button :disabled="parameterPending" @click="clearConfiguration">关闭配置</el-button>
         </div>
       </header>
       <el-table v-if="mainParameters.length" :data="mainParameters" aria-label="OpenLiteSpeed 主配置参数">
         <el-table-column prop="label" label="参数" min-width="175" />
         <el-table-column prop="name" label="指令" min-width="190" />
         <el-table-column prop="value" label="文件配置值" min-width="128" />
+        <el-table-column label="操作" width="90">
+          <template #default="{ row }">
+            <el-button link type="primary" :disabled="busy || parameterPending || !/^[0-9]+M?$/.test(row.value)"
+              :aria-label="'修改 '+row.name" @click="selectParameter(row)">修改</el-button>
+          </template>
+        </el-table-column>
       </el-table>
+      <div v-if="editing" class="ols-site-actions">
+        <span>{{ editing.label }}{{ editing.name === 'rollingSize' ? '（MiB）' : '' }}</span>
+        <el-input-number v-model="parameterValue" :min="parameterLimits[editing.name][0]" :max="parameterLimits[editing.name][1]"
+          :precision="0" :disabled="parameterPending" aria-label="新参数值" />
+        <el-button :disabled="parameterPending || !Number.isInteger(parameterValue) || parameterValue === parseInt(editing.value,10)"
+          @click="changeParameter('preview')">预览修改</el-button>
+        <el-button :disabled="parameterPending" @click="selectParameter()">取消</el-button>
+      </div>
+      <div v-if="parameterPreview" class="ols-site-actions">
+        <span>{{ parameterPreview.parameter?.name }}　{{ parameterPreview.previous_value }} → {{ parameterPreview.parameter?.value }}。重载影响此容器的全部网站。</span>
+        <el-button type="primary" :loading="parameterPending" @click="changeParameter('apply')">确认保存并重载</el-button>
+      </div>
       <pre tabindex="0" aria-label="原始配置内容">{{ configuration.content }}</pre>
       <p class="ols-config-digest">SHA-256 {{ configuration.sha256 }}</p>
     </section>
@@ -375,7 +469,7 @@ onBeforeUnmount(() => { sequence++; clearConfiguration(); closeSiteLog(); });
         <el-table-column label="操作" :width="canReadConfiguration ? 238 : 118" align="right">
           <template #default="{ row }">
             <el-button v-if="canReadConfiguration" link type="primary" :aria-label="row.name + ' 原始配置'"
-              :disabled="readingConfiguration" @click="readConfiguration(row.name)">原始配置</el-button>
+              :disabled="readingConfiguration || parameterPending" @click="readConfiguration(row.name)">原始配置</el-button>
             <el-button v-if="canReadConfiguration" link type="primary" :aria-label="row.name + ' 站点日志'"
               @click="readSiteLog(row.name)">日志</el-button>
             <el-button link type="primary" :aria-label="row.name + ' 重写设置'" :disabled="busy" @click="readSites(row.name)">重写设置</el-button>
@@ -415,7 +509,8 @@ onBeforeUnmount(() => { sequence++; clearConfiguration(); closeSiteLog(); });
         </el-descriptions>
         <el-alert v-if="report.rewrite.context_rewrite_files" class="ols-rewrite-edit" type="info" :closable="false"
           :title="`该站点有 ${report.rewrite.context_rewrite_files} 项局部 RewriteFile 配置，由对应 URL 范围单独加载。`" />
-        <div v-if="report.pending_site" class="ols-rewrite-edit">
+        <div v-if="report.pending_site === '@server'" class="ols-rewrite-edit"><el-alert type="warning" title="主配置有未完成的变更，请先恢复" :closable="false" /></div>
+        <div v-else-if="report.pending_site" class="ols-rewrite-edit">
           <el-alert type="warning" :closable="false" :title="`网站 ${report.pending_site} 有未完成的配置变更`" />
           <el-button v-if="report.pending_site === report.selected" :loading="busy" @click="changeRewrite('recover')">恢复原配置并重载</el-button>
         </div>

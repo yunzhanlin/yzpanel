@@ -59,7 +59,13 @@ func prepareOpenLiteSpeedRewrite(ctx context.Context, id string, req core.OpenLi
 			return err
 		}
 		plan.report = core.OpenLiteSpeedRewriteResult{ProjectID: id, Site: req.Site, State: "preview"}
-		if req.LogRolling != nil {
+		if req.Parameter != nil {
+			if plan.original != plan.server || plan.path != openLiteSpeedMainFile {
+				return errors.New("主配置已变更，请重新读取")
+			}
+			plan.candidate, plan.report.PreviousValue, err = renderOpenLiteSpeedParameter(plan.original, *req.Parameter)
+			plan.report.Parameter = req.Parameter
+		} else if req.LogRolling != nil {
 			root, err := openLiteSpeedLogRollingRoot(ctx, instance.ID, plan.server, req.Site, plan.path)
 			if err != nil {
 				return err
@@ -171,7 +177,7 @@ func openLiteSpeedGeneration(ctx context.Context, id string) (string, error) {
 	}
 	pid := strings.TrimSpace(line[:start])
 	fields := strings.Fields(line[end+1:])
-	if _, err := strconv.ParseUint(pid, 10, 31); err != nil || len(fields) < 20 {
+	if n, err := strconv.ParseUint(pid, 10, 31); err != nil || n == 0 || len(fields) < 20 || fields[0] == "Z" || fields[0] == "X" {
 		return "", errors.New("无法核对 OpenLiteSpeed 主进程代次")
 	}
 	if _, err := strconv.ParseUint(fields[19], 10, 64); err != nil {
@@ -180,8 +186,36 @@ func openLiteSpeedGeneration(ctx context.Context, id string) (string, error) {
 	return pid + ":" + fields[19], nil
 }
 
+// A graceful restart can briefly leave a stale PID file. Retry only the
+// observation, never the reload command itself.
+func stableOpenLiteSpeedGeneration(ctx context.Context, previous string, interval time.Duration, read func(context.Context) (string, error)) (string, error) {
+	var last string
+	timer := time.NewTicker(interval)
+	defer timer.Stop()
+	for {
+		if ctx.Err() != nil {
+			return "", errors.New("未确认稳定的 OpenLiteSpeed 主进程代次")
+		}
+		current, err := read(ctx)
+		if err != nil || current == previous {
+			last = ""
+		} else if current != "" && current == last {
+			return current, nil
+		} else {
+			last = current
+		}
+		select {
+		case <-ctx.Done():
+			return "", errors.New("未确认稳定的 OpenLiteSpeed 主进程代次")
+		case <-timer.C:
+		}
+	}
+}
 func reloadOpenLiteSpeedRewrite(ctx context.Context, plan openLiteSpeedRewritePlan) error {
-	original, err := openLiteSpeedGeneration(ctx, plan.instance.ID)
+	read := func(c context.Context) (string, error) { return openLiteSpeedGeneration(c, plan.instance.ID) }
+	before, stop := context.WithTimeout(ctx, 4*time.Second)
+	original, err := stableOpenLiteSpeedGeneration(before, "", 300*time.Millisecond, read)
+	stop()
 	if err != nil {
 		return err
 	}
@@ -193,12 +227,17 @@ func reloadOpenLiteSpeedRewrite(ctx context.Context, plan openLiteSpeedRewritePl
 	ticker := time.NewTicker(350 * time.Millisecond)
 	defer ticker.Stop()
 	for {
-		after, err := openLiteSpeedGeneration(wait, plan.instance.ID)
-		if err == nil && after != original {
+		after, err := stableOpenLiteSpeedGeneration(wait, original, 350*time.Millisecond, read)
+		if err != nil {
+			return err
+		}
+		if after != original {
 			current, identityErr := inspectOpenLiteSpeedListeners(wait, plan.project)
 			status := probeComposeHTTPListener(wait, plan.project.HostPort, false)
 			if identityErr == nil && current.ID == plan.instance.ID && status.HTTPStatus != 0 && status.HTTPStatus < 500 {
-				return openLiteSpeedCheckPHPRefresh(wait, plan, "refresh")
+				if check, err := read(wait); err == nil && check == after {
+					return openLiteSpeedCheckPHPRefresh(wait, plan, "refresh")
+				}
 			}
 		}
 		select {
@@ -296,7 +335,7 @@ func applyOpenLiteSpeedRewrite(ctx context.Context, id string, req core.OpenLite
 		if closeErr := closeOpenLiteSpeedRewriteJournal(d.root, plan.operation, "restored"); closeErr != nil {
 			return plan.report, errors.Join(err, closeErr)
 		}
-		return plan.report, errors.Join(errors.New("应用重写失败，已恢复并重载原配置"), err)
+		return plan.report, errors.Join(errors.New("应用配置失败，已恢复并重载原配置"), err)
 	}
 	if err := closeOpenLiteSpeedRewriteJournal(d.root, plan.operation, "applied"); err != nil {
 		return plan.report, err
