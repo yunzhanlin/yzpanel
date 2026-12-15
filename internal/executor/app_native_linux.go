@@ -1045,6 +1045,10 @@ func (s *Service) moduleNFS(ctx context.Context, action string, in core.AppModul
 	dir := filepath.Join(s.moduleDir("nfs-manager"), "mounts")
 	if action == "run" {
 		paths, _ := filepath.Glob(filepath.Join(dir, "*.json"))
+		var stats []byte
+		if len(paths) > 0 {
+			stats, _ = readModuleProcFile(s.systemPath("/proc/self/mountstats"), 2<<20)
+		}
 		out := []any{}
 		for _, p := range paths {
 			var m nfsMount
@@ -1054,6 +1058,13 @@ func (s *Service) moduleNFS(ctx context.Context, action string, in core.AppModul
 			mounted, _ := s.Config.Run(ctx, "/usr/bin/systemctl", "is-active", "panel-nfs@"+m.ID)
 			present, mountErr := s.nfsMountStatus(m)
 			entry := map[string]any{"mount": m, "state": strings.TrimSpace(mounted), "path": "/srv/panel/nfs/" + m.ID, "actual_mounted": present && mountErr == nil}
+			if present && mountErr == nil && len(stats) > 0 {
+				if counters, ok := nfsMountIO(stats, "/srv/panel/nfs/"+m.ID, m.Source); ok {
+					if stillMounted, check := s.nfsMountStatus(m); check == nil && stillMounted {
+						entry["mount_io"] = counters
+					}
+				}
+			}
 			if mountErr != nil {
 				entry["mount_error"] = mountErr.Error()
 				if present {

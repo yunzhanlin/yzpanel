@@ -213,6 +213,9 @@ func mysqlTuningStatement(in core.MySQLTuningRequest) string {
 	if in.Setting == "long_query_time" {
 		value = fmt.Sprintf("%d.%06d", *in.Value/1000000, *in.Value%1000000)
 	}
+	if in.RuntimeOnly {
+		return "SET GLOBAL " + in.Setting + " = " + value + ";\n"
+	}
 	return "SET PERSIST " + in.Setting + " = " + value + ";\n"
 }
 
@@ -295,7 +298,9 @@ func mysqlTuning(m *http.ServeMux) {
 		}
 		afterRaw, applyErr := mysqlQuery(ctx, manifest.Server, mysqlTuningStatement(in)+mysqlTuningSQL)
 		after, confirmedIdentity, checkErr := parseMySQLTuning(manifest.Server, afterRaw)
-		if applyErr != nil || checkErr != nil || confirmedIdentity.ServerUUID != identity.ServerUUID || !after.Confirms(manifest.Server, in) {
+		oldValue, hadValue := before.Persisted[in.Setting]
+		newValue, hasValue := after.Persisted[in.Setting]
+		if (in.RuntimeOnly && (hadValue != hasValue || oldValue != newValue)) || applyErr != nil || checkErr != nil || confirmedIdentity.ServerUUID != identity.ServerUUID || !after.Confirms(manifest.Server, in) {
 			respond(w, http.StatusServiceUnavailable, map[string]string{"error": "MySQL 性能设置结果未确认"})
 			return
 		}

@@ -144,7 +144,7 @@ function formatValue(field: Field, value: number | undefined) {
   if (field.key === "binlog_expire_logs_seconds" && value === 0) return "不按时间自动过期";
   return `${value / field.scale} ${field.unit}`;
 }
-async function save(field: Field) {
+async function save(field: Field, temporary=false) {
   const before = tuning.value, value = wireValue(field);
   if (!canSave(field) || !before || value === undefined) return;
   const instance = props.instance, release = props.release, current = epoch;
@@ -158,22 +158,22 @@ async function save(field: Field) {
       ? "新建 TCP 连接必须支持 TLS，本机 Unix 套接字仍可使用。"
       : "不强制新建 TCP 连接加密。数据库账户自身的 TLS 要求仍然生效。";
     const confirm = await ElMessageBox.confirm(
-      `应用「${field.label}」为 ${formatValue(field, value)}？MySQL 重启后仍会使用该设置。${retentionNote}${transportNote}`,
-      "保存 MySQL 设置",
-      { confirmButtonText: "应用并保存", cancelButtonText: "取消", type: "warning" },
+      temporary ? `临时将「${field.label}」调整为 ${formatValue(field,value)}？重启后使用原配置，阈值对新连接生效。` : `应用「${field.label}」为 ${formatValue(field, value)}？MySQL 重启后仍会使用该设置。${retentionNote}${transportNote}`,
+      temporary ? "临时应用慢日志设置" : "保存 MySQL 设置",
+      { confirmButtonText: temporary ? "临时应用" : "应用并保存", cancelButtonText: "取消", type: "warning" },
     ).catch(() => false);
     if (!confirm || current !== epoch || !props.active) return;
     const result = await props.api<Tuning>(`/databases/instances/${instance}/tuning`, "POST", {
-      release_id: release, expected_revision: before.revision, setting: field.key, value,
+      release_id: release, expected_revision: before.revision, setting: field.key, value, ...(temporary ? {runtime_only:true} : {}),
     });
     if (current !== epoch) return;
-    if (!accept(result, instance, release) || result.values[field.key] !== value || result.persisted[field.key] !== value) {
+    if (!accept(result, instance, release) || result.values[field.key] !== value || result.persisted[field.key] !== (temporary ? before.persisted[field.key] : value)) {
       throw new Error("无法核对生效值和保存值，请重新读取");
     }
     const remaining=Object.fromEntries(fields.filter(other=>other.key!==field.key && draft.value[other.key]!==before.values[other.key]/other.scale && result.values[other.key]===before.values[other.key]).map(other=>[other.key,draft.value[other.key]]))
     populate(result)
     Object.assign(draft.value,remaining)
-    saved.value = `${field.label}已应用并保存。`;
+    saved.value = temporary ? `${field.label}已临时应用，重启后使用原配置。` : `${field.label}已应用并保存。`;
     emit("saved");
   } catch (cause) {
     if (current !== epoch) return;
@@ -235,6 +235,7 @@ onBeforeUnmount(() => { ++epoch; });
             @change="preset=0" :max="field.max" :precision="field.precision" :step="field.step" :disabled="!!activeSave" />
           <span v-if="!transportOnly" class="mysql-unit">{{field.unit}}</span>
           <el-button v-if="!transportOnly" link :disabled="!edited(field) || !!activeSave" :aria-label="'还原'+field.label" @click="resetField(field)">还原</el-button>
+          <el-button v-if="field.key==='slow_query_log' || field.key==='long_query_time'" :disabled="!edited(field) || !canSave(field)" @click="save(field,true)">临时应用</el-button>
           <el-button type="primary" plain :disabled="!canSave(field)" :loading="activeSave === field.key" @click="save(field)">{{ !transportOnly && !edited(field) && canSave(field) ? '保存当前值' : '应用并保存' }}</el-button>
         </div>
       </div>

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import {airy} from './appearance'
 import { csvRecords } from "./csvRecords";
+import WafOperationLog from "./WafOperationLog.vue";
 import WafRecoveredHistory from "./WafRecoveredHistory.vue";
 
 import { installedNginxTargets, verifiedEngine, engineCompatibility, boundNginxProgram, parseWafBuildIntent, submitWafBuild, lookupWafBuild, type EngineStatus, type NginxTarget, type RuntimeInventory, type WafBuildIntent } from "./wafEngineTargets";
@@ -859,6 +860,46 @@ function addSite() {
   cfg.value.policy.sites.push({ site_id: selectedSite.value, mode: "inherit", rate_per_second: 0, burst: 0, groups: {} });
 }
 function siteGroup(p: SitePolicy, id: string, value: string) { p.groups ||= {}; if (value === "inherit") delete p.groups[id]; else p.groups[id] = value === "on"; }
+const denySearch = ref("");
+const denyRows = computed(() => {
+  const active = applied.value?.policy.lists.ip_deny ?? [];
+  const draft = cfg.value?.policy.lists.ip_deny ?? [];
+  const byID = new Map(active.map(row => [row.id,row]));
+  const pending = new Set(draft.map(row => row.id));
+  const term = denySearch.value.trim().toLowerCase();
+  return [...active,...draft.filter(row => !byID.has(row.id))]
+    .filter(row => !term || (row.value+" "+siteName(row.site_id)).toLowerCase().includes(term))
+    .map(row => ({...row, saved:byID.has(row.id), removed:!pending.has(row.id)}));
+});
+function openDenyList(){
+  if(listKind.value!=="ip_deny" && (listValue.value.trim()||ipStart.value||ipEnd.value)){
+    ElMessage.warning("请先处理名单表单中未添加的内容。");
+  }else{
+    listKind.value="ip_deny";
+  }
+  tab.value="lists";
+}
+function editDeny(row:Entry,restore:boolean){
+  if(!cfg.value || busy.value || pendingApply.value || !configurationVersionMatches.value)return;
+  const entries=cfg.value.policy.lists.ip_deny ?? [];
+  if(!restore){
+    cfg.value.policy.lists.ip_deny=entries.filter(item=>item.id!==row.id);
+    return;
+  }
+  const original=applied.value?.policy.lists.ip_deny?.find(item=>item.id===row.id);
+  if(!original || listCount.value>=500 || entries.some(item=>item.value===original.value && (item.site_id||"")===(original.site_id||""))){
+    ElMessage.warning("名单已满或已有相同记录，请核对草稿。");
+    return;
+  }
+  cfg.value.policy.lists.ip_deny=[...entries,original];
+}
+function showBlocked(row?:Entry){
+  if(!status.value?.installed || reportBusy.value)return;
+  filter.value={site_id:row?.site_id||"",ip:row?.value||"",rule:"",action:"block",keyword:""};
+  range.value=undefined;
+  tab.value="logs";
+  void refreshReport(true);
+}
 function prepareIPDeny(ip: string, siteID: string) {
   if (!cfg.value || !configurationVersionMatches.value || busy.value || !/^[0-9a-f:.]{1,64}$/i.test(ip)) return;
   if (!sites.value.some(site => site.id === siteID)) {
@@ -1360,6 +1401,23 @@ onUnmounted(() => { disposed=true; headlineController?.abort(); if (reportInterv
             </el-table>
           </section>
         </el-tab-pane>
+        <el-tab-pane v-if="apache" label="封锁记录" name="apache-deny">
+          <div class="waf-actions">
+            <el-input v-model="denySearch" clearable style="max-width:240px" aria-label="筛选封锁记录" placeholder="IP、网段或站点"/>
+            <el-button :disabled="busy || !!pendingApply || !configurationVersionMatches" @click="openDenyList">管理 IP 黑名单</el-button>
+            <el-button :disabled="reportBusy || !status?.installed" @click="showBlocked()">查看阻断事件</el-button>
+          </div>
+          <p class="waf-muted">手工名单按站点生效，移除后需保存并应用。实际阻断取决于防护模式和白名单。</p>
+          <el-table :data="denyRows" max-height="430" empty-text="暂无封锁记录">
+            <el-table-column prop="value" label="IP / 网段" min-width="175"/>
+            <el-table-column label="范围" min-width="145"><template #default="{row}">{{siteName(row.site_id)}}</template></el-table-column>
+            <el-table-column label="状态" width="110"><template #default="{row}">{{row.removed?"待移除":row.saved?"已保存":"待添加"}}</template></el-table-column>
+            <el-table-column label="操作" min-width="175"><template #default="{row}">
+              <el-button link type="primary" :disabled="reportBusy || row.value.includes('/') || !status?.installed" @click="showBlocked(row)">阻断事件</el-button>
+              <el-button link :type="row.removed?'primary':'danger'" :disabled="busy || !!pendingApply || !configurationVersionMatches" @click="editDeny(row,row.removed)">{{row.removed?"撤销移除":row.saved?"移出名单":"撤销添加"}}</el-button>
+            </template></el-table-column>
+          </el-table>
+        </el-tab-pane>
         <el-tab-pane label="防护日志" name="logs"><p v-if="!apache&&isCountryWafVersion(status?.version)">地域日志来源：<a href="https://db-ip.com/" target="_blank" rel="noopener noreferrer">IP Geolocation by DB-IP Lite</a> · <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener noreferrer">CC BY 4.0</a>。地区为近似网络归属；悬停查看该条记录使用的原签名数据摘要。</p>
           <div class="waf-filter"><el-select v-model="filter.site_id" filterable aria-label="日志站点"><el-option value="" label="全部站点"/><el-option v-for="s in sites" :key="s.id" :value="s.id" :label="s.domain"/></el-select><el-input v-model="filter.ip" placeholder="精确来源 IP" aria-label="来源 IP"/><el-select v-model="filter.action" aria-label="日志动作"><el-option label="全部动作" value=""/><el-option label="已阻断" value="block"/><el-option label="仅观察" value="observe"/></el-select><el-select v-model="filter.rule" filterable aria-label="命中规则"><el-option label="全部规则" value=""/><el-option v-for="r in [...groups.map(g=>({id:g.id,name:g.name})),...cfg.policy.rules.map(r=>({id:`custom-${r.id}`,name:r.name})),...(!apache ? [{id:'cc',name:'CC 限速'},{id:'country',name:'国家 / 地区策略'}] : apacheCCSupported ? [{id:'cc',name:'CC 限速'},{id:'cc-capacity',name:'CC 计数空间不足'},{id:'cc-unavailable',name:'CC 状态暂不可用'}] : []),{id:'ip-deny',name:'IP 黑名单'},{id:'url-deny',name:'URL 黑名单'},{id:'ua-deny',name:'UA 黑名单'}]" :key="r.id" :label="r.name" :value="r.id"/></el-select></div>
           <div class="waf-filter">
@@ -1442,7 +1500,9 @@ onUnmounted(() => { disposed=true; headlineController?.abort(); if (reportInterv
         <el-tab-pane v-if="apache" label="日志维护" name="apache-numeric-logs"><ApacheNumericLogs :api="api" :active="tab==='apache-numeric-logs'" :installed="!!status?.installed" :version="status?.version" :parent-busy="busy"/></el-tab-pane>
         <el-tab-pane v-if="apache" label="CC 日志归档" name="apache-cc-archives"><ApacheCCArchives :api="api" :actor="actor" :active="tab==='apache-cc-archives'" :installed="!!status?.installed" :version="status?.version" :implementation="implementation" :revision="applied?.policy.revision||0" :parent-busy="busy||dirty"/></el-tab-pane>
         <el-tab-pane v-if="apache" label="配置事务" name="transactions"><ApacheWafTransactions :api="api" :active="tab==='transactions'" :installed="!!status?.installed" :version="status?.version" :parent-busy="busy"/></el-tab-pane>
-        <el-tab-pane label="操作记录" name="history"><div class="waf-actions"><p>最近 50 次持久化任务，包括安装、升级、配置与失败原因。</p><el-button @click="refreshHistory">刷新记录</el-button></div><el-table :data="history" max-height="420" empty-text="尚无操作记录"><el-table-column label="时间" width="170"><template #default="{row}">{{formatPanelDateTime(row.created_at)}}</template></el-table-column><el-table-column prop="kind" label="操作"/><el-table-column prop="state" label="状态"/><el-table-column prop="error" label="错误 / 结果" min-width="240" show-overflow-tooltip/><el-table-column prop="id" label="任务标识" min-width="220" show-overflow-tooltip/></el-table></el-tab-pane>
+        <el-tab-pane label="操作记录" name="history">
+          <WafOperationLog v-if="tab==='history'" :api="props.api" :endpoint="endpoint('history')" />
+        </el-tab-pane>
       </el-tabs>
     </template>
   </section>

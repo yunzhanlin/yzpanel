@@ -429,6 +429,11 @@ const names: Record<string, string> = {
   users: "账户",
   apps: "PM2 项目",
   mounts: "NFS 挂载",
+  nfs_read_count: "读 / 写次数",
+  nfs_retry_count: "读 / 写重传",
+  nfs_queue_ms: "累计排队（读 / 写，毫秒）",
+  nfs_total_ms: "累计耗时（读 / 写，毫秒）",
+  nfs_average_ms: "平均耗时（读 / 写，毫秒）",
   actual_mounted: "真实挂载已验证",
   kernel_mount_present: "内核仍有挂载",
   mount_error: "挂载状态告警",
@@ -814,6 +819,7 @@ function rows(values: any[],key=''): Record<string, any>[] {
       ...(props.id==="files-sync" ? remoteConnectionRow(v) : {}),
       ...(props.id==="files-sync" && v.remote_target_revision ? {plan_revision:v.revision} : {}),
       ...(props.id === "pm2-manager" && key === "apps" ? {unit_usage: v.unit_usage} : {}),
+      ...(props.id === "nfs-manager" && key === "mounts" && v.actual_mounted ? nfsCounters(v.mount_io) : {}),
       ...(props.id === "nfs-manager" && key === "mounts" && v.mount_error ? { can_drill: false } : {}),
     };
   });
@@ -829,9 +835,21 @@ function rows(values: any[],key=''): Record<string, any>[] {
     return String(value ?? "").toLocaleLowerCase().includes(term) || name?.toLocaleLowerCase().includes(term);
   }));
 }
+function nfsCounters(io?:Record<string,number>) {
+  if(!io)return {};
+  const metric=(n:number)=>Number.isSafeInteger(n)&&n>=0?n.toLocaleString("zh-CN"):"—";
+  const average=(total:number,n:number)=>Number.isSafeInteger(total)&&total>=0&&Number.isSafeInteger(n)&&n>0?(total/n).toFixed(2):"—";
+  return {
+    nfs_read_count:metric(io.read)+" / "+metric(io.write),
+    nfs_retry_count:metric(io.read_retries)+" / "+metric(io.write_retries),
+    nfs_queue_ms:metric(io.read_queue_ms)+" / "+metric(io.write_queue_ms),
+    nfs_total_ms:metric(io.read_ms)+" / "+metric(io.write_ms),
+    nfs_average_ms:average(io.read_ms,io.read)+" / "+average(io.write_ms,io.write),
+  }
+}
 function columns(values: any[], key: string) {
   if (props.id === "nfs-manager" && key === "mounts")
-    return ["id", "source", "port", "path", "read_only", "actual_mounted", "state", "mount_error"];
+    return ["id", "source", "port", "path", "read_only", "actual_mounted", "state", "mount_error", "nfs_read_count", "nfs_retry_count", "nfs_queue_ms", "nfs_total_ms", "nfs_average_ms"];
   if (props.id === 'file-monitor' && key === 'policies' && props.policyControls !== undefined)
     return ['site_id', 'enabled', 'watcher_state', ...(values.some(row => typeof row?.monitor_php_changes === 'boolean') ? ['monitor_php_changes'] : []), 'interval', 'next_run_at', 'last_check_at', 'last_state', 'last_error'];
 	if(props.id==='pm2-manager'&&values.some(value=>value&&typeof value==='object'&&value.pm2_operation_id))return ['resource_id','pm2_operation_id','state','previous_revision','next_revision','created_at','previous_running','previous_boot_enabled'];
@@ -1168,7 +1186,7 @@ function mobileDownloadURL(item: unknown): string | undefined {
             ].includes(column)
           "
           :min-width="
-            id==='task-manager'&&column==='name' ? 160 : ['path', 'evidence', 'url', 'source', 'unit_usage', 'configured_sites'].includes(column) ? 220 : 100
+            column.startsWith('nfs_') ? 170 : id==='task-manager'&&column==='name' ? 160 : ['path', 'evidence', 'url', 'source', 'unit_usage', 'configured_sites'].includes(column) ? 220 : 100
           "
           show-overflow-tooltip
           ><template v-if="id === 'nfs-manager' && key === 'mounts' && column === 'state'" #header>服务单元</template>

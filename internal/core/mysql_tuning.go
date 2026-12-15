@@ -20,6 +20,7 @@ type MySQLTuning struct {
 }
 
 type MySQLTuningRequest struct {
+	RuntimeOnly      bool    `json:"runtime_only,omitempty"`
 	ReleaseID        string  `json:"release_id"`
 	ExpectedRevision string  `json:"expected_revision"`
 	Setting          string  `json:"setting"`
@@ -33,6 +34,9 @@ func validTuningMySQLRelease(id string) bool {
 
 func (in MySQLTuningRequest) Valid() bool {
 	if !validTuningMySQLRelease(in.ReleaseID) || !validLowerSHA256(in.ExpectedRevision) || in.Value == nil {
+		return false
+	}
+	if in.RuntimeOnly && in.Setting != "long_query_time" && in.Setting != "slow_query_log" {
 		return false
 	}
 	switch in.Setting {
@@ -76,6 +80,9 @@ func (out MySQLTuning) Confirms(server DatabaseServer, in MySQLTuningRequest) bo
 	}
 	actual, actualOK := out.Values[in.Setting]
 	saved, savedOK := out.Persisted[in.Setting]
+	if in.RuntimeOnly {
+		return actualOK && actual == *in.Value
+	}
 	return actualOK && savedOK && actual == *in.Value && saved == *in.Value
 }
 
@@ -126,6 +133,9 @@ func (a *Server) mysqlTuning(w http.ResponseWriter, r *http.Request, u identity)
 		return
 	}
 	action := "mysql.tuning." + in.Setting
+	if in.RuntimeOnly {
+		action += ".runtime"
+	}
 	if err := a.Store.Audit(u.Username, action+".requested", id, in.ExpectedRevision); err != nil {
 		fail(w, http.StatusServiceUnavailable, "无法记录 MySQL 设置操作")
 		return

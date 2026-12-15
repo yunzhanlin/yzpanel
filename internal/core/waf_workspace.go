@@ -337,34 +337,7 @@ func (a *Server) wafWorkspaceRoutes(m *http.ServeMux) {
 		if !admin(u, w) {
 			return
 		}
-		rows, e := a.Store.DB.QueryContext(r.Context(), `SELECT id,kind,state,error,created_at,updated_at FROM runtime_jobs WHERE target_id='nginx-waf' ORDER BY created_at DESC,id DESC LIMIT 50`)
-		if e != nil {
-			fail(w, 500, "读取防火墙操作记录失败")
-			return
-		}
-		defer rows.Close()
-		type entry struct {
-			ID      string `json:"id"`
-			Kind    string `json:"kind"`
-			State   string `json:"state"`
-			Error   string `json:"error"`
-			Created string `json:"created_at"`
-			Updated string `json:"updated_at"`
-		}
-		xs := []entry{}
-		for rows.Next() {
-			var x entry
-			if e = rows.Scan(&x.ID, &x.Kind, &x.State, &x.Error, &x.Created, &x.Updated); e != nil {
-				fail(w, 500, "读取防火墙操作记录失败")
-				return
-			}
-			xs = append(xs, x)
-		}
-		if rows.Err() != nil {
-			fail(w, 500, "读取防火墙操作记录失败")
-			return
-		}
-		send(w, 200, map[string]any{"entries": xs})
+		a.wafOperationLog(w, r, "nginx-waf")
 	}))
 
 	m.HandleFunc("GET /api/software/nginx-waf/config-inspection", a.authorize(func(w http.ResponseWriter, r *http.Request, u identity) {

@@ -41,6 +41,16 @@ func TestMySQLTuningRequiresPhysicalInstanceAndPersistedReceipt(t *testing.T) {
 	if err != nil || got.Confirms(server, req) {
 		t.Fatal("runtime-only setting was treated as persistent", got, err)
 	}
+	runtimeReq := req
+	runtimeReq.RuntimeOnly = true
+	if !got.Confirms(server, runtimeReq) || mysqlTuningStatement(runtimeReq) != "SET GLOBAL long_query_time = 0.125000;\n" {
+		t.Fatal("runtime tuning rejected")
+	}
+	runtimeReq.Setting = "require_secure_transport"
+	runtimeReq.Value = &on
+	if runtimeReq.Valid() {
+		t.Fatal("unrelated runtime setting admitted")
+	}
 	secure := "ON"
 	withTLS := observation
 	withTLS.SecureTransport = &on

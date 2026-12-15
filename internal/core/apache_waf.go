@@ -209,26 +209,12 @@ func (a *Server) apacheWAFWorkspaceRoutes(m *http.ServeMux) {
 		send(w, 200, out)
 	}))
 	m.HandleFunc("GET /api/software/apache-waf/history", a.authorize(func(w http.ResponseWriter, r *http.Request, u identity) {
-		rows, err := a.Store.DB.QueryContext(r.Context(), `SELECT id,kind,state,error,created_at FROM runtime_jobs WHERE target_id='apache-waf' ORDER BY created_at DESC,id DESC LIMIT 50`)
-		if err != nil {
-			fail(w, 500, "读取操作记录失败")
+		role, _, err := a.Store.appUserRole(u.ID)
+		if err != nil || role != "admin" {
+			fail(w, 403, "防火墙操作记录仅管理员可访问")
 			return
 		}
-		defer rows.Close()
-		entries := []map[string]any{}
-		for rows.Next() {
-			var id, kind, state, message, at string
-			if err = rows.Scan(&id, &kind, &state, &message, &at); err != nil {
-				fail(w, 500, "读取操作记录失败")
-				return
-			}
-			entries = append(entries, map[string]any{"id": id, "kind": kind, "state": state, "error": message, "created_at": at})
-		}
-		if rows.Err() != nil {
-			fail(w, 500, "读取操作记录失败")
-			return
-		}
-		send(w, 200, map[string]any{"entries": entries})
+		a.wafOperationLog(w, r, "apache-waf")
 	}))
 }
 
