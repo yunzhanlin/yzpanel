@@ -12,6 +12,7 @@ const fields = {
 } as const;
 
 interface RuntimeReport {
+  pool?: { workers:number; rss_kib:number; queue:number|null };
   project_id: string;
   template_id: string;
   image: string;
@@ -94,6 +95,20 @@ onBeforeUnmount(() => { generation++; });
           </div>
         </template>
         <el-button v-if="project.state === 'running'" :loading="loading" @click="refresh">刷新详情</el-button>
+      </el-tab-pane>
+      <el-tab-pane v-if="canReadRuntime" label="负载状态" name="pool">
+        <p v-if="loading" role="status">正在读取 FPM 进程…</p>
+        <el-alert v-else-if="error" type="error" :title="error" :closable="false" />
+        <p v-else-if="project.state !== 'running'">项目未运行</p>
+        <dl v-else-if="report?.pool" class="php-values" aria-label="容器 FPM 负载">
+          <dt>工作进程</dt><dd>{{ report.pool.workers }}</dd>
+          <dt>请求队列</dt><dd>{{ report.pool.queue ?? '—' }}</dd>
+          <dt>工作进程 RSS 合计</dt><dd>{{ (report.pool.rss_kib / 1024).toFixed(1) }} MiB</dd>
+          <dt>采样时间</dt><dd>{{ formatPanelDateTime(report.observed_at) }}</dd>
+        </dl>
+        <p v-else>无法核对 FPM 进程池</p>
+        <p>队列取自容器内 9000 端口。RSS 合计可能重复计算共享内存。未采集空闲、活跃、累计请求和慢请求。</p>
+        <el-button v-if="project.state === 'running'" :loading="loading" @click="refresh">刷新负载</el-button>
       </el-tab-pane>
       <el-tab-pane v-if="canReadRuntime" label="PHP 配置" name="configuration">
         <p v-if="loading" role="status">正在读取容器 PHP 配置…</p>

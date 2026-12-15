@@ -8,7 +8,18 @@ import (
 	"time"
 )
 
+type LegacyPHP8Pool struct {
+	Workers int    `json:"workers"`
+	RSSKiB  int64  `json:"rss_kib"`
+	Queue   *int64 `json:"queue"`
+}
+
+func (p LegacyPHP8Pool) Valid() bool {
+	return p.Workers >= 0 && p.Workers <= 512 && p.RSSKiB >= 0 && p.RSSKiB <= 1<<40 && (p.Workers != 0 || p.RSSKiB == 0) && (p.Queue == nil || *p.Queue >= 0 && *p.Queue <= 1<<32-1)
+}
+
 type LegacyPHP8RuntimeReport struct {
+	Pool       *LegacyPHP8Pool    `json:"pool,omitempty"`
 	ProjectID  string             `json:"project_id"`
 	TemplateID string             `json:"template_id"`
 	Image      string             `json:"image"`
@@ -39,6 +50,9 @@ func IsLegacyPHP8Template(id string) bool {
 func (out LegacyPHP8RuntimeReport) ValidFor(project string) bool {
 	image, found := LegacyPHPImage(out.TemplateID)
 	_, timeErr := time.Parse(time.RFC3339Nano, out.ObservedAt)
+	if out.Pool != nil && !out.Pool.Valid() {
+		return false
+	}
 	if !ValidID(project) || out.ProjectID != project || !found || !IsLegacyPHP8Template(out.TemplateID) ||
 		out.Image != image || timeErr != nil || !ValidPhpMyAdminRuntime(out.Runtime) {
 		return false
