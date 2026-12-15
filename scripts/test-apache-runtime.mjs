@@ -53,8 +53,10 @@ test('actual Apache manager submits a Core-compatible nonce and retains it after
   if(posts.length===1)throw Error('original HTTP response unavailable');
   return {job_id:'a'.repeat(32)};
  },onJob:id=>jobs.push(id),onInstall:()=>installations++};
- const manager=new Function('computed','ref','props','randomId','parseApacheRuntimeStatus','apacheBodyBuildInventory',actual+'\nreturn {open,refresh,activate,pending,error};')(vue.computed,vue.ref,props,randomId,parseApacheRuntimeStatus,apacheBodyBuildInventory);
- await manager.open();assert.equal(posts.length,0);await manager.activate();
+ const manager=new Function('computed','ref','props','randomId','parseApacheRuntimeStatus','apacheBodyBuildInventory',actual+'\nreturn {open,refresh,activate,pending,error,serviceBusy};')(vue.computed,vue.ref,props,randomId,parseApacheRuntimeStatus,apacheBodyBuildInventory);
+ await manager.open();assert.equal(posts.length,0);
+ manager.serviceBusy.value=true;await manager.activate();assert.equal(posts.length,0);
+ manager.serviceBusy.value=false;await manager.activate();
  assert.equal(posts.length,1);assert.match(posts[0].key,/^[a-f0-9]{32}$/);assert.equal(manager.pending.value,posts[0].key);assert.deepEqual(posts[0].body,{release_id:'apache-2.4.71',engine_job_id:''});assert.match(manager.error.value,/original HTTP response unavailable/);
  await manager.refresh();assert.equal(posts.length,1);assert.equal(manager.pending.value,posts[0].key);
  await manager.activate();assert.equal(posts.length,2);assert.deepEqual(posts[1],posts[0]);assert.equal(manager.pending.value,'');assert.deepEqual(jobs,['a'.repeat(32)]);assert.equal(reads,2);assert.equal(installations,0);

@@ -82,6 +82,9 @@ func (s *Store) apacheRuntimeDispatch(ctx context.Context, j Job) (ApacheRuntime
 }
 
 func (a *Server) apacheRuntimeRoutes(m *http.ServeMux) {
+	m.HandleFunc("GET /api/runtimes/apache/service", a.authorize(a.apacheService))
+	m.HandleFunc("POST /api/runtimes/apache/service", a.authorize(a.apacheService))
+
 	m.HandleFunc("GET /api/runtimes/apache/monitor", a.authorize(func(w http.ResponseWriter, r *http.Request, u identity) {
 		w.Header().Set("Cache-Control", "no-store")
 		access, e := readUserAccessContext(r.Context(), a.Store.DB, u.ID)

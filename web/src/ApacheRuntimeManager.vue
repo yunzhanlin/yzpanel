@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ApacheService from "./ApacheService.vue";
 import ApacheMonitor from "./ApacheMonitor.vue";
 import {computed,ref} from "vue";
 import {parseApacheRuntimeStatus,type ApacheRuntimeStatus as Status} from "./apacheRuntime";
@@ -7,6 +8,7 @@ import {apacheBodyBuildInventory,type ApacheBodyBuild} from "./apacheBodyBuild";
 type API=<T>(path:string,method?:string,body?:unknown,key?:string)=>Promise<T>;
 const props=defineProps<{api:API;onJob:(id:string)=>unknown;onInstall:()=>unknown}>();
 const visible=ref(false),tab=ref("load"),busy=ref(false),known=ref(false),error=ref(""),status=ref<Status>(),engines=ref<ApacheBodyBuild[]>([]),engine=ref(""),pending=ref("");
+const serviceBusy=ref(false);
 const candidates=computed(()=>engines.value.filter(row=>row.state==="ready"&&row.apache_version==="2.4.71"&&(status.value?.waf_version!=="2.5.1"||row.native_cc_version==="1.1.0")));
 const selectionReady=computed(()=>status.value?.target_installed&&status.value.service_state==="active"&&status.value.selected_id==="apache-2.4.68"&&status.value.running_id===status.value.selected_id&&(!status.value.native_engine_required||candidates.value.some(row=>row.job_id===engine.value)));
 
@@ -22,7 +24,7 @@ async function refresh(){
 }
 async function open(){tab.value=pending.value?"versions":"load";visible.value=true;await refresh()}
 async function activate(){
- if(busy.value||!known.value||!selectionReady.value)return;
+ if(serviceBusy.value||busy.value||!known.value||!selectionReady.value)return;
  busy.value=true;error.value="";pending.value ||= randomId().replace(/-/g, "");
  try{
   const result=await props.api<{job_id:string}>("/runtimes/apache/switch","POST",{release_id:"apache-2.4.71",engine_job_id:status.value?.native_engine_required?engine.value:""},pending.value);
@@ -33,7 +35,7 @@ async function activate(){
 defineExpose({open});
 </script>
 <template>
- <el-dialog v-model="visible" title="Apache 管理" width="min(940px,96vw)" :close-on-click-modal="!busy">
+ <el-dialog v-model="visible" title="Apache 管理" width="min(940px,96vw)" :close-on-click-modal="!busy&&!serviceBusy" :close-on-press-escape="!serviceBusy" :show-close="!serviceBusy">
   <div class="apache-runtime-manager app-management-surface">
    <div v-if="known&&status" class="service-state">
     <el-tag :type="status.service_state==='active'?'success':'warning'">{{status.service_state==='active'?'运行中':status.service_state==='inactive'?'已停止':'异常'}}</el-tag>
@@ -42,7 +44,10 @@ defineExpose({open});
    </div>
    <el-alert v-if="error" type="error" :title="error" :closable="false"/>
    <p v-if="!known" role="status">{{busy?'正在核对实际可执行程序与配置':'实际运行版本尚未核实'}}</p>
-   <el-tabs v-model="tab">
+   <el-tabs v-model="tab" :before-leave="() => !serviceBusy">
+    <el-tab-pane label="服务" name="service">
+     <ApacheService v-if="visible&&tab==='service'" :api="api" @busy="serviceBusy=$event" @changed="refresh"/>
+    </el-tab-pane>
     <el-tab-pane label="负载状态" name="load">
      <ApacheMonitor v-if="visible&&tab==='load'&&known" :api="api"/>
     </el-tab-pane>
@@ -68,7 +73,7 @@ defineExpose({open});
     </el-tab-pane>
    </el-tabs>
   </div>
-  <template #footer><el-button :disabled="busy" @click="visible=false">关闭</el-button><el-button :disabled="busy" @click="refresh">核对实际版本</el-button><el-button v-if="tab==='versions'" type="primary" :loading="busy" :disabled="!known||!selectionReady" @click="activate">{{pending?'核对原切换请求':'切换网站到 2.4.71'}}</el-button></template>
+  <template #footer><el-button :disabled="busy||serviceBusy" @click="visible=false">关闭</el-button><el-button :disabled="busy||serviceBusy" @click="refresh">核对实际版本</el-button><el-button v-if="tab==='versions'" type="primary" :loading="busy" :disabled="!known||!selectionReady" @click="activate">{{pending?'核对原切换请求':'切换网站到 2.4.71'}}</el-button></template>
  </el-dialog>
 </template>
 <style scoped>
