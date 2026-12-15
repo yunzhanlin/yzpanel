@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"local/panel/internal/core"
+	"local/panel/internal/runtimecatalog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -147,7 +148,7 @@ func validMySQLMaintenanceAdminSecret(secret string) bool {
 
 func validMySQLMaintenanceAdminRecord(r mysqlMaintenanceAdminRecord) bool {
 	c, ep := r.Consent, r.Target.Endpoint
-	if (r.Format != 1 && r.Format != 2) || !validDatabaseRestoreOperation(r.Operation) || c.Format != 1 || c.JobID != r.Operation.JobID || c.ServerID != r.Operation.Server.ID || !core.ValidID(c.AttemptID) || !c.DisconnectClients || !c.LockAccounts || !c.PauseEvents || r.Administrator != mysqlMaintenanceAdministrator(c.AttemptID) || !validMySQLMaintenanceEndpoint(ep) || ep.Version != r.Operation.Backup.Version || ep.Actor != "root@localhost" || !validMySQLPrivilegeSHA(r.Target.ClientSHA) || !validMySQLPrivilegeSHA(r.Target.DumpSHA) || !validMySQLPrivilegeSHA(r.BootstrapConfigSHA) || !validMySQLMaintenanceObservation(r.Original) || r.Original.Actor != ep.Actor || r.Original.UUID != ep.UUID || r.Original.Version != ep.Version || r.IntentBinding != mysqlMaintenanceAdminIntentBinding(r) || r.Binding != mysqlMaintenanceAdminBinding(r) || !validMySQLPrivilegeSHA(r.CreationSQLSHA) || !validMySQLPrivilegeSHA(r.SecretSHA) {
+	if (r.Format != 1 && r.Format != 2) || !validDatabaseRestoreOperation(r.Operation) || c.Format != 1 || c.JobID != r.Operation.JobID || c.ServerID != r.Operation.Server.ID || !core.ValidID(c.AttemptID) || !c.DisconnectClients || !c.LockAccounts || !c.PauseEvents || r.Administrator != mysqlMaintenanceAdministrator(c.AttemptID) || !validMySQLMaintenanceEndpoint(ep) || ep.Version != runtimecatalog.MySQLReportedVersion(r.Operation.Backup.Version) || ep.Actor != "root@localhost" || !validMySQLPrivilegeSHA(r.Target.ClientSHA) || !validMySQLPrivilegeSHA(r.Target.DumpSHA) || !validMySQLPrivilegeSHA(r.BootstrapConfigSHA) || !validMySQLMaintenanceObservation(r.Original) || r.Original.Actor != ep.Actor || r.Original.UUID != ep.UUID || r.Original.Version != ep.Version || r.IntentBinding != mysqlMaintenanceAdminIntentBinding(r) || r.Binding != mysqlMaintenanceAdminBinding(r) || !validMySQLPrivilegeSHA(r.CreationSQLSHA) || !validMySQLPrivilegeSHA(r.SecretSHA) {
 		return false
 	}
 	if _, e := time.Parse(time.RFC3339, r.CreatedAt); e != nil {
@@ -253,7 +254,7 @@ func prepareMySQLMaintenanceAdminSourceAt(ctx context.Context, base string, op c
 	} else if !errors.Is(e, os.ErrNotExist) {
 		return old, e
 	}
-	if !validDatabaseRestoreOperation(op) || consent.Format != 1 || consent.JobID != op.JobID || consent.ServerID != op.Server.ID || !core.ValidID(consent.AttemptID) || !consent.DisconnectClients || !consent.LockAccounts || !consent.PauseEvents || !validMySQLMaintenanceEndpoint(target.Endpoint) || target.Endpoint.Version != op.Backup.Version || target.Endpoint.Actor != "root@localhost" || !validMySQLPrivilegeSHA(configSHA) || !validMySQLPrivilegeSHA(target.ClientSHA) || !validMySQLPrivilegeSHA(target.DumpSHA) {
+	if !validDatabaseRestoreOperation(op) || consent.Format != 1 || consent.JobID != op.JobID || consent.ServerID != op.Server.ID || !core.ValidID(consent.AttemptID) || !consent.DisconnectClients || !consent.LockAccounts || !consent.PauseEvents || !validMySQLMaintenanceEndpoint(target.Endpoint) || target.Endpoint.Version != runtimecatalog.MySQLReportedVersion(op.Backup.Version) || target.Endpoint.Actor != "root@localhost" || !validMySQLPrivilegeSHA(configSHA) || !validMySQLPrivilegeSHA(target.ClientSHA) || !validMySQLPrivilegeSHA(target.DumpSHA) {
 		return mysqlMaintenanceAdminRecord{}, errors.New("缺少管理员的完整原任务、实例或全实例明确确认")
 	}
 	ep, e := observeMySQLMaintenanceEndpoint(ctx, bootstrap)

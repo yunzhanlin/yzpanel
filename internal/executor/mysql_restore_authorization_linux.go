@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"local/panel/internal/core"
+	"local/panel/internal/runtimecatalog"
 	"sort"
 	"strings"
 	"time"
@@ -252,7 +253,7 @@ func observeMySQLRestoreAuthorizationProjected(in mysqlRehearsalRequest, query m
 		return nil, err
 	}
 	var globals []any
-	if len(raw) > 65536 || json.Unmarshal([]byte(raw), &globals) != nil || len(globals) != 4 || globals[0] != in.Backup.Version || globals[1] != float64(0) && globals[1] != float64(1) || globals[2] != float64(0) && globals[2] != float64(1) {
+	if len(raw) > 65536 || json.Unmarshal([]byte(raw), &globals) != nil || len(globals) != 4 || globals[0] != runtimecatalog.MySQLReportedVersion(in.Backup.Version) || globals[1] != float64(0) && globals[1] != float64(1) || globals[2] != float64(0) && globals[2] != float64(1) {
 		return nil, errors.New("目标授权版本或全局角色模式未知")
 	}
 	mandatory, ok := globals[3].(string)

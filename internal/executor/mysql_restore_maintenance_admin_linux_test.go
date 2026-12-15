@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"local/panel/internal/core"
+	"local/panel/internal/runtimecatalog"
+	"runtime"
 	"os"
 	"path/filepath"
 	"slices"
@@ -370,6 +372,36 @@ func TestMySQLMaintenanceClientRejectsCapabilityOverrides(t *testing.T) {
 	} {
 		if mysqlMaintenanceClientArgs(v.tool, v.args) != v.ok {
 			t.Fatal("capability argument classification", v.tool, v.args)
+		}
+	}
+}
+
+func TestMySQLMaintenanceAdminPatchReleaseAndReportedVersion(t *testing.T) {
+	m := maintenanceAdminFixture(t)
+	m.op.Server.ReleaseID = "mysql-8.4.13.1"
+	m.op.Backup.Version = "8.4.13.1"
+	p := m.op.Backup.Provenance
+	p.ToolReleaseID = m.op.Server.ReleaseID
+	p.ToolSHA256 = runtimecatalog.MySQLNovemberPatchProgram(runtime.GOARCH, "mysqldump").SHA256
+	p.ToolVersion = strings.Replace(p.ToolVersion, p.ServerVersion, "8.4.13", 1)
+	p.ServerVersion = "8.4.13"
+	m.source.Version = p.ServerVersion
+	m.target.Endpoint.Version = p.ServerVersion
+	if !validMySQLMaintenanceAdminRecord(m.prepare()) {
+		t.Fatal("the pinned patch reports the original server version")
+	}
+	for _, change := range []string{"endpoint", "package", "tool"} {
+		r := m.record()
+		switch change {
+		case "endpoint":
+			r.Target.Endpoint.Version = "8.4.12"
+		case "package":
+			r.Operation.Backup.Version = "8.4.13"
+		case "tool":
+			r.Operation.Backup.Provenance.ToolReleaseID = "mysql-8.4.13"
+		}
+		if validMySQLMaintenanceAdminRecord(r) {
+			t.Fatal("accepted changed identity", change)
 		}
 	}
 }

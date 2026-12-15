@@ -595,3 +595,34 @@ test("软件详情区分仓库与实例版本，筛选功能不触发写入", as
   await expect(panel).toContainText("没有匹配的功能");
   expect(writes).toEqual([]);
 });
+
+test("推送记录按事件和状态交叉筛选，重新打开时清除条件", async ({ page }) => {
+  await mockPanel(page, { signedIn: true });
+  const channel = { id: "a".repeat(32), name: "回环验收", endpoint_host: "localhost", enabled: true,
+    kinds: ["integrity"], revision: 1, secret_set: true, type: "webhook" };
+  const deliveries = ["succeeded", "failed"].map((state, i) => ({
+    id: String(i + 1).repeat(32), event_id: String(i + 3).repeat(32), state, attempts: 1,
+    http_status: i ? 500 : 204, error: i ? "接收端错误" : "", created_at: 1797247770, completed_at: 1797247771,
+  }));
+  await page.route("**/api/notification-channels", route => route.fulfill({ json: { channels: [channel] } }));
+  await page.route("**/api/notification-channels/*/deliveries", route => route.fulfill({
+    json: { deliveries, blocked_sources: [], blocked_source_limit: 100, blocked_source_total: 0 },
+  }));
+  await page.goto("/");
+  await page.locator(".sidebar nav").getByRole("button", { name: "面板设置", exact: true }).click();
+  await page.getByRole("button", { name: "通知设置", exact: true }).click();
+  const open = page.locator("tr").filter({ hasText: channel.name }).getByText("发送记录", { exact: true });
+  await open.click();
+  const dialog = page.getByRole("dialog", { name: /回环验收/ });
+  await dialog.getByLabel("筛选推送记录").fill(deliveries[0].event_id);
+  await expect(dialog.locator("tbody tr")).toHaveCount(1);
+  await expect(dialog).toContainText("完成于");
+  await dialog.locator(".delivery-filter .el-select").click();
+  await page.getByRole("option", { name: /失败，需处理/ }).click();
+  await expect(dialog).toContainText("暂无匹配记录");
+  await dialog.getByLabel("筛选推送记录").clear();
+  await expect(dialog).toContainText("接收端错误");
+  await dialog.locator(".el-dialog__headerbtn").click();
+  await open.click();
+  await expect(dialog.locator("tbody tr")).toHaveCount(2);
+});

@@ -13,6 +13,19 @@ const props = defineProps<{
 const kinds = [{ id: "load-balance-source", label: "负载均衡告警来源可用性" }, { id: "load-balance-traffic", label: "负载均衡切流事务与后台调度" }, { id: "load-balance", label: "负载均衡健康变化与事件缺口" }, { id: "integrity", label: "文件监控与防篡改" }, { id: "php-security", label: "PHP 风险审查与隔离恢复" }, { id: "sync", label: "文件同步冲突与失败" }, { id: "daily", label: "每日运维报告" }, { id: "schedule", label: "计划任务失败" }, { id: "remote", label: "远端备份失败" }, { id: "monitor", label: "资源告警" }];
 const states: Record<string, string> = { pending: "等待发送 / 重试", running: "发送中", succeeded: "接收端已接收", failed: "失败，需处理", cancelled: "配置变更，已取消",source_blocked:"原日报来源待核对（未发送）",source_resolved:"来源已核对入队（非送达）" };
 const channels = ref<Channel[]>([]), deliveries = ref<Delivery[]>([]);
+const deliveryQuery = ref(""), deliveryState = ref("");
+const deliveryRows = computed(() => {
+  const term = deliveryQuery.value.trim().toLowerCase();
+  return deliveries.value.filter(row =>
+    (!deliveryState.value || row.state === deliveryState.value) &&
+    (!term || [row.id, row.event_id, row.title, row.kind, kindLabel(row.kind || "")].some(value =>
+      typeof value === "string" && value.toLowerCase().includes(term))));
+});
+const deliveryCounts = computed(() => {
+  const counts = new Map<string, number>();
+  for (const row of deliveries.value) counts.set(row.state, (counts.get(row.state) ?? 0) + 1);
+  return counts;
+});
 const shownChannels = computed(() => {
   const kind = props.scopeKind;
   return kind ? channels.value.filter(channel => channel.kinds.includes(kind)) : channels.value;
@@ -118,7 +131,7 @@ async function refreshHistory(manual=false):Promise<boolean> {
   }
   finally { historyLoading.value = false; }
 }
-function showHistory(channel: Channel) { selected.value = channel; deliveries.value = [];sourceInventoryKnown.value=false;historyError.value=''; history.value = true; void refreshHistory(true); }
+function showHistory(channel: Channel) { deliveryQuery.value = deliveryState.value = ""; selected.value = channel; deliveries.value = [];sourceInventoryKnown.value=false;historyError.value=''; history.value = true; void refreshHistory(true); }
 async function test(channel: Channel, daily = false) {
   if (busyID.value) return; busyID.value = channel.id;
   try {
@@ -214,9 +227,17 @@ defineExpose({ refresh });
     <el-alert v-if="sourceReconcileObservation?.channel_id===selected?.id&&sourceReconcileObservation?.revision===selected?.revision" type="warning" :closable="false" title="原来源操作或后续读取尚未完整核对；已暂停重复写入。后台轮询不能解除未知回执保护，请主动只读刷新核对同一原记录。" />
     <el-alert v-if="!sourceInventoryKnown" type="warning" :closable="false" title="来源隔离库存尚未核对；不按没有故障返回。请只读刷新记录，不重复提交来源核对。" />
     <el-alert v-else type="info" :closable="false" :title="`来源隔离共 ${sourceTotal} 项，此页显示 ${sourceShown} 项（最多 100）；待核对来源不发送正常摘要，不阻挡其他有效告警。只有原通道版本及有效原日报核对通过，才能按原事件入队；改通道版本不会自动补发。原隔离记录保留。`" />
-    <el-table :data="deliveries" :empty-text="sourceInventoryKnown?'暂无发送记录':'来源与发送记录待核对'" v-loading="historyLoading">
-      <el-table-column label="时间 / 原记录标识" min-width="215"><template #default="{ row }">{{ time(row.created_at) }}<small class="host delivery-id">{{ row.id }}</small><div v-if="row.state==='source_blocked'||row.state==='source_resolved'" class="source-identity" aria-label="原日报来源身份（只读）"><span>原日报 {{ row.day || '日期待核对' }} · 原通道 v{{ row.channel_revision }}</span><small class="host delivery-id">原事件 {{ row.event_id }}</small><small class="host delivery-id">原配置摘要（只读） {{ row.source_sha }}</small></div></template></el-table-column>
-      <el-table-column label="实际状态" min-width="150"><template #default="{ row }"><el-tag :type="row.state === 'succeeded' ? 'success' : row.state === 'failed' ? 'danger' : 'info'">{{ states[row.state] || row.state }}</el-tag></template></el-table-column>
+    <div v-if="sourceInventoryKnown" class="delivery-filter">
+      <el-input v-model="deliveryQuery" clearable maxlength="128" aria-label="筛选推送记录" placeholder="推送标识、事件标识、标题或类型" />
+      <el-select v-model="deliveryState" aria-label="筛选发送状态">
+        <el-option label="全部状态" value="" />
+        <el-option v-for="(label, state) in states" :key="state" :value="state" :label="label + ' · ' + (deliveryCounts.get(state) || 0)" />
+      </el-select>
+      <span role="status">当前匹配 {{ deliveryRows.length }} / {{ deliveries.length }}</span>
+    </div>
+    <el-table :data="deliveryRows" :empty-text="sourceInventoryKnown?(deliveries.length ? '暂无匹配记录' : '暂无发送记录'):'来源与发送记录待核对'" v-loading="historyLoading">
+      <el-table-column label="时间 / 原记录标识" min-width="215"><template #default="{ row }">{{ time(row.created_at) }}<small class="host delivery-id">{{ row.id }}</small><small v-if="row.event_id && row.state !== 'source_blocked' && row.state !== 'source_resolved'" class="host delivery-id">事件 {{ row.event_id }}</small><div v-if="row.state==='source_blocked'||row.state==='source_resolved'" class="source-identity" aria-label="原日报来源身份（只读）"><span>原日报 {{ row.day || '日期待核对' }} · 原通道 v{{ row.channel_revision }}</span><small class="host delivery-id">原事件 {{ row.event_id }}</small><small class="host delivery-id">原配置摘要（只读） {{ row.source_sha }}</small></div></template></el-table-column>
+      <el-table-column label="实际状态" min-width="150"><template #default="{ row }"><el-tag :type="row.state === 'succeeded' ? 'success' : row.state === 'failed' ? 'danger' : 'info'">{{ states[row.state] || row.state }}</el-tag><small v-if="row.completed_at > 0 && row.state !== 'source_blocked' && row.state !== 'source_resolved'" class="host">完成于 {{ time(row.completed_at) }}</small></template></el-table-column>
       <el-table-column label="脱敏事件 / 摘要" min-width="270"><template #default="{ row }"><template v-if="row.title"><strong>{{ row.test ? '测试 · ' : '' }}{{ row.title }}</strong><small class="host">{{ kindLabel(row.kind || '') }} · {{ row.severity === 'critical' ? '严重' : row.severity === 'warning' ? '警告' : '提示' }} · 事件时间 {{ time(row.event_created_at || 0) }}</small><p class="delivery-summary">{{ row.message }}</p></template><span v-else>{{ row.state === 'source_blocked' || row.state === 'source_resolved' ? '原日报来源核对记录，尚非送达结果' : '旧版本未提供事件摘要，原记录保留' }}</span></template></el-table-column>
       <el-table-column prop="attempts" label="次数" width="60" />
       <el-table-column :label="selected?.type === 'smtp' ? 'SMTP' : 'HTTP'" width="75"><template #default="{ row }">{{ row.http_status || '—' }}</template></el-table-column>
@@ -230,6 +251,9 @@ defineExpose({ refresh });
 :global(.outbound-dialog) { max-height: calc(100vh - 32px); max-height: calc(100dvh - 32px); display: flex; flex-direction: column; }
 :global(.outbound-dialog .el-dialog__body) { min-height: 0; overflow-y: auto; }
 :global(.outbound-dialog .el-dialog__header),:global(.outbound-dialog .el-dialog__footer) { flex-shrink: 0; }
+.delivery-filter { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 12px 0; font-variant-numeric: tabular-nums; }
+.delivery-filter .el-input { flex: 1 1 245px; }
+.delivery-filter .el-select { width: min(260px, 100%); }
 .outbound-card { padding: 18px; }
 .outbound-heading,.outbound-footer,.history-heading { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
 .outbound-heading { margin-bottom: 16px; flex-wrap: wrap; }
@@ -250,5 +274,8 @@ defineExpose({ refresh });
 .protocol summary { cursor: pointer; font-weight: 600; }
 .protocol p { margin-top: 9px; line-height: 1.7; }
 .history-heading { margin-bottom: 12px; }
-@media (max-width: 600px) { .outbound-card { padding: 12px; } .outbound-heading > div:last-child { width: 100%; } }
+@media (max-width: 600px) { .delivery-filter { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 12px 0; font-variant-numeric: tabular-nums; }
+.delivery-filter .el-input { flex: 1 1 245px; }
+.delivery-filter .el-select { width: min(260px, 100%); }
+.outbound-card { padding: 12px; } .outbound-heading > div:last-child { width: 100%; } }
 </style>

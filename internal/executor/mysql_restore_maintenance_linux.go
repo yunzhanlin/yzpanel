@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"local/panel/internal/core"
+	"local/panel/internal/runtimecatalog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -156,7 +157,7 @@ func mysqlMaintenanceBinding(g mysqlRestoreMaintenance) string {
 
 func validMySQLRestoreMaintenance(g mysqlRestoreMaintenance) bool {
 	c := g.Consent
-	if g.Format != 1 || !validDatabaseRestoreOperation(g.Operation) || c.Format != 1 || c.JobID != g.Operation.JobID || c.ServerID != g.Operation.Server.ID || !core.ValidID(c.AttemptID) || !c.DisconnectClients || !c.LockAccounts || !c.PauseEvents || g.Administrator != mysqlMaintenanceAdministrator(c.AttemptID) || !validMySQLMaintenanceObservation(g.Original) || g.Original.Version != g.Operation.Backup.Version || g.Original.Actor != g.Administrator.User+"@localhost" || g.Binding != mysqlMaintenanceBinding(g) {
+	if g.Format != 1 || !validDatabaseRestoreOperation(g.Operation) || c.Format != 1 || c.JobID != g.Operation.JobID || c.ServerID != g.Operation.Server.ID || !core.ValidID(c.AttemptID) || !c.DisconnectClients || !c.LockAccounts || !c.PauseEvents || g.Administrator != mysqlMaintenanceAdministrator(c.AttemptID) || !validMySQLMaintenanceObservation(g.Original) || g.Original.Version != runtimecatalog.MySQLReportedVersion(g.Operation.Backup.Version) || g.Original.Actor != g.Administrator.User+"@localhost" || g.Binding != mysqlMaintenanceBinding(g) {
 		return false
 	}
 	if _, e := time.Parse(time.RFC3339, g.CreatedAt); e != nil {

@@ -60,7 +60,7 @@ func mysqlEnvironmentBinding(e mysqlRehearsalEnvironment) string {
 }
 func validateMySQLRehearsalEnvironment(in mysqlRehearsalRequest, e mysqlRehearsalEnvironment) error {
 	bad := errors.New("原跨库环境不完整、超过固定预算或脱离恢复请求")
-	if e.Format != 1 || e.Basis != mysqlEnvironmentBasis || !e.ReadLock || e.RequestBinding != mysqlRehearsalPrivilegeRequestBinding(in) || e.Binding != mysqlEnvironmentBinding(e) || !validMySQLPrivilegeSHA(e.ToolSHA256) || !validMySQLPrivilegeSHA(e.SHA256) || !strings.Contains(e.ToolVersion, "Ver "+in.Backup.Version+" ") || len(e.ToolVersion) > 256 || e.Bytes < 1 || e.Bytes > 4<<30-in.Backup.Bytes || len(e.Schemas) < 1 || len(e.Schemas) > 32 || len(e.SQLMode) > 1024 || strings.Trim(e.SQLMode, "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_,") != "" {
+	if e.Format != 1 || e.Basis != mysqlEnvironmentBasis || !e.ReadLock || e.RequestBinding != mysqlRehearsalPrivilegeRequestBinding(in) || e.Binding != mysqlEnvironmentBinding(e) || !validMySQLPrivilegeSHA(e.ToolSHA256) || !validMySQLPrivilegeSHA(e.SHA256) || !strings.Contains(e.ToolVersion, "Ver "+runtimecatalog.MySQLReportedVersion(in.Backup.Version)+" ") || len(e.ToolVersion) > 256 || e.Bytes < 1 || e.Bytes > 4<<30-in.Backup.Bytes || len(e.Schemas) < 1 || len(e.Schemas) > 32 || len(e.SQLMode) > 1024 || strings.Trim(e.SQLMode, "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_,") != "" {
 		return bad
 	}
 	a, ae := time.Parse(time.RFC3339, e.StartedAt)
@@ -71,7 +71,7 @@ func validateMySQLRehearsalEnvironment(in mysqlRehearsalRequest, e mysqlRehearsa
 	primary := false
 	for i, s := range e.Schemas {
 		v := s.Image
-		if !validMySQLEnvironmentSchemaName(v.Database) || mysqlEnvironmentSystemSchema(v.Database) || i > 0 && e.Schemas[i-1].Image.Database >= v.Database || v.Version != in.Backup.Version || v.Rows < 0 || v.BaseTables < 0 || v.NonTransactionalTables < 0 || v.NonTransactionalTables > v.BaseTables || v.Views < 0 || v.Routines < 0 || v.Triggers < 0 || v.Events < 0 || !validMySQLPrivilegeSHA(v.RowSum) || !validMySQLPrivilegeSHA(v.DefinitionSHA256) || v.CharacterSet == "" || v.Collation == "" || s.Objects.Format != 1 || s.Objects.Views != v.Views || s.Objects.Routines != v.Routines || s.Objects.Triggers != v.Triggers || s.Objects.Events != v.Events {
+		if !validMySQLEnvironmentSchemaName(v.Database) || mysqlEnvironmentSystemSchema(v.Database) || i > 0 && e.Schemas[i-1].Image.Database >= v.Database || v.Version != runtimecatalog.MySQLReportedVersion(in.Backup.Version) || v.Rows < 0 || v.BaseTables < 0 || v.NonTransactionalTables < 0 || v.NonTransactionalTables > v.BaseTables || v.Views < 0 || v.Routines < 0 || v.Triggers < 0 || v.Events < 0 || !validMySQLPrivilegeSHA(v.RowSum) || !validMySQLPrivilegeSHA(v.DefinitionSHA256) || v.CharacterSet == "" || v.Collation == "" || s.Objects.Format != 1 || s.Objects.Views != v.Views || s.Objects.Routines != v.Routines || s.Objects.Triggers != v.Triggers || s.Objects.Events != v.Events {
 			return bad
 		}
 		if _, err := core.EncodeDatabaseBackupStoredObjects(s.Objects); err != nil {

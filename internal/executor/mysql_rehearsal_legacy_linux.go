@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"local/panel/internal/core"
+	"local/panel/internal/runtimecatalog"
 	"regexp"
 	"sort"
 	"strings"
@@ -43,7 +44,7 @@ func validateMySQLRehearsalLegacy(in mysqlRehearsalRequest) error {
 		}
 		return nil
 	}
-	if c.Format != 1 || c.Basis != mysqlLegacyBasis || c.ServerID != in.Server.ID || c.DatabaseID != in.Database.ID || c.DatabaseName != in.Database.Name || c.BackupID != in.Backup.ID || c.BackupSHA256 != in.Backup.SHA256 || c.Version != in.Backup.Version || !mysqlSchemaOption.MatchString(c.CharacterSet) || !mysqlSchemaOption.MatchString(c.Collation) || len(c.SQLMode) > 2048 || !mysqlRehearsalMode.MatchString(c.SQLMode) || c.AccountNames == nil || len(c.AccountNames) > 128 {
+	if c.Format != 1 || c.Basis != mysqlLegacyBasis || c.ServerID != in.Server.ID || c.DatabaseID != in.Database.ID || c.DatabaseName != in.Database.Name || c.BackupID != in.Backup.ID || c.BackupSHA256 != in.Backup.SHA256 || c.Version != runtimecatalog.MySQLReportedVersion(in.Backup.Version) || !mysqlSchemaOption.MatchString(c.CharacterSet) || !mysqlSchemaOption.MatchString(c.Collation) || len(c.SQLMode) > 2048 || !mysqlRehearsalMode.MatchString(c.SQLMode) || c.AccountNames == nil || len(c.AccountNames) > 128 {
 		return errors.New("旧归档的当前目标条件与原请求不符")
 	}
 	if _, e := time.Parse(time.RFC3339, c.ObservedAt); e != nil {

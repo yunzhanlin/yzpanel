@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"local/panel/internal/core"
+	"local/panel/internal/runtimecatalog"
 	"reflect"
 	"regexp"
 	"sort"
@@ -230,7 +231,7 @@ func validateMySQLRehearsalPrivileges(in mysqlRehearsalRequest, c mysqlRehearsal
 		return nil
 	}
 	g := c.Graph
-	if len(g.Globals) != 4 || g.Globals[0] != in.Backup.Version || g.Globals[1] != float64(0) && g.Globals[1] != float64(1) || g.Globals[2] != float64(0) && g.Globals[2] != float64(1) {
+	if len(g.Globals) != 4 || g.Globals[0] != runtimecatalog.MySQLReportedVersion(in.Backup.Version) || g.Globals[1] != float64(0) && g.Globals[1] != float64(1) || g.Globals[2] != float64(0) && g.Globals[2] != float64(1) {
 		return bad
 	}
 	mandatory, ok := g.Globals[3].(string)

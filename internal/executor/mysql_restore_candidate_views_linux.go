@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"local/panel/internal/core"
+	"local/panel/internal/runtimecatalog"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -62,7 +63,7 @@ func validMySQLWholeCandidateViewFormat(c mysqlWholeRestoreCandidate, p mysqlRes
 		return false
 	}
 	b := v.Before
-	if b.Database != p.Operation.Database.Name || b.Version != p.Operation.Backup.Version || !mysqlSchemaOption.MatchString(b.CharacterSet) || !mysqlSchemaOption.MatchString(b.Collation) || b.BaseTables < 0 || b.NonTransactionalTables < 0 || b.NonTransactionalTables > b.BaseTables || b.Rows < 0 || b.Routines < 0 || b.Triggers < 0 || b.Events < 0 || !validMySQLPrivilegeSHA(b.RowSum) || !validMySQLPrivilegeSHA(b.DefinitionSHA256) {
+	if b.Database != p.Operation.Database.Name || b.Version != runtimecatalog.MySQLReportedVersion(p.Operation.Backup.Version) || !mysqlSchemaOption.MatchString(b.CharacterSet) || !mysqlSchemaOption.MatchString(b.Collation) || b.BaseTables < 0 || b.NonTransactionalTables < 0 || b.NonTransactionalTables > b.BaseTables || b.Rows < 0 || b.Routines < 0 || b.Triggers < 0 || b.Events < 0 || !validMySQLPrivilegeSHA(b.RowSum) || !validMySQLPrivilegeSHA(b.DefinitionSHA256) {
 		return false
 	}
 	return validMySQLRestoreViewColumns(v.Original, b.Views) && validMySQLRestoreViewColumns(v.Selected, c.Record.Validation.Views)

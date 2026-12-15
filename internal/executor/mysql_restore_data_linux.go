@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"local/panel/internal/core"
+	"local/panel/internal/runtimecatalog"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -53,7 +54,7 @@ func validMySQLWholeRestoreData(j mysqlOverwriteJournal) bool {
 	if d.Format == 1 && d.CandidateSHA != "" || d.Format == 2 && !validMySQLPrivilegeSHA(d.CandidateSHA) {
 		return false
 	}
-	if d.Format != 1 && d.Format != 2 || !validMySQLPrivilegeSHA(d.ContextBinding) || d.ContextBinding != j.Restore.Plan.Request.Privileges.ContextBinding || !validMySQLPrivilegeSHA(d.AdministratorBinding) || !validMySQLPrivilegeSHA(d.MaintenanceBinding) || d.Before.Version != j.Operation.Backup.Version || d.Before.Database != j.Operation.Database.Name || !mysqlSchemaOption.MatchString(d.Before.CharacterSet) || !mysqlSchemaOption.MatchString(d.Before.Collation) || d.Before.CharacterSet != j.Charset || d.Before.Collation != j.Collation || !validMySQLPrivilegeSHA(d.Before.RowSum) || !validMySQLPrivilegeSHA(d.Before.DefinitionSHA256) || d.Before.Rows < 0 || d.Before.BaseTables < 0 || d.Before.NonTransactionalTables < 0 || d.Before.NonTransactionalTables > d.Before.BaseTables || j.Before != mysqlWholeImageFingerprint(d.Before) || len(j.Grants) != 0 {
+	if d.Format != 1 && d.Format != 2 || !validMySQLPrivilegeSHA(d.ContextBinding) || d.ContextBinding != j.Restore.Plan.Request.Privileges.ContextBinding || !validMySQLPrivilegeSHA(d.AdministratorBinding) || !validMySQLPrivilegeSHA(d.MaintenanceBinding) || d.Before.Version != runtimecatalog.MySQLReportedVersion(j.Operation.Backup.Version) || d.Before.Database != j.Operation.Database.Name || !mysqlSchemaOption.MatchString(d.Before.CharacterSet) || !mysqlSchemaOption.MatchString(d.Before.Collation) || d.Before.CharacterSet != j.Charset || d.Before.Collation != j.Collation || !validMySQLPrivilegeSHA(d.Before.RowSum) || !validMySQLPrivilegeSHA(d.Before.DefinitionSHA256) || d.Before.Rows < 0 || d.Before.BaseTables < 0 || d.Before.NonTransactionalTables < 0 || d.Before.NonTransactionalTables > d.Before.BaseTables || j.Before != mysqlWholeImageFingerprint(d.Before) || len(j.Grants) != 0 {
 		return false
 	}
 	if j.Imported.Sum != "" && (j.Restore.Validation == nil || j.Imported != mysqlWholeImageFingerprint(*j.Restore.Validation)) {

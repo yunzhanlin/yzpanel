@@ -608,7 +608,7 @@ func prepareMySQLRehearsalModeAt(ctx context.Context, base, backups string, in m
 						return rec, err
 					}
 				} else if actual, rawErr := rawQuery(query); rawErr == nil {
-					if actual != in.Backup.Version+"\t"+p.State+"/data/\t"+p.Socket+"\t1\tOFF" {
+					if actual != runtimecatalog.MySQLReportedVersion(in.Backup.Version)+"\t"+p.State+"/data/\t"+p.Socket+"\t1\tOFF" {
 						return rec, errors.New("bootstrap实例身份未知，未创建管理员")
 					}
 					bootstrap := rawQuery
