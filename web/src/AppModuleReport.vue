@@ -30,6 +30,22 @@ const props = defineProps<{
   busy?: boolean;
 }>();
 const monitorSiteNames = computed(() => new Map(props.sites?.map(site => [site.id, `${site.name} · ${site.domain}`])));
+const reportSearch = ref<Record<string, string>>({});
+const searchFields: Record<string, string[]> = {
+  "pm2-manager": ["id", "entry", "port", "state", "site_id"],
+  "nfs-manager": ["id", "source", "path", "clients", "state", "port"],
+  "files-sync": ["id", "remote_target_id", "site_id", "target_site_id", "watcher_state", "last_state"],
+  "file-monitor": ["site_id", "watcher_state", "last_state"],
+  "enterprise-tamper-proof": ["site_id", "path", "watcher_state", "last_state"],
+  "website-tamper-proof": ["site_id", "path", "watcher_state", "last_state"],
+};
+function searchableFields(values: any[], key: string) {
+  const fields = searchFields[props.id];
+  if (!Array.isArray(fields) || !key || Object.hasOwn(Object.prototype, key)) return [];
+  const visible = columns(values, key);
+  return fields.filter(field => visible.includes(field));
+}
+watch(() => props.id, () => { reportSearch.value = {}; });
 const ftpAccountQuery = ref("");
 const ftpAccountPage = ref(1);
 const ftpAccountsPerPage = 25;
@@ -768,7 +784,7 @@ function rows(values: any[],key=''): Record<string, any>[] {
   if (props.id === "load-balance" && key === "http_health") selected = probes.value;
   if (props.id === "load-balance" && key === "entries") selected = matchingLoadBalanceEntries.value;
   if (props.id === "task-manager" && key === "processes") selected = taskProcessRows(values, taskQuery.value, taskManagedOnly.value);
-  return selected.slice(0, props.id==='task-manager' ? 500 : 200).map((v) => {
+  const result: Record<string, any>[] = selected.slice(0, props.id==='task-manager' ? 500 : 200).map((v) => {
     if (v === null || typeof v !== "object") return { path: String(v) };
     return {
       ...(v.app || v.mount || {}),
@@ -786,6 +802,17 @@ function rows(values: any[],key=''): Record<string, any>[] {
       ...(props.id === "nfs-manager" && key === "mounts" && v.mount_error ? { can_drill: false } : {}),
     };
   });
+  if (!key || props.id === "task-manager" || props.id === "pure-ftpd" || props.id === "load-balance") return result;
+  if (!Object.hasOwn(reportSearch.value, key)) return result;
+  const term = reportSearch.value[key]?.trim().toLocaleLowerCase();
+  if (!term) return result;
+  const fields = searchableFields(values, key);
+  if (!fields.length) return result;
+  return result.filter(row => fields.some(field => {
+    const value = row[field];
+    const name = field === "site_id" ? monitorSiteNames.value.get(value) : "";
+    return String(value ?? "").toLocaleLowerCase().includes(term) || name?.toLocaleLowerCase().includes(term);
+  }));
 }
 function columns(values: any[], key: string) {
   if (props.id === "nfs-manager" && key === "mounts")
@@ -997,6 +1024,11 @@ function mobileDownloadURL(item: unknown): string | undefined {
           }}</small
         >
       </h4>
+      <div v-if="values.length && searchableFields(values,key).length" class="load-balance-entry-filter">
+        <el-input v-model="reportSearch[key]" maxlength="128" clearable aria-label="筛选当前清单"
+          :placeholder="'筛选' + searchableFields(values,key).map(field => reportLabel(field)).join('、')" />
+        <span role="status">{{ rows(values,key).length }} / {{ Math.min(values.length,200) }}</span>
+      </div>
       <div v-if="id==='task-manager'&&key==='processes'" class="task-snapshot-filter" role="region" aria-label="筛选当前进程快照">
         <el-input v-model="taskQuery" aria-label="筛选当前快照的进程名称或 PID" placeholder="进程名称或 PID（当前快照）" maxlength="128" clearable />
         <el-popover placement="bottom" trigger="click" :width="200">
@@ -1095,7 +1127,7 @@ function mobileDownloadURL(item: unknown): string | undefined {
         v-else
         :data="rows(values,key)"
         :empty-text="id === 'pure-ftpd' && key === 'users' ? '当前筛选没有匹配的 FTP 账户' :
-          id === 'load-balance' && key === 'entries' ? '当前筛选没有匹配的入口' : undefined"
+          id === 'load-balance' && key === 'entries' ? '当前筛选没有匹配的入口' : '暂无匹配记录'"
         stripe
         max-height="370"
         @row-click="choose"
