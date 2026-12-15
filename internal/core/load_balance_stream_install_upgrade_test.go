@@ -234,6 +234,7 @@ func TestLoadBalanceStreamLegacyPreflightRefusesIncompleteEvidence(t *testing.T)
 
 func TestLoadBalanceStreamLegacyPreflightAllowsOnlyDistinctNewSignedRequest(t *testing.T) {
 	const dependency = "TCP/UDP 原安装没有可核对的完整原生完成回执；保留原任务，只允许观察，不重新派发；执行服务：TCP/UDP 安装阶段[系统前置条件]: TCP/UDP 安装阶段[Nginx 运行时]: TCP/UDP 独立服务的完整两代配置、专用身份、内核隔离或可用资源无法核对；未启动或重载服务"
+	const buildRefused = "TCP/UDP 原安装没有可核对的完整原生完成回执；保留原任务，只允许观察，不重新派发；执行服务：TCP/UDP 安装阶段[固定主机与签名构建]: TCP/UDP 原始安装日志、完整管理员修订或独立签名发行绑定不一致；未授权系统变更"
 	const preHandoff = "TCP/UDP 原安装没有可核对的完整原生完成回执；保留原任务，只允许观察，不重新派发；执行服务：TCP/UDP 安装阶段[TCP/UDP 完整安装历史]: TCP/UDP 原始私有事务文件、持有描述符或运行租约无法核对；保留原始结果，不重放或修复"
 	for _, item := range []struct {
 		test, detail, reason, damage string
@@ -241,6 +242,10 @@ func TestLoadBalanceStreamLegacyPreflightAllowsOnlyDistinctNewSignedRequest(t *t
 	}{
 		{"complete", dependency, LoadBalanceStreamInstallNginx, "", 0},
 		{"missing original audit", dependency, LoadBalanceStreamInstallNginx, "DELETE FROM audit_logs WHERE actor='executor'", 0},
+		{"build refused pending", buildRefused, LoadBalanceStreamRetainedHandoffRefusal, "", 1},
+		{"build refused reconciled", buildRefused, LoadBalanceStreamRetainedHandoffRefusal, "", 0},
+		{"build refused without audit", buildRefused, LoadBalanceStreamRetainedHandoffRefusal, "DELETE FROM audit_logs WHERE actor='executor'", 1},
+		{"build refusal changed", buildRefused, LoadBalanceStreamRetainedHandoffRefusal, "UPDATE runtime_jobs SET error=error||'!'", 1},
 		{"exact retained pending", preHandoff, LoadBalanceStreamRetainedHandoffRefusal, "", 1},
 		{"mismatched retained pending", preHandoff, LoadBalanceStreamRetainedHandoffRefusal, "UPDATE app_registry_pending SET sha256=printf('%064d',7)", 1},
 	} {

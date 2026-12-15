@@ -201,6 +201,9 @@ func legacyLoadBalanceStreamInstallRefusal(detail string) string {
 		return LoadBalanceStreamInstallNginx
 	case failure + "TCP/UDP 安装阶段[已有原生任务]: native program operation is active, failed or transitional; upgrade refused":
 		return LoadBalanceStreamRetainedQueueRefusal
+	// The executor rejected this exact legacy request before opening authority or handing off.
+	case failure + "TCP/UDP 安装阶段[固定主机与签名构建]: TCP/UDP 原始安装日志、完整管理员修订或独立签名发行绑定不一致；未授权系统变更":
+		return LoadBalanceStreamRetainedHandoffRefusal
 	case failure + "TCP/UDP 安装阶段[TCP/UDP 完整安装历史]: TCP/UDP 原始私有事务文件、持有描述符或运行租约无法核对；保留原始结果，不重放或修复":
 		return LoadBalanceStreamRetainedHandoffRefusal
 	case failure + "TCP/UDP 安装阶段[原生父进程启动与退出]: TCP/UDP 原始私有事务文件、持有描述符或运行租约无法核对；保留原始结果，不重放或修复":
