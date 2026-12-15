@@ -59,6 +59,7 @@ import themeDarkPreview from "./assets/panel-theme-dark.jpg";
 import type AppModuleManager from "./AppModuleManager.vue";
 import { isSecuritySoftware, softwareManagerKind } from "./softwareRouting";
 import { normalizeStoreSearch, sortStoreSearchResults } from "./storeSearch";
+import RegistryInspection from "./RegistryInspection.vue";
 import { confirmPhpMyAdminInstall, type PhpMyAdminServer } from "./phpMyAdminInstall";
 import { useMobileNavigation } from "./mobileNavigation";
 import { phpSecurityFor, phpSecurityExposure, type PHPReleaseSafety } from "./phpSecurity";
@@ -3728,7 +3729,7 @@ onUnmounted(() => {
                   <small>{{ storeAppStateLabel(storeDetailsApp) }}</small></div>
               </div>
               <p>{{ storeDetailsApp.summary }}</p>
-              <ul><li v-for="capability in storeDetailsApp.capabilities" :key="capability">{{ capability }}</li></ul>
+              <RegistryInspection :key="storeDetailsApp.id" :app="storeDetailsApp" :status="registryStatus(storeDetailsApp.id)" />
               <p v-if="storeDetailsApp.id === 'nginx'" data-testid="registry-nginx-ingress">{{ registryNginxIngressLabel(runtimes) }}</p>
               <p>{{ storeAppVersionDetails(storeDetailsApp) }}</p>
               <p>{{ registryStatus(storeDetailsApp.id)?.detail }}</p>

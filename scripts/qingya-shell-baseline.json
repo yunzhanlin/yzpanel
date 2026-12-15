@@ -1,8 +1,16 @@
 {
   "file": "web/src/App.vue",
-  "current_sha256": "4fe6f21276b5ec2129a5e6336cf42fc62e087280f4f00c7ffa444ce1f9b6d3e7",
+  "current_sha256": "70183b652565210974ef9c599724d75bf09f988dd81b2d2cd2d1983236643546",
   "previous_sha256": "c284f36cda1ccd26ac9af0b267ccc458c539426e84bb233e4d4cad36163c99ec",
   "changes": [
+    {
+      "current": "import { normalizeStoreSearch, sortStoreSearchResults } from \"./storeSearch\";\nimport RegistryInspection from \"./RegistryInspection.vue\";",
+      "previous": "import { normalizeStoreSearch, sortStoreSearchResults } from \"./storeSearch\";"
+    },
+    {
+      "current": "<RegistryInspection :key=\"storeDetailsApp.id\" :app=\"storeDetailsApp\" :status=\"registryStatus(storeDetailsApp.id)\" />",
+      "previous": "<ul><li v-for=\"capability in storeDetailsApp.capabilities\" :key=\"capability\">{{ capability }}</li></ul>"
+    },
     {
       "current": "  if (!query) return [...releases, ...modules];\n  const matches = (row: { name: string; id: string; version: string }) =>\n    normalizeStoreSearch(`${row.name} ${row.id} ${row.version}`).includes(query);\n  const families = new Set(releases.filter(matches).map(row => row.family));\n  return [...releases.filter(row => families.has(row.family)), ...modules.filter(matches)];",
       "previous": "  return [...releases, ...modules].filter(row => !query || normalizeStoreSearch(`${row.name} ${row.id} ${row.version}`).includes(query));"

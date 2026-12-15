@@ -560,3 +560,30 @@ test("RabbitMQ 直达唯一运行项目，区分积压和未采样消费者",asy
   await expect(dialog.locator("tbody tr")).toHaveCount(1)
   await expect(dialog.locator("tbody tr")).toContainText("q0")
 })
+
+test("软件详情区分仓库与实例版本，筛选功能不触发写入", async ({ page }) => {
+  await balanceStore(page);
+  const id = "daily-report";
+  const app = { id, target: id, name: "运维日报", provider: "panel-module", version: "2.0.0",
+    category: "professional", summary: "日报", stage: "ready", capabilities: ["生成日报", "历史报告"] };
+  const status = { id, state_known: true, installed: true, healthy: true, version_known: true,
+    installed_version: "1.0.0", supported: true, instances: [{ id: "sample", version: "1.0.1" }] };
+  const writes: string[] = [];
+  await page.route("**/api/app-registry**", route => {
+    if (route.request().method() !== "GET") writes.push(route.request().method());
+    return route.fulfill({ json: { catalog: { schema_version: 1, apps: [app] },
+      source: { source: "test", stale: false }, status: [status] } });
+  });
+  await page.goto("/");
+  await page.locator(".sidebar nav").getByRole("button", { name: "软件商店" }).click();
+  await page.locator(".registry-runtime-card .registry-card-more button").click();
+  await page.getByRole("menuitem", { name: "安装与兼容信息" }).click();
+  const panel = page.locator(".registry-inspection");
+  for (const value of ["2.0.0", "1.0.0", "1.0.1", "sample"]) await expect(panel).toContainText(value);
+  const input = panel.getByLabel("筛选应用功能");
+  await input.fill("历史");
+  await expect(panel.locator("li")).toHaveText(["历史报告"]);
+  await input.fill("不存在");
+  await expect(panel).toContainText("没有匹配的功能");
+  expect(writes).toEqual([]);
+});

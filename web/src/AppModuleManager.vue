@@ -677,6 +677,19 @@ watch(historyFilter, () => {
 const scopedHistory = computed(() => !["daily-report", "user-manager", "platform-ops"].includes(definition.value?.id || ""));
 const dailyWorker = ref<unknown>();
 const dailyWorkerNotice = computed(()=>dailyWorkerMessage(dailyWorker.value,reportExportNow.value));
+function moduleActionLabel(action: string) {
+  return definition.value?.id === 'user-manager' && action === 'run' ? '只读刷新账户列表' : definition.value?.id === 'platform-ops' && action === 'remove' ? '移除主机' : definition.value?.id === 'platform-ops' && action === 'add' ? '登记或更新主机' : labels[action] || action;
+}
+const featureQuery = ref("");
+watch(visible, () => { featureQuery.value = ""; });
+function filterFeatures(query: string) { featureQuery.value = query.trim().toLowerCase(); }
+const featureSections = computed(() => workspace.value.filter(section => {
+  if (section.id === "php-exceptions" && !(installed.value && !installedUnknown.value && canManageHost.value)) return false;
+  if (!featureQuery.value) return true;
+  return [section.label, ...sectionFields(section).map(field => fieldLabel(field, section)),
+    ...section.actions.filter(action => action !== "ids-rules" && (action !== "preview-plan" || installedVersion.value === "2.0.3"))
+      .map(moduleActionLabel)].some(label => label?.toLowerCase().includes(featureQuery.value));
+}));
 function sectionFields(section: Section) { return (definition.value?.fields || []).filter(field => section.fields?.includes(field.key)); }
 async function refreshHistory(reset = false) {
   if (!definition.value || busy.value) return;
@@ -1784,9 +1797,9 @@ defineExpose({ show });
               : "未安装"
           }}</el-tag>
           <code v-if="installedVersion && !installedUnknown">{{installedVersion}}</code>
-          <el-select v-if="sidebarTabs && !['website-analytics','apache-waf'].includes(definition.id)" :model-value="null" :disabled="busy" filterable
-            aria-label="查找应用功能" placeholder="查找应用功能" @change="(id:string)=>{if(activeTab!==id){activeTab=id;tabChanged(id)}}">
-            <el-option v-for="section in workspace.filter(item => item.id !== 'php-exceptions' || installed && !installedUnknown && canManageHost)" :key="section.id" :value="section.id" :label="section.label"/>
+          <el-select v-if="workspace.length > 1 && !['website-analytics','apache-waf'].includes(definition.id)" :model-value="null" :disabled="busy" filterable
+             :filter-method="filterFeatures" @visible-change="filterFeatures('')" no-match-text="没有匹配的功能" aria-label="查找应用功能" placeholder="查找应用功能" @change="(id:string)=>{if(activeTab!==id){activeTab=id;tabChanged(id)}}">
+            <el-option v-for="section in featureSections" :key="section.id" :value="section.id" :label="section.label"/>
           </el-select>
         </div>
         <el-alert v-if="installedUnknown" title="安装记录的身份、权限或内容无法核对，不能据此认定未安装；暂停安装、配置和卸载，保留原记录，请先核对。" type="warning" :closable="false" />
@@ -2281,7 +2294,7 @@ defineExpose({ show });
                 : 'primary'
             "
             @click="action === 'preview-plan' ? previewSavedSyncPlan() : action === 'run-plan' && definition.id === 'files-sync' && installedVersion === '2.0.3' ? confirmLocalPlanRun() : execute(action)"
-            >{{ definition.id === 'user-manager' && action === 'run' ? '只读刷新账户列表' : definition.id === 'platform-ops' && action === 'remove' ? '移除主机' : definition.id === 'platform-ops' && action === 'add' ? '登记或更新主机' : labels[action] || action }}</el-button
+            >{{ moduleActionLabel(action) }}</el-button
           >
         </div>
         <section v-if="definition.id==='files-sync' && section.id==='plans' && localPlanPreview" class="workflow-result" aria-label="同步计划预览">
