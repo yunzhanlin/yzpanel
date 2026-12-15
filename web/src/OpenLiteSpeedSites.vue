@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from "vue";
+import { openLiteSpeedParameters } from "./openLiteSpeedParameters";
 import { formatPanelDateTime } from "./panelTime";
 
 interface Binding { listener: string; domains: string[] }
@@ -67,6 +68,8 @@ const props = defineProps<{
   canReadConfiguration: boolean;
 }>();
 const configuration = ref<Configuration>();
+const mainParameters = computed(() => configuration.value?.site === ""
+  ? openLiteSpeedParameters(configuration.value.content) : []);
 const configurationError = ref("");
 const readingConfiguration = ref(false);
 let configurationSequence = 0;
@@ -342,10 +345,16 @@ onBeforeUnmount(() => { sequence++; clearConfiguration(); closeSiteLog(); });
       <header>
         <h4>{{ configuration.path }}</h4>
         <div class="ols-site-actions">
+          <el-button v-if="!configuration.site" @click="readConfiguration()">刷新参数</el-button>
           <el-button @click="downloadConfiguration">下载配置</el-button>
           <el-button @click="clearConfiguration">关闭配置</el-button>
         </div>
       </header>
+      <el-table v-if="mainParameters.length" :data="mainParameters" aria-label="OpenLiteSpeed 主配置参数">
+        <el-table-column prop="label" label="参数" min-width="175" />
+        <el-table-column prop="name" label="指令" min-width="190" />
+        <el-table-column prop="value" label="文件配置值" min-width="128" />
+      </el-table>
       <pre tabindex="0" aria-label="原始配置内容">{{ configuration.content }}</pre>
       <p class="ols-config-digest">SHA-256 {{ configuration.sha256 }}</p>
     </section>

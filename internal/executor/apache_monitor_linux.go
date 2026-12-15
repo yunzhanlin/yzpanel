@@ -172,5 +172,57 @@ func (s *Service) apacheMonitor(w http.ResponseWriter, r *http.Request) {
 		}
 		traffic = append(traffic, apacheTrafficTail(sites[name], name, now))
 	}
-	respond(w, 200, map[string]any{"state": state, "running": id, "sample": now.UTC().Format(time.RFC3339Nano), "metrics": metrics, "modules": modules, "sites": len(sites), "traffic": traffic})
+	recent, readable := apacheRecentErrors(s.systemPath("/var/log/apache2/panel-error.log"))
+	respond(w, 200, map[string]any{"global_settings": apacheGlobalSettings(data), "error_events": recent, "error_log_readable": readable, "state": state, "running": id, "sample": now.UTC().Format(time.RFC3339Nano), "metrics": metrics, "modules": modules, "sites": len(sites), "traffic": traffic})
+}
+
+// Only expose global directives. Virtual hosts may carry private proxy targets.
+func apacheGlobalSettings(data []byte) string {
+	var lines []string
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "<") {
+			break
+		}
+		key, _, _ := strings.Cut(line, " ")
+		switch key {
+		case "ServerRoot", "PidFile", "Listen", "ServerName", "User", "Group", "ErrorLog", "LogLevel", "TypesConfig", "LoadModule", "Timeout", "KeepAlive", "KeepAliveTimeout", "MaxKeepAliveRequests", "MaxRequestWorkers", "ThreadsPerChild":
+			if len(line) <= 512 && len(lines) < 256 {
+				lines = append(lines, line)
+			}
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+var apacheErrorHeader = regexp.MustCompile(`^\[([A-Za-z0-9:. +\-]{10,48})\] \[([a-zA-Z0-9_]+):([a-z]+)\] \[pid [0-9]+[^\]]*\] (?:\[client [^\]]+\] )?(AH[0-9]{5})?:?`)
+
+// Never return client addresses, request paths or free-form log messages.
+func apacheRecentErrors(path string) ([]map[string]string, bool) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, false
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil || !st.Mode().IsRegular() {
+		return nil, false
+	}
+	buf := make([]byte, min(st.Size(), int64(64<<10)))
+	if _, err = f.ReadAt(buf, st.Size()-int64(len(buf))); err != nil {
+		return nil, false
+	}
+	if int64(len(buf)) < st.Size() {
+		_, buf, _ = bytes.Cut(buf, []byte("\n"))
+	}
+	lines := bytes.Split(buf, []byte("\n"))
+	rows := make([]map[string]string, 0)
+	for i := len(lines) - 2; i >= 0 && len(rows) < 100; i-- {
+		m := apacheErrorHeader.FindSubmatch(lines[i])
+		if m == nil {
+			continue
+		}
+		rows = append(rows, map[string]string{"time": string(m[1]), "module": string(m[2]), "level": string(m[3]), "code": string(m[4])})
+	}
+	return rows, true
 }

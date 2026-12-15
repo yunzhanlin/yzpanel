@@ -44,3 +44,25 @@ func TestApacheMonitorInstalled(t *testing.T) {
 		t.Fatal(w.Code)
 	}
 }
+
+func TestApacheMonitorPrivateData(t *testing.T) {
+	conf := apacheGlobalSettings([]byte("Listen 127.0.0.1:19080\nSetEnv PASS hidden\n<VirtualHost *>\nServerName private.example"))
+	if conf != "Listen 127.0.0.1:19080" {
+		t.Fatal(conf)
+	}
+	path := t.TempDir() + "/errors"
+	line := "[Tue Dec 15 12:10:05.123456 2026] [core:error] [pid 34:tid 2] [client 127.0.0.1:9090] AH00123: private\n"
+	if err := os.WriteFile(path, []byte(strings.Repeat(line, 120)+"partial"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	rows, ok := apacheRecentErrors(path)
+	if !ok || len(rows) != 100 || len(rows[0]) != 4 || rows[0]["code"] != "AH00123" || rows[0]["level"] != "error" {
+		t.Fatal("invalid error header")
+	}
+	if err := os.Symlink(path, path+"-link"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok = apacheRecentErrors(path + "-link"); ok {
+		t.Fatal("followed symlink")
+	}
+}

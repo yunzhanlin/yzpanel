@@ -1,11 +1,18 @@
 <script setup lang="ts">
 import {computed,onMounted,onBeforeUnmount,ref} from 'vue'
+import ConfigBrowser from "./ConfigBrowser.vue"
 import {formatPanelDateTime} from './panelTime'
 import {hostBytes} from './hostDisk'
 interface Traffic {site:string;requests:number;errors:number;server_errors:number;bytes:number;partial:boolean;available:boolean;last:string}
-interface Report {state:string;running:string;sample:string;metrics:Record<string,number>;modules:string[];sites:number;traffic:Traffic[]}
-const props=defineProps<{api:<T>(path:string)=>Promise<T>}>()
+interface ErrorEvent {time:string;module:string;level:string;code:string}
+interface Report {global_settings?:string;error_events?:ErrorEvent[];error_log_readable?:boolean;state:string;running:string;sample:string;metrics:Record<string,number>;modules:string[];sites:number;traffic:Traffic[]}
+const props=defineProps<{view?:'config'|'errors';api:<T>(path:string)=>Promise<T>}>()
 const report=ref<Report>(),cpu=ref<number>(),loading=ref(false),error=ref(''),auto=ref(false),term=ref(''),onlyErrors=ref(false)
+const events=computed(()=>{
+ const list=report.value?.error_events
+ const query=term.value.trim().toLowerCase()
+ return Array.isArray(list)?list.filter(row=>[row.module,row.level,row.code].some(v=>v.toLowerCase().includes(query))):[]
+})
 const sites=computed(()=>report.value?.traffic.filter(s=>s.site.includes(term.value.trim().toLowerCase())&&(!onlyErrors.value||s.errors+s.server_errors>0))??[])
 const modules=computed(()=>report.value?.modules.filter(name=>name.includes(term.value.trim().toLowerCase()))??[])
 const duration=computed(()=>{
@@ -37,10 +44,28 @@ onMounted(()=>{void refresh();timer=setInterval(()=>{if(auto.value&&!document.hi
 onBeforeUnmount(()=>{alive=false;clearInterval(timer)})
 </script>
 <template>
- <section aria-label="Apache 负载状态">
-  <div class="controls"><el-checkbox v-model="auto">每 5 秒刷新</el-checkbox><el-button :loading="loading" @click="refresh">刷新负载</el-button><small v-if="report">{{formatPanelDateTime(report.sample)}}</small></div>
+ <section :aria-label="view==='errors'?'Apache 错误日志':view==='config'?'Apache 配置文件':'Apache 负载状态'">
+  <div class="controls"><el-checkbox v-model="auto">每 5 秒刷新</el-checkbox><el-button :loading="loading" @click="refresh">{{view?'刷新':'刷新负载'}}</el-button><small v-if="report">{{formatPanelDateTime(report.sample)}}</small></div>
   <el-alert v-if="error" type="error" :closable="false" :title="error"/>
-  <template v-if="report">
+  <template v-if="report && view==='config'">
+   <p>仅显示受管全局指令，站点配置和私有参数已省略。</p>
+   <ConfigBrowser v-if="report.global_settings" :content="report.global_settings" name="Apache 全局指令" search-label="查找 Apache 指令" />
+   <el-empty v-else description="未取得全局指令" />
+  </template>
+  <template v-else-if="report && view==='errors'">
+   <el-alert v-if="!report.error_log_readable" type="warning" title="无法读取 Apache 主错误日志" :closable="false"/>
+   <template v-else>
+    <p>主错误日志末尾 64 KiB 内最近 100 条可解析记录，按服务器时间倒序显示。已省略客户端地址、请求路径和消息正文。</p>
+    <div class="controls"><el-input v-model="term" clearable placeholder="模块、级别或错误码" aria-label="筛选 Apache 错误日志"/><span>{{events.length}} 条</span></div>
+    <el-table :data="events" max-height="390" empty-text="暂无匹配记录">
+     <el-table-column prop="time" label="时间" min-width="246"/>
+     <el-table-column prop="module" label="模块"/>
+     <el-table-column prop="level" label="级别"/>
+     <el-table-column label="错误码"><template #default="{row}">{{row.code||'—'}}</template></el-table-column>
+    </el-table>
+   </template>
+  </template>
+  <template v-else-if="report">
    <dl>
     <div><dt>主进程 PID</dt><dd>{{report.metrics.MainPID??'—'}}</dd></div>
     <div><dt>运行时长</dt><dd>{{duration}}</dd></div>

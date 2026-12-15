@@ -46,6 +46,12 @@ defineExpose({open});
     <el-tab-pane label="负载状态" name="load">
      <ApacheMonitor v-if="visible&&tab==='load'&&known" :api="api"/>
     </el-tab-pane>
+    <el-tab-pane label="配置文件" name="config">
+     <ApacheMonitor v-if="visible&&tab==='config'&&known" :api="api" view="config"/>
+    </el-tab-pane>
+    <el-tab-pane label="错误日志" name="errors">
+     <ApacheMonitor v-if="visible&&tab==='errors'&&known" :api="api" view="errors"/>
+    </el-tab-pane>
     <el-tab-pane label="版本切换" name="versions">
     <p>切换会短暂重启 Apache，保留站点文件、PHP 绑定和改写规则。</p>
    <template v-if="known&&status">
