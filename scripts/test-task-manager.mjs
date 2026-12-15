@@ -100,7 +100,7 @@ test('actual report table uses snapshot filtering and ordered columns, with no r
  const report=readLegacyContractFile(new URL('../web/src/AppModuleReport.vue',import.meta.url),'utf8');
  const actual=report.slice(report.indexOf('function rows('),report.indexOf('function columns('));const js=ts.transpileModule(actual,{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
  const row={pid:42,name:'NodeHTTP',start_time:100,managed:true,can_terminate:true,cpu_available:false,cpu_percent:null};
- const bindings={props:{id:'task-manager'},taskProcessRows,taskQuery:{value:'node'},taskManagedOnly:{value:true}};
+ const bindings={props:{id:'task-manager'},taskProcessRows,taskQuery:{value:'node'},taskManagedOnly:{value:true},taskState:{value:''}};
  const rows=new Function(...Object.keys(bindings),js+';return rows;')(...Object.values(bindings));assert.deepEqual(rows([row], 'processes'),[row]);
  bindings.taskQuery.value='missing';assert.deepEqual(rows([row],'processes'),[]);assert.deepEqual(rows([row],'history'),[row]);
  assert(report.includes(':data="rows(values,key)"'));assert(report.includes('return taskProcessColumns(values)'));assert(report.includes('仅筛选已返回快照，不重新采样，不代表全部进程'));assert(report.includes('包括不可终止项'));
@@ -184,4 +184,21 @@ test('task snapshot exports the current filtered rows and never includes termina
     assert(!Object.hasOwn(exported, "sampled_at"));
     assert(!Object.hasOwn(exported, "sample_interval_ms"));
   }
+});
+
+test('state selection narrows both the process list and its export',()=>{
+ const processes=['S','R','R'].map((state,i)=>({state,pid:i+10,name:'node',managed:i<2}));
+ const report={processes,partial:false,sampled_processes:3,displayed_processes:3};
+ assert.deepEqual(taskProcessRows(processes,'node',true,'R'),[processes[1]]);
+ assert.deepEqual(taskSnapshotExport(report,'node',true,'R').processes.map(p=>p.pid),[11]);
+ assert.equal(taskSnapshotExport(report,'',false,'Z').exported_processes,0);
+});
+
+test('only attributed TCP samples appear in process columns and JSON',()=>{
+ const row={pid:5,name:'worker',tcp_upload:0,tcp_download:1024,tcp_sample_count:1};
+ assert.deepEqual(taskProcessColumns([row]),['name','pid','tcp_upload','tcp_download','tcp_sample_count']);
+ const snapshot=taskSnapshotExport({processes:[row,{pid:7,name:'new'}],partial:false,sampled_processes:2,displayed_processes:2},'',false);
+ assert.equal(snapshot.processes[0].tcp_upload_bytes_per_second,0);
+ assert.equal(snapshot.processes[0].tcp_download_bytes_per_second,1024);
+ assert.equal('tcp_upload_bytes_per_second' in snapshot.processes[1],false);
 });

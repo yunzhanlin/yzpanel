@@ -143,3 +143,46 @@ func TestTaskActualKernelSnapshotHasMeasuredCPUAndIOSelfRates(t *testing.T) {
 	}
 	t.Fatal("original native self process missing from bounded snapshot")
 }
+
+func TestTaskEffectiveUIDAndThreads(t *testing.T) {
+	base := t.TempDir()
+	dir := filepath.Join(base, "42")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	f := strings.Fields(strings.Repeat("0 ", 22))
+	f[17], f[19] = "7", "100"
+	raw := "42 (worker) " + strings.Join(f, " ")
+	sample, err := parseProcStat(42, raw, 4096)
+	if err != nil || sample.Threads != 7 {
+		t.Fatal(sample, err)
+	}
+	for name, data := range map[string]string{"stat": raw, "status": "Uid:\t1 0 1 1\n"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if uid := taskEffectiveUID(base, sample); uid == nil || *uid != 0 {
+		t.Fatal(uid)
+	}
+	sample.StartTime++
+	if taskEffectiveUID(base, sample) != nil {
+		t.Fatal("reused pid")
+	}
+}
+
+func TestTaskLiveThreadOwner(t *testing.T) {
+	samples, _, err := readProcessSample("/proc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sample, ok := samples[os.Getpid()]
+	if !ok {
+		t.Skip("self outside process sample")
+	}
+	uid := taskEffectiveUID("/proc", sample)
+	if uid == nil || int(*uid) != os.Geteuid() || sample.Threads < 1 {
+		t.Fatal("current process identity or thread count mismatch")
+	}
+	t.Logf("threads=%d, effective UID matched", sample.Threads)
+}

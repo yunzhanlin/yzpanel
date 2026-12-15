@@ -19,6 +19,7 @@ import (
 
 type procSample struct {
 	PID       int
+	Threads   uint64
 	Name      string
 	State     string
 	StartTime uint64
@@ -203,7 +204,12 @@ func parseProcStat(pid int, data string, pageSize uint64) (procSample, error) {
 	if len(name) > 50 {
 		name = name[:50]
 	}
-	return procSample{PID: pid, Name: name, State: fields[0], StartTime: startTime, Ticks: userTicks + systemTicks, RSS: rssPages * pageSize}, nil
+	// Field 20, relative to state (field 3). Missing counts must not appear as zero.
+	threads, err := strconv.ParseUint(fields[17], 10, 32)
+	if err != nil {
+		threads = 0
+	}
+	return procSample{PID: pid, Threads: threads, Name: name, State: fields[0], StartTime: startTime, Ticks: userTicks + systemTicks, RSS: rssPages * pageSize}, nil
 }
 
 func parseProcIO(data string) (uint64, uint64, bool) {
@@ -295,4 +301,41 @@ func rankMonitorProcesses(rows []core.MonitorProcess, sortBy string) {
 func processSnapshotLimits(first, second map[int]procSample, displayed int) map[string]any {
 	limited := displayed < len(second)
 	return map[string]any{"sample_limit": 2000, "display_limit": 500, "sampled_processes": len(second), "displayed_processes": displayed, "display_limited": limited, "partial": len(first) >= 2000 || len(second) >= 2000 || limited}
+}
+
+// This display value is independent of the ownership checks used for signalling.
+func taskEffectiveUID(base string, sample procSample) *uint32 {
+	if sample.StartTime == 0 {
+		return nil
+	}
+	dir := filepath.Join(base, strconv.Itoa(sample.PID))
+	data, err := os.ReadFile(filepath.Join(dir, "status"))
+	if err != nil {
+		return nil
+	}
+	var uid *uint32
+	for _, line := range strings.Split(string(data), "\n") {
+		if !strings.HasPrefix(line, "Uid:") {
+			continue
+		}
+		fields := strings.Fields(line)
+		if uid != nil || len(fields) != 5 || fields[0] != "Uid:" {
+			return nil
+		}
+		n, e := strconv.ParseUint(fields[2], 10, 32)
+		if e != nil {
+			return nil
+		}
+		value := uint32(n)
+		uid = &value
+	}
+	if uid == nil {
+		return nil
+	}
+	stat, err := os.ReadFile(filepath.Join(dir, "stat"))
+	current, e := parseProcStat(sample.PID, string(stat), uint64(os.Getpagesize()))
+	if err != nil || e != nil || sample.StartTime != current.StartTime {
+		return nil
+	}
+	return uid
 }

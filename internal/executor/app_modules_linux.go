@@ -1612,11 +1612,15 @@ func (s *Service) moduleTasks(ctx context.Context, action string, in core.AppMod
 		return nil, e
 	}
 	started := time.Now()
+	sockets := taskSocketSample(ctx)
+	socketStart := time.Now()
 	select {
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	case <-time.After(250 * time.Millisecond):
 	}
+	latest := taskSocketSample(ctx)
+	rates := taskNetworkRates(sockets, latest, time.Since(socketStart))
 	second, totalSecond, e := readProcessSample("/proc")
 	if e != nil {
 		return nil, e
@@ -1639,7 +1643,16 @@ func (s *Service) moduleTasks(ctx context.Context, action string, in core.AppMod
 		if p.IOAvailable {
 			read, write = p.ReadRate, p.WriteRate
 		}
-		rows = append(rows, map[string]any{"pid": p.PID, "name": p.Name, "cpu_percent": cpu, "cpu_available": p.CPUAvailable, "io_available": p.IOAvailable, "memory": p.Memory, "read_rate": read, "write_rate": write, "state": p.State, "start_time": second[p.PID].StartTime, "managed": managed, "can_terminate": canTerminate})
+		sample := second[p.PID]
+		var threads any
+		if sample.Threads > 0 {
+			threads = sample.Threads
+		}
+		row := map[string]any{"pid": p.PID, "threads": threads, "effective_uid": taskEffectiveUID("/proc", sample), "name": p.Name, "cpu_percent": cpu, "cpu_available": p.CPUAvailable, "io_available": p.IOAvailable, "memory": p.Memory, "read_rate": read, "write_rate": write, "state": p.State, "start_time": second[p.PID].StartTime, "managed": managed, "can_terminate": canTerminate}
+		if r, ok := rates[p.PID]; ok && sample.StartTime > 0 && first[p.PID].StartTime == sample.StartTime {
+			row["tcp_sample_count"], row["tcp_upload"], row["tcp_download"] = r.count, r.sent, r.received
+		}
+		rows = append(rows, row)
 	}
 	connections, connectionErr := s.Config.Run(ctx, "/usr/bin/ss", "-H", "-ntp")
 	out := processSnapshotLimits(first, second, len(rows))

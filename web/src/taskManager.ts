@@ -1,6 +1,6 @@
 export interface TaskSelection {readonly pid:number;readonly start_time:number}
 const object=(v:unknown):v is Record<string,unknown>=>!!v&&typeof v==='object'&&!Array.isArray(v)&&[Object.prototype,null].includes(Object.getPrototypeOf(v));
-const processColumns=Object.freeze(['name','pid','cpu_percent','memory','read_rate','write_rate','state','managed']);
+const processColumns=Object.freeze(['name','pid','threads','effective_uid','cpu_percent','memory','read_rate','write_rate','tcp_upload','tcp_download','tcp_sample_count','state','managed']);
 export function taskProcessColumns(values:unknown):readonly string[] {
   if(!Array.isArray(values))return [];
   const rows=values.slice(0,500).filter(object);
@@ -8,10 +8,10 @@ export function taskProcessColumns(values:unknown):readonly string[] {
 }
 // This filters only already returned rows. It neither resamples Linux nor
 // changes the original PID/start ticket, root policy or signal authorization.
-export function taskProcessRows(values:unknown,query:unknown='',managedOnly:unknown=false):Record<string,unknown>[] {
+export function taskProcessRows(values:unknown,query:unknown='',managedOnly:unknown=false,state=''):Record<string,unknown>[] {
   if(!Array.isArray(values))return [];
   const text=typeof query==='string'?query.trim().slice(0,128).toLowerCase():'';
-  return values.slice(0,500).filter(object).filter(row=>(managedOnly!==true||row.managed===true)&&(!text||String(row.pid??'').includes(text)||typeof row.name==='string'&&row.name.toLowerCase().includes(text)));
+  return values.slice(0,500).filter(object).filter(row=>(!state||row.state===state)&&(managedOnly!==true||row.managed===true)&&(!text||String(row.pid??'').includes(text)||typeof row.name==='string'&&row.name.toLowerCase().includes(text)));
 }
 export function taskSelection(value:unknown):TaskSelection|undefined {
   if(!object(value)||value.managed!==true||value.can_terminate!==true||!Number.isSafeInteger(value.pid)||typeof value.pid!=='number'||value.pid<2||value.pid>2147483647||!Number.isSafeInteger(value.start_time)||typeof value.start_time!=='number'||value.start_time<1)return undefined;
@@ -33,18 +33,25 @@ export function taskSampleTime(value: unknown) {
   return { sampled_at, sample_interval_ms };
 }
 
-export function taskSnapshotExport(value: unknown, query: unknown, managedOnly: boolean) {
+export function taskSnapshotExport(value: unknown, query: unknown, managedOnly: boolean, state = '') {
   if (!object(value) || !Array.isArray(value.processes) || value.processes.length > 500 ||
       value.displayed_processes !== value.processes.length || typeof value.partial !== "boolean") return;
   const sampled = value.sampled_processes;
   if (typeof sampled !== "number" || !Number.isSafeInteger(sampled) || sampled < value.processes.length || sampled > 2000) return;
   const numberOrNull = (number: unknown): number | null =>
     typeof number === "number" && Number.isFinite(number) && number >= 0 ? number : null;
-  const processes = taskProcessRows(value.processes, query, managedOnly)
+  const processes = taskProcessRows(value.processes, query, managedOnly, state)
     .filter(row => typeof row.pid === "number" && Number.isSafeInteger(row.pid) && row.pid > 0 && row.pid <= 2147483647 && typeof row.name === "string")
     .map(row => ({
       name: row.name,
       pid: row.pid,
+      ...(Object.hasOwn(row,"threads") ? {threads:numberOrNull(row.threads)} : {}),
+      ...(Object.hasOwn(row,"effective_uid") ? {effective_uid:numberOrNull(row.effective_uid)} : {}),
+      ...(Object.hasOwn(row, "tcp_sample_count") ? {
+        tcp_sample_count: numberOrNull(row.tcp_sample_count),
+        tcp_upload_bytes_per_second: numberOrNull(row.tcp_upload),
+        tcp_download_bytes_per_second: numberOrNull(row.tcp_download),
+      } : {}),
       state: typeof row.state === "string" ? row.state : null,
       managed: row.managed === true,
       memory_bytes: numberOrNull(row.memory),

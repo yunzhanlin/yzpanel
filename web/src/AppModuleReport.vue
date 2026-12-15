@@ -111,6 +111,12 @@ const matchingLoadBalanceEntries = computed(() => {
   });
 });
 const taskQuery=ref(''),taskManagedOnly=ref(false);
+const taskState = ref("");
+const taskStates = computed(() => {
+  if (props.id !== "task-manager") return [];
+  const states = taskProcessRows(props.report?.processes).map(row => row.state);
+  return [...new Set([...states, taskState.value].filter((s): s is string => typeof s === "string" && !!s))].sort();
+});
 const hiddenProcessColumns = ref<string[]>([]);
 function toggleProcessColumn(column: string) {
   if (column === "name" || column === "pid" || column === "managed") return;
@@ -119,7 +125,7 @@ function toggleProcessColumn(column: string) {
 }
 const taskSample = computed(() => props.id === 'task-manager' ? taskSampleTime(props.report) : undefined);
 const taskExport = computed(() => props.id === "task-manager"
-  ? taskSnapshotExport(props.report, taskQuery.value, taskManagedOnly.value)
+  ? taskSnapshotExport(props.report, taskQuery.value, taskManagedOnly.value, taskState.value)
   : undefined);
 function downloadTaskSnapshot() {
   if (!taskExport.value?.exported_processes) return;
@@ -273,6 +279,11 @@ const names: Record<string, string> = {
   files: "文件数",
   scanned_php: "扫描 PHP 文件",
   pid: "PID",
+  threads: "线程",
+  effective_uid: "有效 UID",
+  tcp_sample_count: "采样连接",
+  tcp_upload: "上行",
+  tcp_download: "下行",
   name: "名称",
   cpu_percent: "CPU %",
   memory: "内存",
@@ -724,6 +735,10 @@ function format(key: string, value: unknown, row?:Record<string,unknown>): strin
   if(props.id==='website-statistics-v2' && key==='history_request_receipt_limit' && props.report.history_request_ids_enabled!==true)return '未启用（旧版历史模式）';
   if(props.id==='website-statistics-v2' && key==='history_gzip_scan_limit_per_pass' && props.report.history_gzip_import_enabled!==true)return '未启用';
   if(props.id==='task-manager') {
+    if (key === "tcp_upload" || key === "tcp_download") {
+      if (typeof value !== "number" || !Number.isFinite(value) || value < 0) return "—";
+      return value >= 1048576 ? (value/1048576).toFixed(2)+" MiB/s" : value >= 1024 ? (value/1024).toFixed(1)+" KiB/s" : Math.round(value)+" B/s";
+    }
     if(key==='state')return ({R:'运行中',S:'睡眠',D:'不可中断等待',I:'内核空闲',T:'已停止',t:'跟踪停止',Z:'僵尸',X:'已退出',x:'已退出'} as Record<string,string>)[String(value)]||'未知';
     if(key==='connections' && props.report.connections_available!==true)return '未取得，当前状态未知';
     if(['cpu_percent','read_rate','write_rate'].includes(key) && (typeof value!=='number' || !Number.isFinite(value) || value<0 || !row || row[key==='cpu_percent'?'cpu_available':'io_available']!==true))return '未知';
@@ -783,7 +798,7 @@ function rows(values: any[],key=''): Record<string, any>[] {
   }
   if (props.id === "load-balance" && key === "http_health") selected = probes.value;
   if (props.id === "load-balance" && key === "entries") selected = matchingLoadBalanceEntries.value;
-  if (props.id === "task-manager" && key === "processes") selected = taskProcessRows(values, taskQuery.value, taskManagedOnly.value);
+  if (props.id === "task-manager" && key === "processes") selected = taskProcessRows(values, taskQuery.value, taskManagedOnly.value, taskState.value);
   const result: Record<string, any>[] = selected.slice(0, props.id==='task-manager' ? 500 : 200).map((v) => {
     if (v === null || typeof v !== "object") return { path: String(v) };
     return {
@@ -1031,6 +1046,9 @@ function mobileDownloadURL(item: unknown): string | undefined {
       </div>
       <div v-if="id==='task-manager'&&key==='processes'" class="task-snapshot-filter" role="region" aria-label="筛选当前进程快照">
         <el-input v-model="taskQuery" aria-label="筛选当前快照的进程名称或 PID" placeholder="进程名称或 PID（当前快照）" maxlength="128" clearable />
+        <el-select v-model="taskState" clearable aria-label="进程状态" placeholder="全部状态" style="width: 140px">
+          <el-option v-for="state in taskStates" :key="state" :value="state" :label="state" />
+        </el-select>
         <el-popover placement="bottom" trigger="click" :width="200">
           <template #reference><el-button>设置表头</el-button></template>
           <div v-for="field in taskProcessColumns(values)" :key="field">
@@ -1040,9 +1058,10 @@ function mobileDownloadURL(item: unknown): string | undefined {
           <el-button link @click="hiddenProcessColumns = []">恢复全部列</el-button>
         </el-popover>
         <el-checkbox v-model="taskManagedOnly">仅云栈受管进程（包括不可终止项）</el-checkbox>
+        <p v-if="values.some((item: any) => item?.tcp_sample_count)">上下行仅统计两次采样均存在且归属唯一的 TCP 连接。未匹配的连接不计入。</p>
         <p v-if="taskSample" aria-label="进程采样时间">采样时间 {{ formatPanelDateTime(taskSample.sampled_at) }} · 采样窗口 {{ taskSample.sample_interval_ms }} 毫秒</p>
         <el-button :disabled="!taskExport?.exported_processes" @click="downloadTaskSnapshot">下载筛选结果（JSON）</el-button>
-        <p role="status">当前筛选 {{taskProcessRows(values,taskQuery,taskManagedOnly).length}} / {{Math.min(values.length,500)}} 条；仅筛选已返回快照，不重新采样，不代表全部进程。点击“刷新报告”核对最新状态。</p>
+        <p role="status">当前筛选 {{taskProcessRows(values,taskQuery,taskManagedOnly,taskState).length}} / {{Math.min(values.length,500)}} 条；仅筛选已返回快照，不重新采样，不代表全部进程。点击“刷新报告”核对最新状态。</p>
       </div>
       <div v-if="id==='load-balance' && key==='http_health' && values.length" class="load-balance-entry-filter">
         <el-input v-model="probeQuery" aria-label="搜索监控节点" placeholder="入口域名、节点或检查地址" clearable maxlength="253"/>
@@ -1138,7 +1157,7 @@ function mobileDownloadURL(item: unknown): string | undefined {
           :prop="column"
           :label="reportLabel(column)"
           :sortable="
-            [
+            (id === 'task-manager' && ['pid', 'name', 'state', 'threads', 'effective_uid', 'tcp_sample_count', 'tcp_upload', 'tcp_download'].includes(column)) || [
               'cpu_percent',
               'memory',
               'read_rate',
