@@ -5,6 +5,22 @@ const validDay=(v:unknown):v is string=>typeof v==='string'&&/^\d{4}-\d{2}-\d{2}
 export function dailySnapshot(value:unknown):boolean {
  const r=object(value);return !!r&&!Array.isArray(r.reports)&&!Array.isArray(r.history);
 }
+export function dailyFindings(summary: ReturnType<typeof dailySummary>) {
+ const items: string[] = [];
+ for (const row of summary.counts) {
+  if (["failed_site_jobs","failed_runtime_jobs","certificates_due_14_days"].includes(row.key) && row.value !== null && row.value > 0)
+   items.push(row.label + " " + row.value);
+ }
+ for (const row of summary.metrics) {
+  if (row.value !== null && row.value >= 90) items.push(row.label + " " + row.value.toFixed(1) + "%");
+ }
+ if (!summary.securityFailed) {
+  for (const row of summary.security ?? []) {
+   if (row.state === "状态异常") items.push(row.id + " 状态异常");
+  }
+ }
+ return items;
+}
 export function dailySummary(value:unknown) {
  const r=object(value)||{},resources=object(r.resources)||{};
  const counts=[['sites','网站总数'],['running_sites','运行网站'],['failed_site_jobs','失败网站任务'],['failed_runtime_jobs','失败运行时任务'],['certificates_due_14_days','14 天内到期证书'],['audit_events_24h','24 小时审计事件']].map(([key,label])=>({key,label,value:count(r[key])}));
@@ -78,4 +94,23 @@ export function dailyArchiveDetail(value:unknown,original:DailyArchiveRow):Recor
    || reply.day!==original.day || reply.saved_at!==original.created_at || reply.bytes!==original.bytes
    || Array.isArray(report.reports) || Array.isArray(report.history))return;
  return report;
+}
+
+// The archive contains snapshots of differing ages. Missing categories must
+// not silently reduce the denominator or yield an apparent zero score.
+export function dailyRisk(report: unknown) {
+  const summary = dailySummary(report);
+  const counters = summary.counts.filter(row =>
+    ["failed_site_jobs", "failed_runtime_jobs", "certificates_due_14_days"].includes(row.key));
+  const checks = summary.security;
+  const unknown = counters.some(row => row.value === null) || summary.metrics.some(row => row.value === null) ||
+    summary.securityFailed || !checks?.length || checks.some(row => row.state === "待核对" || row.id === "身份待核对");
+  const findings = dailyFindings(summary);
+  const affected = counters.filter(row => (row.value ?? 0) > 0).length +
+    summary.metrics.filter(row => (row.value ?? 0) >= 90).length +
+    Number(!summary.securityFailed && !!checks?.some(row => row.state === "状态异常"));
+  return {
+    findings, affected, score: unknown ? null : Math.round(100 * affected / 7),
+    status: unknown ? "采集不完整" : affected === 0 ? "未见异常" : affected === 1 ? "单项异常" : "多项异常",
+  };
 }

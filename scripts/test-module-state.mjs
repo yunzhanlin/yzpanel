@@ -9,7 +9,7 @@ const resourcesURL='data:text/javascript;base64,'+Buffer.from(compile('resourceM
 const {resourcePercent,resourceSeries}=await import(resourcesURL);
 const {moduleReportProvenance}=await import('data:text/javascript;base64,'+Buffer.from(compile('moduleReportProvenance.ts')).toString('base64'));
 const dailyJS=compile('dailyReportView.ts').replace(/(['"])\.\/resourceMetrics\1/g,JSON.stringify(resourcesURL));
-const {dailyArchivePage,dailyArchiveDetail,dailySummary,dailySnapshot,dailyWorkerMessage}=await import('data:text/javascript;base64,'+Buffer.from(dailyJS).toString('base64'));
+const {dailyArchivePage,dailyArchiveDetail,dailyFindings,dailyRisk,dailySummary,dailySnapshot,dailyWorkerMessage}=await import('data:text/javascript;base64,'+Buffer.from(dailyJS).toString('base64'));
 test('actual dedicated daily view distinguishes missing counters from observed zero and directory inventory',()=>{
  const keys=['sites','running_sites','certificates_due_14_days','failed_site_jobs','failed_runtime_jobs','audit_events_24h'];
  assert(dailySummary(Object.fromEntries(keys.map(key=>[key,0]))).counts.every(v=>v.value===0));
@@ -212,8 +212,8 @@ test('kernel file CSV includes only the verified page, marks overflow, and escap
  let download, body;const callbacks=[];
  const link={click(){download=this.download;}};
  const allowed={value:true};
- const run=new Function('page','canExportPage','offsets','kernelEventLabel','csvRecords','URL','Blob','document','window',js+';return downloadPage;')(
-  {value:display},allowed,{value:[0,5]},kernelView.kernelEventLabel,csvRecords,{createObjectURL(blob){body=blob;return 'blob:fixture';},revokeObjectURL(id){callbacks.push(id);}},Blob,
+ const run=new Function('displayed','filtered','page','canExportPage','offsets','kernelEventLabel','csvRecords','URL','Blob','document','window',js+';return downloadPage;')(
+  {value:display.batches},batch=>batch.events,{value:display},allowed,{value:[0,5]},kernelView.kernelEventLabel,csvRecords,{createObjectURL(blob){body=blob;return 'blob:fixture';},revokeObjectURL(id){callbacks.push(id);}},Blob,
   {createElement:()=>link},{setTimeout:fn=>fn()});
  run();
  assert.equal(download,'file-events-page-2.csv');
@@ -334,4 +334,37 @@ test('a date-filtered archive is bound to the active inclusive dates and matched
  assert.equal(dailyArchivePage({...scoped,reports:[row('2026-11-02'),row('2026-10-31')]},0,10,range),undefined);
  assert.equal(dailyArchivePage({...scoped,reports:[row('2026-11-01'),row('2026-10-30')]},0,10,range),undefined);
  assert.equal(dailyArchivePage(scoped,0,10,{from_day:'2026-11-31',to_day:''}),undefined);
+});
+
+test('daily findings count affected categories and ignore unknown observations',()=>{
+ const security=[{id:'agent',installed:true,healthy:false},{id:'unknown',installed:true,state_unknown:true}];
+ const value={failed_site_jobs:7,failed_runtime_jobs:0,certificates_due_14_days:1,security};
+ assert.deepEqual(dailyFindings(dailySummary(value)),['失败网站任务 7','14 天内到期证书 1','agent 状态异常']);
+ assert.deepEqual(dailyFindings(dailySummary({security,security_error:'offline'})),[]);
+ assert.deepEqual(dailyFindings(dailySummary({})),[]);
+});
+
+test('daily risk distinguishes incomplete measurements and counts categories once',()=>{
+ const report={failed_site_jobs:0,failed_runtime_jobs:0,certificates_due_14_days:0,
+ resources:{cpu_percent:0,cpu_available:true,memory_percent:12,disk_percent:30},
+ security:[{id:'one',installed:true,healthy:true}]};
+ assert.equal(dailyRisk(report).score,0);
+ assert.equal(dailyRisk({...report,failed_site_jobs:70}).score,14);
+ assert.equal(dailyRisk({...report,security_error:'offline'}).score,null);
+ assert.equal(dailyRisk({...report,resources:{}}).score,null);
+ const issue=dailyRisk({...report,security:['a','b'].map(id=>({id,installed:true,healthy:false})),resources:{...report.resources,disk_percent:90}});
+ assert.equal(issue.score,29);
+ assert.equal(issue.findings.length,3);
+});
+
+test('kernel page filters keep move pairs and exclude unrelated file events',()=>{
+ const batch={...kernelBatchFixture(),events:[
+ {kind:'created',directory:false,path:'file'},
+ {kind:'moved-from',directory:true,path:'a',cookie:5},
+ {kind:'moved-to',directory:true,path:'b',cookie:5}]};
+ const filtered=kernelView.kernelFilteredEvents(batch,'move',true);
+ assert.equal(filtered.length,2);
+ assert.deepEqual(kernelView.kernelMoves({...batch,events:filtered}),[{cookie:5,from:'a',to:'b'}]);
+ assert.equal(kernelView.kernelFilteredEvents(batch,'created',true).length,0);
+ assert.equal(batch.events.length,3);
 });

@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import {computed} from 'vue';
-import {dailySummary} from './dailyReportView';
+import {dailySummary,dailyFindings} from './dailyReportView';
 const props=defineProps<{report:Record<string,unknown>}>();
 const summary=computed(()=>dailySummary(props.report));
+const findings=computed(()=>dailyFindings(summary.value));
 const bytes=(n:number)=>{let v=n,i=0;const units=['B','KiB','MiB','GiB','TiB'];while(v>=1024&&i<4){v/=1024;i++}return `${v.toFixed(i?2:0)} ${units[i]}`;};
 </script>
 <template>
@@ -10,6 +11,10 @@ const bytes=(n:number)=>{let v=n,i=0;const units=['B','KiB','MiB','GiB','TiB'];w
   <h4 v-if="summary.organizationHeading" class="daily-heading">{{summary.organizationHeading}}</h4>
   <p class="daily-asof">保存时刻：{{summary.createdAt || '未记录'}}。以下为保存快照，不是当前实时状态。</p>
   <el-alert v-if="summary.counts.some(v=>v.value===null)" type="warning" :closable="false" :title="`此日报未记录或无法核对：${summary.counts.filter(v=>v.value===null).map(v=>v.label).join('、')}。缺失数据不表示零值，不据此认定系统正常。`" />
+  <details v-if="findings.length" class="daily-findings" open>
+   <summary>异常与到期提醒（{{ findings.length }} 项）</summary>
+   <ul><li v-for="(finding,index) in findings" :key="index">{{ finding }}</li></ul>
+  </details>
   <div class="report-metrics daily-counts">
    <article v-for="item in summary.counts" :key="item.key" :class="{attention:item.value!==null&&item.value>0&&['failed_site_jobs','failed_runtime_jobs','certificates_due_14_days'].includes(item.key)}"><span>{{item.label}}</span><strong>{{item.value===null?'未记录':item.value}}</strong></article>
   </div>
@@ -36,6 +41,9 @@ const bytes=(n:number)=>{let v=n,i=0;const units=['B','KiB','MiB','GiB','TiB'];w
  </section>
 </template>
 <style scoped>
+.daily-findings { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.daily-findings summary { cursor: pointer; font-weight: 600; }
+.daily-findings ul { max-height: 160px; overflow: auto; margin: 6px 0; padding-left: 22px; }
 .daily-heading { margin: 0; overflow-wrap: anywhere; }
 .daily-summary{display:grid;gap:16px;min-width:0}.daily-asof,.daily-summary p{color:var(--muted);overflow-wrap:anywhere}.daily-counts,.daily-resources{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}.daily-counts article,.daily-resources article{display:grid;gap:8px;padding:16px;border:1px solid var(--border);border-radius:8px;min-width:0}.daily-counts strong,.daily-resources strong{font-size:24px}.daily-counts .attention{border-color:#f2c7a4;background:#fff9f3}.daily-counts span,.daily-resources span{color:var(--muted)}h4{margin:0 0 12px;font-size:16px}@media(max-width:640px){.daily-counts,.daily-resources{grid-template-columns:repeat(2,minmax(0,1fr))}.daily-resources article:last-child{grid-column:1 / -1}}
 </style>

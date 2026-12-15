@@ -2,13 +2,18 @@
 import {computed,ref,watch,onUnmounted} from 'vue';
 import {csvRecords} from './csvRecords';
 import {formatPanelDateTime} from './panelTime';
-import {kernelPage,kernelEventLabel,kernelMoves,kernelTimeRange,type KernelBatch,type KernelPage} from './fileMonitorKernel';
+import {kernelFilteredEvents,type KernelFilter,kernelPage,kernelEventLabel,kernelMoves,kernelTimeRange,type KernelBatch,type KernelPage} from './fileMonitorKernel';
 const props=defineProps<{api:<T>(path:string,method?:string,body?:unknown)=>Promise<T>;sites:{id:string;name:string;domain:string}[];active:boolean;enabled:boolean;installed:boolean;snapshots?:boolean}>();
 const fromTime=ref(''),toTime=ref('');
 const site=ref(''),search=ref(''),page=ref<KernelPage>(),selected=ref<KernelBatch>(),pending=ref(false),error=ref(''),checkedAt=ref('');
+const kind=ref<KernelFilter>(""), directories=ref(false);
+const filtering=computed(()=>!!kind.value || directories.value);
+const filtered=(batch:KernelBatch)=>kernelFilteredEvents(batch,kind.value,directories.value);
+const displayed=computed(()=>(page.value?.batches ?? []).filter(batch=>!filtering.value || filtered(batch).length));
+watch([kind,directories],()=>{selected.value=undefined;});
 const followingLatest=ref(true);
 let generation=0;const limit=20;let applied={site:'',search:'',from_time:'',to_time:''};const offsets=ref([0]);
-function reset(){generation++;page.value=undefined;selected.value=undefined;pending.value=false;error.value='';checkedAt.value='';offsets.value=[0];followingLatest.value=true;}
+function reset(){kind.value="";directories.value=false;generation++;page.value=undefined;selected.value=undefined;pending.value=false;error.value='';checkedAt.value='';offsets.value=[0];followingLatest.value=true;}
 async function load(offset=0,direction:'refresh'|'next'|'previous'='refresh'){
  if(!props.active||!props.enabled||pending.value)return;
  const epoch=++generation;const filters={...applied};pending.value=true;error.value='';
@@ -30,11 +35,11 @@ function next(){
  void load(page.value.next_offset,'next');
 }
 function showLatest(){if(!pending.value){reset();void load(0);}}
-const canExportPage = computed(() => props.active && props.enabled && !pending.value && !error.value && !!page.value?.batches.length);
+const canExportPage = computed(() => props.active && props.enabled && !pending.value && !error.value && !!displayed.value.length);
 function downloadPage() {
   const snapshot = page.value;
   if (!snapshot || !canExportPage.value) return;
-  const rows = snapshot.batches.flatMap(batch => {
+  const rows = displayed.value.flatMap(batch => {
     const information = [
       batch.observed_at, batch.site_id, batch.id, String(batch.policy_revision),
       String(batch.total), String(batch.events.length),
@@ -42,7 +47,7 @@ function downloadPage() {
       batch.directory_reconcile ? '是' : '否',
     ];
     if (!batch.events.length) return [[...information, '', '', '', '']];
-    return batch.events.map(event => [
+    return filtered(batch).map(event => [
       ...information, kernelEventLabel(event.kind), event.path,
       event.directory ? '目录' : '文件或目录项', event.cookie?.toString() ?? '',
     ]);
@@ -79,18 +84,30 @@ onUnmounted(()=>{clearInterval(timer);reset();});
    </p>
    <el-button v-if="snapshots && !followingLatest" :disabled="pending" @click="showLatest">查看最新事件</el-button>
    <template v-if="page">
+    <div v-if="page.batches.length" class="filters">
+     <label>本页事件
+      <select v-model="kind" aria-label="筛选本页事件类型">
+       <option value="">全部事件</option><option value="created">新增</option><option value="deleted">删除</option>
+       <option value="modified">写入完成</option><option value="permission">属性变化</option><option value="move">移动（移出与移入）</option>
+      </select>
+     </label>
+     <el-checkbox v-model="directories">仅目录</el-checkbox>
+     <span role="status">{{ displayed.length }} / {{ page.batches.length }} 批次</span>
+     <span v-if="filtering && page.batches.some(batch=>batch.limited)" role="alert">本页含不完整批次，仅筛选已保留的事件。</span>
+    </div>
     <p v-if="!page.available" role="status">尚未保存实时事件。请先为网站启用实时监控；原有基线核查历史仍保留。</p>
     <p v-else-if="!page.total">当前筛选条件下没有实时事件批次。</p>
-    <div v-else class="scroll" role="region" aria-label="实时文件事件批次" tabindex="0"><table><thead><tr><th>观察时间</th><th>网站</th><th>事件数</th><th>记录情况</th><th>明细</th></tr></thead><tbody><tr v-for="batch in page.batches" :key="batch.id"><td>{{formatPanelDateTime(batch.observed_at)}}</td><td>{{siteName(batch.site_id)}}</td><td>{{batch.total}}</td><td>{{batch.limited?'记录不完整':'本批次已记录'}}<span v-if="batch.directory_reconcile"> · 新目录需补查</span></td><td><el-button :aria-label="'查看实时事件批次 '+batch.id" @click="selected=batch">查看事件</el-button></td></tr></tbody></table></div>
-    <div class="pager"><el-button :disabled="pending||offsets.length<2" @click="previous">上一页</el-button><el-button :disabled="pending||!page.has_more" @click="next">下一页</el-button><span>{{page.total}} 个批次 · 第 {{offsets.length}} 页</span><el-button v-if="page.batches.length" :disabled="!canExportPage" @click="downloadPage">导出当前页 CSV</el-button></div>
+    <p v-else-if="!displayed.length">本页暂无匹配事件</p>
+    <div v-else class="scroll" role="region" aria-label="实时文件事件批次" tabindex="0"><table><thead><tr><th>观察时间</th><th>网站</th><th>{{filtering?"匹配 / 总数":"事件数"}}</th><th>记录情况</th><th>明细</th></tr></thead><tbody><tr v-for="batch in displayed" :key="batch.id"><td>{{formatPanelDateTime(batch.observed_at)}}</td><td>{{siteName(batch.site_id)}}</td><td>{{filtering?filtered(batch).length+" / ":""}}{{batch.total}}</td><td>{{batch.limited?'记录不完整':'本批次已记录'}}<span v-if="batch.directory_reconcile"> · 新目录需补查</span></td><td><el-button :aria-label="'查看实时事件批次 '+batch.id" @click="selected=batch">查看事件</el-button></td></tr></tbody></table></div>
+    <div class="pager"><el-button :disabled="pending||offsets.length<2" @click="previous">上一页</el-button><el-button :disabled="pending||!page.has_more" @click="next">下一页</el-button><span>{{page.total}} 个批次 · 第 {{offsets.length}} 页</span><el-button v-if="page.batches.length" :disabled="!canExportPage" @click="downloadPage">{{ filtering ? '导出本页匹配事件 CSV' : '导出当前页 CSV' }}</el-button></div>
    </template>
    <section v-if="selected" aria-label="所选实时文件事件">
     <h4>{{formatPanelDateTime(selected.observed_at)}} · {{siteName(selected.site_id)}}</h4>
     <p v-if="selected.limited" role="alert">本批次记录不完整：{{selected.kernel_overflow?'发生内核事件溢出。':'部分事件超过容量或名称校验限制。'}}请结合基线核查查看当前状态。</p>
     <p v-if="selected.directory_reconcile">本批次涉及新目录；监听建立前的目录内容由基线补查补足。</p>
-    <p v-for="move in kernelMoves(selected)" :key="move.cookie">移动：{{move.from}} → {{move.to}} · 关联号 {{move.cookie}}</p>
-    <div class="scroll" role="region" aria-label="实时文件事件明细" tabindex="0"><table><thead><tr><th>事件</th><th>相对路径</th><th>类型</th><th>移动关联号</th></tr></thead><tbody><tr v-for="(row,index) in selected.events" :key="index"><td>{{kernelEventLabel(row.kind)}}</td><td>{{row.path}}</td><td>{{row.directory?'目录':'文件或目录项'}}</td><td>{{row.cookie??'—'}}</td></tr></tbody></table></div>
-    <el-button @click="download">下载这批实时事件</el-button>
+    <p v-for="move in kernelMoves({...selected,events:filtered(selected)})" :key="move.cookie">移动：{{move.from}} → {{move.to}} · 关联号 {{move.cookie}}</p>
+    <div class="scroll" role="region" aria-label="实时文件事件明细" tabindex="0"><table><thead><tr><th>事件</th><th>相对路径</th><th>类型</th><th>移动关联号</th></tr></thead><tbody><tr v-for="(row,index) in filtered(selected)" :key="index"><td>{{kernelEventLabel(row.kind)}}</td><td>{{row.path}}</td><td>{{row.directory?'目录':'文件或目录项'}}</td><td>{{row.cookie??'—'}}</td></tr></tbody></table></div>
+    <el-button @click="download">下载整批原始事件</el-button>
    </section>
    <p class="muted">每批次最多保留 200 项、256 KiB 元数据；总容量 32 MiB、最多 8192 批、保留 365 天。时间为事件消费时间，内核可能合并重复事件。暂停或程序退出期间的瞬时操作无法补回，定时核查继续用于确认基线差异。</p>
   </template>

@@ -42,3 +42,9 @@ export function kernelTimeRange(from:string,to:string):{from_time:string;to_time
  };
  const from_time=parse(from),to_time=parse(to);if(from_time&&to_time&&Date.parse(to_time)<Date.parse(from_time))throw Error('结束时间不能早于开始时间。');return {from_time,to_time};
 }
+
+export type KernelFilter = "" | KernelEvent["kind"] | "move";
+export function kernelFilteredEvents(batch: KernelBatch, kind: KernelFilter, directories: boolean) {
+  return batch.events.filter(event => (!directories || event.directory) &&
+    (!kind || (kind === "move" ? event.kind === "moved-from" || event.kind === "moved-to" : event.kind === kind)));
+}
