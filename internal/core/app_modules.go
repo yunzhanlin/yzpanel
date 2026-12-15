@@ -69,6 +69,7 @@ type AppModuleInput struct {
 	Interval             int                             `json:"interval,omitempty"`
 	AutoRestore          bool                            `json:"auto_restore,omitempty"`
 	Realtime             bool                            `json:"realtime"`
+	MonitorEventMask     *int                            `json:"monitor_event_mask,omitempty"`
 	MonitorPHPChanges    *bool                           `json:"monitor_php_changes,omitempty"`
 	Confirm              string                          `json:"confirm,omitempty"`
 	DryRun               bool                            `json:"dry_run,omitempty"`
@@ -180,7 +181,7 @@ func AppModules() []AppModuleDefinition {
 			definitions[i].Actions = append(definitions[i].Actions, "policies", "pause", "resume", "watch-mode", "history")
 			definitions[i].Fields = append(definitions[i].Fields, AppModuleField{"interval", "后台补查间隔（秒，60–86400）", "number"}, AppModuleField{"realtime", "启用 Linux 实时文件事件", "boolean"}, AppModuleField{"expected_revision", "策略修订号（选择策略自动填写）", "identity"})
 			if definitions[i].ID == "file-monitor" {
-				definitions[i].Fields = append(definitions[i].Fields, AppModuleField{"monitor_php_changes", "自动检测变更 PHP 文件", "boolean"})
+				definitions[i].Fields = append(definitions[i].Fields, AppModuleField{"monitor_php_changes", "自动检测变更 PHP 文件", "boolean"}, AppModuleField{"monitor_event_mask", "实时记录类型", "number"})
 			} else {
 				definitions[i].Fields = append(definitions[i].Fields, AppModuleField{"excludes", "排除路径前缀", "json"}, AppModuleField{"expected_sha", "所选变更的当前摘要（自动填写）", "identity"})
 			}

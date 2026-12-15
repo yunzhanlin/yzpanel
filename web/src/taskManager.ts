@@ -1,6 +1,6 @@
 export interface TaskSelection {readonly pid:number;readonly start_time:number}
 const object=(v:unknown):v is Record<string,unknown>=>!!v&&typeof v==='object'&&!Array.isArray(v)&&[Object.prototype,null].includes(Object.getPrototypeOf(v));
-const processColumns=Object.freeze(['name','pid','threads','effective_uid','cpu_percent','memory','read_rate','write_rate','tcp_upload','tcp_download','tcp_sample_count','state','managed']);
+const processColumns=Object.freeze(['name','pid','threads','effective_uid','cpu_percent','memory','read_rate','write_rate','tcp_upload','tcp_download','tcp_established','tcp_sample_count','state','managed']);
 export function taskProcessColumns(values:unknown):readonly string[] {
   if(!Array.isArray(values))return [];
   const rows=values.slice(0,500).filter(object);
@@ -47,6 +47,7 @@ export function taskSnapshotExport(value: unknown, query: unknown, managedOnly: 
       pid: row.pid,
       ...(Object.hasOwn(row,"threads") ? {threads:numberOrNull(row.threads)} : {}),
       ...(Object.hasOwn(row,"effective_uid") ? {effective_uid:numberOrNull(row.effective_uid)} : {}),
+      ...(Object.hasOwn(row, "tcp_established") ? {tcp_established: numberOrNull(row.tcp_established)} : {}),
       ...(Object.hasOwn(row, "tcp_sample_count") ? {
         tcp_sample_count: numberOrNull(row.tcp_sample_count),
         tcp_upload_bytes_per_second: numberOrNull(row.tcp_upload),

@@ -24,6 +24,7 @@ type moduleIntegrityPolicy struct {
 
 	Revision          int64  `json:"revision"`
 	Realtime          bool   `json:"realtime"`
+	MonitorEventMask  int    `json:"monitor_event_mask,omitempty"`
 	MonitorPHPChanges bool   `json:"monitor_php_changes,omitempty"`
 	LastTrigger       string `json:"last_trigger,omitempty"`
 	LastCheckAt       string `json:"last_check_at,omitempty"`
@@ -47,7 +48,7 @@ func (s *Service) readIntegrityPolicy(id, site string) (moduleIntegrityPolicy, e
 	if err != nil {
 		return policy, err
 	}
-	if policy.SiteID != site || !core.ValidID(site) || policy.Interval < 60 || policy.Interval > 86400 {
+	if policy.MonitorEventMask < 0 || policy.MonitorEventMask > monitorAllEvents || policy.SiteID != site || !core.ValidID(site) || policy.Interval < 60 || policy.Interval > 86400 {
 		return policy, errors.New("监控策略损坏，拒绝自动执行")
 	}
 	if policy.NextRunAt != "" {
@@ -68,7 +69,7 @@ func (s *Service) resetIntegrityControl(id, site string, interval int, realtime 
 	if err != nil {
 		return err
 	}
-	return moduleWrite(s.integrityControlPath(id, site), moduleIntegrityPolicy{SiteID: site, Revision: old.Revision + 1, Enabled: true, Realtime: realtime, MonitorPHPChanges: old.MonitorPHPChanges, Interval: interval, LastState: "pending", NextRunAt: time.Now().UTC().Add(time.Duration(interval) * time.Second).Format(time.RFC3339)})
+	return moduleWrite(s.integrityControlPath(id, site), moduleIntegrityPolicy{SiteID: site, Revision: old.Revision + 1, Enabled: true, Realtime: realtime, MonitorEventMask: old.MonitorEventMask, MonitorPHPChanges: old.MonitorPHPChanges, Interval: interval, LastState: "pending", NextRunAt: time.Now().UTC().Add(time.Duration(interval) * time.Second).Format(time.RFC3339)})
 }
 func (s *Service) readIntegrityBaseline(id, site string) (moduleBaseline, error) {
 	var baseline moduleBaseline
@@ -99,6 +100,7 @@ func (s *Service) integrityPolicyRows(id string, paths []string) []map[string]an
 		policy, controlErr := s.readIntegrityPolicy(id, site)
 		row := map[string]any{"site_id": site, "revision": policy.Revision, "enabled": policy.Enabled, "realtime": policy.Realtime, "interval": policy.Interval, "next_run_at": policy.NextRunAt, "last_state": policy.LastState, "last_error": policy.LastError, "last_trigger": policy.LastTrigger, "last_check_at": policy.LastCheckAt, "signature_verified": err == nil, "excludes": baseline.Excludes, "auto_restore": baseline.AutoRestore, "files": len(baseline.Files), "created_at": baseline.CreatedAt}
 		if id == "file-monitor" {
+			row["monitor_event_mask"] = policy.eventMask()
 			row["monitor_php_changes"] = policy.MonitorPHPChanges
 		}
 		status := s.moduleWatchStatus[id+"/"+site]
@@ -162,6 +164,12 @@ func (s *Service) moduleIntegrityControl(id, action string, in core.AppModuleInp
 	if _, err := os.Lstat(filepath.Join(s.moduleDir(id), "baselines", in.SiteID, "baseline.json")); err != nil {
 		return nil, errors.New("基线不存在")
 	}
+	if in.MonitorEventMask != nil {
+		if id != "file-monitor" || action != "watch-mode" || *in.MonitorEventMask < 1 || *in.MonitorEventMask > monitorAllEvents {
+			return nil, errors.New("请在实时监控中选择有效的事件类型")
+		}
+		policy.MonitorEventMask = *in.MonitorEventMask
+	}
 	if in.MonitorPHPChanges != nil && (id != "file-monitor" || action != "watch-mode") {
 		return nil, errors.New("自动检测必须在文件监控的检测设置中保存")
 	}
@@ -201,6 +209,7 @@ func (s *Service) moduleIntegrityControl(id, action string, in core.AppModuleInp
 	s.wakeIntegrityWatcher()
 	result := map[string]any{"site_id": in.SiteID, "revision": policy.Revision, "enabled": policy.Enabled, "realtime": policy.Realtime, "interval": policy.Interval, "next_run_at": policy.NextRunAt}
 	if id == "file-monitor" {
+		result["monitor_event_mask"] = policy.eventMask()
 		result["monitor_php_changes"] = policy.MonitorPHPChanges
 	}
 	return result, nil

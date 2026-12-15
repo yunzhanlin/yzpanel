@@ -48,3 +48,12 @@ export function kernelFilteredEvents(batch: KernelBatch, kind: KernelFilter, dir
   return batch.events.filter(event => (!directories || event.directory) &&
     (!kind || (kind === "move" ? event.kind === "moved-from" || event.kind === "moved-to" : event.kind === kind)));
 }
+
+export const monitorEvents = [
+  {bit: 1, label: "创建"}, {bit: 2, label: "删除"}, {bit: 4, label: "修改"},
+  {bit: 8, label: "移动"}, {bit: 16, label: "属性变化"},
+] as const;
+export function monitorEventText(mask: unknown): string {
+  if (!integer(mask, 31, 1)) return "待核对";
+  return mask === 31 ? "全部" : monitorEvents.filter(item => mask & item.bit).map(item => item.label).join("、");
+}

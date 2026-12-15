@@ -368,3 +368,9 @@ test('kernel page filters keep move pairs and exclude unrelated file events',()=
  assert.equal(kernelView.kernelFilteredEvents(batch,'created',true).length,0);
  assert.equal(batch.events.length,3);
 });
+test('file monitor recording policy distinguishes moves, writes and unverified inputs',()=>{
+ assert.equal(kernelView.monitorEventText(31),'全部');
+ assert.equal(kernelView.monitorEventText(10),'删除、移动');
+ assert.equal(kernelView.monitorEventText(21),'创建、修改、属性变化');
+ for (const value of [null,0,32,-1,1.5,"1"]) assert.equal(kernelView.monitorEventText(value),'待核对');
+});

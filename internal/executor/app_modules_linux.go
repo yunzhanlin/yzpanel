@@ -1621,6 +1621,7 @@ func (s *Service) moduleTasks(ctx context.Context, action string, in core.AppMod
 	}
 	latest := taskSocketSample(ctx)
 	rates := taskNetworkRates(sockets, latest, time.Since(socketStart))
+	counts := taskConnectionCounts(latest)
 	second, totalSecond, e := readProcessSample("/proc")
 	if e != nil {
 		return nil, e
@@ -1649,8 +1650,13 @@ func (s *Service) moduleTasks(ctx context.Context, action string, in core.AppMod
 			threads = sample.Threads
 		}
 		row := map[string]any{"pid": p.PID, "threads": threads, "effective_uid": taskEffectiveUID("/proc", sample), "name": p.Name, "cpu_percent": cpu, "cpu_available": p.CPUAvailable, "io_available": p.IOAvailable, "memory": p.Memory, "read_rate": read, "write_rate": write, "state": p.State, "start_time": second[p.PID].StartTime, "managed": managed, "can_terminate": canTerminate}
-		if r, ok := rates[p.PID]; ok && sample.StartTime > 0 && first[p.PID].StartTime == sample.StartTime {
-			row["tcp_sample_count"], row["tcp_upload"], row["tcp_download"] = r.count, r.sent, r.received
+		if sample.StartTime > 0 && first[p.PID].StartTime == sample.StartTime {
+			if counts != nil {
+				row["tcp_established"] = counts[p.PID]
+			}
+			if r, ok := rates[p.PID]; ok {
+				row["tcp_sample_count"], row["tcp_upload"], row["tcp_download"] = r.count, r.sent, r.received
+			}
 		}
 		rows = append(rows, row)
 	}

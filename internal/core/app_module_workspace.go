@@ -67,7 +67,7 @@ func ModuleWorkspace(id string) (out []AppModuleSection) {
 		if id == "file-monitor" {
 			watch.Label = "检测设置"
 			watch.Help = "选择策略后保存实时监听、补查间隔和 PHP 变更检测。检测覆盖新增和内容变化的 PHP 文件，历史保留规则名称和文件摘要。命中仅供复核。"
-			watch.Fields = append(watch.Fields, "monitor_php_changes")
+			watch.Fields = append(watch.Fields, "monitor_php_changes", "monitor_event_mask")
 		}
 		sections := []AppModuleSection{
 			section("policies", "监控策略", "查看实际监听状态；暂停立即停止后续自动检查与恢复，保留基线、备份和历史。", []string{"site_id", "expected_revision"}, []string{"policies", "pause", "resume"}),

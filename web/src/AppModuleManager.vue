@@ -65,6 +65,7 @@ import UserAccessOverview from './UserAccessOverview.vue';
 import TaskHostInventory from './TaskHostInventory.vue';
 import FileMonitorHistory from "./FileMonitorHistory.vue";
 import FileMonitorRestore from './FileMonitorRestore.vue';
+import { monitorEvents } from "./fileMonitorKernel";
 import FileMonitorKernel from "./FileMonitorKernel.vue";
 import PM2ConfigurationArchive from './PM2ConfigurationArchive.vue';
 type API = <T>(
@@ -681,6 +682,29 @@ function moduleActionLabel(action: string) {
   return definition.value?.id === 'user-manager' && action === 'run' ? '只读刷新账户列表' : definition.value?.id === 'platform-ops' && action === 'remove' ? '移除主机' : definition.value?.id === 'platform-ops' && action === 'add' ? '登记或更新主机' : labels[action] || action;
 }
 const featureQuery = ref("");
+const taskInterval = ref(0);
+const taskView = computed(() => visible.value && definition.value?.id === "task-manager" &&
+  activeTab.value === "processes" && installed.value && !installedUnknown.value);
+watch([taskView, () => props.access], () => { taskInterval.value = 0; }, {flush: "sync"});
+watch([taskView, taskInterval, busy, error], ([active, seconds, pending, failure], _, cleanup) => {
+  if (failure) taskInterval.value = 0;
+  if (!active || pending || failure || ![5, 10, 30, 60].includes(seconds)) return;
+  let timer: number;
+  const schedule = () => {
+    window.clearTimeout(timer);
+    if (document.hidden) return;
+    timer = window.setTimeout(() => {
+      if (taskView.value && taskInterval.value === seconds && !document.hidden && !busy.value)
+        void execute("run");
+    }, seconds * 1000);
+  };
+  document.addEventListener("visibilitychange", schedule);
+  schedule();
+  cleanup(() => {
+    window.clearTimeout(timer);
+    document.removeEventListener("visibilitychange", schedule);
+  });
+});
 watch(visible, () => { featureQuery.value = ""; });
 function filterFeatures(query: string) { featureQuery.value = query.trim().toLowerCase(); }
 const featureSections = computed(() => workspace.value.filter(section => {
@@ -1112,6 +1136,8 @@ function selected(row: Record<string, any>) {
   }
   for (const f of definition.value?.fields || [])
     if (row[f.key] !== undefined) form.value[f.key] = f.kind === "json" ? JSON.stringify(row[f.key], null, 2) : row[f.key];
+  if (id === 'file-monitor' && row.realtime !== undefined)
+    form.value.monitor_event_mask = row.monitor_event_mask;
   if (id === 'file-monitor' && row.realtime !== undefined && typeof row.monitor_php_changes !== 'boolean') {
     form.value.monitor_php_changes = undefined;
   }
@@ -1373,6 +1399,11 @@ async function execute(action: string, ruleChoice?: IDSRuleProfile) {
       return;
     }
     const submitted=inputBody(action);
+    if (definition.value.id === 'file-monitor' && action === 'watch-mode' && submitted.monitor_event_mask !== undefined) {
+      const mask = submitted.monitor_event_mask;
+      if (!expectedRevision.value || typeof mask !== 'number' || !Number.isInteger(mask) || mask < 1 || mask > 31)
+        throw Error('请先选择监控策略，并至少保留一种实时记录类型');
+    }
 	if(definition.value.id==='pm2-manager' && action==='update') {
 		const ticket={appID:String(submitted.resource_id||''),operationID:newPM2ConfigurationID()};
 		submitted.pm2_operation_id=ticket.operationID;pm2ConfigurationObservation.value=ticket;pm2ConfigurationAbsent.value=false;
@@ -1607,14 +1638,16 @@ async function execute(action: string, ruleChoice?: IDSRuleProfile) {
         fileMonitorPolicyStateUnknown.value = true;
         const page = await fetchFileMonitorPolicies(fileMonitorPolicyPage.value?.offset ?? 0);
         if (accessGeneration !== idsAccessGeneration || !visible.value || definition.value?.id !== 'file-monitor') return;
-        if (action === 'watch-mode' && typeof submitted.monitor_php_changes === 'boolean') {
-          const receipt = result as {site_id?:string;revision?:number;monitor_php_changes?:boolean};
+        if (action === 'watch-mode' && (typeof submitted.monitor_php_changes === 'boolean' || submitted.monitor_event_mask !== undefined)) {
+          const receipt = result as {site_id?:string;revision?:number;monitor_php_changes?:boolean;monitor_event_mask?:number};
           const inventory = page.policies.some(row => row.site_id === submitted.site_id)
             ? page : await fetchFileMonitorPolicies(0, String(submitted.site_id));
           if (accessGeneration !== idsAccessGeneration || !visible.value || definition.value?.id !== 'file-monitor') return;
           if (receipt?.site_id !== submitted.site_id || receipt.revision !== Number(submitted.expected_revision) + 1 ||
-            receipt.monitor_php_changes !== submitted.monitor_php_changes || !inventory.policies.some(row =>
-              row.site_id === receipt.site_id && row.revision === receipt.revision && row.monitor_php_changes === receipt.monitor_php_changes)) {
+            (submitted.monitor_event_mask !== undefined && receipt.monitor_event_mask !== submitted.monitor_event_mask) ||
+            (submitted.monitor_php_changes !== undefined && receipt.monitor_php_changes !== submitted.monitor_php_changes) ||
+            !inventory.policies.some(row =>
+              row.site_id === receipt.site_id && row.revision === receipt.revision && row.monitor_php_changes === receipt.monitor_php_changes && row.monitor_event_mask === receipt.monitor_event_mask)) {
             throw Error('检测设置未完成回读，请刷新监控策略核对。');
           }
         }
@@ -2170,6 +2203,16 @@ defineExpose({ show });
               <el-switch v-model="form.allow_install_scripts" />
               <el-alert v-if="form.allow_install_scripts" type="warning" :closable="false" title="将执行此应用及其依赖的第三方安装/构建脚本，权限限于网站用户；只有信任源码时才开启。不会传入应用环境变量或使用 root。" />
             </div>
+            <div v-else-if="field.key === 'monitor_event_mask'">
+              <template v-if="expectedRevision && Number.isInteger(form.monitor_event_mask)">
+                <el-checkbox v-for="item in monitorEvents" :key="item.bit"
+                  :model-value="!!(form.monitor_event_mask & item.bit)"
+                  :disabled="busy || form.monitor_event_mask === item.bit"
+                  @change="form.monitor_event_mask ^= item.bit">{{ item.label }}</el-checkbox>
+                <div>仅控制此网站的新事件记录，基线核查仍覆盖全部变化。</div>
+              </template>
+              <span v-else>请先在监控策略中选择网站</span>
+            </div>
             <el-switch
               v-else-if="field.kind === 'boolean'"
               v-model="form[field.key]"
@@ -2270,6 +2313,12 @@ defineExpose({ show });
           </el-form-item>
         </el-form>
         <div class="module-actions">
+          <template v-if="definition.id === 'task-manager' && section.id === 'processes'">
+            <el-select v-model="taskInterval" aria-label="进程刷新间隔" style="width: 146px" :disabled="!taskView || !!error">
+              <el-option label="手动刷新" :value="0" />
+              <el-option v-for="seconds in [5, 10, 30, 60]" :key="seconds" :value="seconds" :label="`每 ${seconds} 秒刷新`" />
+            </el-select>
+          </template>
           <el-button v-if="definition.id === 'pure-ftpd' && section.id === 'ftp' && workspace.some(item => item.id === 'account')"
             :disabled="!installed || busy" type="primary" @click="newFTPAccount">添加 FTP 账户</el-button>
           <el-button v-if="definition.id === 'user-manager' && section.id === 'users'"

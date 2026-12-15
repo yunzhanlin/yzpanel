@@ -441,3 +441,53 @@ func TestFileMonitorKernelSnapshotSurvivesActualWritesAndDetectsRetention(t *tes
 	}
 	t.Log("real inotify: reproduced the legacy repeated batch, traversed the stable snapshot, and detected retention pruning")
 }
+
+func TestFileMonitorEventSelectionLive(t *testing.T) {
+	s, site, _ := appReliabilityFixture(t)
+	const app = "file-monitor"
+	realtimeBaseline(t, s, app, site, false, nil)
+	if realtimePolicy(t, s, app, site).eventMask() != monitorAllEvents {
+		t.Fatal("legacy mask")
+	}
+	mask := 0
+	input := core.AppModuleInput{SiteID: site, Realtime: true, ExpectedRevision: 1, MonitorEventMask: &mask}
+	for _, mask = range []int{-1, 0, 32} {
+		if _, err := s.moduleIntegrityControl(app, "watch-mode", input); err == nil {
+			t.Fatal("invalid mask accepted")
+		}
+	}
+	mask = monitorMove | monitorDelete
+	if _, err := s.moduleIntegrityControl(app, "watch-mode", input); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.moduleIntegrityControl(app, "watch-mode", input); err == nil {
+		t.Fatal("stale revision accepted")
+	}
+	input.MonitorEventMask = nil
+	input.ExpectedRevision = 2
+	if _, err := s.moduleIntegrityControl(app, "watch-mode", input); err != nil {
+		t.Fatal(err)
+	}
+	if realtimePolicy(t, s, app, site).eventMask() != mask {
+		t.Fatal("older client reset event mask")
+	}
+	realtimeWorker(t, s)
+	realtimeReady(t, s, app, site, 1)
+	public := filepath.Join(s.Config.SitesDir, site, "public")
+	fixtureWrite(t, s, site, "one.txt", "event test")
+	if err := os.Rename(filepath.Join(public, "one.txt"), filepath.Join(public, "two.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(public, "two.txt")); err != nil {
+		t.Fatal(err)
+	}
+	realtimeEventually(t, "selected events", func() bool {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		rows := kernelRows(t, s, site)
+		if kernelRowFound(rows, "one.txt", "created") || kernelRowFound(rows, "one.txt", "modified") {
+			t.Fatal("excluded event recorded")
+		}
+		return kernelRowFound(rows, "one.txt", "moved-from") && kernelRowFound(rows, "two.txt", "moved-to") && kernelRowFound(rows, "two.txt", "deleted")
+	})
+}

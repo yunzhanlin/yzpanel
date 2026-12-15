@@ -11,6 +11,7 @@ import (
 
 type taskSocket struct {
 	owner          int
+	noCounters     bool
 	sent, received uint64
 }
 type taskNetwork struct {
@@ -72,15 +73,28 @@ func parseTaskSockets(raw string) map[string]taskSocket {
 				break
 			}
 		}
-		if cookie, e := strconv.ParseUint(key, 16, 64); e != nil || cookie == 0 || err != nil || !hasCounters {
+		if cookie, e := strconv.ParseUint(key, 16, 64); e != nil || cookie == 0 || err != nil {
 			continue
 		}
 		if _, dup := sockets[key]; dup {
 			return nil
 		}
+		s.noCounters = !hasCounters
 		sockets[key] = s
 	}
 	return sockets
+}
+
+// A new or idle socket can be counted even when it has no rate sample.
+func taskConnectionCounts(latest map[string]taskSocket) map[int]int {
+	if latest == nil {
+		return nil
+	}
+	counts := make(map[int]int)
+	for _, socket := range latest {
+		counts[socket.owner]++
+	}
+	return counts
 }
 
 func taskNetworkRates(a, b map[string]taskSocket, elapsed time.Duration) map[int]taskNetwork {
@@ -90,7 +104,7 @@ func taskNetworkRates(a, b map[string]taskSocket, elapsed time.Duration) map[int
 	}
 	for key, next := range b {
 		old, ok := a[key]
-		if !ok || old.owner != next.owner || old.sent > next.sent || old.received > next.received {
+		if !ok || old.noCounters || next.noCounters || old.owner != next.owner || old.sent > next.sent || old.received > next.received {
 			continue
 		}
 		row := rates[next.owner]

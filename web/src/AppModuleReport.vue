@@ -9,6 +9,7 @@ import PlatformHealthReport from "./PlatformHealthReport.vue";
 import {dailySnapshot} from "./dailyReportView";
 import { probeStatus } from './balanceNodes';
 import { loadBalanceEntryRow, loadBalanceNodeSummary, loadBalanceTransitions } from "./loadBalanceReport";
+import {monitorEventText} from "./fileMonitorKernel";
 import {taskProcessColumns,taskProcessRows,taskSampleTime,taskSnapshotExport} from './taskManager';
 import {statisticsHistoryNotice} from './statisticsHistory';
 import StatisticsHistoryCoverage from './StatisticsHistoryCoverage.vue';
@@ -281,6 +282,7 @@ const names: Record<string, string> = {
   pid: "PID",
   threads: "线程",
   effective_uid: "有效 UID",
+  tcp_established: "已建立 TCP",
   tcp_sample_count: "采样连接",
   tcp_upload: "上行",
   tcp_download: "下行",
@@ -575,6 +577,7 @@ const names: Record<string, string> = {
   revision: "配置版本",
   realtime: "实时模式",
   watcher_state: "内核监听状态",
+  monitor_event_mask: "实时记录类型",
   monitor_php_changes: "PHP 变更检测",
   watch_directories: "监听目录数",
   watch_overflows: "事件溢出次数",
@@ -727,6 +730,7 @@ const info = computed(() =>
   ),
 );
 function format(key: string, value: unknown, row?:Record<string,unknown>): string {
+  if (props.id === 'file-monitor' && key === 'monitor_event_mask') return monitorEventText(value);
   if(props.id==='site-diagnosis' && key==='check' && typeof value==='string') return siteDiagnosisCheckLabels[value] || '未知检查项';
   if (props.id === 'pm2-manager' && key === 'memory_mb') {
     return typeof value === 'number' && Number.isFinite(value) && value > 0 ? String(value) + ' MiB' : '—';
@@ -851,7 +855,7 @@ function columns(values: any[], key: string) {
   if (props.id === "nfs-manager" && key === "mounts")
     return ["id", "source", "port", "path", "read_only", "actual_mounted", "state", "mount_error", "nfs_read_count", "nfs_retry_count", "nfs_queue_ms", "nfs_total_ms", "nfs_average_ms"];
   if (props.id === 'file-monitor' && key === 'policies' && props.policyControls !== undefined)
-    return ['site_id', 'enabled', 'watcher_state', ...(values.some(row => typeof row?.monitor_php_changes === 'boolean') ? ['monitor_php_changes'] : []), 'interval', 'next_run_at', 'last_check_at', 'last_state', 'last_error'];
+    return ['site_id', 'enabled', 'watcher_state', ...(values.some(row => row?.monitor_event_mask != null) ? ['monitor_event_mask'] : []), ...(values.some(row => typeof row?.monitor_php_changes === 'boolean') ? ['monitor_php_changes'] : []), 'interval', 'next_run_at', 'last_check_at', 'last_state', 'last_error'];
 	if(props.id==='pm2-manager'&&values.some(value=>value&&typeof value==='object'&&value.pm2_operation_id))return ['resource_id','pm2_operation_id','state','previous_revision','next_revision','created_at','previous_running','previous_boot_enabled'];
 	if(props.id==='pm2-manager'&&values.some(value=>value&&typeof value==='object'&&(value.app||'instances' in value)))return ['id','site_id','state','configuration_state','boot_enabled','state_known','entry','port','instances', ...(key==='apps' && props.report.projects_readonly===true ? ['unit_usage'] : []),'memory_mb','revision','environment_keys','error'];
   if(props.id==='task-manager'&&values.some(value=>value&&typeof value==='object'&&'pid' in value))return taskProcessColumns(values).filter(column => !hiddenProcessColumns.value.includes(column));
@@ -1076,6 +1080,7 @@ function mobileDownloadURL(item: unknown): string | undefined {
           <el-button link @click="hiddenProcessColumns = []">恢复全部列</el-button>
         </el-popover>
         <el-checkbox v-model="taskManagedOnly">仅云栈受管进程（包括不可终止项）</el-checkbox>
+        <p v-if="values.some((item: any) => item?.tcp_established != null)">已建立 TCP 仅统计最后一次采样中归属唯一的连接。</p>
         <p v-if="values.some((item: any) => item?.tcp_sample_count)">上下行仅统计两次采样均存在且归属唯一的 TCP 连接。未匹配的连接不计入。</p>
         <p v-if="taskSample" aria-label="进程采样时间">采样时间 {{ formatPanelDateTime(taskSample.sampled_at) }} · 采样窗口 {{ taskSample.sample_interval_ms }} 毫秒</p>
         <el-button :disabled="!taskExport?.exported_processes" @click="downloadTaskSnapshot">下载筛选结果（JSON）</el-button>
@@ -1175,7 +1180,7 @@ function mobileDownloadURL(item: unknown): string | undefined {
           :prop="column"
           :label="reportLabel(column)"
           :sortable="
-            (id === 'task-manager' && ['pid', 'name', 'state', 'threads', 'effective_uid', 'tcp_sample_count', 'tcp_upload', 'tcp_download'].includes(column)) || [
+            (id === 'task-manager' && ['pid', 'name', 'state', 'threads', 'effective_uid', 'tcp_established', 'tcp_sample_count', 'tcp_upload', 'tcp_download'].includes(column)) || [
               'cpu_percent',
               'memory',
               'read_rate',

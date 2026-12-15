@@ -69,3 +69,20 @@ func TestTaskNetworkLiveLoopback(t *testing.T) {
 	}
 	t.Logf("loopback sockets=%d sent=%.0f received=%.0f", r.count, r.sent, r.received)
 }
+
+func TestTaskConnectionCounts(t *testing.T) {
+	const idle = "users:((\"a\",pid=7,fd=3)) sk:10\n"
+	const active = "users:((\"a\",pid=7,fd=6)) sk:11 bytes_sent:30\n"
+	const shared = "users:((\"a\",pid=7,fd=4),(\"b\",pid=8,fd=2)) sk:12\n"
+	a := parseTaskSockets(idle)
+	b := parseTaskSockets(idle + active + shared)
+	if c := taskConnectionCounts(b); len(c) != 1 || c[7] != 2 {
+		t.Fatal(c)
+	}
+	if len(taskNetworkRates(a, b, time.Second)) != 0 {
+		t.Fatal("idle or unpaired socket produced a rate")
+	}
+	if taskConnectionCounts(parseTaskSockets(idle+idle)) != nil || taskConnectionCounts(nil) != nil {
+		t.Fatal("unavailable sample reported as zero")
+	}
+}

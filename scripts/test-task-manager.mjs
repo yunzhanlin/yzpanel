@@ -202,3 +202,13 @@ test('only attributed TCP samples appear in process columns and JSON',()=>{
  assert.equal(snapshot.processes[0].tcp_download_bytes_per_second,1024);
  assert.equal('tcp_upload_bytes_per_second' in snapshot.processes[1],false);
 });
+test('current attributed TCP connections are distinct from paired rate samples',()=>{
+ const row={pid:42,name:'worker',tcp_established:2,tcp_sample_count:1,tcp_download:0,tcp_upload:1};
+ const snapshot={processes:[row],partial:false,sampled_processes:1,displayed_processes:1};
+ assert.deepEqual(taskProcessColumns([row]).slice(-2),['tcp_established','tcp_sample_count']);
+ const exported=taskSnapshotExport(snapshot,'',false).processes[0];
+ assert.equal(exported.tcp_established,2);
+ assert.equal(exported.tcp_sample_count,1);
+ delete row.tcp_established;
+ assert.equal(Object.hasOwn(taskSnapshotExport(snapshot,'',false).processes[0],'tcp_established'),false);
+});

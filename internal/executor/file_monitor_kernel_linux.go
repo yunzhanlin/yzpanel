@@ -21,6 +21,23 @@ import (
 	"unicode/utf8"
 )
 
+const (
+	monitorCreate = 1 << iota
+	monitorDelete
+	monitorWrite
+	monitorMove
+	monitorAttribute
+	monitorAllEvents = monitorCreate | monitorDelete | monitorWrite | monitorMove | monitorAttribute
+)
+
+// Policies saved before event selection recorded all inotify event kinds.
+func (p moduleIntegrityPolicy) eventMask() int {
+	if p.MonitorEventMask == 0 {
+		return monitorAllEvents
+	}
+	return p.MonitorEventMask
+}
+
 const fileMonitorKernelRecords = core.FileMonitorEventHistoryLimit
 const fileMonitorKernelBudget = 32 << 20
 const fileMonitorKernelBatchBytes = 256 << 10
@@ -120,10 +137,15 @@ func (w *integrityWatcher) captureFileMonitorKernelEvent(site string, state *int
 	}
 	kinds := []string{}
 	for _, entry := range []struct {
-		mask uint32
-		kind string
-	}{{unix.IN_CREATE, "created"}, {unix.IN_CLOSE_WRITE, "modified"}, {unix.IN_ATTRIB, "permission"}, {unix.IN_DELETE, "deleted"}, {unix.IN_MOVED_FROM, "moved-from"}, {unix.IN_MOVED_TO, "moved-to"}} {
-		if mask&entry.mask != 0 {
+		mask  uint32
+		kind  string
+		event int
+	}{
+		{unix.IN_CREATE, "created", monitorCreate}, {unix.IN_CLOSE_WRITE, "modified", monitorWrite},
+		{unix.IN_ATTRIB, "permission", monitorAttribute}, {unix.IN_DELETE, "deleted", monitorDelete},
+		{unix.IN_MOVED_FROM, "moved-from", monitorMove}, {unix.IN_MOVED_TO, "moved-to", monitorMove},
+	} {
+		if mask&entry.mask != 0 && plan.Policy.eventMask()&entry.event != 0 {
 			kinds = append(kinds, entry.kind)
 		}
 	}
