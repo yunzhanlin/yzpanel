@@ -156,7 +156,12 @@ func (e *ExecutorClient) Call(ctx context.Context, method, path string, in, out 
 		decodeErr := json.Unmarshal(b, &x)
 		// Only a complete, small, unambiguous response can carry a typed
 		// operation rejection. Other/legacy errors keep their old semantics.
-		if decodeErr != nil || x.Error == "" || len(b) > 4096 || !hardeningObjectJSONShape(b, []string{"error", "code", "operation_id"}) {
+		keys := []string{"error", "code", "operation_id"}
+		// MySQL tuning is synchronous. A refusal before SET has no job ID.
+		if mysqlTuningRPC && resp.StatusCode == http.StatusConflict && x.Code == "mysql_tuning_not_started" {
+			keys = []string{"error", "code"}
+		}
+		if decodeErr != nil || x.Error == "" || len(b) > 4096 || !hardeningObjectJSONShape(b, keys) {
 			x.Code, x.OperationID = "", ""
 		}
 		if x.Error == "" {

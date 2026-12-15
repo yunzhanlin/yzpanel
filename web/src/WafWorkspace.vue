@@ -893,9 +893,13 @@ function editDeny(row:Entry,restore:boolean){
   }
   cfg.value.policy.lists.ip_deny=[...entries,original];
 }
+function singleAddress(value:string){
+  const [ip,prefix]=value.split("/");
+  return prefix===undefined || prefix===(ip.includes(":")?"128":"32") ? ip : "";
+}
 function showBlocked(row?:Entry){
   if(!status.value?.installed || reportBusy.value)return;
-  filter.value={site_id:row?.site_id||"",ip:row?.value||"",rule:"",action:"block",keyword:""};
+  filter.value={site_id:row?.site_id||"",ip:row?singleAddress(row.value):"",rule:"",action:"block",keyword:""};
   range.value=undefined;
   tab.value="logs";
   void refreshReport(true);
@@ -1413,7 +1417,7 @@ onUnmounted(() => { disposed=true; headlineController?.abort(); if (reportInterv
             <el-table-column label="范围" min-width="145"><template #default="{row}">{{siteName(row.site_id)}}</template></el-table-column>
             <el-table-column label="状态" width="110"><template #default="{row}">{{row.removed?"待移除":row.saved?"已保存":"待添加"}}</template></el-table-column>
             <el-table-column label="操作" min-width="175"><template #default="{row}">
-              <el-button link type="primary" :disabled="reportBusy || row.value.includes('/') || !status?.installed" @click="showBlocked(row)">阻断事件</el-button>
+              <el-button link type="primary" :disabled="reportBusy || !singleAddress(row.value) || !status?.installed" @click="showBlocked(row)">阻断事件</el-button>
               <el-button link :type="row.removed?'primary':'danger'" :disabled="busy || !!pendingApply || !configurationVersionMatches" @click="editDeny(row,row.removed)">{{row.removed?"撤销移除":row.saved?"移出名单":"撤销添加"}}</el-button>
             </template></el-table-column>
           </el-table>

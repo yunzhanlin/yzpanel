@@ -134,6 +134,21 @@ func TestMySQLTuningRejectsDelegationAndRequiresSavedValue(t *testing.T) {
 	if w := request("POST", path, string(body), cookie, csrf); w.Code != 200 || calls != 2 {
 		t.Fatal("verified instance value was not returned", w.Code, w.Body.String(), calls)
 	}
+	for _, test := range []struct {
+		response string
+		code     int
+	}{
+		{`{"error":"changed","code":"mysql_tuning_not_started"}`, 409},
+		{`{"error":"changed","code":"mysql_tuning_not_started","code":"mysql_tuning_not_started"}`, 503},
+		{`{"error":"changed","code":"mysql_tuning_not_started","unexpected":true}`, 503},
+	} {
+		server.Executor = &ExecutorClient{Client: &http.Client{Transport: scheduleRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: 409, Body: io.NopCloser(strings.NewReader(test.response))}, nil
+		})}}
+		if w := request("POST", path, string(body), cookie, csrf); w.Code != test.code {
+			t.Fatal(w.Code, test.code)
+		}
+	}
 }
 
 func TestMySQLConfigurationRequiresFullAdministratorAndCurrentPort(t *testing.T) {
