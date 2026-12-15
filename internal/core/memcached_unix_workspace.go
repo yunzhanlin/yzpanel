@@ -54,7 +54,7 @@ func decodeMemcachedUnixWorkspaceInput(raw []byte) (memcachedUnixWorkspaceInput,
 		return in, ErrMemcachedUnixCacheInput
 	}
 	if cache := fields["cache"]; cache != nil {
-		values, err := memcachedUnixWorkspaceObject(cache, map[string]bool{"action": true, "key_base64": true, "value_base64": true, "cas": true, "ttl_seconds": true, "flags": true, "stats": true})
+		values, err := memcachedUnixWorkspaceObject(cache, map[string]bool{"action": true, "key_base64": true, "value_base64": true, "cas": true, "ttl_seconds": true, "flags": true, "stats": true, "capacity_mb": true, "previous_mb": true, "runtime_sha256": true})
 		if err != nil || values["action"] == nil {
 			return memcachedUnixWorkspaceInput{}, ErrMemcachedUnixCacheInput
 		}

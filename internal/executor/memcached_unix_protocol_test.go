@@ -112,3 +112,26 @@ func TestMemcachedUnixProtocolStatsHaveClosedTotalLineAndDuplicateBudgets(t *tes
 		}
 	}
 }
+
+func TestMemcachedUnixResizeVerified(t *testing.T) {
+	in := core.MemcachedUnixCacheInput{Action: "resize", Previous: 128, Capacity: 96, Runtime: strings.Repeat("a", 64)}
+	packet, err := memcachedUnixCachePacket(in)
+	if err != nil || string(packet) != "cache_memlimit 96\r\n" {
+		t.Fatal(err)
+	}
+	for _, n := range []int{-1, 0, 31, 128, 129, 192} {
+		in.Capacity = n
+		if _, err := memcachedUnixCachePacket(in); err == nil {
+			t.Fatal(n)
+		}
+	}
+	result, err := readMemcachedUnixCacheReply(strings.NewReader("OK\r\n"), "resize")
+	if err != nil || !result.Changed {
+		t.Fatal(err)
+	}
+	for _, s := range []string{"OK", "ERROR\r\n", "OK\r\nOK\r\n"} {
+		if _, err := readMemcachedUnixCacheReply(strings.NewReader(s), "resize"); err == nil {
+			t.Fatal("invalid reply")
+		}
+	}
+}

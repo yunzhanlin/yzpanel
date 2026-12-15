@@ -18,7 +18,7 @@ import (
 
 var legacyPHPInfoSlots = make(chan struct{}, 2)
 
-func readLegacyPHP8Runtime(ctx context.Context, id string) (core.LegacyPHP8RuntimeReport, error) {
+func readLegacyPHP8Runtime(ctx context.Context, id string, sample bool) (core.LegacyPHP8RuntimeReport, error) {
 	var out core.LegacyPHP8RuntimeReport
 	unavailable := errors.New("原 PHP 项目、固定镜像或当前运行详情无法核对")
 	select {
@@ -36,7 +36,7 @@ func readLegacyPHP8Runtime(ctx context.Context, id string) (core.LegacyPHP8Runti
 	if !core.IsLegacyPHP8Template(project.TemplateID) || authority.check(ctx, legacySyncDockerRead) != nil {
 		return out, unavailable
 	}
-	const report = `$limits=[]; foreach (["memory_limit","upload_max_filesize","post_max_size","max_execution_time","max_input_vars"] as $key) { $limits[$key]=ini_get($key); }
+	report := `$limits=[]; foreach (["memory_limit","upload_max_filesize","post_max_size","max_execution_time","max_input_vars"] as $key) { $limits[$key]=ini_get($key); }
 $pool=null;
 if (trim((string)@file_get_contents("/proc/1/comm"))==="php-fpm") {
  $count=0; $rss=0; $complete=true;
@@ -65,7 +65,50 @@ if (trim((string)@file_get_contents("/proc/1/comm"))==="php-fpm") {
   if ($complete && count($listeners)===1) $pool["queue"]=$listeners[0];
  }
 }
-echo json_encode(["pool"=>$pool,"runtime"=>["version"=>PHP_VERSION,"extensions"=>array_values(array_unique(array_merge(get_loaded_extensions(),get_loaded_extensions(true))))],"limits"=>$limits], JSON_THROW_ON_ERROR);`
+`
+	if sample {
+		report += `function panelPoolSample(){
+$file="/tmp/panel-fpm-".bin2hex(random_bytes(16)).".php";
+$h=@fopen($file,"xb");
+if(!$h)return;
+try {
+ $code='<?php $s=fpm_get_status();if(is_array($s))echo json_encode(array_intersect_key($s,array_flip(["idle-processes","active-processes","accepted-conn","slow-requests","total-processes","listen-queue"])));';
+ if(fwrite($h,$code)!==strlen($code))return;
+ fclose($h);
+ $sock=@stream_socket_client("tcp://127.0.0.1:9000",$errno,$reason,0.5);
+ if(!$sock)return;
+ stream_set_timeout($sock,1);
+ $record=static fn($type,$data)=>pack("CCnnCC",1,$type,1,strlen($data),0,0).$data;
+ $params="";
+ foreach(["REQUEST_METHOD"=>"GET","SCRIPT_FILENAME"=>$file,"SCRIPT_NAME"=>"/panel-fpm.php","SERVER_PROTOCOL"=>"HTTP/1.1","REQUEST_URI"=>"/panel-fpm.php"] as $k=>$v)$params.=chr(strlen($k)).chr(strlen($v)).$k.$v;
+ $packet=$record(1,pack("nCxxxxx",1,0)).$record(4,$params).$record(4,"").$record(5,"");
+ if(fwrite($sock,$packet)!==strlen($packet))return;
+ $body="";
+ for($i=0;$i<12;$i++){
+  $header=stream_get_contents($sock,8);if(strlen($header)!==8)return;
+  $parts=unpack("Cversion/Ctype/nid/nlen/Cpad/Creserved",$header);
+  if($parts["version"]!==1||$parts["id"]!==1||$parts["len"]>4096)return;
+  $chunk=stream_get_contents($sock,$parts["len"]+$parts["pad"]);
+  if($parts["type"]===6)$body.=substr($chunk,0,$parts["len"]);
+  if($parts["type"]===3){$done=true;break;}
+ }
+ if(empty($done))return;
+ $data=json_decode(explode("\r\n\r\n",$body,2)[1]??"",true);
+ if(!is_array($data)||count($data)!==6)return;
+ foreach($data as $n)if(!is_int($n)||$n<0||$n>9007199254740991)return;
+ if($data["idle-processes"]+$data["active-processes"]!==$data["total-processes"])return;
+ return $data;
+} finally { @unlink($file); }
+}
+if($pool!==null){
+ try{
+  $sample=panelPoolSample();
+  if($sample && $sample["total-processes"]===$pool["workers"])$pool["status"]=$sample;
+ }catch(Throwable $ignored){}
+}
+`
+	}
+	report += `echo json_encode(["pool"=>$pool,"runtime"=>["version"=>PHP_VERSION,"extensions"=>array_values(array_unique(array_merge(get_loaded_extensions(),get_loaded_extensions(true))))],"limits"=>$limits], JSON_THROW_ON_ERROR);`
 	probe, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	command := exec.CommandContext(probe, "/usr/bin/docker", "--host", "unix:///run/docker.sock", "exec", "--user", "1000:1000",
@@ -101,13 +144,13 @@ echo json_encode(["pool"=>$pool,"runtime"=>["version"=>PHP_VERSION,"extensions"=
 func serveLegacyPHP8Runtime(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	id := r.PathValue("id")
-	if !core.ValidID(id) || r.URL.RawQuery != "" || r.URL.ForceQuery {
+	if !core.ValidID(id) || (r.URL.RawQuery != "" && r.URL.RawQuery != "pool=1") || r.URL.ForceQuery {
 		respond(w, http.StatusBadRequest, map[string]string{"error": "PHP 项目标识或查询参数无效"})
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 19*time.Second)
 	defer cancel()
-	out, err := readLegacyPHP8Runtime(ctx, id)
+	out, err := readLegacyPHP8Runtime(ctx, id, r.URL.RawQuery == "pool=1")
 	if err != nil {
 		respond(w, http.StatusConflict, map[string]string{"error": err.Error()})
 		return

@@ -27,6 +27,9 @@ func memcachedUnixCachePacket(in core.MemcachedUnixCacheInput) ([]byte, error) {
 	if err := core.ValidateMemcachedUnixCacheInput(in); err != nil {
 		return nil, err
 	}
+	if in.Action == "resize" {
+		return []byte("cache_memlimit " + strconv.Itoa(in.Capacity) + "\r\n"), nil
+	}
 	key, flag := "", ""
 	if in.Action != "stats" {
 		var err error
@@ -247,6 +250,12 @@ func readMemcachedUnixCacheReply(source io.Reader, action string) (core.Memcache
 		out, err = memcachedUnixGetReply(r)
 	case "add", "cas", "delete":
 		out, err = memcachedUnixMutationReply(r, action)
+	case "resize":
+		line, e := memcachedUnixProtocolLine(r)
+		if e != nil || line != "OK" {
+			return empty, errMemcachedUnixProtocol
+		}
+		out = core.MemcachedUnixCacheResult{Action: "resize", Changed: true, TTLRemaining: -1}
 	case "stats":
 		out, err = memcachedUnixStatsReply(r)
 	default:

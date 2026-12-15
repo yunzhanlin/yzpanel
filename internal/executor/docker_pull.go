@@ -34,6 +34,9 @@ type dockerPullReceipt struct {
 // whole transfer and both inspections. The internal client seam is only for
 // protocol tests; it is never supplied by a request or runtime configuration.
 func dockerPullFromDaemon(ctx context.Context, image string, client *http.Client, read dockerPulledImageRead) error {
+	return dockerPullAuthenticated(ctx, image, client, read, "")
+}
+func dockerPullAuthenticated(ctx context.Context, image string, client *http.Client, read dockerPulledImageRead, auth string) error {
 	image, err := dockerPullRequestReference(image)
 	if ctx == nil || client == nil || read == nil || err != nil || ctx.Err() != nil {
 		return errDockerPullIncomplete
@@ -41,6 +44,9 @@ func dockerPullFromDaemon(ctx context.Context, image string, client *http.Client
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://docker/images/create?fromImage="+url.QueryEscape(image), nil)
 	if err != nil {
 		return errDockerPullIncomplete
+	}
+	if auth != "" {
+		req.Header.Set("X-Registry-Auth", auth)
 	}
 	guarded := *client
 	guarded.Jar = nil
@@ -61,7 +67,7 @@ func dockerPullFromDaemon(ctx context.Context, image string, client *http.Client
 
 func dockerPullRequestReference(image string) (string, error) {
 	// Format checking only; this constant does not authorize a job or effect.
-	if core.ValidateDockerJob(core.DockerJobRequest{JobID: "00000000000000000000000000000000", Action: "pull", Image: image}) != nil {
+	if !core.ValidRegistryPullReference(image) && core.ValidateDockerJob(core.DockerJobRequest{JobID: "00000000000000000000000000000000", Action: "pull", Image: image}) != nil {
 		return "", errDockerPullIncomplete
 	}
 	if !strings.Contains(image, "@") && !strings.Contains(image[strings.LastIndex(image, "/")+1:], ":") {

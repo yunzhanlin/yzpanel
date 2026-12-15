@@ -1,7 +1,8 @@
 export const memcachedUnixVersion = "1.6.45-compat4";
 export const memcachedConsoleBytes = 48 * 1024;
 export interface MemcachedCacheInput {
-  action: "get" | "add" | "cas" | "delete" | "stats";
+  action: "get" | "add" | "cas" | "delete" | "stats" | "resize";
+  capacity_mb?:number; previous_mb?:number; runtime_sha256?:string;
   key_base64?: string;
   value_base64?: string;
   cas?: string;

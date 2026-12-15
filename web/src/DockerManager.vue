@@ -1850,7 +1850,7 @@ async function removeVolume(item: DockerVolume) {
         </el-table>
       </template>
       <template v-else-if="tab==='sources'">
-        <DockerRegistries :api="props.api" />
+        <DockerRegistries :api="props.api" :images="images" @pulled="load" />
         <h3>本地镜像来源</h3>
         <el-table :data="imageSources" empty-text="暂无匹配的本地镜像标签">
           <el-table-column label="仓库域名" prop="registry" min-width="160"/>

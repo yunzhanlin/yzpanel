@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"strconv"
 	"time"
 
 	"local/panel/internal/core"
@@ -171,6 +172,21 @@ func runMemcachedUnixWorkspace(ctx context.Context, in core.MemcachedUnixWorkspa
 			}
 			return nil
 		}
+		readCapacity := func(expected int) (map[string]string, error) {
+			metrics, err := exchangeMemcachedUnixCacheGatedAt(active, socketPath, pid, account, core.MemcachedUnixCacheInput{Action: "stats", Stats: "basic"}, beforeWrite)
+			if err != nil || metrics.Statistics["limit_maxbytes"] != strconv.Itoa(expected<<20) {
+				return nil, errors.New("缓存容量已变化，请刷新负载")
+			}
+			return metrics.Statistics, nil
+		}
+		if in.Cache.Action == "resize" {
+			if out.RuntimeSHA256 != in.Cache.Runtime {
+				return core.ErrMemcachedUnixControl
+			}
+			if _, err = readCapacity(in.Cache.Previous); err != nil {
+				return err
+			}
+		}
 		result, err := exchangeMemcachedUnixCacheGatedAt(active, socketPath, pid, account, *in.Cache, beforeWrite)
 		if err != nil {
 			return err
@@ -180,6 +196,12 @@ func runMemcachedUnixWorkspace(ctx context.Context, in core.MemcachedUnixWorkspa
 				return errMemcachedUnixCacheUnknown
 			}
 			return err
+		}
+		if in.Cache.Action == "resize" {
+			result.Statistics, err = readCapacity(in.Cache.Capacity)
+			if err != nil {
+				return errMemcachedUnixCacheUnknown
+			}
 		}
 		out.Healthy, out.Cache = true, &result
 		return nil

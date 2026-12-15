@@ -8,13 +8,25 @@ import (
 	"time"
 )
 
+type LegacyFPMStatus struct {
+	Idle     int   `json:"idle-processes"`
+	Active   int   `json:"active-processes"`
+	Total    int   `json:"total-processes"`
+	Accepted int64 `json:"accepted-conn"`
+	Slow     int64 `json:"slow-requests"`
+	Queue    int64 `json:"listen-queue"`
+}
 type LegacyPHP8Pool struct {
-	Workers int    `json:"workers"`
-	RSSKiB  int64  `json:"rss_kib"`
-	Queue   *int64 `json:"queue"`
+	Status  *LegacyFPMStatus `json:"status,omitempty"`
+	Workers int              `json:"workers"`
+	RSSKiB  int64            `json:"rss_kib"`
+	Queue   *int64           `json:"queue"`
 }
 
 func (p LegacyPHP8Pool) Valid() bool {
+	if v := p.Status; v != nil && (v.Total != p.Workers || v.Active < 1 || v.Active > 512 || v.Idle < 0 || v.Idle > 512 || v.Active+v.Idle != v.Total || v.Accepted < 1 || v.Accepted >= 1<<53 || v.Slow < 0 || v.Slow > v.Accepted || v.Queue < 0 || v.Queue > 1<<32-1) {
+		return false
+	}
 	return p.Workers >= 0 && p.Workers <= 512 && p.RSSKiB >= 0 && p.RSSKiB <= 1<<40 && (p.Workers != 0 || p.RSSKiB == 0) && (p.Queue == nil || *p.Queue >= 0 && *p.Queue <= 1<<32-1)
 }
 
@@ -79,7 +91,7 @@ func (out LegacyPHP8RuntimeReport) ValidFor(project string) bool {
 func (a *Server) legacyPHP8Runtime(w http.ResponseWriter, r *http.Request, user identity) {
 	w.Header().Set("Cache-Control", "no-store")
 	id := r.PathValue("id")
-	if !ValidID(id) || r.URL.RawQuery != "" || r.URL.ForceQuery {
+	if !ValidID(id) || (r.URL.RawQuery != "" && r.URL.RawQuery != "pool=1") || r.URL.ForceQuery {
 		fail(w, http.StatusBadRequest, "PHP 项目标识或查询参数无效")
 		return
 	}
@@ -91,7 +103,11 @@ func (a *Server) legacyPHP8Runtime(w http.ResponseWriter, r *http.Request, user 
 	ctx, cancel := context.WithTimeout(r.Context(), 22*time.Second)
 	defer cancel()
 	var out LegacyPHP8RuntimeReport
-	if a.Executor == nil || a.Executor.Call(ctx, http.MethodGet, "/v1/docker/projects/"+id+"/legacy-php-runtime", nil, &out) != nil || !out.ValidFor(id) {
+	suffix := ""
+	if r.URL.RawQuery == "pool=1" {
+		suffix = "?pool=1"
+	}
+	if a.Executor == nil || a.Executor.Call(ctx, http.MethodGet, "/v1/docker/projects/"+id+"/legacy-php-runtime"+suffix, nil, &out) != nil || !out.ValidFor(id) {
 		fail(w, http.StatusConflict, "无法核对当前隔离 PHP 版本、扩展和参数")
 		return
 	}

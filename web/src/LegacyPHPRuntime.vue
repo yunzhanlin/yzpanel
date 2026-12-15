@@ -12,7 +12,7 @@ const fields = {
 } as const;
 
 interface RuntimeReport {
-  pool?: { workers:number; rss_kib:number; queue:number|null };
+  pool?: { workers:number; rss_kib:number; queue:number|null; status?:{"idle-processes":number;"active-processes":number;"accepted-conn":number;"slow-requests":number} };
   project_id: string;
   template_id: string;
   image: string;
@@ -48,7 +48,7 @@ async function refresh() {
   if (!loading.value) return;
   const { id, template_id } = props.project;
   try {
-    const out = await props.api<RuntimeReport>(`/docker/projects/${id}/legacy-php-runtime`);
+    const out = await props.api<RuntimeReport>(`/docker/projects/${id}/legacy-php-runtime${tab.value==="pool"?"?pool=1":""}`);
     if (ticket !== generation) return;
     if (out.project_id !== id || out.template_id !== template_id || !/@sha256:[a-f0-9]{64}$/.test(out.image) ||
         !Number.isFinite(Date.parse(out.observed_at)) || !out.runtime?.version.startsWith(serviceName.value.slice(4) + ".") ||
@@ -102,12 +102,17 @@ onBeforeUnmount(() => { generation++; });
         <p v-else-if="project.state !== 'running'">项目未运行</p>
         <dl v-else-if="report?.pool" class="php-values" aria-label="容器 FPM 负载">
           <dt>工作进程</dt><dd>{{ report.pool.workers }}</dd>
+          <dt>空闲进程</dt><dd>{{ report.pool.status?.["idle-processes"] ?? "—" }}</dd>
+          <dt>活跃进程</dt><dd>{{ report.pool.status?.["active-processes"] ?? "—" }}</dd>
+          <dt>累计请求</dt><dd>{{ report.pool.status?.["accepted-conn"] ?? "—" }}</dd>
+          <dt>慢请求</dt><dd>{{ report.pool.status?.["slow-requests"] ?? "—" }}</dd>
           <dt>请求队列</dt><dd>{{ report.pool.queue ?? '—' }}</dd>
           <dt>工作进程 RSS 合计</dt><dd>{{ (report.pool.rss_kib / 1024).toFixed(1) }} MiB</dd>
           <dt>采样时间</dt><dd>{{ formatPanelDateTime(report.observed_at) }}</dd>
         </dl>
         <p v-else>无法核对 FPM 进程池</p>
-        <p>队列取自容器内 9000 端口。RSS 合计可能重复计算共享内存。未采集空闲、活跃、累计请求和慢请求。</p>
+        <p v-if="report?.pool && !report.pool.status">FPM 状态采样未完成，请刷新重试。</p>
+        <p>队列取自容器内 9000 端口。RSS 合计可能重复计算共享内存。活跃进程和累计请求包含本次采样。未启用慢日志时，慢请求计数不反映实际延迟。</p>
         <el-button v-if="project.state === 'running'" :loading="loading" @click="refresh">刷新负载</el-button>
       </el-tab-pane>
       <el-tab-pane v-if="canReadRuntime" label="PHP 配置" name="configuration">

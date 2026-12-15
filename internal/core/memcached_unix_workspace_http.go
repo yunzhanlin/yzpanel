@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"strconv"
 	"time"
 
 	"local/panel/internal/appcatalog"
@@ -42,6 +43,11 @@ func (a *Server) memcachedUnixWorkspaceRoutes(m *http.ServeMux) {
 			fail(w, 503, "缓存执行服务不可用；未提交或重试")
 			return
 		}
+		resize := input.Cache != nil && input.Cache.Action == "resize"
+		if resize && a.Store.Audit(actor.Username, "memcached.resize", project, "requested") != nil {
+			fail(w, 503, "无法记录容量操作")
+			return
+		}
 		transport := *a.Executor.Client
 		transport.Jar = nil
 		transport.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
@@ -57,6 +63,16 @@ func (a *Server) memcachedUnixWorkspaceRoutes(m *http.ServeMux) {
 		if out.Format != 1 || out.ProjectID != project || out.Version != appcatalog.MemcachedUnixVersion || !registryDigestValid(out.RuntimeSHA256) || !out.StateKnown || !validState || !validRetirement || out.Healthy != (out.State == "running") || pathErr != nil || out.SocketPath != path+"/cache.sock" || out.CacheMB != 128 || out.MemoryLimitMB != 192 || out.ItemLimitMB != 4 || out.EditorLimitBytes != MemcachedUnixConsoleValueBytes || out.NetworkMode != "none" || input.Action == "cache" && (out.State != "running" || out.Cache == nil || out.Cache.Action != input.Cache.Action) || input.Action == "inspect" && out.Cache != nil {
 			fail(w, 409, "原缓存工作区结果不能核对；不推断成功，不重发写操作")
 			return
+		}
+		if resize {
+			if out.RuntimeSHA256 != input.Cache.Runtime || !out.Cache.Changed || out.Cache.Statistics["limit_maxbytes"] != strconv.Itoa(input.Cache.Capacity<<20) {
+				fail(w, 409, "容量结果待核对")
+				return
+			}
+			if a.Store.Audit(actor.Username, "memcached.resize", project, strconv.Itoa(input.Cache.Capacity)+" MiB") != nil {
+				fail(w, 503, "已修改容量，结果记录失败，请刷新核对")
+				return
+			}
 		}
 		send(w, 200, out)
 	}))

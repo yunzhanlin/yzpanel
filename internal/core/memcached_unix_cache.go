@@ -13,6 +13,9 @@ const MemcachedUnixCacheInputBytes = (72 << 10)
 // base64 to preserve bytes and prevent text-protocol command injection. This
 // DTO is data only, NOT actor/original-install/peer or mutation authority.
 type MemcachedUnixCacheInput struct {
+	Capacity    int    `json:"capacity_mb,omitempty"`
+	Previous    int    `json:"previous_mb,omitempty"`
+	Runtime     string `json:"runtime_sha256,omitempty"`
 	Action      string `json:"action"`
 	KeyBase64   string `json:"key_base64,omitempty"`
 	ValueBase64 string `json:"value_base64,omitempty"`
@@ -76,6 +79,15 @@ func MemcachedUnixCacheKeyToken(raw string) (string, string, error) {
 
 func ValidateMemcachedUnixCacheInput(in MemcachedUnixCacheInput) error {
 	if len(in.ValueBase64) > ((MemcachedUnixConsoleValueBytes+2)/3)*4 {
+		return ErrMemcachedUnixCacheInput
+	}
+	if in.Action == "resize" {
+		if in.Capacity < 32 || in.Capacity > 128 || in.Previous < 32 || in.Previous > 128 || in.Capacity == in.Previous || !registryDigestValid(in.Runtime) || in.KeyBase64 != "" || in.ValueBase64 != "" || in.CAS != "" || in.Flags != 0 || in.TTLSeconds != 0 || in.Stats != "" {
+			return ErrMemcachedUnixCacheInput
+		}
+		return nil
+	}
+	if in.Capacity != 0 || in.Previous != 0 || in.Runtime != "" {
 		return ErrMemcachedUnixCacheInput
 	}
 	if in.Action == "stats" {

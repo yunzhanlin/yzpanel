@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 )
 
 func (s *Store) migrateDockerRegistries() error {
@@ -52,8 +53,32 @@ type registryInput struct {
 	dockerRegistry
 	Password   string `json:"password"`
 	Repository string `json:"repository"`
+	Tag        string `json:"tag"`
+	ImageID    string `json:"image_id"`
+	Confirm    string `json:"confirm"`
 }
 
+type RegistryTransfer struct {
+	Action     string `json:"action"`
+	Host       string `json:"host"`
+	Repository string `json:"repository"`
+	Tag        string `json:"tag"`
+	Username   string `json:"username"`
+	Password   string `json:"password"`
+	ImageID    string `json:"image_id"`
+}
+
+func ValidRegistryPullReference(ref string) bool {
+	host, path, ok := strings.Cut(ref, "/")
+	name, tag, tagged := strings.Cut(path, ":")
+	return ok && tagged && len(ref) <= 200 && registryHostValid(host) && registryRepo.MatchString(name) && registryTag.MatchString(tag)
+}
+func (t RegistryTransfer) Valid() bool {
+	if !ValidRegistryPullReference(t.Host+"/"+t.Repository+":"+t.Tag) || !registryHostValid(t.Host) || !registryRepo.MatchString(t.Repository) || !registryTag.MatchString(t.Tag) || len(t.Username) > 128 || len(t.Password) > 4096 || (t.Username == "") != (t.Password == "") {
+		return false
+	}
+	return t.Action == "pull" && t.ImageID == "" || t.Action == "push" && strings.HasPrefix(t.ImageID, "sha256:") && registryDigestValid(strings.TrimPrefix(t.ImageID, "sha256:"))
+}
 func registryHostValid(host string) bool {
 	name, port, custom := strings.Cut(host, ":")
 	if custom {
@@ -182,7 +207,8 @@ func (a *Server) dockerRegistries(w http.ResponseWriter, r *http.Request, u iden
 		return
 	}
 	action := r.PathValue("action")
-	if action != "add" && action != "edit" && action != "delete" && action != "check" && action != "tags" {
+	transfer := action == "pull" || action == "push"
+	if !transfer && action != "add" && action != "edit" && action != "delete" && action != "check" && action != "tags" {
 		fail(w, 400, "未知仓库操作")
 		return
 	}
@@ -198,14 +224,14 @@ func (a *Server) dockerRegistries(w http.ResponseWriter, r *http.Request, u iden
 	}
 	result := "failed"
 	defer func() { a.Store.Audit(u.Username, "docker.registry."+action, in.ID, result) }()
-	if action == "check" || action == "tags" {
+	if transfer || action == "check" || action == "tags" {
 		var enc []byte
 		e = db.QueryRow("SELECT host,username,secret,namespace FROM docker_registries WHERE id=? AND revision=?", in.ID, in.Revision).Scan(&in.Host, &in.Username, &enc, &in.Namespace)
 		if e != nil || !registryHostValid(in.Host) {
 			fail(w, 409, "请刷新仓库列表")
 			return
 		}
-		if action == "tags" && in.Namespace != "" && !strings.HasPrefix(in.Repository, in.Namespace+"/") {
+		if (transfer || action == "tags") && in.Namespace != "" && !strings.HasPrefix(in.Repository, in.Namespace+"/") {
 			in.Repository = in.Namespace + "/" + in.Repository
 		}
 		if action == "tags" && (len(in.Repository) > 255 || !registryRepo.MatchString(in.Repository)) {
@@ -221,6 +247,42 @@ func (a *Server) dockerRegistries(w http.ResponseWriter, r *http.Request, u iden
 			return
 		}
 		defer clear(secret)
+		if transfer {
+			op := RegistryTransfer{Action: action, Host: in.Host, Repository: in.Repository, Tag: in.Tag, Username: in.Username, Password: string(secret), ImageID: in.ImageID}
+			ref := in.Host + "/" + in.Repository + ":" + in.Tag
+			if !op.Valid() || in.Confirm != ref {
+				fail(w, 400, "请核对仓库、镜像名称和标签")
+				return
+			}
+			if _, e := registryQuery(r.Context(), webhookLoopbackAllowlist(nil).httpClient(), in.dockerRegistry, op.Password, ""); e != nil {
+				fail(w, 409, "仓库连接检查未通过，未提交镜像传输")
+				return
+			}
+			var revision string
+			if db.QueryRow("SELECT revision FROM docker_registries WHERE id=?", in.ID).Scan(&revision) != nil || revision != in.Revision {
+				fail(w, 409, "仓库记录已变化")
+				return
+			}
+			var out struct {
+				Image  string `json:"image"`
+				Action string `json:"action"`
+			}
+			if a.Executor == nil || a.Executor.Client == nil {
+				fail(w, 503, "执行器不可用")
+				return
+			}
+			transport := *a.Executor.Client
+			transport.Timeout = 125 * time.Second
+			transport.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+			rpc := ExecutorClient{Client: &transport}
+			if rpc.Call(r.Context(), http.MethodPost, "/v1/docker/registry-transfer", op, &out) != nil || out.Image != ref || out.Action != action {
+				fail(w, 409, "传输结果未确认，请核对镜像标签、权限和仓库")
+				return
+			}
+			result = "verified"
+			send(w, 200, out)
+			return
+		}
 		tags, e := registryQuery(r.Context(), webhookLoopbackAllowlist(nil).httpClient(), in.dockerRegistry, string(secret), in.Repository)
 		if e != nil {
 			if errors.Is(e, errWebhookDestinationDenied) {

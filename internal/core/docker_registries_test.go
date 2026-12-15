@@ -80,3 +80,24 @@ func TestDockerRegistryUpgrade(t *testing.T) {
 		t.Fatal("migration changed identity or secret", e)
 	}
 }
+
+func TestDockerRegistryTransferRequiresExactReference(t *testing.T) {
+	v := RegistryTransfer{Host: "registry.example.com:5000", Repository: "team/test", Tag: "v1", Action: "pull"}
+	if !v.Valid() {
+		t.Fatal("valid tagged pull rejected")
+	}
+	v.Action = "push"
+	if v.Valid() {
+		t.Fatal("missing local identity")
+	}
+	v.ImageID = "sha256:" + Hash("fixture")
+	if !v.Valid() {
+		t.Fatal("valid tagged push rejected")
+	}
+	for _, name := range []string{"../test", "a:latest", "team//test", "/test", "team/test@sha256:bad", "team/test?tag=other"} {
+		v.Repository = name
+		if v.Valid() {
+			t.Fatal("bad repository", name)
+		}
+	}
+}

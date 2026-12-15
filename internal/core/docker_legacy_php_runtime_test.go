@@ -13,3 +13,20 @@ func TestLegacyPHP8PoolBounds(t *testing.T) {
 		}
 	}
 }
+
+func TestLegacyPoolSampleRejectsInconsistentCounters(t *testing.T) {
+	sample := LegacyFPMStatus{Total: 2, Active: 1, Idle: 1, Accepted: 10}
+	pool := LegacyPHP8Pool{Workers: 2, Status: &sample}
+	if !pool.Valid() {
+		t.Fatal("valid sample")
+	}
+	sample.Slow = 11
+	if pool.Valid() {
+		t.Fatal("slow exceeds accepted")
+	}
+	sample.Slow = 0
+	sample.Idle = 2
+	if pool.Valid() {
+		t.Fatal("worker mismatch")
+	}
+}

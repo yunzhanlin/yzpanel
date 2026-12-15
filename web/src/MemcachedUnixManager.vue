@@ -131,6 +131,9 @@ const active = computed(
     workspace.value?.state === "running" && workspace.value?.healthy === true,
 );
 const autoLoad=ref(false)
+const capacityDraft=ref(128)
+const currentCapacity=computed(()=>statisticsGroup.value==="basic" ? Number(statistics.value?.entries.limit_maxbytes)/1048576 : NaN)
+watch(currentCapacity,n=>{if(Number.isInteger(n))capacityDraft.value=n})
 watch([visible,tab,active,selected,statisticsGroup,autoLoad],([opened,pane,running,id,group,repeat],previous,cleanup)=>{
   if(!opened || pane!=="stats" || !running || !id)return
   if(!previous || previous[1]!==pane || previous[3]!==id || previous[4]!==group || !previous[2]){
@@ -332,7 +335,7 @@ function switchValueMode() {
     ElMessage.warning(message(e));
   }
 }
-async function cache(action: "get" | "add" | "cas" | "delete" | "stats") {
+async function cache(action: MemcachedCacheInput["action"]) {
   if (!canWrite.value || !active.value || !workspace.value || !selected.value)
     return;
   const g = epoch,
@@ -340,7 +343,14 @@ async function cache(action: "get" | "add" | "cas" | "delete" | "stats") {
   let input: MemcachedCacheInput;
   try {
     input = { action };
-    if (action === "stats") input.stats = statisticsGroup.value;
+    if(action==="resize"){
+      autoLoad.value=false
+      input.capacity_mb=capacityDraft.value
+      input.previous_mb=currentCapacity.value
+      input.runtime_sha256=workspace.value.runtime_sha256
+      await ElMessageBox.confirm("当前容量 "+input.previous_mb+" MiB，调整为 "+input.capacity_mb+" MiB。缩容可能淘汰缓存，重启后恢复 128 MiB。","在线调整容量",{confirmButtonText:"确认调整",cancelButtonText:"取消",type:"warning"})
+      if(workspace.value?.runtime_sha256!==input.runtime_sha256 || tab.value!=="stats" || currentCapacity.value!==input.previous_mb)return
+    }else if (action === "stats") input.stats = statisticsGroup.value;
     else input.key_base64 = keyBase64();
     if (action === "cas" || action === "delete") {
       if (
@@ -411,16 +421,17 @@ async function cache(action: "get" | "add" | "cas" | "delete" | "stats") {
       throw new Error("缓存回复身份或动作不能核对；未自动重试");
     workspace.value = value;
     cacheResult.value = value.cache;
-    if (action === "stats") {
+    if (action === "stats" || action==="resize") {
       // A successful native END with an empty items/slabs map is omitted by JSON.
       const entries = value.cache.statistics ??
         (input.stats === "items" || input.stats === "slabs" ? {} : undefined);
       if (!entries || Array.isArray(entries) || typeof entries !== "object" ||
           Object.values(entries).some(item => typeof item !== "string"))
         throw new Error("服务器未返回可核对的统计分组");
-      if (active.value && statisticsGroup.value === input.stats) {
+      if (active.value && statisticsGroup.value === (action==="resize"?"basic":input.stats)) {
         statistics.value = { entries, receivedAt: new Date() };
-        if (input.stats === "basic") performanceSamples.value = memcachedPerformanceSamples(performanceSamples.value, entries);
+        if(action==="resize")ElMessage.success("运行容量已回读核对")
+        if (input.stats === "basic" || action==="resize") performanceSamples.value = memcachedPerformanceSamples(performanceSamples.value, entries);
       }
     }
     if (action === "get") {
@@ -441,13 +452,13 @@ async function cache(action: "get" | "add" | "cas" | "delete" | "stats") {
         valueText.value = "";
         cas.value = "";
       }
-    } else if (action !== "stats") {
+    } else if (action !== "stats" && action !== "resize") {
       cas.value = "";
       valueFound.value = undefined;
       ElMessage.success("该次原子操作已核对；继续修改前请重新读取 CAS");
     }
   } catch (e) {
-    if (guardGeneration(g) && action==="stats") {
+    if (guardGeneration(g) && (action==="stats"||action==="resize")) {
       statistics.value=undefined
       autoLoad.value=false
     }
@@ -968,7 +979,7 @@ defineExpose({ open });
             }}</el-descriptions-item
             ><el-descriptions-item label="网络"
               >none · 无 TCP/UDP 端口</el-descriptions-item
-            ><el-descriptions-item label="缓存容量">128 MB</el-descriptions-item
+            ><el-descriptions-item label="启动容量">128 MiB</el-descriptions-item
             ><el-descriptions-item label="进程内存上限"
               >192 MB · 禁用 swap</el-descriptions-item
             ><el-descriptions-item label="单项服务上限"
@@ -1032,6 +1043,12 @@ defineExpose({ open });
         <p v-if="!active" class="muted">请先选择运行正常的实例</p>
         <p v-else-if="!statistics && !error" class="muted">{{busy || reading ? "正在读取负载…" : "暂无采样"}}</p>
         <section v-if="statistics" aria-label="本次统计采样" class="cache-sample">
+          <div v-if="Number.isInteger(currentCapacity)" class="workspace-toolbar">
+            <span>运行容量 {{ currentCapacity }} MiB</span>
+            <el-input-number v-model="capacityDraft" :min="32" :max="128" :precision="0" :disabled="busy" aria-label="缓存容量 MiB"/>
+            <el-button :disabled="!canWrite || !active || !capacityDraft || currentCapacity===capacityDraft" @click="cache('resize')">在线调整容量</el-button>
+            <small>重启后恢复 128 MiB</small>
+          </div>
           <small>面板接收于 {{ statistics.receivedAt.toLocaleTimeString() }}</small>
           <dl v-if="cacheOverview?.length" class="cache-metrics">
             <div v-for="metric in cacheOverview" :key="metric.label"><dt>{{ metric.label }}</dt><dd>{{ metric.value }}</dd></div>

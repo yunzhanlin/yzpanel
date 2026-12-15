@@ -436,6 +436,7 @@ func (s *Service) dockerRoutes(m *http.ServeMux) {
 }
 
 func (s *Service) dockerManagementRoutes(m *http.ServeMux) {
+	m.HandleFunc("POST /v1/docker/registry-transfer", dockerRegistryTransfer)
 	m.HandleFunc("GET /v1/docker", func(w http.ResponseWriter, r *http.Request) {
 		out, e := dockerOverview(r.Context())
 		if e != nil {
