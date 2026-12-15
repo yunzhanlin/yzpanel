@@ -2060,9 +2060,9 @@ defineExpose({ show });
               <label>固定 IP<el-input v-model="form.remote_target.address" placeholder="服务器 IPv4 / IPv6，不接受域名" /></label>
               <label>SFTP 端口<el-input-number v-model="form.remote_target.port" :min="1" :max="65535" /></label>
               <label>受限非 root 账户<el-input v-model="form.remote_target.username" maxlength="32" /></label>
-              <label>已独立核实的 SSH 主机公钥<el-input v-model="form.remote_target.host_key" type="textarea" :rows="3" maxlength="2048" placeholder="ssh-ed25519 AAAA…；不得从首次连接自动信任" /></label>
-              <label>目标普通绝对目录<el-input v-model="form.remote_target.root" maxlength="512" placeholder="/srv/sites/example/public" /></label>
-              <label>公开目录之外的私有备份目录（0700）<el-input v-model="form.remote_target.backup_root" maxlength="512" placeholder="/srv/private/yunzhan-sync" /></label>
+              <label>SSH 主机公钥（请先在服务器控制台核对）<el-input v-model="form.remote_target.host_key" type="textarea" :rows="3" maxlength="2048" placeholder="ssh-ed25519 AAAA…" /></label>
+              <label>目标目录（绝对路径）<el-input v-model="form.remote_target.root" maxlength="512" placeholder="/srv/sites/example/public" /></label>
+              <label>私有备份目录（独立于目标目录，权限 0700）<el-input v-model="form.remote_target.backup_root" maxlength="512" placeholder="/srv/private/yunzhan-sync" /></label>
             </div>
             <div v-else-if="field.kind === 'secret-text'">
               <el-input v-model="form[field.key]" type="textarea" :rows="5" maxlength="32768" autocomplete="off" spellcheck="false" placeholder="仅本次写入；提交、关闭或选择记录后清除，不回显、不保存到浏览器存储" />

@@ -332,6 +332,23 @@ func (c *remoteSyncClient) ReadDir(p string) ([]os.FileInfo, error) {
 	return entries, nil
 }
 
+var errRemoteSyncHostKey = errors.New("远端主机公钥与已固定公钥不一致，已停止连接。请通过服务器控制台核对指纹")
+
+// Negotiate the pinned key type before checking its exact public bytes.
+// RSA keys use the SHA-2 signature algorithms even though the key format is ssh-rsa.
+func remoteSSHConfig(user string, auth ssh.AuthMethod, key ssh.PublicKey) *ssh.ClientConfig {
+	algorithms := []string{key.Type()}
+	if key.Type() == ssh.KeyAlgoRSA {
+		algorithms = []string{ssh.KeyAlgoRSASHA512, ssh.KeyAlgoRSASHA256}
+	}
+	return &ssh.ClientConfig{User: user, HostKeyAlgorithms: algorithms, Auth: []ssh.AuthMethod{auth}, HostKeyCallback: func(_ string, _ net.Addr, actual ssh.PublicKey) error {
+		if !bytes.Equal(key.Marshal(), actual.Marshal()) {
+			return errRemoteSyncHostKey
+		}
+		return nil
+	}, Timeout: 5 * time.Second}
+}
+
 func (s *Service) dialRemoteSync(ctx context.Context, c remoteSyncConfig) (*remoteSyncConnection, error) {
 	if err := validateRemoteTarget(c.Target); err != nil {
 		return nil, err
@@ -350,12 +367,7 @@ func (s *Service) dialRemoteSync(ctx context.Context, c remoteSyncConfig) (*remo
 		auth = ssh.PublicKeys(signer)
 	}
 	key, _, _, _, _ := ssh.ParseAuthorizedKey([]byte(c.Target.HostKey))
-	cfg := &ssh.ClientConfig{User: c.Target.Username, Auth: []ssh.AuthMethod{auth}, HostKeyCallback: func(_ string, _ net.Addr, actual ssh.PublicKey) error {
-		if !bytes.Equal(key.Marshal(), actual.Marshal()) {
-			return errors.New("固定 SSH 主机公钥不匹配")
-		}
-		return nil
-	}, Timeout: 5 * time.Second}
+	cfg := remoteSSHConfig(c.Target.Username, auth, key)
 	address := net.JoinHostPort(c.Target.Address, stringPort(c.Target.Port))
 	raw, err := (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, "tcp", address)
 	if err != nil {
@@ -371,7 +383,14 @@ func (s *Service) dialRemoteSync(ctx context.Context, c remoteSyncConfig) (*remo
 	if err != nil {
 		stop()
 		raw.Close()
-		return nil, errors.New("SFTP SSH 认证或固定主机公钥验证失败")
+		if errors.Is(err, errRemoteSyncHostKey) {
+			return nil, errRemoteSyncHostKey
+		}
+		var negotiation *ssh.AlgorithmNegotiationError
+		if errors.As(err, &negotiation) && negotiation.What == "host key" {
+			return nil, errors.New("服务器未提供与固定主机公钥匹配的安全签名算法，请核对服务端配置")
+		}
+		return nil, errors.New("SFTP 握手或账户认证失败，请核对账户、认证方式和服务状态")
 	}
 	raw.SetDeadline(time.Time{})
 	client := ssh.NewClient(conn, channels, requests)
