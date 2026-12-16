@@ -3894,6 +3894,7 @@ onUnmounted(() => {
           @showsoftware="go('runtimes')"
           :waf-status="softwareApps.status.find(item=>item.id==='nginx-waf')"
           :can-bind-load-balance="canOpenAppModule(accessPlan, 'load-balance')"
+          :can-manage-quota="unscopedAdministrator"
           :can-manage-php-slow-log="unscopedAdministrator"
           :api="api"
           :on-job="revealJob"

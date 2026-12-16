@@ -234,6 +234,7 @@ func (s *Service) checkDomainOwners(site core.Site) error {
 }
 func (s *Service) siteSettingsRoutes(m *http.ServeMux) {
 	s.siteLoadBalanceRoutes(m)
+	s.siteQuotaRoutes(m)
 	m.HandleFunc("POST /v1/sites/preview", func(w http.ResponseWriter, r *http.Request) {
 		var site core.Site
 		var binding core.ApplyRequest
