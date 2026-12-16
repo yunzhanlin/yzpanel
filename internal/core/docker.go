@@ -291,6 +291,7 @@ func (a *Server) dockerRoutes(m *http.ServeMux) {
 	a.dockerMongoDBRoutes(m)
 	a.dockerOpenLiteSpeedRoutes(m)
 	a.dockerPhpMyAdminRoutes(m)
+	m.HandleFunc("POST /api/docker/projects/{id}/legacy-php-extensions", a.authorize(a.legacyExtensions))
 	m.HandleFunc("GET /api/docker/projects/{id}/legacy-php-runtime", a.authorize(a.legacyPHP8Runtime))
 	a.dockerElasticsearchRoutes(m)
 	m.HandleFunc("POST /api/docker/projects/{id}/credentials", a.authorize(func(w http.ResponseWriter, r *http.Request, u identity) {

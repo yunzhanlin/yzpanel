@@ -46,13 +46,16 @@ func (p LegacyPHP8Pool) Valid() bool {
 }
 
 type LegacyPHP8RuntimeReport struct {
-	Pool       *LegacyPHP8Pool    `json:"pool,omitempty"`
-	ProjectID  string             `json:"project_id"`
-	TemplateID string             `json:"template_id"`
-	Image      string             `json:"image"`
-	ObservedAt string             `json:"observed_at"`
-	Runtime    PhpMyAdminRuntime  `json:"runtime"`
-	Limits     LegacyPHPIniLimits `json:"limits"`
+	ConfigurationSHA string             `json:"configuration_sha256,omitempty"`
+	ManagedModules   []string           `json:"managed_modules"`
+	ModuleOptions    []string           `json:"module_options"`
+	Pool             *LegacyPHP8Pool    `json:"pool,omitempty"`
+	ProjectID        string             `json:"project_id"`
+	TemplateID       string             `json:"template_id"`
+	Image            string             `json:"image"`
+	ObservedAt       string             `json:"observed_at"`
+	Runtime          PhpMyAdminRuntime  `json:"runtime"`
+	Limits           LegacyPHPIniLimits `json:"limits"`
 }
 
 type LegacyPHPIniLimits struct {

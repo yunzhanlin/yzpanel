@@ -22,6 +22,8 @@ import (
 var errLegacySyncAuthority = errors.New("隔离 PHP 项目、固定镜像、数据卷、网络或运行配置身份无法核对；未执行文件同步，请先核对原项目")
 
 type legacySyncAuthority struct {
+	modules                  []string
+	bootstrap                string
 	directory                *composeUpdateDirectory
 	metadata                 composeMetadata
 	metadataRaw, source      []byte
@@ -63,8 +65,9 @@ func openLegacySyncAuthority(base, id string) (*legacySyncAuthority, error) {
 	if a.metadata, err = decodeLegacySyncMetadata(a.metadataRaw, id); err != nil {
 		return fail()
 	}
-	expected, err := core.LegacyPHPTemplate(a.metadata.TemplateID, a.metadata.HostPort)
-	if err != nil || expected == "" || !bytes.Equal(a.source, []byte(expected)) || !a.current() {
+	var ok bool
+	a.modules, a.bootstrap, ok = identifyLegacySource(a.metadata, a.source)
+	if !ok || !a.current() {
 		return fail()
 	}
 	return a, nil
@@ -90,6 +93,9 @@ func legacySyncDockerRead(ctx context.Context, path string, out any) error {
 // Actual daemon identity, not just matching user-controllable Compose labels.
 // All reads are bounded, no image pull/repair/start/stop or exec occurs here.
 func legacySyncRuntime(ctx context.Context, m composeMetadata, read composeUpdateDockerRead) (string, string, error) {
+	return legacySyncRuntimeWithBootstrap(ctx, m, read, core.LegacyPHPBootstrapForTemplate(m.TemplateID))
+}
+func legacySyncRuntimeWithBootstrap(ctx context.Context, m composeMetadata, read composeUpdateDockerRead, bootstrap string) (string, string, error) {
 	fail := func() (string, string, error) { return "", "", errLegacySyncAuthority }
 	if ctx == nil || ctx.Err() != nil || read == nil {
 		return fail()
@@ -140,9 +146,9 @@ func legacySyncRuntime(ctx context.Context, m composeMetadata, read composeUpdat
 	}
 	c, h, n := v.Config, v.HostConfig, v.NetworkSettings
 	expectedImage, ok := core.LegacyPHPImage(m.TemplateID)
-	if !ok || c.Image != expectedImage || !slices.Equal(c.Entrypoint, []string{"/bin/sh", "-c"}) || !slices.Equal(c.Cmd, []string{core.LegacyPHPBootstrapForTemplate(m.TemplateID)}) || c.Labels["com.docker.compose.project"] != m.Engine || c.Labels["com.docker.compose.service"] != "php" || c.Labels["com.docker.compose.oneoff"] != "False" ||
+	if !ok || c.Image != expectedImage || !slices.Equal(c.Entrypoint, []string{"/bin/sh", "-c"}) || !slices.Equal(c.Cmd, []string{bootstrap}) || c.Labels["com.docker.compose.project"] != m.Engine || c.Labels["com.docker.compose.service"] != "php" || c.Labels["com.docker.compose.oneoff"] != "False" ||
 		h.Privileged == nil || *h.Privileged || h.ReadonlyRootfs == nil || !*h.ReadonlyRootfs || h.PidMode != "" || h.IpcMode != "private" || h.UTSMode != "" || h.UsernsMode != "" || h.NetworkMode != m.Engine+"_default" || len(h.CapAdd)+len(h.CapDrop)+len(h.VolumesFrom)+len(h.DeviceCgroupRules)+len(h.Devices)+len(h.Sysctls)+len(h.PortBindings) != 0 ||
-		!slices.Equal(h.SecurityOpt, []string{"no-new-privileges:true"}) || len(h.Tmpfs) != 2 || len(n.Networks) != 1 || h.RestartPolicy.Name != "unless-stopped" || h.RestartPolicy.MaximumRetryCount != 0 {
+		!slices.Equal(h.SecurityOpt, []string{"no-new-privileges:true"}) || len(n.Networks) != 1 || h.RestartPolicy.Name != "unless-stopped" || h.RestartPolicy.MaximumRetryCount != 0 {
 		return fail()
 	}
 	if _, ok := h.Tmpfs["/tmp"]; !ok {
@@ -151,7 +157,14 @@ func legacySyncRuntime(ctx context.Context, m composeMetadata, read composeUpdat
 	if _, ok := h.Tmpfs["/var/run"]; !ok {
 		return fail()
 	}
-	for _, options := range h.Tmpfs {
+	extended := bootstrap != core.LegacyPHPBootstrapForTemplate(m.TemplateID)
+	if extended && (len(h.Tmpfs) != 3 || h.Tmpfs["/opt/yz-modules"] != extensionMount) || !extended && len(h.Tmpfs) != 2 {
+		return fail()
+	}
+	for path, options := range h.Tmpfs {
+		if extended && path == "/opt/yz-modules" {
+			continue
+		}
 		if options != "" {
 			return fail()
 		}
@@ -286,7 +299,7 @@ func (a *legacySyncAuthority) check(ctx context.Context, read composeUpdateDocke
 	if !a.current() {
 		return errLegacySyncAuthority
 	}
-	id, digest, err := legacySyncRuntime(ctx, a.metadata, read)
+	id, digest, err := legacySyncRuntimeWithBootstrap(ctx, a.metadata, read, a.bootstrap)
 	if err != nil || !a.current() || a.container != "" && (a.container != id || a.runtimeSHA != digest) {
 		return errLegacySyncAuthority
 	}

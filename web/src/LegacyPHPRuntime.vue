@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from "vue";
+import { PanelResponseError } from "./readJSONResponse";
+import { ElMessageBox } from "element-plus";
 import ComposeServiceControls from "./ComposeServiceControls.vue";
 import { formatPanelDateTime } from "./panelTime";
 
@@ -12,6 +14,9 @@ const fields = {
 } as const;
 
 interface RuntimeReport {
+  configuration_sha256?: string;
+  managed_modules?: string[];
+  module_options?: string[];
   pool?: { workers:number; rss_kib:number; queue:number|null; status?:{"idle-processes":number;"active-processes":number;"accepted-conn":number;"slow-requests":number;
     "max-active-processes"?:number; "max-children-reached"?:number; "max-listen-queue"?:number;
     "listen-queue-len"?:number; "start-time"?:number } };
@@ -43,6 +48,66 @@ const extensions = computed(() => {
   const needle = query.value.trim().toLocaleLowerCase();
   return report.value?.runtime.extensions.filter(name => name.toLocaleLowerCase().includes(needle)) || [];
 });
+const descriptions: Record<string, string> = {
+  calendar: "日历与日期换算",
+  gettext: "多语言消息翻译",
+  shmop: "共享内存读写",
+  sysvsem: "进程信号量",
+};
+interface ExtensionJob { job_id: string; project_id: string; state: string; message?: string; error?: string }
+const working = ref(false), progress = ref(""), taskID = ref("");
+let disposed = false;
+async function changeModule(name: string) {
+  const before = report.value;
+  if (working.value || !before?.module_options?.includes(name) || !before.configuration_sha256) return;
+  const next = new Set(before.managed_modules);
+  const removing = next.has(name);
+  if (removing) next.delete(name);
+  else next.add(name);
+  const action = removing ? "卸载" : "安装";
+  try {
+    await ElMessageBox.confirm(`${props.project.name} 将${action} ${name}。重建 PHP 和网站容器时访问短暂中断，保留原站点卷。`, action + " PHP 扩展", {type:"warning",confirmButtonText:action,cancelButtonText:"取消"});
+  } catch { return; }
+  if (disposed || working.value || before !== report.value || !props.canReadRuntime || props.project.id !== before.project_id) return;
+  working.value = true;
+  progress.value = "提交扩展任务";
+  error.value = taskID.value = "";
+  try {
+    const op = await props.api<ExtensionJob>(`/docker/projects/${before.project_id}/legacy-php-extensions`, "POST", {
+      name: props.project.name, expected_sha256: before.configuration_sha256, modules: [...next].sort(),
+    });
+    if (!/^[a-f0-9]{32}$/.test(op.job_id) || op.project_id !== before.project_id) throw Error("任务身份不符");
+    taskID.value = op.job_id;
+    for (let i=0;i<210;i++) {
+      await new Promise(resolve => setTimeout(resolve, 2000));
+      if (disposed || !props.canReadRuntime) return;
+      let job: ExtensionJob;
+      try {
+        job = await props.api<ExtensionJob>("/docker/jobs/" + op.job_id);
+      } catch (e) {
+        if (e instanceof PanelResponseError && [502, 503, 504].includes(e.status)) {
+          progress.value = "等待原任务回执";
+          continue;
+        }
+        throw e;
+      }
+      if (job.project_id !== op.project_id || job.job_id !== op.job_id) throw Error("原任务身份不符");
+      progress.value = job.message || "等待执行";
+      if (job.state === "succeeded") {
+        await refresh();
+        const actual = report.value;
+        if (!actual || actual.runtime.extensions.includes(name) === removing) throw Error("任务已结束，扩展状态待核对");
+        progress.value = name+" 已"+action;
+        return;
+      }
+      if (!["queued","running"].includes(job.state)) throw Error(job.error || "扩展任务未完成");
+    }
+    throw Error("任务仍在处理，请按任务编号查询");
+  } catch (e) {
+    progress.value = "";
+    error.value = e instanceof Error ? e.message : "扩展状态待核对";
+  } finally { working.value = false; }
+}
 let generation = 0;
 
 async function refresh() {
@@ -72,7 +137,7 @@ async function refresh() {
 }
 
 watch([() => props.project.id, () => props.project.state, () => props.canReadRuntime, tab], refresh, { immediate: true });
-onBeforeUnmount(() => { generation++; });
+onBeforeUnmount(() => { disposed = true; generation++; });
 </script>
 
 <template>
@@ -81,7 +146,27 @@ onBeforeUnmount(() => { generation++; });
     <el-tabs v-model="tab">
       <el-tab-pane label="服务" name="service">
         <ComposeServiceControls :service-name="serviceName" impact="会短暂中断此项目的网站请求。"
-          :project="project" :busy="busy" @service="value => emit('service', value)" @logs="emit('logs')" />
+          :project="project" :busy="busy || working" @service="value => emit('service', value)" @logs="emit('logs')" />
+      </el-tab-pane>
+      <el-tab-pane v-if="canReadRuntime" label="安装扩展" name="modules">
+        <p v-if="project.state !== 'running'">启动项目后可管理扩展。</p>
+        <p v-else-if="loading" role="status">读取扩展状态…</p>
+        <p v-else-if="report && !report.module_options?.length">当前镜像不支持独立扩展管理。</p>
+        <template v-else-if="report">
+          <p>使用固定镜像内的源码编译。设置随项目保存，容器每次启动时重新构建所选扩展。</p>
+          <el-table :data="report.module_options?.map(name => ({name}))" size="small">
+            <el-table-column prop="name" label="扩展" min-width="100" />
+            <el-table-column label="用途" min-width="132"><template #default="{ row }">{{ descriptions[row.name] }}</template></el-table-column>
+            <el-table-column label="当前状态" width="100"><template #default="{ row }">{{ report.runtime.extensions.includes(row.name) ? '已加载' : '未加载' }}</template></el-table-column>
+            <el-table-column label="操作" width="90"><template #default="{ row }">
+              <el-button link type="primary" :disabled="busy || working" @click="changeModule(row.name)">{{ report.managed_modules?.includes(row.name) ? '卸载' : '安装' }}</el-button>
+            </template></el-table-column>
+          </el-table>
+        </template>
+        <p v-if="progress" role="status">{{ progress }}</p>
+        <el-alert v-if="error" type="error" :title="error" :closable="false" />
+        <p v-if="taskID">任务编号 <code>{{ taskID }}</code></p>
+        <el-button :disabled="working || loading" @click="refresh">刷新扩展</el-button>
       </el-tab-pane>
       <el-tab-pane v-if="canReadRuntime" label="PHP 信息" name="runtime">
         <p v-if="loading" role="status">正在核对当前容器的 PHP 版本和扩展…</p>
@@ -98,7 +183,7 @@ onBeforeUnmount(() => { generation++; });
             <dt>检查时间</dt><dd>{{ formatPanelDateTime(report.observed_at) }}</dd>
           </dl>
           <p v-if="project.template_id?.endsWith('-compat3') && compatibilityModules.some(item=>!item.loaded)" role="alert">扩展加载不完整，请核对容器日志。</p>
-          <p v-else-if="compatibilityModules.some(item=>!item.loaded)">可从软件商店并行安装 compat3。新实例使用独立数据卷，原网站绑定保持不变。</p>
+          <p v-else-if="compatibilityModules.some(item=>!item.loaded)">可在「安装扩展」查看本项目支持的扩展。</p>
           <el-input v-model="query" clearable aria-label="搜索 PHP 扩展" placeholder="搜索已加载扩展" />
           <div class="php-extensions" aria-label="已加载的 PHP 扩展">
             <el-tag v-for="name in extensions" :key="name" type="info" effect="plain">{{ name }}</el-tag>

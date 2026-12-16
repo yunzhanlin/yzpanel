@@ -132,6 +132,7 @@ if($pool!==null){
 	sort.Strings(decoded.Runtime.Extensions)
 	image, _ := core.LegacyPHPImage(project.TemplateID)
 	out = core.LegacyPHP8RuntimeReport{
+		ConfigurationSHA: core.Hash(string(authority.source)), ManagedModules: authority.modules, ModuleOptions: core.LegacyExtensionOptions(project.TemplateID),
 		ProjectID: id, TemplateID: project.TemplateID, Image: image, ObservedAt: core.Now(),
 		Pool: decoded.Pool, Runtime: decoded.Runtime, Limits: decoded.Limits,
 	}

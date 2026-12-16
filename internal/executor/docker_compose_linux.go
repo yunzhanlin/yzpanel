@@ -25,14 +25,15 @@ const dockerProjects = "/etc/panel/compose"
 var composeForbiddenKey = regexp.MustCompile(`(?mi)^\s*(?:env_file|extends|include|build|dockerfile|file|configs|secrets)\s*:`)
 
 type composeProjectRequest struct {
-	JobID         string `json:"job_id"`
-	ProjectID     string `json:"project_id"`
-	Action        string `json:"action"`
-	Name          string `json:"name,omitempty"`
-	Compose       string `json:"compose,omitempty"`
-	TemplateID    string `json:"template_id,omitempty"`
-	RequestSHA    string `json:"request_sha,omitempty"`
-	MySQLServerID string `json:"mysql_server_id,omitempty"`
+	Extensions    *core.LegacyExtensionChange `json:"extensions,omitempty"`
+	JobID         string                      `json:"job_id"`
+	ProjectID     string                      `json:"project_id"`
+	Action        string                      `json:"action"`
+	Name          string                      `json:"name,omitempty"`
+	Compose       string                      `json:"compose,omitempty"`
+	TemplateID    string                      `json:"template_id,omitempty"`
+	RequestSHA    string                      `json:"request_sha,omitempty"`
+	MySQLServerID string                      `json:"mysql_server_id,omitempty"`
 }
 
 type composeMetadata struct {
@@ -106,7 +107,14 @@ func validateComposeRequest(v composeProjectRequest) error {
 	if v.MySQLServerID != "" && (v.Action != "create" || !core.IsPhpMyAdminTemplate(v.TemplateID) || !core.ValidID(v.MySQLServerID)) {
 		return errors.New("本机 MySQL 仅适用于新建 phpMyAdmin 实例")
 	}
+	if v.Extensions != nil && v.Action != "php-extensions" {
+		return errors.New("扩展参数不适用于该操作")
+	}
 	switch v.Action {
+	case "php-extensions":
+		if v.Extensions == nil || !v.Extensions.Valid() || v.Name != "" || v.TemplateID != "" || v.Compose != "" {
+			return errors.New("扩展变更参数错误")
+		}
 	case "create":
 		if core.RetiredLegacyPHPTemplate(v.TemplateID) {
 			return errors.New("PHP 8.0 以下版本已从商店移除，不再提供新部署；原项目和数据保留")
@@ -559,6 +567,9 @@ func RunComposeJob(id string) (ret error) {
 		}
 		committed = true
 		return nil
+	}
+	if op.Action == "php-extensions" {
+		return applyLegacyExtensions(ctx, op, report)
 	}
 	metadata, dir, e := readComposeMetadata(op.ProjectID)
 	if e != nil {
