@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, ref } from "vue";
 import { idsAlertSeverityCounts } from "./threatIDSPage";
 const props = defineProps<{report: Record<string, any>}>();
 const states: Record<string,string> = {"not-prepared":"未准备原生引擎","not-configured":"尚未配置采集接口","not-running":"采集已停止",observing:"被动采集计数正常",unknown:"尚无新鲜完整计数",stale:"计数已过期","capture-drops":"检测到内核丢包","capture-checksum-errors":"检测到校验处理异常","capture-incomplete":"检测到重组缺口或内存丢弃","alert-overflow":"告警队列溢出","output-incomplete":"日志结果不完整","runtime-error":"原生程序来源异常","configuration-error":"配置或单元身份异常","rules-error":"规则完整性异常","account-error":"采集账户异常","process-error":"采集进程异常","output-error":"日志读取异常","preparation-error":"原生准备核对失败"};
@@ -11,6 +11,13 @@ const safe=computed(()=>props.report.capture_state==="observing" && props.report
 const risks:Record<number,string>={1:"高危",2:"中危",3:"低危",4:"提示"};
 const risk=(severity:number)=>risks[severity] || "未知";
 const events=computed(()=>props.report.events || {});
+const showAllowed=ref(true);
+function verdict(r:Record<string,any>){
+ const allowed=r.indicators?.some((x:{list:string})=>x.list==="allow");
+ const risk=r.indicators?.some((x:{list:string})=>x.list==="intel");
+ return risk?(allowed?"冲突待核对":"威胁指标"):allowed?"白名单":"—";
+}
+const rows=computed(()=>(events.value.alerts||[]).filter((r:Record<string,any>)=>showAllowed.value||verdict(r)!=="白名单"));
 const severityCounts = computed(() => idsAlertSeverityCounts(props.report));
 const stats=computed(()=>events.value.capture_stats || {});
 const retention=computed(()=>props.report.retention);
@@ -44,10 +51,16 @@ function count(value:unknown){return typeof value==="string" && /^\d+$/.test(val
         </div>
       </dl>
     </section>
-    <el-table :data="events.alerts || []" border max-height="480" empty-text="当前查询窗口未返回告警；不代表没有风险">
+    <el-alert v-if="events.indicator_error" type="warning" title="未能核对本地名单" :closable="false"/>
+    <el-checkbox v-if="events.alerts?.length" v-model="showAllowed">显示仅命中白名单的事件（本页显示 {{rows.length}} 条，原始计数和导出不变）</el-checkbox>
+    <el-table :data="rows" border max-height="480" empty-text="当前查询窗口未返回告警；不代表没有风险">
       <el-table-column type="expand" label="详情" width="64">
         <template #default="{row}">
           <dl class="ids-detail">
+            <template v-for="hit in row.indicators || []" :key="hit.id">
+              <dt>{{hit.list==='allow'?'白名单':'本地威胁指标'}}</dt><dd>{{hit.value}} · {{hit.note||'无备注'}}</dd>
+            </template>
+            <template v-if="row.rule_intel"><dt>规则情报</dt><dd>ET Open Web 第 {{events.intel_sequence}} 期 · SID {{row.rule_intel.sid}} / 修订 {{row.rule_intel.revision}} · {{row.rule_intel.title}} {{row.rule_intel.references?.join('、')}}</dd></template>
             <dt>威胁描述</dt><dd>{{row.signature || '—'}}</dd>
             <dt>风险等级</dt><dd>{{risk(row.severity)}} · 等级 {{row.severity}}</dd>
             <dt>检测依据</dt><dd>规则 {{row.signature_id}} · {{row.category || '未分类'}}</dd>
@@ -57,6 +70,7 @@ function count(value:unknown){return typeof value==="string" && /^\d+$/.test(val
           </dl>
         </template>
       </el-table-column>
+      <el-table-column label="名单核对" width="118"><template #default="{row}">{{verdict(row)}}</template></el-table-column>
       <el-table-column prop="timestamp" label="时间（UTC）" min-width="205" />
       <el-table-column prop="severity" label="风险等级" width="96"><template #default="{row}">{{risk(row.severity)}} ({{row.severity}})</template></el-table-column>
       <el-table-column prop="signature_id" label="规则 ID" min-width="100" />

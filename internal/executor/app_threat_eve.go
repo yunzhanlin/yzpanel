@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"local/panel/internal/core"
 	"net/netip"
 	"sort"
 	"strconv"
@@ -29,17 +30,18 @@ type threatEVEFilter struct {
 	Limit, Offset int
 }
 type threatEVEAlert struct {
-	Timestamp       string `json:"timestamp"`
-	SourceIP        string `json:"source_ip"`
-	DestinationIP   string `json:"destination_ip"`
-	SourcePort      uint16 `json:"source_port"`
-	DestinationPort uint16 `json:"destination_port"`
-	Protocol        string `json:"protocol"`
-	SignatureID     uint32 `json:"signature_id"`
-	Signature       string `json:"signature"`
-	Category        string `json:"category"`
-	Severity        int    `json:"severity"`
-	Action          string `json:"action"`
+	HostKeys        []string `json:"host_keys,omitempty"`
+	Timestamp       string   `json:"timestamp"`
+	SourceIP        string   `json:"source_ip"`
+	DestinationIP   string   `json:"destination_ip"`
+	SourcePort      uint16   `json:"source_port"`
+	DestinationPort uint16   `json:"destination_port"`
+	Protocol        string   `json:"protocol"`
+	SignatureID     uint32   `json:"signature_id"`
+	Signature       string   `json:"signature"`
+	Category        string   `json:"category"`
+	Severity        int      `json:"severity"`
+	Action          string   `json:"action"`
 	order           int
 	at              time.Time
 }
@@ -204,7 +206,27 @@ func parseThreatEVEAlert(data []byte, order int) (threatEVEAlert, error) {
 	default:
 		return threatEVEAlert{}, errors.New("IDS 事件动作无效")
 	}
-	return threatEVEAlert{Timestamp: at.UTC().Format(time.RFC3339Nano), SourceIP: source.Unmap().String(), DestinationIP: dest.Unmap().String(), SourcePort: raw.SourcePort, DestinationPort: raw.DestinationPort, Protocol: raw.Protocol, SignatureID: raw.Alert.ID, Signature: raw.Alert.Signature, Category: raw.Alert.Category, Severity: raw.Alert.Severity, Action: raw.Alert.Action, order: order, at: at}, nil
+	// Only compare exact, normalized host names. Never forward HTTP paths, DNS records or TLS material.
+	var hints struct {
+		HTTP struct {
+			Hostname string `json:"hostname"`
+		} `json:"http"`
+		TLS struct {
+			SNI string `json:"sni"`
+		} `json:"tls"`
+		DNS struct {
+			RRName string `json:"rrname"`
+		} `json:"dns"`
+	}
+	var keys []string
+	if json.Unmarshal(data, &hints) == nil {
+		for _, name := range []string{hints.HTTP.Hostname, hints.TLS.SNI, hints.DNS.RRName} {
+			if normal := strings.ToLower(strings.TrimSuffix(name, ".")); core.ValidDomain(normal) {
+				keys = append(keys, core.Hash("ids-host-v1:"+normal))
+			}
+		}
+	}
+	return threatEVEAlert{HostKeys: keys, Timestamp: at.UTC().Format(time.RFC3339Nano), SourceIP: source.Unmap().String(), DestinationIP: dest.Unmap().String(), SourcePort: raw.SourcePort, DestinationPort: raw.DestinationPort, Protocol: raw.Protocol, SignatureID: raw.Alert.ID, Signature: raw.Alert.Signature, Category: raw.Alert.Category, Severity: raw.Alert.Severity, Action: raw.Alert.Action, order: order, at: at}, nil
 }
 func parseThreatEVEStats(data []byte) (*threatEVEStats, error) {
 	var raw struct {

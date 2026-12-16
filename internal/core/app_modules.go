@@ -262,6 +262,8 @@ func (a *Server) appModuleRoutes(m *http.ServeMux) {
 	a.ftpTransferHistoryRoutes(m)
 	a.networkIDSOperationRoutes(m)
 	a.networkIDSRuleFeedRoutes(m)
+	a.idsIntelligenceRoutes(m)
+	a.idsSyncRoutes(m)
 	a.statisticsGeoRoutes(m)
 	a.wafCountryRoutes(m)
 	a.diskHostObservationRoutes(m)
@@ -287,6 +289,9 @@ func (a *Server) appModuleRoutes(m *http.ServeMux) {
 			} else {
 				out["report_state_unknown"] = !errors.Is(err, sql.ErrNoRows)
 			}
+		}
+		if r.PathValue("id") == "network-threat-detection" {
+			a.annotateIDS(r.Context(), u.ID, out["report"])
 		}
 		out["workspace"] = ModuleWorkspace(r.PathValue("id"))
 		if r.PathValue("id") == "load-balance" {
@@ -555,6 +560,8 @@ func (a *Server) appModuleRoutes(m *http.ServeMux) {
 		}
 		if id == "load-balance" {
 			out = a.withLoadBalanceReportExport(u, action, out, time.Now())
+		} else if id == "network-threat-detection" && action == "ids-report" {
+			a.annotateIDS(ctx, u.ID, out)
 		}
 		if id == "site-diagnosis" && appcatalog.SiteDiagnosisHistorySupported(module.Status.Version) {
 			out = a.withSiteDiagnosisHistory(ctx, action, in, out)

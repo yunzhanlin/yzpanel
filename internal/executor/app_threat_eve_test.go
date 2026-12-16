@@ -169,3 +169,16 @@ func TestThreatEVERealTimestampsMissingKindAndCaptureFreshness(t *testing.T) {
 		t.Fatal("missing wire counter lost", string(b), err)
 	}
 }
+
+func TestIDSDomainDigestNoPrivateMetadata(t *testing.T) {
+	fixture := threatEVEFixture("2026-10-09T09:00:01.123456789+0800", 1, 9000001)
+	data := strings.Replace(fixture, `"http":{`, `"tls":{"sni":"Secret.Test."},"dns":{"rrname":"bad/path"},"http":{"hostname":"Example.TEST",`, 1)
+	row, err := parseThreatEVEAlert([]byte(data), 1)
+	if err != nil || len(row.HostKeys) != 2 {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(row)
+	if strings.Contains(strings.ToLower(string(raw)), ".test") || strings.Contains(string(raw), "NEVER_RETURN") {
+		t.Fatal("raw domain or request disclosed")
+	}
+}

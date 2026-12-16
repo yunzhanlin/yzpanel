@@ -17,6 +17,7 @@ import { idsAlertCsv, idsAlertMatches, idsAlertPage } from "./threatIDSPage";
 import AnalyticsWorkspace from "./AnalyticsWorkspace.vue";
 import StatisticsSiteOverview from "./StatisticsSiteOverview.vue";
 import WafWorkspace from "./WafWorkspace.vue";
+import IDSIndicators from "./IDSIndicators.vue";
 import ThreatIDSRuleFeeds from "./ThreatIDSRuleFeeds.vue";
 import ThreatIDSOperations from "./ThreatIDSOperations.vue";
 import { idsBackgroundActions, validIDSOperation, validIDSRuleProfile, type IDSRuleProfile } from "./networkIDSOperations";
@@ -2458,6 +2459,11 @@ defineExpose({ show });
           <AppModuleReport v-else-if="history" :id="definition.id" :report="history" />
           <el-empty v-else :description="busy ? '正在读取执行历史' : '请查询当前筛选条件'" />
         </el-tab-pane>
+        <template v-if="definition.id==='network-threat-detection' && installed && access?.role==='admin'">
+          <el-tab-pane v-for="tab in [{id:'allow',name:'白名单'},{id:'intel',name:'本地威胁指标'},{id:'rules',name:'威胁情报'},{id:'sync',name:'云控同步'}]" :key="tab.id" :name="'ids-'+tab.id+'-list'" :label="tab.name" lazy>
+            <IDSIndicators v-if="activeTab==='ids-'+tab.id+'-list'" :api="api" :mode="tab.id"/>
+          </el-tab-pane>
+        </template>
         <el-tab-pane v-if="definition.id === 'network-threat-detection' && !workspace.some(section=>section.id==='ids-rules')" label="规则数据" name="rule-feeds" lazy>
           <ThreatIDSRuleFeeds :api="api" :installed="installed" :access="access" :on-job="onJob" :revision="expectedRevision" :native-pending="idsOperationPending || busy" :active-profile="report?.rule_profile" :on-select="definition.actions.includes('ids-rules') ? choice=>execute('ids-rules',choice) : undefined" />
         </el-tab-pane>
