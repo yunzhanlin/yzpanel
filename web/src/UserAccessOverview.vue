@@ -19,8 +19,8 @@ interface AccountRow {
 interface AccountMenu { id: string; label: string; admin_only: boolean; }
 interface SiteOption { id: string; name: string; domain: string; }
 
-const props = defineProps<{ report: unknown; sites: SiteOption[]; busy: boolean; auditApi?: AuditRead }>();
-const emit = defineEmits<{ select: [account: AccountRow] }>();
+const props = defineProps<{ report: unknown; sites: SiteOption[]; busy: boolean; canSetLimits?: boolean; auditApi?: AuditRead }>();
+const emit = defineEmits<{ select: [account: AccountRow]; limits: [id: string] }>();
 const query = ref("");
 const roleFilter = ref<Role | "">("");
 const menuFilter = ref("");
@@ -63,7 +63,10 @@ const visibleAccounts = computed(() => {
           <span v-if="row.role === 'admin'">按菜单授权访问所有网站</span>
           <span v-else-if="row.site_ids.length === 0">无网站授权</span>
           <ul v-else class="user-access-sites">
-            <li v-for="site in new Set<string>(row.site_ids)" :key="site">{{ siteLabels.get(site) || `未列出的网站 · ${site}` }}</li>
+            <li v-for="site in new Set<string>(row.site_ids)" :key="site">{{ siteLabels.get(site) || `未列出的网站 · ${site}` }}
+              <el-button v-if="canSetLimits && siteLabels.has(site)" link type="primary" :disabled="busy"
+                :aria-label="'流量资源包 · ' + siteLabels.get(site)" @click.stop="emit('limits', site)">流量资源包</el-button>
+            </li>
           </ul>
         </template>
       </el-table-column>

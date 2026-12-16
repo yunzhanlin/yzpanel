@@ -4217,7 +4217,7 @@ onUnmounted(() => {
             <el-button type="primary" :disabled="!!updateReminder?.blocked_reason" @click="openUpdateFromReminder">立即更新</el-button>
           </template>
         </el-dialog>
-        <component :is="appModuleComponent" v-if="appModuleComponent" ref="appModuleManager" :api="appModuleAPI" :on-job="appModuleJob" :on-install="appModuleInstall" :registry="appRegistry" :access="accessPlan" @php-site-settings="openSiteSettings($event, 'php')" @site-logs="openStatisticsSiteLogs" @disk-files="openDiskResultDirectory" @outbound-settings="openOutboundSettings" />
+        <component :is="appModuleComponent" v-if="appModuleComponent" ref="appModuleManager" :api="appModuleAPI" :on-job="appModuleJob" :on-install="appModuleInstall" :registry="appRegistry" :access="accessPlan" @php-site-settings="openSiteSettings($event, 'php')" @site-logs="openStatisticsSiteLogs" @site-limits="canManageSites && !settingsOpen && openSiteSettings($event, 'limit')" @disk-files="openDiskResultDirectory" @outbound-settings="openOutboundSettings" />
         <el-dialog :model-value="appModuleLoading || !!appModuleLoadError" title="加载应用管理界面" width="min(520px, 94vw)" :close-on-click-modal="false" @close="cancelAppModuleLoad">
           <p v-if="appModuleLoading" role="status">正在加载 {{appModuleLoadTarget}}…</p>
           <el-alert v-if="appModuleLoadError" :title="appModuleLoadError" type="error" :closable="false"/>

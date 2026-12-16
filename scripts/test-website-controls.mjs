@@ -14,3 +14,12 @@ test('explicit edits and disabling previously enabled controls remain in the req
  const changed=structuredClone(websiteControlDefaults);changed.traffic_limits.per_ip=30;changed.compression.enabled=true;
  const out=omitUnchangedControlDefaults(changed,{});assert.equal(out.traffic_limits.per_ip,30);assert.equal(out.compression.enabled,true);assert.equal(out.hotlink,undefined);
 });
+test('traffic plans reflect actual controls, including manual overrides and disabled limits', async () => {
+ const {siteTrafficPlans,trafficPlanName}=await import('../web/src/websiteControls.ts');
+ for(const {name,...limits} of siteTrafficPlans){
+  assert.equal(trafficPlanName({enabled:true,...limits}),name);
+  assert.equal(trafficPlanName({enabled:false,...limits}),'未启用');
+  assert.equal(trafficPlanName({enabled:true,...limits,per_ip:limits.per_ip+1}),'自定义');
+  assert.ok(limits.per_ip<=limits.concurrent&&limits.concurrent<=65535&&limits.rate_kb>0);
+ }
+});

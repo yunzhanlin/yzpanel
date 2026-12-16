@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import PHPWorkerManager from "./PHPWorkerManager.vue";
 import WebsiteACME from "./WebsiteACME.vue";
-import {omitUnchangedControlDefaults} from './websiteControls';
+import {omitUnchangedControlDefaults, siteTrafficPlans, trafficPlanName} from './websiteControls';
 import { saveWebsiteConfiguration } from "./websiteSave";
 import { formatPanelDateTime } from "./panelTime";
 import { computed, ref, watch, onUnmounted } from "vue";
@@ -521,7 +521,20 @@ const rewriteOptions = [
           <el-form-item label="Web 服务"><el-radio-group :model-value="form.web_server || 'nginx'" @change="setWebServer" aria-label="Web 服务"><el-radio-button value="nginx">Nginx</el-radio-button><el-radio-button value="apache">Apache</el-radio-button></el-radio-group></el-form-item>
         </el-form></el-tab-pane>
         <el-tab-pane label="访问限制" name="access"><el-tabs model-value="denied" class="website-subtabs"><el-tab-pane label="禁止访问" name="denied"><el-form class="website-control-form" label-width="98px" :disabled="busy"><el-form-item label="禁止路径"><el-input v-model="deniedPaths" type="textarea" :rows="8" aria-label="禁止访问路径" placeholder="/private&#10;/backup"/></el-form-item></el-form></el-tab-pane></el-tabs></el-tab-pane>
-        <el-tab-pane label="流量限制" name="limit"><el-tabs model-value="flow" class="website-subtabs"><el-tab-pane label="流量限制" name="flow"><el-form v-if="form.traffic_limits" class="website-control-form" label-width="98px" :disabled="busy"><el-form-item label="流量控制"><el-switch v-model="form.traffic_limits.enabled" aria-label="启用流量控制"/></el-form-item><el-form-item label="并发连接"><el-input-number v-model="form.traffic_limits.concurrent" :min="1" :max="65535" aria-label="网站并发连接"/></el-form-item><el-form-item label="单 IP 并发"><el-input-number v-model="form.traffic_limits.per_ip" :min="1" :max="65535" aria-label="单 IP 并发连接"/></el-form-item><el-form-item label="流量限制"><el-input-number v-model="form.traffic_limits.rate_kb" :min="1" :max="1048576" aria-label="单请求速率"/><span class="website-unit">KB/秒</span></el-form-item></el-form></el-tab-pane></el-tabs></el-tab-pane>
+        <el-tab-pane label="流量限制" name="limit"><el-tabs model-value="flow" class="website-subtabs"><el-tab-pane label="流量限制" name="flow"><el-form v-if="form.traffic_limits" class="website-control-form" label-width="98px" :disabled="busy">
+          <el-form-item label="流量资源包">
+            <el-button v-for="plan in siteTrafficPlans" :key="plan.name"
+              :type="trafficPlanName(form.traffic_limits) === plan.name ? 'primary' : 'default'"
+              :aria-pressed="trafficPlanName(form.traffic_limits) === plan.name"
+              @click="form.traffic_limits = {enabled:true, concurrent:plan.concurrent, per_ip:plan.per_ip, rate_kb:plan.rate_kb}">
+              {{ plan.name }}
+            </el-button>
+            <span class="website-unit">{{ trafficPlanName(form.traffic_limits) }}</span>
+          </el-form-item>
+          <el-form-item label="作用范围">
+            此网站的所有域名共用并发上限，速率按单个请求计算。保存后对所有访问者生效。
+          </el-form-item>
+          <el-form-item label="流量控制"><el-switch v-model="form.traffic_limits.enabled" aria-label="启用流量控制"/></el-form-item><el-form-item label="并发连接"><el-input-number v-model="form.traffic_limits.concurrent" :min="1" :max="65535" aria-label="网站并发连接"/></el-form-item><el-form-item label="单 IP 并发"><el-input-number v-model="form.traffic_limits.per_ip" :min="1" :max="65535" aria-label="单 IP 并发连接"/></el-form-item><el-form-item label="流量限制"><el-input-number v-model="form.traffic_limits.rate_kb" :min="1" :max="1048576" aria-label="单请求速率"/><span class="website-unit">KB/秒</span></el-form-item></el-form></el-tab-pane></el-tabs></el-tab-pane>
         <el-tab-pane label="伪静态" name="routing"><el-form label-position="top" :disabled="busy" class="settings-form"><el-form-item label="服务模式"><el-radio-group v-model="form.mode" aria-label="网站服务模式"><el-radio-button value="files">网站文件</el-radio-button><el-radio-button value="proxy" :disabled="form.web_server==='apache'">反向代理</el-radio-button><el-radio-button value="redirect" :disabled="form.web_server==='apache'">重定向</el-radio-button></el-radio-group></el-form-item>            <el-form-item v-if="canBindLoadBalance || form.load_balance_domain" label="负载均衡入口">
               <el-select
                 v-if="canBindLoadBalance"

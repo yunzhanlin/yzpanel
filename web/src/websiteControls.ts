@@ -14,3 +14,15 @@ export function omitUnchangedControlDefaults<T extends Record<string,unknown>>(v
  if(!original.denied_paths&&Array.isArray(out.denied_paths)&&!out.denied_paths.length)delete out.denied_paths;
  return out;
 }
+
+export const siteTrafficPlans = [
+  { name: '轻量', concurrent: 100, per_ip: 10, rate_kb: 256 },
+  { name: '标准', concurrent: 300, per_ip: 25, rate_kb: 512 },
+  { name: '高并发', concurrent: 1000, per_ip: 50, rate_kb: 2048 },
+] as const;
+
+export function trafficPlanName(limits: typeof websiteControlDefaults.traffic_limits) {
+  if (!limits.enabled) return '未启用';
+  return siteTrafficPlans.find(plan => plan.concurrent === limits.concurrent &&
+    plan.per_ip === limits.per_ip && plan.rate_kb === limits.rate_kb)?.name ?? '自定义';
+}

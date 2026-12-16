@@ -98,7 +98,7 @@ interface Versions {
   source: { stale: boolean; fetched_at?: string; error?: string };
 }
 const props = defineProps<{ api: API; onJob: (id: string) => Promise<void>; onInstall: (id: string, settings?: Record<string, unknown>) => Promise<string>; registry?: Versions; access?: AccessPlan | null }>();
-const emit = defineEmits<{ phpSiteSettings: [id: string]; siteLogs: [id: string]; outboundSettings: []; diskFiles: [path: string] }>();
+const emit = defineEmits<{ phpSiteSettings: [id: string]; siteLimits: [id: string]; siteLogs: [id: string]; outboundSettings: []; diskFiles: [path: string] }>();
 const outboundSettingsAvailable = computed(() => validAccessPlan(props.access) && props.access.role === "admin" && canOpenView(props.access, "panel-access"));
 function openDiskFiles(path: string) {
   if (!visible.value || definition.value?.id !== "disk-analysis" || activeTab.value !== "host-disk" ||
@@ -308,6 +308,14 @@ watch([() => props.access, visible, () => definition.value?.id], () => {
 const phpProtectionSites = computed(() => sites.value.filter(site => site.php_version_id));
 const phpProtectionAvailable = computed(() => installed.value && !installedUnknown.value &&
   installedVersion.value === "1.3.1" && canReadPath(props.access || null, "/sites/settings"));
+
+const canSetLimits = computed(() => props.access?.role === "admin" && canOpenView(props.access, "sites"));
+function openAccountSiteLimits(id: string) {
+  if (!visible.value || busy.value || !canSetLimits.value || definition.value?.id !== "user-manager" ||
+      activeTab.value !== "users" || !sites.value.some(site => site.id === id)) return;
+  visible.value = false;
+  emit("siteLimits", id);
+}
 
 function openPHPProtectionSettings() {
   const id = phpProtectionSite.value;
@@ -2388,6 +2396,7 @@ defineExpose({ show });
           <RemoteSyncPreview v-if="section.id === 'remote-transfer' && syncPreview" :preview="syncPreview" :stale="syncPreviewStale || reportStateUnknown" />
           <UserAccessOverview v-else-if="definition.id === 'user-manager' && section.id === 'users'"
             :report="sectionReport(section.id)" :sites="sites" :busy="busy"
+            :can-set-limits="canSetLimits" @limits="openAccountSiteLimits"
             :audit-api="visible && activeTab === 'users' && canReadPath(access || null, '/audit') ? api : undefined"
             @select="selected" />
           <template v-else-if="definition.id === 'file-monitor' && section.id === 'policies' && fileMonitorPolicyPage">
