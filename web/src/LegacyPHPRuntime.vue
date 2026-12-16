@@ -36,6 +36,9 @@ const error = ref("");
 const query = ref("");
 const report = ref<RuntimeReport>();
 const serviceName = computed(() => props.project.template_id?.startsWith("php-legacy-80") ? "PHP 8.0" : "PHP 8.1");
+const compatibilityModules = computed(() => ["calendar", "gettext"].map(name => ({
+  name, loaded: report.value?.runtime.extensions.includes(name) === true,
+})));
 const extensions = computed(() => {
   const needle = query.value.trim().toLocaleLowerCase();
   return report.value?.runtime.extensions.filter(name => name.toLocaleLowerCase().includes(needle)) || [];
@@ -87,9 +90,15 @@ onBeforeUnmount(() => { generation++; });
         <template v-if="report">
           <dl class="php-values">
             <dt>实际版本</dt><dd>{{ report.runtime.version }}</dd>
+            <dt>扩展包</dt>
+            <dd><span v-for="item in compatibilityModules" :key="item.name" class="php-extra">
+              {{ item.name }} · {{ item.loaded ? '已加载' : '未加载' }}
+            </span></dd>
             <dt>运行镜像</dt><dd><code>{{ report.image }}</code></dd>
             <dt>检查时间</dt><dd>{{ formatPanelDateTime(report.observed_at) }}</dd>
           </dl>
+          <p v-if="project.template_id?.endsWith('-compat3') && compatibilityModules.some(item=>!item.loaded)" role="alert">扩展加载不完整，请核对容器日志。</p>
+          <p v-else-if="compatibilityModules.some(item=>!item.loaded)">可从软件商店并行安装 compat3。新实例使用独立数据卷，原网站绑定保持不变。</p>
           <el-input v-model="query" clearable aria-label="搜索 PHP 扩展" placeholder="搜索已加载扩展" />
           <div class="php-extensions" aria-label="已加载的 PHP 扩展">
             <el-tag v-for="name in extensions" :key="name" type="info" effect="plain">{{ name }}</el-tag>
@@ -141,6 +150,7 @@ onBeforeUnmount(() => { generation++; });
 </template>
 
 <style scoped>
+.php-extra { display:inline-block; margin-right:14px; }
 .php-values { display: grid; grid-template-columns: minmax(0, 11rem) minmax(0, 1fr); gap: 8px 12px; }
 .php-values dd { margin: 0; overflow-wrap: anywhere; }
 .php-extensions { display: flex; flex-wrap: wrap; gap: 6px; margin: 12px 0; }

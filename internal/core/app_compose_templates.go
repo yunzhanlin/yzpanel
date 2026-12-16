@@ -9,8 +9,10 @@ import (
 const legacyNginxImage = "nginx:1.30-alpine@sha256:0985e772fb9f729e6fa0980da05fca5d9c468e870eed43071545afa9d2e27d94"
 
 const LegacyPHP81BookwormTemplate = "php-legacy-81-bookworm"
+const legacyPHP81BookwormCompat3Template = "php-legacy-81-bookworm-compat3"
 const legacyPHP81BookwormCompat2Template = "php-legacy-81-bookworm-compat2"
 const legacyPHP80BullseyeTemplate = "php-legacy-80-bullseye"
+const legacyPHP80BullseyeCompat3Template = "php-legacy-80-bullseye-compat3"
 const legacyPHP80BullseyeCompat2Template = "php-legacy-80-bullseye-compat2"
 const legacyPHP74BullseyeTemplate = "php-legacy-74-bullseye"
 const legacyPHP74BullseyeCompat3Template = "php-legacy-74-bullseye-compat3"
@@ -40,8 +42,10 @@ type finalLegacyPHPRelease struct {
 }
 
 var finalLegacyPHPReleases = []finalLegacyPHPRelease{
+	{legacyPHP81BookwormCompat3Template, legacyPHP81BookwormCompat2Template, "php-81", "8.1.34", "8.1.34-compat3", "ghcr.io/yunzhanlin/yunzhan-apps-php81:8.1.34-compat3@sha256:789cd7a22912c55d17e153b599e1fb24bcfbbbedc92d1e6a32d2711d862898e1"},
 	{legacyPHP81BookwormCompat2Template, LegacyPHP81BookwormTemplate, "php-81", "8.1.34", "8.1.34-compat2", "ghcr.io/yunzhanlin/yunzhan-apps-php81:8.1.34-compat2@sha256:afda4abcf8755a50879d77643533d1af624236711c6cdf4e40653b09cbfc0830"},
 	{LegacyPHP81BookwormTemplate, "php-legacy-81", "php-81", "8.1.34", "8.1.34-compat1", legacyPHP81BookwormImage},
+	{legacyPHP80BullseyeCompat3Template, legacyPHP80BullseyeCompat2Template, "php-80", "8.0.30", "8.0.30-compat3", "ghcr.io/yunzhanlin/yunzhan-apps-php80:8.0.30-compat3@sha256:e2ec01a096983db42180c56364809290fe0a16fa6ee425170592fa9822ede3da"},
 	{legacyPHP80BullseyeCompat2Template, legacyPHP80BullseyeTemplate, "php-80", "8.0.30", "8.0.30-compat2", "ghcr.io/yunzhanlin/yunzhan-apps-php80:8.0.30-compat2@sha256:6f1ded5a5e08fc7f31efc5416cc0b877d75f94f576ed0d44bbb8d78319da3eed"},
 	{legacyPHP80BullseyeTemplate, "php-legacy-80", "php-80", "8.0.30", "8.0.30-compat1", "ghcr.io/yunzhanlin/yunzhan-apps-php80:8.0.30-compat1@sha256:984e0174e4cfb31348ddc7dbe762de771e16961b20fa23a89779e2e27b3670a3"},
 	{legacyPHP74BullseyeCompat3Template, legacyPHP74BullseyeTemplate, "php-74", "7.4.33", "7.4.33-compat3", "ghcr.io/yunzhanlin/yunzhan-apps-php74:7.4.33-compat3@sha256:cce1df42ef6874ea19eab10615822a4677e44004bfc0b2c3e4ee23db475c3b9d"},

@@ -1,0 +1,11 @@
+{
+  "file": "web/src/App.vue",
+  "current_sha256": "66e447c9f8ef724629c0e99cd9dbfb92888678dd3031a877607795b956261508",
+  "previous_sha256": "70183b652565210974ef9c599724d75bf09f988dd81b2d2cd2d1983236643546",
+  "changes": [
+    {
+      "current": "@site-logs=\"openStatisticsSiteLogs\" @site-limits=\"canManageSites && !settingsOpen && openSiteSettings($event, 'limit')\"",
+      "previous": "@site-logs=\"openStatisticsSiteLogs\""
+    }
+  ]
+}

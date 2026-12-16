@@ -14,7 +14,7 @@ func TestRetiredPHPPrivilegedCreateRefused(t *testing.T) {
 			t.Fatal("Root accepted retired create", id)
 		}
 	}
-	for _, id := range []string{"php-legacy-80-bullseye-compat2", "php-legacy-81-bookworm-compat2"} {
+	for _, id := range []string{"php-legacy-80-bullseye-compat3", "php-legacy-80-bullseye-compat2", "php-legacy-81-bookworm-compat3", "php-legacy-81-bookworm-compat2"} {
 		v := composeProjectRequest{JobID: core.ID(), ProjectID: core.ID(), Action: "create", Name: "active-php", TemplateID: id, Compose: "services:\n  app:\n    image: retained\n"}
 		if err := validateComposeRequest(v); err != nil {
 			t.Fatal("PHP8 rejected", id, err)

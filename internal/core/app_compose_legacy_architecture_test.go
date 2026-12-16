@@ -141,3 +141,19 @@ func TestPatchedPHPTemplatesRetainBothOlderDeploymentIdentities(t *testing.T) {
 		}
 	}
 }
+
+func TestPHPCompatibilityExtensionImageLineage(t *testing.T) {
+	for name, old := range map[string]string{legacyPHP80BullseyeCompat3Template: legacyPHP80BullseyeCompat2Template, legacyPHP81BookwormCompat3Template: legacyPHP81BookwormCompat2Template} {
+		next, ok := findFinalLegacyPHPRelease(name)
+		if !ok || next.previous != old || !strings.HasSuffix(next.appVersion, "-compat3") {
+			t.Fatal(name)
+		}
+		prior, ok := findFinalLegacyPHPRelease(old)
+		if !ok || prior.image == next.image || next.version != prior.version || next.appID != prior.appID || len(previousLegacyPHPTemplates(next)) != 3 {
+			t.Fatal("invalid upgrade chain", name)
+		}
+		if !IsLegacyPHP8Template(name) || !IsLegacyPHP8Template(old) {
+			t.Fatal("unsupported project", name)
+		}
+	}
+}

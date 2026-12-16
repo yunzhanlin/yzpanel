@@ -1,5 +1,5 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {readFileSync} from 'node:fs';import {createHash} from 'node:crypto';
-import {beforeQingya,qingyaShell,beforePanelShell,panelShellBaseline,beforeStoreWorkspaceDesign,storeWorkspaceDesignBaseline,beforeMemcachedUpgradeObservation,memcachedUpgradeObservationBaseline,beforeProgramQueueBudget,programQueueBudgetBaseline,beforeMySQLStorageMove,mysqlStorageMoveBaseline,beforeMySQLWorkspaceOpen,mysqlWorkspaceOpenBaseline,beforeDockerWorkspaceOpen,dockerWorkspaceOpenBaseline,beforePhpWorkspaceOpen,phpWorkspaceOpenBaseline,beforeStoreNginxManage,storeNginxManageBaseline,beforeRegistryHealthBadge,registryHealthBadgeBaseline,beforeWafWorkspace,wafWorkspaceBaseline,beforeStoreComposeReadiness,composeReadinessBaseline,beforeStoreComposeNotice,composeNoticeBaseline,beforeStoreNginxIngress,nginxIngressBaseline,beforeStoreModulePrerequisite,modulePrerequisiteBaseline,beforeStoreDockerHostReview,dockerHostReviewBaseline,beforeStoreComposeStopped,composeStoppedBaseline,reverseIntegration} from './integration-baseline.mjs';
+import {beforeSiteLimits,siteLimitsShell,beforeQingya,qingyaShell,beforePanelShell,panelShellBaseline,beforeStoreWorkspaceDesign,storeWorkspaceDesignBaseline,beforeMemcachedUpgradeObservation,memcachedUpgradeObservationBaseline,beforeProgramQueueBudget,programQueueBudgetBaseline,beforeMySQLStorageMove,mysqlStorageMoveBaseline,beforeMySQLWorkspaceOpen,mysqlWorkspaceOpenBaseline,beforeDockerWorkspaceOpen,dockerWorkspaceOpenBaseline,beforePhpWorkspaceOpen,phpWorkspaceOpenBaseline,beforeStoreNginxManage,storeNginxManageBaseline,beforeRegistryHealthBadge,registryHealthBadgeBaseline,beforeWafWorkspace,wafWorkspaceBaseline,beforeStoreComposeReadiness,composeReadinessBaseline,beforeStoreComposeNotice,composeNoticeBaseline,beforeStoreNginxIngress,nginxIngressBaseline,beforeStoreModulePrerequisite,modulePrerequisiteBaseline,beforeStoreDockerHostReview,dockerHostReviewBaseline,beforeStoreComposeStopped,composeStoppedBaseline,reverseIntegration} from './integration-baseline.mjs';
 import {beforeLocalStoreApp} from './local-store-baseline.mjs';
 import {beforePHPNovemberRelease,phpNovemberBaseline} from './php-november-baseline.mjs';
 const record=JSON.parse(readFileSync(new URL('./integration-baseline-hunks.json',import.meta.url),'utf8'));
@@ -8,7 +8,13 @@ for(const [file,plan] of Object.entries(record.files))test('exact integrated sou
  const raw=readFileSync(new URL('../'+file,import.meta.url),'utf8');
  const source=beforePanelShell(file,raw);
  if(file===panelShellBaseline.file) {
-  assert.equal(sha(raw),qingyaShell.current_sha256);
+  assert.equal(sha(raw),siteLimitsShell.current_sha256);
+  assert.equal(sha(beforeSiteLimits(file,raw)),siteLimitsShell.previous_sha256);
+  assert.equal(siteLimitsShell.previous_sha256,qingyaShell.current_sha256);
+  for(const fragment of siteLimitsShell.changes) {
+   assert.throws(()=>beforeSiteLimits(file,raw+fragment.current));
+   assert.throws(()=>beforePanelShell(file,raw.replace(fragment.current,'UNREVIEWED_CHANGE')));
+  }
   assert.equal(sha(beforeQingya(file,raw)),qingyaShell.previous_sha256);
   assert.equal(qingyaShell.previous_sha256,panelShellBaseline.current_sha256);
   for(const fragment of qingyaShell.changes) {

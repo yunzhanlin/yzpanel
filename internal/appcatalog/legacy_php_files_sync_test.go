@@ -4,7 +4,9 @@ import "testing"
 
 func TestLegacyPHPFilesSyncRequirements(t *testing.T) {
 	for _, release := range []struct{ id, version, target string }{
+		{"php-80", "8.0.30-compat3", "php-legacy-80-bullseye-compat3"},
 		{"php-80", "8.0.30-compat2", "php-legacy-80-bullseye-compat2"},
+		{"php-81", "8.1.34-compat3", "php-legacy-81-bookworm-compat3"},
 		{"php-81", "8.1.34-compat2", "php-legacy-81-bookworm-compat2"},
 	} {
 		t.Run(release.id, func(t *testing.T) {

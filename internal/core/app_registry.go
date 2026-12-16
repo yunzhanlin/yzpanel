@@ -760,6 +760,7 @@ func (a *Server) installRegistryApp(w http.ResponseWriter, r *http.Request, u id
 				in.HostPort = map[string]int{
 					"memcached-cache": 21211, MongoDBLegacyTemplate: 27017, MongoDB8038Template: 27017, ElasticsearchLegacyTemplate: 19200, ElasticsearchSnapshotTemplate: 19201, Elasticsearch957Template: 19202, RabbitMQLegacyTemplate: 15672, RabbitMQ440Template: 15672,
 					PhpMyAdminLegacyTemplate: 18080, PhpMyAdmin523Template: 18081, PhpMyAdmin523PHP8337Template: 18092,
+					legacyPHP81BookwormCompat3Template: 18094, legacyPHP80BullseyeCompat3Template: 18093,
 					legacyPHP81BookwormCompat2Template: 18082, legacyPHP80BullseyeCompat2Template: 18083,
 					legacyPHP74BullseyeCompat3Template: 18084,
 					"php-legacy-54-bookworm-compat3":   18085,

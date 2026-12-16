@@ -24,8 +24,12 @@ export function composeHostPortSettings(template: string) {
       return { preferred: 18081, max: 65535, usesNextPort: false, detail: "" };
     case "phpmyadmin-523-php8337":
       return { preferred: 18092, max: 65535, usesNextPort: false, detail: "" };
+    case "php-legacy-81-bookworm-compat3":
+      return { preferred: 18094, max: 65535, usesNextPort: false, detail: "独立数据卷，原实例保持不变。" };
     case "php-legacy-81-bookworm-compat2":
       return { preferred: 18082, max: 65535, usesNextPort: false, detail: "" };
+    case "php-legacy-80-bullseye-compat3":
+      return { preferred: 18093, max: 65535, usesNextPort: false, detail: "独立数据卷，原实例保持不变。" };
     case "php-legacy-80-bullseye-compat2":
       return { preferred: 18083, max: 65535, usesNextPort: false, detail: "" };
     case "php-legacy-74-bullseye-compat3":

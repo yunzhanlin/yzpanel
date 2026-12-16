@@ -502,7 +502,7 @@ function isOpenLiteSpeedTemplate(template?: string) {
 }
 
 function isLegacyPHP8Template(template?: string) {
-  return /^(php-legacy-80(?:-bullseye(?:-compat2)?)?|php-legacy-81(?:-bookworm(?:-compat2)?)?)$/.test(template || "");
+  return /^(php-legacy-80(?:-bullseye(?:-compat[23])?)?|php-legacy-81(?:-bookworm(?:-compat[23])?)?)$/.test(template || "");
 }
 
 function openLegacyPHP(item: DockerProject) {
