@@ -35,6 +35,11 @@ async function read() {
 }
 watch(() => props.siteId, read, { immediate: true });
 onUnmounted(() => { revision++ });
+defineExpose({fill(value:number){
+  if(!current.value||loading.value||value<1||value*1048576<current.value.used_bytes)return false;
+  limit.value=value;
+  return true;
+}});
 async function apply() {
   const before = current.value, value = limit.value, token = revision;
   if (!before || loading.value || value == null || !Number.isInteger(value) || value < 0 || value > 104857600) return;

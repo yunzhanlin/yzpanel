@@ -578,6 +578,8 @@ func finishSiteSettings(tx *sql.Tx, j Job) error {
 	return finishAppSiteBinding(tx, j.SiteID, *p.Settings)
 }
 func (a *Server) siteSettingsRoutes(m *http.ServeMux) {
+	m.HandleFunc("GET /api/site-packages", a.authorize(a.sitePackageHandler))
+	m.HandleFunc("POST /api/site-packages", a.authorize(a.sitePackageHandler))
 	m.HandleFunc("GET /api/sites/{id}/settings/quota", a.authorize(a.siteQuota))
 	m.HandleFunc("POST /api/sites/{id}/settings/quota", a.authorize(a.siteQuota))
 	m.HandleFunc("GET /api/sites/{id}/settings/load-balancers", a.authorize(func(w http.ResponseWriter, r *http.Request, u identity) {
