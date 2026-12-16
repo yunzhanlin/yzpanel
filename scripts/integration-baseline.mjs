@@ -295,7 +295,16 @@ assert.equal(createHash('sha256').update(storeDesignBytes).digest('hex'),"7bb94c
 export const storeWorkspaceDesignBaseline=JSON.parse(storeDesignBytes);
 export const panelShellBaseline = JSON.parse(readFileSync(new URL('./panel-shell-1045-baseline.json', import.meta.url), 'utf8'));
 export const siteLimitsShell = JSON.parse(readFileSync(new URL('./site-limits-baseline.json',import.meta.url),'utf8'));
+export const quotaShell = {
+ file: siteLimitsShell.file,
+ current_sha256: 'ed6914db81c18fe60390e35515d2e7601b46df61f3d8f20b4a355a89c06d7856',
+ changes: [{current: '          :can-manage-quota="unscopedAdministrator"\n', previous: ''}]
+};
+export function beforeQuota(file,text) {
+ return beforeExactStoreChange(file,text,quotaShell);
+}
 export function beforeSiteLimits(file,text) {
+ text=beforeQuota(file,text);
  return beforeExactStoreChange(file,text,siteLimitsShell);
 }
 export const qingyaShell = JSON.parse(readFileSync(new URL('./qingya-shell-baseline.json', import.meta.url),'utf8'));
