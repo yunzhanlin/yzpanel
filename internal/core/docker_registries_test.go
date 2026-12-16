@@ -2,9 +2,12 @@ package core
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"net/http"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestDockerRegistryLifecycle(t *testing.T) {
@@ -99,5 +102,20 @@ func TestDockerRegistryTransferRequiresExactReference(t *testing.T) {
 		if v.Valid() {
 			t.Fatal("bad repository", name)
 		}
+	}
+}
+
+func TestDockerRegistryClient(t *testing.T) {
+	c := registryHTTPClient()
+	tr := c.Transport.(*http.Transport)
+	if c.Timeout != 18*time.Second || tr.TLSHandshakeTimeout != 10*time.Second || tr.ResponseHeaderTimeout != 10*time.Second || tr.Proxy != nil || c.CheckRedirect(nil, nil) != http.ErrUseLastResponse {
+		t.Fatal("registry client limits or destination policy changed")
+	}
+	if _, err := tr.DialContext(context.Background(), "tcp", "127.0.0.1:443"); err != errWebhookDestinationDenied {
+		t.Fatal("unexpected loopback policy", err)
+	}
+	w := webhookLoopbackAllowlist(nil).httpClient()
+	if w.Timeout != 8*time.Second || w.Transport.(*http.Transport).TLSHandshakeTimeout != 3*time.Second {
+		t.Fatal("webhook client changed")
 	}
 }

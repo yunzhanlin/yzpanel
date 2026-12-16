@@ -96,6 +96,16 @@ func (r dockerRegistry) purpose() string {
 var registryRepo = regexp.MustCompile(`^[a-z0-9]+([._/-][a-z0-9]+)*$`)
 var registryTag = regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$`)
 
+// Docker Hub uses separate HTTPS requests for authorization and registry access.
+func registryHTTPClient() *http.Client {
+	client := webhookLoopbackAllowlist(nil).httpClient()
+	transport := client.Transport.(*http.Transport)
+	transport.TLSHandshakeTimeout = 10 * time.Second
+	transport.ResponseHeaderTimeout = 10 * time.Second
+	client.Timeout = 18 * time.Second
+	return client
+}
+
 func registryQuery(ctx context.Context, c *http.Client, item dockerRegistry, password, repo string) ([]string, error) {
 	host := item.Host
 	hub := host == "docker.io" || host == "registry-1.docker.io"
@@ -254,7 +264,7 @@ func (a *Server) dockerRegistries(w http.ResponseWriter, r *http.Request, u iden
 				fail(w, 400, "请核对仓库、镜像名称和标签")
 				return
 			}
-			if _, e := registryQuery(r.Context(), webhookLoopbackAllowlist(nil).httpClient(), in.dockerRegistry, op.Password, ""); e != nil {
+			if _, e := registryQuery(r.Context(), registryHTTPClient(), in.dockerRegistry, op.Password, ""); e != nil {
 				fail(w, 409, "仓库连接检查未通过，未提交镜像传输")
 				return
 			}
@@ -283,7 +293,7 @@ func (a *Server) dockerRegistries(w http.ResponseWriter, r *http.Request, u iden
 			send(w, 200, out)
 			return
 		}
-		tags, e := registryQuery(r.Context(), webhookLoopbackAllowlist(nil).httpClient(), in.dockerRegistry, string(secret), in.Repository)
+		tags, e := registryQuery(r.Context(), registryHTTPClient(), in.dockerRegistry, string(secret), in.Repository)
 		if e != nil {
 			if errors.Is(e, errWebhookDestinationDenied) {
 				fail(w, 409, "域名解析到非公网地址，请检查仓库 DNS 或代理设置")
