@@ -118,4 +118,51 @@ func TestNetworkIDSRuleFeedIndependentChannelReadSubmitAndWorker(t *testing.T) {
 	if actor != user.ID {
 		t.Fatal("channel job replay not actor bound")
 	}
+
+	path := endpoint + "/schedule"
+	if status := request("GET", path, nil, ""); status.Code != 200 {
+		t.Fatal("schedule read", status.Code)
+	}
+	if reply := request("POST", path, []byte(`{"enabled":true,"revision":1}`), ""); reply.Code != 200 {
+		t.Fatal("enable", reply.Code, reply.Body.String())
+	}
+	if request("POST", path, []byte(`{"enabled":false,"revision":1}`), "").Code != 409 {
+		t.Fatal("accepted stale change")
+	}
+	a.refreshIDS(context.Background())
+	schedule, err := store.idsSchedule()
+	if err != nil || schedule.Feed != selection.FeedID || schedule.Sequence == 0 || schedule.Next <= schedule.Checked || mutations != 1 {
+		t.Fatal("prefetch", schedule, err)
+	}
+	before = requests.Load()
+	a.refreshIDS(context.Background())
+	if requests.Load() != before {
+		t.Fatal("premature check")
+	}
+	cached, err := store.downloadRuleFeed(context.Background(), repository, selection)
+	if err != nil || len(cached.Files) != 6 || requests.Load()-before >= 6 {
+		t.Fatal("verified cache not used", err, requests.Load()-before)
+	}
+	if _, err := store.DB.Exec("UPDATE ids_rule_schedule SET due=0"); err != nil {
+		t.Fatal(err)
+	}
+	a.refreshIDS(context.Background())
+	if status, _ := store.idsSchedule(); status.Result != "已验签并缓存" {
+		t.Fatal("revalidation", status)
+	}
+	if _, err := store.DB.Exec("UPDATE ids_rule_schedule SET sequence=sequence+1,due=0"); err != nil {
+		t.Fatal(err)
+	}
+	a.refreshIDS(context.Background())
+	if status, _ := store.idsSchedule(); status.Result != "上次规则记录无法验签" || status.Next-status.Checked != 3600 {
+		t.Fatal("tampered history accepted", status)
+	}
+	if request("POST", path, []byte(`{"enabled":false,"revision":2}`), "").Code != 200 {
+		t.Fatal("disable")
+	}
+	before = requests.Load()
+	a.refreshIDS(context.Background())
+	if requests.Load() != before {
+		t.Fatal("disabled schedule wrote to network")
+	}
 }

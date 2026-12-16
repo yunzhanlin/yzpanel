@@ -199,6 +199,8 @@ func networkIDSRuleFeedReplay(db interface {
 }
 
 func (a *Server) networkIDSRuleFeedRoutes(m *http.ServeMux) {
+	m.HandleFunc("GET /api/software/network-threat-detection/rule-feeds/schedule", a.authorize(a.idsScheduleHandler))
+	m.HandleFunc("POST /api/software/network-threat-detection/rule-feeds/schedule", a.authorize(a.idsScheduleHandler))
 	admin := func(w http.ResponseWriter, u identity) bool {
 		role, _, err := a.Store.appUserRole(u.ID)
 		if err != nil || role != "admin" {

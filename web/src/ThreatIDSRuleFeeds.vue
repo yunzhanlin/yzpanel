@@ -63,10 +63,45 @@ const authorized = computed(
     props.access.menu_ids.includes("security") &&
     canReadPath(props.access, "/software/network-threat-detection/rule-feeds"),
 );
+interface UpdateSchedule {
+  enabled: boolean; revision: number; next: number; checked: number;
+  result: string; sequence: number; expires: string; feed: string;
+}
+const schedule = ref<UpdateSchedule>();
+const scheduleError = ref("");
+const schedulePath = "/software/network-threat-detection/rule-feeds/schedule";
+const displayTime = (unix: number) => unix ? new Date(unix * 1000).toLocaleString("zh-CN", {hour12:false}) : "待检查";
+async function updateSchedule(token: number, change?: UpdateSchedule) {
+  scheduleError.value = "";
+  try {
+    const next = change
+      ? await props.api<UpdateSchedule>(schedulePath, "POST", {enabled: !change.enabled, revision: change.revision})
+      : await props.api<UpdateSchedule>(schedulePath);
+    if (token !== generation) return;
+    if (typeof next?.enabled !== "boolean" || !Number.isSafeInteger(next.revision) || next.revision < 1)
+      throw Error("更新设置返回异常");
+    schedule.value = next;
+  } catch (e) {
+    if (token !== generation) return;
+    schedule.value = undefined;
+    scheduleError.value = e instanceof Error ? e.message : "更新设置读取失败";
+  }
+}
+async function toggleSchedule() {
+  const current = schedule.value;
+  if (!current || busy.value || !authorized.value || !props.installed) return;
+  if (!window.confirm(current.enabled ? "关闭规则自动下载？已存放的规则不受影响。" : "每 6 小时检查签名目录并下载更新？不会自动切换规则或启动采集。")) return;
+  const token = ++generation;
+  busy.value = true;
+  await updateSchedule(token,current);
+  if (token === generation) busy.value = false;
+}
 let generation = 0,
   pending: { selection: string; key: string } | undefined;
 function invalidate() {
   generation++;
+  schedule.value = undefined;
+  scheduleError.value = "";
   page.value = undefined;
   pending = undefined;
   acceptedJobID.value = "";
@@ -179,6 +214,8 @@ async function refresh(force = false) {
   busy.value = true;
   error.value = "";
   try {
+    await updateSchedule(token);
+    if (token !== generation) return;
     const result = await props.api<Page>(
       "/software/network-threat-detection/rule-feeds" +
         (force ? "?refresh=1" : ""),
@@ -346,6 +383,16 @@ const stateLabels: Record<string, string> = {
         >检查规则目录</el-button
       >
     </div>
+    <section v-if="schedule" class="ids-schedule" aria-label="规则自动更新">
+      <div class="ids-feed-heading">
+        <strong>自动下载更新 · {{ schedule.enabled ? "已开启" : "已关闭" }}</strong>
+        <el-button :disabled="busy" @click="toggleSchedule">{{ schedule.enabled ? "关闭自动下载" : "开启自动下载" }}</el-button>
+      </div>
+      <p v-if="schedule.enabled">每 6 小时检查一次，失败后 1 小时重试。仅缓存最新签名包，存放和切换需单独确认。</p>
+      <p v-if="schedule.enabled" role="status">{{ schedule.result || '等待首次检查' }} · 上次检查 {{ displayTime(schedule.checked) }} · 下次检查 {{ displayTime(schedule.next) }}</p>
+      <p v-if="schedule.sequence">已缓存第 {{ schedule.sequence }} 期 · {{ schedule.feed }} · 签名到期 {{ new Date(schedule.expires).toLocaleString("zh-CN", {hour12:false}) }}</p>
+    </section>
+    <el-alert v-if="scheduleError" :title="scheduleError" type="warning" :closable="false" />
     <el-alert
       title="下载存放不启用检测。规则选择是独立后台事务：重新验签、原生校验；运行中的采集会重启并核对新鲜计数，停止的采集仍保持停止。任何失败保留原任务与恢复记录，不自动封禁。"
       type="info"
@@ -398,7 +445,7 @@ const stateLabels: Record<string, string> = {
       <p>
         已签名应用声明 · 目录检查：{{
           page.source.checked_at || page.source.fetched_at || "未确认"
-        }}。仅点击下载时拉取闭合规则包；保留许可证与原始签名。
+        }}。存放前重新核对当前签名和摘要。
       </p>
       <p v-if="!page.available.length">
         当前已签名应用没有发布此规则数据包；不显示虚构的新版本。
@@ -417,7 +464,7 @@ const stateLabels: Record<string, string> = {
             >{{
               pending?.selection === selectionID(row.selection)
                 ? "以原提交键重试"
-                : "新建下载存放任务"
+                : "验签并存放"
             }}</el-button
           >
         </div>
@@ -509,6 +556,8 @@ const stateLabels: Record<string, string> = {
   </section>
 </template>
 <style scoped>
+.ids-schedule { padding: 10px 0; border-block: 1px solid var(--el-border-color-light); font-variant-numeric: tabular-nums; }
+.ids-schedule p { margin: 5px 0; overflow-wrap: anywhere; }
 .ids-feeds {
   display: grid;
   gap: 14px;

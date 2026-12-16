@@ -22,6 +22,10 @@ func (s *Store) migrateAppModules() error {
  CREATE TABLE IF NOT EXISTS app_user_menus(user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,menu_ids TEXT NOT NULL,revision INTEGER NOT NULL CHECK(revision>0));
  CREATE TABLE IF NOT EXISTS app_platform_hosts(id TEXT PRIMARY KEY,url TEXT NOT NULL,token BLOB NOT NULL,created_at TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS app_platform_tokens(token_hash TEXT PRIMARY KEY,created_at TEXT NOT NULL);
+ CREATE TABLE IF NOT EXISTS ids_rule_schedule(id INTEGER PRIMARY KEY CHECK(id=1),enabled INTEGER DEFAULT 0 NOT NULL,
+ revision INTEGER DEFAULT 1 NOT NULL,due INTEGER DEFAULT 0 NOT NULL,checked INTEGER DEFAULT 0 NOT NULL,result TEXT DEFAULT '' NOT NULL,
+ sequence INTEGER DEFAULT 0 NOT NULL,expires TEXT DEFAULT '' NOT NULL,feed TEXT DEFAULT '' NOT NULL,payload BLOB);
+ INSERT OR IGNORE INTO ids_rule_schedule(id) VALUES(1);
  CREATE TABLE IF NOT EXISTS app_daily_reports(day TEXT PRIMARY KEY,report TEXT NOT NULL,created_at TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS app_daily_report_schedule(
    singleton INTEGER PRIMARY KEY CHECK(singleton=1),time_zone TEXT NOT NULL,local_time TEXT NOT NULL,

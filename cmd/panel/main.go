@@ -79,6 +79,7 @@ func main() {
 			observeLoadBalance()
 			go core.RunWorker(ctx, store, app.Executor)
 			app.StartAppDailyWorker(ctx)
+			app.StartIDSUpdates(ctx)
 			app.StartAnalyticsMaintenance(ctx)
 			app.StartFileShareMaintenance(ctx)
 			app.StartOutboundNotifications(ctx)

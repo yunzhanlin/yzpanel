@@ -8,6 +8,8 @@ states["engine-unsupported"] = "引擎维护状态不符合要求";
 states["runtime-upgrade-pending"] = "引擎迁移中断，等待核对恢复";
 const label=computed(()=>props.report.capture_configuration_upgrade_required===true ? "旧采集缓冲，需明确升级配置" : states[String(props.report.capture_state)] || "未知采集状态");
 const safe=computed(()=>props.report.capture_state==="observing" && props.report.process_verified===true && props.report.engine_support?.supported===true && props.report.preparation_required!==true && props.report.capture_configuration_upgrade_required!==true && props.report.configuration?.capture_format===1);
+const risks:Record<number,string>={1:"高危",2:"中危",3:"低危",4:"提示"};
+const risk=(severity:number)=>risks[severity] || "未知";
 const events=computed(()=>props.report.events || {});
 const severityCounts = computed(() => idsAlertSeverityCounts(props.report));
 const stats=computed(()=>events.value.capture_stats || {});
@@ -36,15 +38,27 @@ function count(value:unknown){return typeof value==="string" && /^\d+$/.test(val
       <h4>{{ severityCounts.partial ? '本次扫描到的告警' : '查询范围内的告警' }}等级分布</h4>
       <dl>
         <div v-for="row in severityCounts.rows" :key="row.severity">
-          <dt>等级 {{ row.severity }}</dt>
+          <dt>{{ risk(row.severity) }} · 等级 {{ row.severity }}</dt>
           <dd><meter :min="0" :max="Math.max(1, severityCounts.total)" :value="row.count" :aria-label="'等级 ' + row.severity + ' 告警数'" />
             <strong>{{ row.count.toLocaleString("zh-CN") }}</strong></dd>
         </div>
       </dl>
     </section>
     <el-table :data="events.alerts || []" border max-height="480" empty-text="当前查询窗口未返回告警；不代表没有风险">
+      <el-table-column type="expand" label="详情" width="64">
+        <template #default="{row}">
+          <dl class="ids-detail">
+            <dt>威胁描述</dt><dd>{{row.signature || '—'}}</dd>
+            <dt>风险等级</dt><dd>{{risk(row.severity)}} · 等级 {{row.severity}}</dd>
+            <dt>检测依据</dt><dd>规则 {{row.signature_id}} · {{row.category || '未分类'}}</dd>
+            <dt>来源地址</dt><dd>{{row.source_ip || '—'}} · 端口 {{row.source_port ?? '—'}}</dd>
+            <dt>目标地址</dt><dd>{{row.destination_ip || '—'}} · 端口 {{row.destination_port ?? '—'}}</dd>
+            <dt>协议与动作</dt><dd>{{row.protocol || '—'}} · {{row.action === 'allowed' ? '记录 / 未阻断' : row.action || '—'}}</dd>
+          </dl>
+        </template>
+      </el-table-column>
       <el-table-column prop="timestamp" label="时间（UTC）" min-width="205" />
-      <el-table-column prop="severity" label="等级" width="65" />
+      <el-table-column prop="severity" label="风险等级" width="96"><template #default="{row}">{{risk(row.severity)}} ({{row.severity}})</template></el-table-column>
       <el-table-column prop="signature_id" label="规则 ID" min-width="100" />
       <el-table-column prop="signature" label="检测指标" min-width="260" />
       <el-table-column prop="category" label="类别" min-width="130" />
@@ -59,6 +73,8 @@ function count(value:unknown){return typeof value==="string" && /^\d+$/.test(val
   </section>
 </template>
 <style scoped>
+.ids-detail{display:grid;grid-template-columns:90px minmax(0,1fr);gap:6px;margin:8px 16px;white-space:normal}
+.ids-detail dd{margin:0;overflow-wrap:anywhere}
 .ids-report{display:grid;gap:14px;min-width:0}.ids-heading{display:flex;align-items:center;gap:12px;flex-wrap:wrap}.ids-heading h3{margin:0}.ids-scope{color:#62718b;line-height:1.65;overflow-wrap:anywhere}.ids-config{display:grid;grid-template-columns:150px minmax(0,1fr);gap:10px;margin:0}.ids-config dt{color:#62718b}.ids-config dd{margin:0;overflow-wrap:anywhere}.ids-counters{display:grid;grid-template-columns:repeat(auto-fit,minmax(135px,1fr));gap:12px}.ids-counters article{padding:14px;background:#f6f8fb;border-radius:8px;display:grid;gap:8px}.ids-counters span{color:#62718b}.ids-counters strong{overflow-wrap:anywhere}@media(max-width:600px){.ids-config{grid-template-columns:1fr}.ids-config dd{margin-bottom:8px}}
 .ids-distribution h4 { margin: 0 0 12px; }
 .ids-distribution dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(145px, 1fr)); gap: 12px; margin: 0; }

@@ -31,7 +31,7 @@ func runNetworkIDSRuleFeedJob(parent context.Context, store *Store, executor *Ex
 		finish(err.Error(), false)
 		return
 	}
-	envelope, err := repository.FetchRuleFeedEnvelope(ctx, selection.AppVersion, selection.AppManifestSHA, selection.FeedID)
+	envelope, err := store.downloadRuleFeed(ctx, repository, selection)
 	if err != nil {
 		finish("规则数据下载或验签失败："+err.Error(), false)
 		return
