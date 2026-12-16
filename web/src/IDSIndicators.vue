@@ -12,6 +12,15 @@ const inventory=ref<Inventory>(),feed=ref<{rows:Rule[];sequence:number}>(),page=
 const editing=ref<Entry>(),grant=ref<{token:string;expires:number}>();
 let live=true;
 onBeforeUnmount(()=>{live=false;grant.value=undefined;editing.value=undefined});
+const target=ref(""),lookup=ref<Inventory & {value:string}>();
+const opposite=computed(()=>new Set((inventory.value?.rows||[]).filter(r=>r.enabled&&r.list!==props.mode).map(r=>r.value)));
+async function inspect(){
+ if(busy.value||!target.value.trim())return;
+ busy.value=true;error.value="";lookup.value=undefined;
+ try{lookup.value=await props.api(base+"intelligence/lookup","POST",{value:target.value.trim()})}
+ catch(e){error.value=e instanceof Error?e.message:"指标核对失败"}
+ finally{busy.value=false}
+}
 const list=computed(()=>props.mode==="allow"?"白名单":"本地威胁指标");
 const filtered=computed(()=>(inventory.value?.rows||[]).filter(r=>r.list===props.mode&&(!kind.value||r.kind===kind.value)&&(!status.value||String(r.enabled)===status.value)&&[r.value,r.note].some(v=>v.toLowerCase().includes(query.value.trim().toLowerCase()))));
 const rules=computed(()=>(feed.value?.rows||[]).filter(r=>[r.sid,r.title,r.category,...(r.references||[])].join(" ").toLowerCase().includes(query.value.trim().toLowerCase())));
@@ -74,6 +83,14 @@ void load();
   </template>
  </template>
  <template v-else-if="mode==='rules'">
+  <div class="tools">
+   <el-input v-model="target" placeholder="核对 IP 或完整域名" :disabled="busy" clearable maxlength="254" @input="lookup=undefined" @keyup.enter="inspect"/>
+   <el-button :disabled="!target.trim()||busy" @click="inspect">核对本地名单</el-button>
+  </div>
+  <div v-if="lookup" role="status">
+   <p>{{lookup.value}} · 名单版本 {{lookup.revision}} · {{lookup.rows.filter(r=>r.enabled).length>1?'冲突待核对':lookup.rows.length?'匹配 '+lookup.rows.length+' 条':'无本地记录，风险未知'}}</p>
+   <p v-for="hit in lookup.rows" :key="hit.id">{{hit.list==='allow'?'白名单':'威胁指标'}} · {{hit.enabled?'已启用':'已停用'}} · {{hit.note||'无备注'}} · {{when(hit.updated)}}</p>
+  </div>
   <div class="tools"><el-input v-model="query" placeholder="规则 ID、名称、类别或 CVE" clearable @input="page=1"/><el-button @click="page=1;load()">刷新</el-button></div>
   <template v-if="feed">
    <p>ET Open Web · 第 {{feed.sequence}} 期 · 已验签 {{feed.rows.length}} 条 · 匹配 {{rules.length}} 条。规则目录用于核对事件，不能证明当前采集已使用此版本。</p>
@@ -104,7 +121,7 @@ void load();
   </div>
   <el-table v-if="inventory" :data="filtered" max-height="420" empty-text="暂无匹配记录">
    <el-table-column label="类型" width="72"><template #default="{row}">{{row.kind==='ip'?'IP':'域名'}}</template></el-table-column>
-   <el-table-column prop="value" label="匹配内容" min-width="175"/>
+   <el-table-column label="匹配内容" min-width="175"><template #default="{row}">{{row.value}} <el-tag v-if="row.enabled&&opposite.has(row.value)" type="warning">冲突待核对</el-tag></template></el-table-column>
    <el-table-column prop="note" label="备注" min-width="130"/>
    <el-table-column label="更新时间" min-width="168"><template #default="{row}">{{when(row.updated)}}</template></el-table-column>
    <el-table-column label="状态" width="88"><template #default="{row}">{{row.enabled?'已启用':'已停用'}}</template></el-table-column>

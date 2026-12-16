@@ -17,6 +17,7 @@ import { idsAlertCsv, idsAlertMatches, idsAlertPage } from "./threatIDSPage";
 import AnalyticsWorkspace from "./AnalyticsWorkspace.vue";
 import StatisticsSiteOverview from "./StatisticsSiteOverview.vue";
 import WafWorkspace from "./WafWorkspace.vue";
+import IDSInterfaces from "./IDSInterfaces.vue";
 import IDSIndicators from "./IDSIndicators.vue";
 import ThreatIDSRuleFeeds from "./ThreatIDSRuleFeeds.vue";
 import ThreatIDSOperations from "./ThreatIDSOperations.vue";
@@ -2028,6 +2029,7 @@ defineExpose({ show });
         </div>
         <el-button v-if="definition.id==='files-sync' && section.id==='remote-plans'" :disabled="busy || !form.remote_target_id" @click="verifyRemotePlanConnection">只读核对所选连接当前修订号（不启用计划）</el-button>
         <el-button v-if="definition.id==='files-sync' && section.id==='remote-backups'" :disabled="busy || !/^[0-9a-f]{32}$/.test(form.resource_id || '')" @click="reviewSelectedRemoteBackup">核对所选备份完整摘要（不归档）</el-button>
+        <IDSInterfaces v-if="section.id==='ids-service' && activeTab==='ids-service' && installed && access?.role==='admin'" :api="api" :disabled="busy || idsOperationPending" @select="name=>form.network_interface=name" />
         <ThreatIDSRuleFeeds v-if="section.id==='ids-rules' && activeTab==='ids-rules'" :api="api" :installed="installed" :access="access" :on-job="onJob" :revision="expectedRevision" :native-pending="idsOperationPending || busy" :active-profile="report?.rule_profile" :on-select="choice=>execute('ids-rules',choice)" />
         <el-alert v-if="definition.id === 'pure-ftpd' && ['account-limits','quota'].includes(section.id) && report?.account_limits_ready === false" type="warning" :closable="false" title="当前 FTP 尚未更新到受管独立运行时。请先在版本与更新中更新应用；不会静默替换系统 FTP。" />
         <template v-if="definition.id === 'pure-ftpd' && section.id === 'listener' && ftpCertificatesUnavailable">

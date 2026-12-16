@@ -125,3 +125,34 @@ func TestIDSScopedSync(t *testing.T) {
 	}
 	call(token, id, 403)
 }
+
+func TestIDSTraffic(t *testing.T) {
+	s := testStore(t)
+	sample := func(at int, boot string, rx int) {
+		t.Helper()
+		_, err := s.DB.Exec(`INSERT INTO monitor_samples(sampled_at,state,boot_id,network_counters_json) VALUES(?,'ok',?,?)`, at, boot, fmt.Sprintf(`{"eth0":{"up":true,"rx":%d,"tx":10}}`, rx))
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(now int64, valid bool) {
+		t.Helper()
+		v, err := s.idsTraffic(now)
+		if err != nil || len(v.Rows) != 1 {
+			t.Fatal(v, err)
+		}
+		r := v.Rows[0]
+		if valid && (r.In == nil || r.Out == nil || *r.In != 2 || *r.Out != 0) || !valid && (r.In != nil || r.Out != nil) {
+			t.Fatal(r)
+		}
+	}
+	sample(10, "boot1", 10)
+	check(11, false)
+	sample(20, "boot1", 30)
+	check(21, true)
+	check(150, false)
+	sample(30, "boot1", 1)
+	check(31, false)
+	sample(40, "boot2", 21)
+	check(41, false)
+}

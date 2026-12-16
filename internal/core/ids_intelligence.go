@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/netip"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -213,6 +214,52 @@ func (a *Server) idsIntelligenceRoutes(m *http.ServeMux) {
 		}
 		return true
 	}
+	m.HandleFunc("POST "+base+"/lookup", a.authorize(func(w http.ResponseWriter, r *http.Request, u identity) {
+		if !admin(w, r, u) {
+			return
+		}
+		var in struct {
+			Value string `json:"value"`
+		}
+		if !decode(w, r, &in) {
+			return
+		}
+		value, err := normalizeIndicator("ip", in.Value)
+		kind := "ip"
+		if err != nil {
+			kind = "domain"
+			value, err = normalizeIndicator(kind, in.Value)
+			if err != nil {
+				fail(w, 400, "请填写单个 IP 或完整域名")
+				return
+			}
+		}
+		set, err := a.Store.indicators()
+		if err != nil {
+			fail(w, 503, err.Error())
+			return
+		}
+		rows := []idsIndicator{}
+		for _, row := range set.Rows {
+			if row.Kind == kind && row.Value == value {
+				rows = append(rows, row)
+			}
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		send(w, 200, map[string]any{"value": value, "rows": rows, "revision": set.Revision})
+	}))
+	m.HandleFunc("GET "+base+"/interfaces", a.authorize(func(w http.ResponseWriter, r *http.Request, u identity) {
+		if !admin(w, r, u) {
+			return
+		}
+		v, err := a.Store.idsTraffic(time.Now().Unix())
+		if err != nil {
+			fail(w, 503, "网卡采样读取失败")
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		send(w, 200, v)
+	}))
 	m.HandleFunc("GET "+base, a.authorize(func(w http.ResponseWriter, r *http.Request, u identity) {
 		if !admin(w, r, u) {
 			return
@@ -329,4 +376,59 @@ func (a *Server) annotateIDS(ctx context.Context, user string, out any) {
 			row["rule_intel"] = rule
 		}
 	}
+}
+
+type idsInterface struct {
+	MonitorNetworkCounter
+	Name string   `json:"name"`
+	In   *float64 `json:"in_bps"`
+	Out  *float64 `json:"out_bps"`
+}
+type idsTraffic struct {
+	Sampled  int64          `json:"sampled"`
+	Interval int64          `json:"interval"`
+	Rows     []idsInterface `json:"rows"`
+}
+
+func (s *Store) idsTraffic(now int64) (idsTraffic, error) {
+	var out idsTraffic
+	rows, err := s.DB.Query("SELECT sampled_at,COALESCE(boot_id,''),COALESCE(network_counters_json,'') FROM monitor_samples ORDER BY sampled_at DESC LIMIT 2")
+	if err != nil {
+		return out, err
+	}
+	defer rows.Close()
+	var boot string
+	for rows.Next() {
+		var at int64
+		var id, raw string
+		if err = rows.Scan(&at, &id, &raw); err != nil {
+			return out, err
+		}
+		var counters map[string]MonitorNetworkCounter
+		if id == "" || at > now || at <= 0 || json.Unmarshal([]byte(raw), &counters) != nil || !validMonitorUtilization(MonitorSnapshot{NetworkCounters: counters}) || len(counters) == 0 {
+			break
+		}
+		if out.Sampled == 0 {
+			out.Sampled, boot = at, id
+			for name, c := range counters {
+				out.Rows = append(out.Rows, idsInterface{Name: name, MonitorNetworkCounter: c})
+			}
+			sort.Slice(out.Rows, func(i, j int) bool { return out.Rows[i].Name < out.Rows[j].Name })
+			continue
+		}
+		if id != boot || now-out.Sampled > 120 || out.Sampled <= at || out.Sampled-at > 120 {
+			break
+		}
+		out.Interval = out.Sampled - at
+		for i := range out.Rows {
+			v := &out.Rows[i]
+			prev, ok := counters[v.Name]
+			if !ok || !v.Up || !prev.Up || v.RX < prev.RX || v.TX < prev.TX {
+				continue
+			}
+			v.In = nullable(float64(v.RX-prev.RX) / float64(out.Interval))
+			v.Out = nullable(float64(v.TX-prev.TX) / float64(out.Interval))
+		}
+	}
+	return out, rows.Err()
 }
