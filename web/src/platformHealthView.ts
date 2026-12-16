@@ -78,3 +78,18 @@ export function platformHostFilter(hosts:PlatformHostView[],query:string,state:s
   const q=query.slice(0,128).trim().toLocaleLowerCase();
   return hosts.filter(h=>(!q||[h.id,h.url,h.hostname,h.system].some(s=>s.toLocaleLowerCase().includes(q)))&&(state==='failed'?!h.passed:state==='unknown'?!h.complete:true));
 }
+
+export function fleetRank(hosts:PlatformHostView[],order:string){
+  const score=(h:PlatformHostView)=>{
+    if(!h.passed)return -1;
+    if(order==='load')return h.load&&h.cores?h.load[0]/h.cores:-1;
+    if(order==='swap')return h.swap.percent??-1;
+    const index=['cpu','memory','disk'].indexOf(order);
+    return h.metrics[index]?.percent??-1;
+  };
+  return order?[...hosts].sort((a,b)=>score(b)-score(a)):hosts;
+}
+export function fleetExport(hosts:PlatformHostView[]){
+  return hosts.map(h=>({id:h.id,passed:h.passed,system:h.system,cores:h.cores,
+    sampledAt:h.sampledAt,nginx:h.nginx,metrics:h.metrics,swap:h.swap,load:h.load}));
+}

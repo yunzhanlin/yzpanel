@@ -1,14 +1,27 @@
 <script setup lang="ts">
 import {computed,onBeforeUnmount,onMounted,ref} from 'vue';
-import {platformFleetView,platformHostFilter} from './platformHealthView';
+import {platformFleetView,platformHostFilter,fleetRank,fleetExport} from './platformHealthView';
 const props=defineProps<{report:unknown}>();
 const emit=defineEmits<{select:[row:Record<string,any>]}>();
-const now=ref(Date.now()),query=ref(''),state=ref('all');
+const now=ref(Date.now()),query=ref(''),state=ref('all'),order=ref('');
 let timer:ReturnType<typeof setInterval>|undefined;
 onMounted(()=>{timer=setInterval(()=>{now.value=Date.now();},30000);});
 onBeforeUnmount(()=>{if(timer)clearInterval(timer);});
 const view=computed(()=>platformFleetView(props.report,now.value));
-const hosts=computed(()=>view.value?platformHostFilter(view.value.hosts,query.value,state.value):[]);
+const hosts=computed(()=>{
+  if(!view.value)return [];
+  const rows=platformHostFilter(view.value.hosts,query.value,state.value);
+  return fleetRank(state.value==='nginx'?rows.filter(h=>h.passed&&h.nginx==='未运行'):rows,order.value);
+});
+function download(){
+  if(!view.value||!hosts.value.length)return;
+  const data={checkedAt:view.value.checkedAt,stale:view.value.stale,hosts:fleetExport(hosts.value)};
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));
+  a.download='host-health.json';
+  a.click();
+  setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+}
 </script>
 <template>
   <section class="platform-health-report" aria-label="多主机健康快照">
@@ -28,9 +41,11 @@ const hosts=computed(()=>view.value?platformHostFilter(view.value.hosts,query.va
       <template v-else>
         <div class="fleet-filters">
           <label>筛选当前快照<input v-model="query" aria-label="筛选当前快照" type="search" maxlength="128" placeholder="标识、地址、主机名或系统" /></label>
-          <label>检查状态<select v-model="state" aria-label="检查状态"><option value="all">全部主机</option><option value="failed">检查未通过</option><option value="unknown">指标不完整</option></select></label>
+          <label>检查状态<select v-model="state" aria-label="检查状态"><option value="all">全部主机</option><option value="failed">检查未通过</option><option value="unknown">指标不完整</option><option value="nginx">Nginx 未运行</option></select></label>
+          <label>排序<select v-model="order" aria-label="资源排序"><option value="">登记顺序</option><option value="cpu">CPU</option><option value="memory">内存</option><option value="disk">磁盘</option><option value="swap">交换空间</option><option value="load">每核一分钟负载</option></select></label>
+          <el-button :disabled="!hosts.length" @click="download">导出筛选结果</el-button>
         </div>
-        <p role="status" class="fleet-filter-count">显示 {{hosts.length}} / {{view.hosts.length}} 台 · 保持登记顺序，仅筛选当前快照</p>
+        <p role="status" class="fleet-filter-count">显示 {{hosts.length}} / {{view.hosts.length}} 台 · {{order?'降序，未知值排在最后':'保持登记顺序'}} · 仅当前快照</p>
         <p v-if="!hosts.length">没有符合筛选条件的主机。</p>
         <article v-for="host in hosts" :key="host.id" class="fleet-host" :aria-label="`主机 ${host.id}`">
           <header class="fleet-host-heading">
@@ -75,7 +90,7 @@ const hosts=computed(()=>view.value?platformHostFilter(view.value.hosts,query.va
 .fleet-summary div {padding:12px; background:var(--el-fill-color-light); border-radius:8px}
 .fleet-summary dt {font-size:13px; color:var(--el-text-color-regular)}
 .fleet-summary dd {margin:6px 0 0; font-size:24px; font-weight:600; font-variant-numeric:tabular-nums}
-.fleet-filters {display:grid; grid-template-columns:minmax(0,2fr) minmax(0,1fr); gap:12px}
+.fleet-filters {display:grid; grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr)); align-items:end; gap:12px}
 .fleet-filters label {display:flex; flex-direction:column; gap:6px; min-width:0; font-size:13px}
 .fleet-filters input,.fleet-filters select {box-sizing:border-box; width:100%; min-width:0; min-height:42px; padding:8px 10px; font:inherit; border:1px solid var(--el-border-color); border-radius:6px; background:var(--el-bg-color); color:var(--el-text-color-primary)}
 .fleet-host {border:1px solid var(--el-border-color); border-radius:8px; padding:16px; margin:12px 0; min-width:0}

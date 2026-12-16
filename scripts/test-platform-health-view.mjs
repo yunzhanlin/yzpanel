@@ -66,3 +66,12 @@ test('optional native Swap and load fields preserve legacy validity and report a
   Object.assign(health,{swap_free:5000});
   assert.equal(platformFleetView(r,now).hosts[0].swap.percent,null);
 });
+test('resource ranking keeps missing values last and excludes host entry URLs from export',async()=>{
+ const {fleetRank,fleetExport}=await import('../web/src/platformHealthView.ts');
+ const h=platformFleetView(sample(),now).hosts[0];
+ const hosts=[{...h,id:'missing',metrics:[]},h,{...h,id:'loaded',metrics:[{percent:89}],load:[2,1,1]}];
+ for(const order of ['cpu','load'])assert.equal(fleetRank(hosts,order)[0].id,'loaded');
+ assert.equal(fleetRank(hosts,'cpu')[1],h);
+ assert.equal(hosts[0].id,'missing');
+ assert.doesNotMatch(JSON.stringify(fleetExport(hosts)),/https:|expected_sha|source|example.invalid/);
+});
