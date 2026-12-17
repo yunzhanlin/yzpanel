@@ -49,6 +49,23 @@ async function load(){
  }catch(e){error.value=e instanceof Error?e.message:"读取失败"}
  finally{busy.value=false}
 }
+const importing=ref(false),source=ref(""),lines=ref("");
+async function importIntel(){
+ if(!inventory.value||busy.value)return;
+ const values=lines.value.split(/\r?\n/).map(s=>s.trim()).filter(Boolean);
+ if(!source.value.trim()||!values.length||values.length>100){error.value="请填写来源和 1 至 100 条指标";return}
+ const before=inventory.value;
+ try{await ElMessageBox.confirm("导入 "+values.length+" 条指标并启用风险标记？已有指标保持不变。","导入情报")}catch{return}
+ if(!live||busy.value)return;
+ busy.value=true;error.value="";notice.value="";
+ try{
+ const next=await props.api<Inventory>(base+"intelligence","POST",{action:"import",revision:before.revision,list:"intel",values,note:source.value.trim()});
+ const count=next.rows.length-before.rows.length;
+ inventory.value=next;notice.value="新增 "+count+" 条，跳过重复 "+(values.length-count)+" 条";
+ importing.value=false;lines.value="";source.value="";
+ }catch(e){error.value=e instanceof Error?e.message:"导入失败"}
+ finally{busy.value=false}
+}
 function edit(r?:Entry){
  editing.value=r?{...r}:{list:props.mode,id:"",kind:"ip",value:"",note:"",enabled:true,updated:""};
  error.value="";notice.value="";
@@ -127,7 +144,8 @@ void load();
  <template v-else>
   <p>{{mode==='allow'?'白名单用于事件降噪。命中威胁指标的事件仍需复核，原始日志和计数不变。':'本地指标只标记风险，不自动封禁。'}} IP 匹配来源和目标。域名仅精确匹配事件中已有的主机名，不进行外部查询。</p>
   <div class="tools">
-   <el-button type="primary" :disabled="!inventory||!!editing" @click="edit()">添加{{list}}</el-button>
+   <el-button type="primary" :disabled="!inventory||!!editing||importing" @click="edit()">添加{{list}}</el-button>
+   <el-button v-if="mode==='intel'" :disabled="!inventory||!!editing||busy" @click="importing=!importing">{{importing?'取消导入':'批量导入'}}</el-button>
    <el-input v-model="query" placeholder="地址、域名或备注" clearable/>
    <el-select v-model="kind" aria-label="筛选类型"><el-option label="全部类型" value=""/><el-option label="IP" value="ip"/><el-option label="域名" value="domain"/></el-select>
    <el-select v-model="status" aria-label="筛选状态"><el-option label="全部状态" value=""/><el-option label="已启用" value="true"/><el-option label="已停用" value="false"/></el-select>
@@ -141,6 +159,11 @@ void load();
    <el-button type="primary" :disabled="!editing.value.trim()||(mode==='intel'&&!editing.note.trim())" @click="change(editing.id?'edit':'add',editing)">保存</el-button>
    <el-button @click="editing=undefined">取消</el-button>
   </div>
+  <div v-if="mode==='intel'&&importing">
+   <el-input v-model="source" aria-label="情报来源" placeholder="情报来源及依据" maxlength="120"/>
+   <el-input v-model="lines" type="textarea" :rows="5" aria-label="情报指标" placeholder="每行一个 IP 或域名，最多 100 条" maxlength="26000"/>
+   <el-button type="primary" :disabled="busy" @click="importIntel">确认导入</el-button>
+  </div>
   <el-table v-if="inventory" :data="filtered" max-height="420" empty-text="暂无匹配记录">
    <el-table-column label="类型" width="72"><template #default="{row}">{{row.kind==='ip'?'IP':'域名'}}</template></el-table-column>
    <el-table-column label="匹配内容" min-width="175"><template #default="{row}">{{row.value}} <el-tag v-if="row.enabled&&opposite.has(row.value)" type="warning">冲突待核对</el-tag></template></el-table-column>
@@ -148,7 +171,7 @@ void load();
    <el-table-column label="更新时间" min-width="168"><template #default="{row}">{{when(row.updated)}}</template></el-table-column>
    <el-table-column label="状态" width="88"><template #default="{row}">{{row.enabled?'已启用':'已停用'}}</template></el-table-column>
    <el-table-column label="操作" width="165"><template #default="{row}">
-    <el-button link :disabled="!!editing" @click="edit(row)">编辑</el-button>
+    <el-button link :disabled="!!editing||importing" @click="edit(row)">编辑</el-button>
     <el-button link :disabled="!!editing" @click="change('toggle',row)">{{row.enabled?'停用':'启用'}}</el-button>
     <el-button type="danger" link :disabled="!!editing" @click="change('delete',row)">删除</el-button>
    </template></el-table-column>

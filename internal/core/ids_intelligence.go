@@ -32,14 +32,15 @@ type idsIndicators struct {
 	Rows     []idsIndicator `json:"rows"`
 }
 type idsChange struct {
-	Revision int64  `json:"revision"`
-	Action   string `json:"action"`
-	ID       string `json:"id"`
-	List     string `json:"list"`
-	Kind     string `json:"kind"`
-	Value    string `json:"value"`
-	Note     string `json:"note"`
-	Enabled  *bool  `json:"enabled"`
+	Values   []string `json:"values,omitempty"`
+	Revision int64    `json:"revision"`
+	Action   string   `json:"action"`
+	ID       string   `json:"id"`
+	List     string   `json:"list"`
+	Kind     string   `json:"kind"`
+	Value    string   `json:"value"`
+	Note     string   `json:"note"`
+	Enabled  *bool    `json:"enabled"`
 }
 
 func normalizeIndicator(kind, value string) (string, error) {
@@ -86,10 +87,46 @@ func (s *Store) changeIndicator(actor string, in idsChange) (idsIndicators, erro
 			break
 		}
 	}
-	if in.Action != "add" && index < 0 {
+	if in.Action != "add" && in.Action != "import" && index < 0 {
 		return set, errors.New("记录不存在")
 	}
 	switch in.Action {
+	case "import":
+		note := strings.TrimSpace(in.Note)
+		if in.List != "intel" || in.ID != "" || len(in.Values) == 0 || len(in.Values) > 100 || note == "" || utf8.RuneCountInString(note) > 120 || strings.IndexFunc(note, unicode.IsControl) >= 0 {
+			return set, errors.New("请填写情报来源和 1 至 100 条指标")
+		}
+		seen := map[string]bool{}
+		for _, r := range set.Rows {
+			if r.List == "intel" {
+				seen[r.Value] = true
+			}
+		}
+		var batch []idsIndicator
+		for i, v := range in.Values {
+			kind := "ip"
+			value, e := normalizeIndicator(kind, v)
+			if e != nil {
+				kind = "domain"
+				value, e = normalizeIndicator(kind, v)
+			}
+			if e != nil {
+				return set, errors.New("第 " + strconv.Itoa(i+1) + " 条指标无效，未导入")
+			}
+			if seen[value] {
+				continue
+			}
+			seen[value] = true
+			batch = append(batch, idsIndicator{ID(), "intel", kind, value, note, true, Now()})
+		}
+		if len(batch) == 0 {
+			return set, errors.New("指标均已存在")
+		}
+		if len(batch)+len(set.Rows) > 512 {
+			return set, errors.New("合计最多 512 个指标，未导入")
+		}
+		set.Rows = append(set.Rows, batch...)
+		in.ID = "intel/" + strconv.Itoa(len(batch))
 	case "add", "edit":
 		if in.List != "allow" && in.List != "intel" || in.Enabled == nil || in.Action == "add" && in.ID != "" {
 			return set, errors.New("请确认名单和启用状态")

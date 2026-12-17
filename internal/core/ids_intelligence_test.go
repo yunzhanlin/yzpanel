@@ -156,3 +156,21 @@ func TestIDSTraffic(t *testing.T) {
 	sample(40, "boot2", 21)
 	check(41, false)
 }
+
+func TestIndicatorImport(t *testing.T) {
+	s := testStore(t)
+	u := accessUser(t, s, "owner", "admin", nil)
+	in := idsChange{Revision: 1, Action: "import", List: "intel", Note: "QA", Values: []string{"192.0.2.1", "::ffff:192.0.2.1", "invalid/"}}
+	if _, e := s.changeIndicator(u.ID, in); e == nil {
+		t.Fatal("invalid accepted")
+	}
+	in.Values[2] = "EXAMPLE.org."
+	set, e := s.changeIndicator(u.ID, in)
+	if e != nil || set.Revision != 2 || len(set.Rows) != 2 || set.Rows[1].Value != "example.org" {
+		t.Fatal(set, e)
+	}
+	in.Revision = 2
+	if _, e = s.changeIndicator(u.ID, in); e == nil {
+		t.Fatal("duplicate accepted")
+	}
+}
