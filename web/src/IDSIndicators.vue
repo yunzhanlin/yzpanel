@@ -4,11 +4,21 @@ import { ElMessageBox } from "element-plus";
 
 type Entry={id:string;list:string;kind:string;value:string;note:string;enabled:boolean;updated:string};
 type Inventory={revision:number;rows:Entry[]};
+type KEV={version:string;count:number;checked:number;stale:boolean;matches:Record<string,{vendorProject:string;product:string;dateAdded:string;requiredAction:string}>};
+const onlyKEV=ref(false);
+async function refreshKEV(){
+ if(busy.value)return;
+ busy.value=true;error.value="";
+ try{await props.api(base+"intelligence/kev","POST",{confirm:"CISA KEV"})}
+ catch(e){error.value=e instanceof Error?e.message:"更新失败";return}
+ finally{busy.value=false}
+ page.value=1;await load();
+}
 type Rule={sid:number;revision:number;title:string;category:string;references:string[]|null};
 const props=defineProps<{api:<T>(path:string,method?:string,body?:unknown)=>Promise<T>;mode:string}>();
 const base="/software/network-threat-detection/";
 const busy=ref(false),error=ref(""),notice=ref(""),query=ref(""),kind=ref(""),status=ref("");
-const inventory=ref<Inventory>(),feed=ref<{rows:Rule[];sequence:number}>(),page=ref(1);
+const inventory=ref<Inventory>(),feed=ref<{rows:Rule[];sequence:number;kev?:KEV}>(),page=ref(1);
 const editing=ref<Entry>(),grant=ref<{token:string;expires:number}>();
 let live=true;
 onBeforeUnmount(()=>{live=false;grant.value=undefined;editing.value=undefined});
@@ -23,7 +33,7 @@ async function inspect(){
 }
 const list=computed(()=>props.mode==="allow"?"白名单":"本地威胁指标");
 const filtered=computed(()=>(inventory.value?.rows||[]).filter(r=>r.list===props.mode&&(!kind.value||r.kind===kind.value)&&(!status.value||String(r.enabled)===status.value)&&[r.value,r.note].some(v=>v.toLowerCase().includes(query.value.trim().toLowerCase()))));
-const rules=computed(()=>(feed.value?.rows||[]).filter(r=>[r.sid,r.title,r.category,...(r.references||[])].join(" ").toLowerCase().includes(query.value.trim().toLowerCase())));
+const rules=computed(()=>(feed.value?.rows||[]).filter(r=>(!onlyKEV.value||r.references?.some(id=>feed.value?.kev?.matches[id]))&&[r.sid,r.title,r.category,...(r.references||[]),...(r.references||[]).map(id=>feed.value?.kev?.matches[id]?.product||"")].join(" ").toLowerCase().includes(query.value.trim().toLowerCase())));
 const when=(t:string|number)=>new Date(t).toLocaleString("zh-CN",{hour12:false});
 async function load(){
  if(busy.value||props.mode==="sync")return;
@@ -31,7 +41,7 @@ async function load(){
  try{
  if(props.mode==="rules"){
  feed.value=undefined;
- feed.value=await props.api(base+"intelligence/rules");
+ feed.value=await props.api(base+"intelligence/rules");if(!feed.value?.kev)onlyKEV.value=false;
  }else{
  inventory.value=undefined;
  inventory.value=await props.api(base+"intelligence");
@@ -92,11 +102,23 @@ void load();
    <p v-for="hit in lookup.rows" :key="hit.id">{{hit.list==='allow'?'白名单':'威胁指标'}} · {{hit.enabled?'已启用':'已停用'}} · {{hit.note||'无备注'}} · {{when(hit.updated)}}</p>
   </div>
   <div class="tools"><el-input v-model="query" placeholder="规则 ID、名称、类别或 CVE" clearable @input="page=1"/><el-button @click="page=1;load()">刷新</el-button></div>
+  <div class="tools">
+   <el-button @click="refreshKEV">更新 CISA 情报</el-button>
+   <el-checkbox v-model="onlyKEV" :disabled="!feed?.kev" @change="page=1">仅显示已知遭利用漏洞</el-checkbox>
+  </div>
+  <p v-if="feed?.kev">CISA KEV {{feed.kev.version}} · 目录 {{feed.kev.count}} 条 · 关联 {{Object.keys(feed.kev.matches).length}} 个 CVE · {{when(feed.kev.checked*1000)}} 核对{{feed.kev.stale?'，超过 24 小时未更新':''}}。关联表示规则引用，不代表本机存在该漏洞。</p>
+  <p v-else>尚无可用 CISA 缓存。更新通过 HTTPS 下载公开目录，匹配在本地完成。</p>
   <template v-if="feed">
    <p>ET Open Web · 第 {{feed.sequence}} 期 · 已验签 {{feed.rows.length}} 条 · 匹配 {{rules.length}} 条。规则目录用于核对事件，不能证明当前采集已使用此版本。</p>
    <el-table :data="rules.slice((page-1)*25,page*25)" empty-text="无匹配规则" max-height="440">
     <el-table-column prop="sid" label="规则 ID" width="100"/><el-table-column prop="revision" label="修订" width="70"/>
     <el-table-column prop="title" label="检测指标" min-width="265"/><el-table-column prop="category" label="规则分类" min-width="170"/>
+    <el-table-column v-if="feed.kev" label="已知遭利用漏洞" min-width="200"><template #default="{row}">
+     <template v-for="id in row.references||[]" :key="id">
+      <details v-if="feed.kev?.matches[id]"><summary>{{id}} · {{feed.kev.matches[id].product}}</summary>
+      {{feed.kev.matches[id].vendorProject}} · 收录于 {{feed.kev.matches[id].dateAdded}}<p>{{feed.kev.matches[id].requiredAction}}</p></details>
+     </template>
+    </template></el-table-column>
     <el-table-column label="漏洞编号" min-width="150"><template #default="{row}">{{row.references?.join("、")||"—"}}</template></el-table-column>
    </el-table>
    <el-pagination v-model:current-page="page" :total="rules.length" :page-size="25" layout="prev, pager, next" :pager-count="5"/>

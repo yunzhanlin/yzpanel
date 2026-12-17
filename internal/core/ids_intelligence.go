@@ -286,6 +286,26 @@ func (a *Server) idsIntelligenceRoutes(m *http.ServeMux) {
 		}
 		send(w, 200, set)
 	}))
+	m.HandleFunc("POST "+base+"/kev", a.authorize(func(w http.ResponseWriter, r *http.Request, u identity) {
+		if !admin(w, r, u) {
+			return
+		}
+		var in struct {
+			Confirm string `json:"confirm"`
+		}
+		if !decode(w, r, &in) {
+			return
+		}
+		if in.Confirm != "CISA KEV" {
+			fail(w, 400, "请确认目录来源")
+			return
+		}
+		if e := a.Store.updateKEV(r.Context(), u.ID); e != nil {
+			fail(w, 409, e.Error())
+			return
+		}
+		send(w, 200, map[string]bool{"updated": true})
+	}))
 	m.HandleFunc("GET "+base+"/rules", a.authorize(func(w http.ResponseWriter, r *http.Request, u identity) {
 		if !admin(w, r, u) {
 			return
@@ -295,7 +315,7 @@ func (a *Server) idsIntelligenceRoutes(m *http.ServeMux) {
 			fail(w, 409, err.Error())
 			return
 		}
-		send(w, 200, map[string]any{"rows": rows, "sequence": seq})
+		send(w, 200, map[string]any{"rows": rows, "sequence": seq, "kev": a.Store.kevMatches(rows)})
 	}))
 }
 
